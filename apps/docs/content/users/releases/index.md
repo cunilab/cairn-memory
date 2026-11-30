@@ -11,6 +11,7 @@ Version history, breaking changes, database migrations, and upgrade instructions
 
 | Version | Key changes | Upgrade check |
 | --- | --- | --- |
+| [0.1.14](0.1.14.md) | Hermes CLI and chats get Cairn instructions in the system prompt | Client works with a 0.1.13 server. Restart Hermes and send `/new`. |
 | [0.1.13](0.1.13.md) | Hermes chats are guided to use Cairn tools and skills directly | Client works with a 0.1.12 server; no database changes. |
 | [0.1.12](0.1.12.md) | Hermes gateway tools, improved agent handoffs and recall, larger memory text limits | Migrations 0026–0028; upgrade server and clients together. |
 | [0.1.11](0.1.11.md) | Hermes memory provider, profile cleanup on removal, Dependabot resolution | Requires Hermes ≥ v2026.4.23; refresh each active profile. |
