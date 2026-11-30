@@ -246,6 +246,9 @@ class CommandLine(Hermes):
         self.assertEqual([tool["name"] for tool in expected], [
             "memory_search", "memory_get", "memory_save", "memory_feedback", "memory_forget",
             "skill_search", "skill_get", "skill_save", "skill_feedback"])
+        block = provider.system_prompt_block()
+        self.assertIn("memory_get, memory_save", block)
+        self.assertIn("never through tool_search or tool_call", block)
         for tool in TOOLS:
             args = {key: "test" for key in tool["inputSchema"].get("required", [])}
             self.assertEqual(json.loads(provider.handle_tool_call(tool["name"], args)), {"results": []})
@@ -309,6 +312,7 @@ class CommandLine(Hermes):
         for details, session in zip(cases + [{}, {}], sessions):
             provider = self.provider(session, **details)
             self.assertEqual(provider.get_tool_schemas(), [])
+            self.assertEqual(provider.system_prompt_block(), "")
             self.assertIn("error", json.loads(provider.handle_tool_call("memory_save", {"kind": "note"})))
             provider.on_turn_start(1, "skip")
             self.assertEqual(provider.prefetch("skip"), "")
@@ -353,6 +357,7 @@ class Gateway(Hermes):
         schemas = provider.get_tool_schemas()
         self.assertEqual([schema["name"] for schema in schemas],
                          ["memory_search", "memory_save", *(tool["name"] for tool in SKILL_TOOLS)])
+        self.assertIn("memory_search, memory_save, skill_search, skill_get", provider.system_prompt_block())
         for skill in SKILL_TOOLS:
             self.assertIn({"name": skill["name"], "description": skill["description"],
                            "parameters": skill["inputSchema"]}, schemas)

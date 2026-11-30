@@ -369,6 +369,13 @@ class CairnProvider(MemoryProvider):
             return []
         return CHAT_SCHEMAS if GATEWAY else CLI_SCHEMAS
 
+    def system_prompt_block(self):
+        # Models looked for Cairn tools through tool_search/tool_call and read Cairn skills with skill_view.
+        names = [schema["name"] for schema in self.get_tool_schemas()]
+        return ("Cairn tools are already loaded: " + ", ".join(names) + ". Call them directly by name, never "
+                "through tool_search or tool_call. Cairn skills load only with skill_get; Hermes skill_view and "
+                "skills_list read local Hermes skills only.") if names else ""
+
     def handle_tool_call(self, tool_name, args, **kwargs):
         if not self.live():
             return json.dumps({"error": UNAVAILABLE})
