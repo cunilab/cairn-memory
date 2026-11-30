@@ -26,6 +26,7 @@ TOOLS = json.loads(__CAIRN_TOOLS__)
 SKILL_TOOLS = [tool for tool in TOOLS if tool["name"].startswith("skill_")]
 TOOL_NAMES = {tool["name"] for tool in TOOLS}
 IDLE_SECONDS = 30 * 60
+INSTRUCTION_TIMEOUT = 2
 BACKGROUND = ("cron", "subagent", "flush")
 UNAVAILABLE = "Cairn memory is unavailable in this Hermes turn."
 # Hermes builds the provider per session from disk, but binds chat memory only when the process loads plugins.
@@ -71,7 +72,7 @@ def foreground(callback):
     return call
 
 
-def forward(event, session_id, cwd=None, **fields):
+def forward(event, session_id, cwd=None, *, timeout=None, **fields):
     try:
         if not session_id or (not cwd and not GATEWAY):
             return None
@@ -82,7 +83,7 @@ def forward(event, session_id, cwd=None, **fields):
             input=json.dumps({"session_id": session_id, "cwd": cwd, **fields}),
             encoding="utf-8",
             stdout=subprocess.PIPE,
-            timeout={"PostToolUse": 7, "Tool": 65}.get(event, 6),
+            timeout=timeout if timeout is not None else {"PostToolUse": 7, "Tool": 65}.get(event, 6),
             check=True,
         )
         if result.stdout:
@@ -95,6 +96,16 @@ def forward(event, session_id, cwd=None, **fields):
 def context(reply):
     if isinstance(reply, dict):
         return reply.get("hookSpecificOutput", {}).get("additionalContext")
+
+
+def fetch_instruction(session_id, cwd, timeout):
+    reply = forward("Instruction", session_id, cwd, timeout=timeout, gateway=GATEWAY)
+    if isinstance(reply, dict) and "instruction" in reply:
+        text = reply["instruction"]
+        if text is None:
+            return ""  # An explicit CLI opt-out still gets the tool directions.
+        if isinstance(text, str) and text:
+            return text
 
 
 def attach(result, text):
@@ -162,8 +173,33 @@ class Chat:
         # Hermes session id -> chat state: teardown (/new, /reset, shutdown) runs without a bound route.
         self.hosts = {}
         self.lock = threading.Lock()
+        self.instruction_lock = threading.Lock()
+        self.instruction_cache = None
         # Set once transform_tool_result is registered: it delivers the terminal note.
         self.transform = False
+
+    def instruction(self, session_id):
+        deadline = time.monotonic() + INSTRUCTION_TIMEOUT
+        if not self.instruction_lock.acquire(timeout=INSTRUCTION_TIMEOUT):
+            return None
+        try:
+            stamp = os.stat(CONFIG)
+            key = (CONFIG, stamp.st_dev, stamp.st_ino, stamp.st_size, stamp.st_ctime_ns, stamp.st_mtime_ns)
+            now = time.monotonic()
+            if self.instruction_cache is not None:
+                cached_key, expiry, instruction = self.instruction_cache
+                if cached_key == key and now < expiry:
+                    return instruction
+            if now >= deadline:
+                return None
+            instruction = fetch_instruction(session_id, None, deadline - now)
+            self.instruction_cache = (key, time.monotonic() + (60 if instruction else 5), instruction)
+            return instruction
+        except OSError:
+            self.instruction_cache = None
+            return None
+        finally:
+            self.instruction_lock.release()
 
     def route(self, session_id=None, **details):
         if background(session_id=session_id, **details):
@@ -233,7 +269,7 @@ class Chat:
             self.end(session_id)
 
     def prompt(self, session_id, user_message, **details):
-        """Returns (chat instruction for a new chat session, prompt recall)."""
+        """Returns (brief for a new chat session, prompt recall)."""
         current = self.route(session_id, **details)
         if current is None:
             return None, None
@@ -261,7 +297,7 @@ class Chat:
             state["chat"] = chat
         if expired is not None:
             self.close(expired)
-        start = context(self.send("SessionStart", state, chat)) if first else None
+        start = context(self.send("SessionStart", state, chat, system_prompt_instruction=True)) if first else None
         recall = None
         if isinstance(user_message, str):
             recall = context(self.send("UserPromptSubmit", state, chat, user_message=user_message))
@@ -370,11 +406,21 @@ class CairnProvider(MemoryProvider):
         return CHAT_SCHEMAS if GATEWAY else CLI_SCHEMAS
 
     def system_prompt_block(self):
+        if not self.session_id or not self.live() or (GATEWAY and self.chat is None):
+            return ""
+        self.cwd = self.host_cwd or turn_cwd() or self.cwd
+        instruction = (self.chat.instruction(self.session_id) if GATEWAY
+                       else fetch_instruction(self.session_id, self.cwd, INSTRUCTION_TIMEOUT))
+        if instruction is None:
+            return ""
         # Models looked for Cairn tools through tool_search/tool_call and read Cairn skills with skill_view.
         names = [schema["name"] for schema in self.get_tool_schemas()]
-        return ("Cairn tools are already loaded: " + ", ".join(names) + ". Call them directly by name, never "
-                "through tool_search or tool_call. Cairn skills load only with skill_get; Hermes skill_view and "
-                "skills_list read local Hermes skills only.") if names else ""
+        if not names:
+            return ""
+        guidance = ("Cairn tools are already loaded: " + ", ".join(names) + ". Call them directly by name, never "
+                    "through tool_search or tool_call. Cairn skills load only with skill_get; Hermes skill_view and "
+                    "skills_list read local Hermes skills only.")
+        return guidance + "\n\n" + instruction if instruction else guidance
 
     def handle_tool_call(self, tool_name, args, **kwargs):
         if not self.live():
@@ -400,7 +446,8 @@ class CairnProvider(MemoryProvider):
             return
         if self.session_id not in self.started:
             self.started.add(self.session_id)
-            self.brief = context(forward("SessionStart", self.session_id, self.cwd)) or self.brief
+            self.brief = context(forward("SessionStart", self.session_id, self.cwd,
+                                         system_prompt_instruction=True)) or self.brief
         self.recall = context(forward("UserPromptSubmit", self.session_id, self.cwd, user_message=message))
 
     def prefetch(self, query, *, session_id=""):

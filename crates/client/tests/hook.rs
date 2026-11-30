@@ -883,6 +883,13 @@ fn hermes_chat_hook_forwards_project_and_chat_instruction() {
     for key in ["owner", "sender_id_hash"] {
         assert!(scope["chat"].get(key).is_none());
     }
+    let managed = with_stdin(
+        command(&env.home).args(["hook", "SessionStart", "--agent", "hermes"]),
+        &json!({"session_id": format!("hchat_{}", "c".repeat(32)), "chat_context": chat,
+               "system_prompt_instruction": true})
+        .to_string(),
+    );
+    assert_eq!(injected(&managed).as_deref(), Some("Chat recall"));
     invoke(
         "ChatSearch",
         &chat,
@@ -2928,6 +2935,103 @@ fn start(env: &Env, session: &str) -> Option<String> {
         "SessionStart",
         &env.payload(session, json!({"source": "startup"})),
     ))
+}
+
+#[test]
+fn hermes_system_instruction_reads_only_the_selected_scope() {
+    let server = fake_with(|_, request| {
+        match request.path.rsplit('/').next().unwrap() {
+        "agent-instructions" => (200, json!({
+            "chat_instruction": {"text": "chat instructions"},
+            "session_instruction": {"text": "global instructions"}
+        }).to_string()),
+        "brief" => (200, json!({
+            "brief": "brief card",
+            "instructions": {"session_instruction": "project or server fallback", "stop_nudge": "off"},
+            "project_id": "prj_demo",
+            "project_name": "Renamed",
+        }).to_string()),
+        _ => default_reply(request),
+    }
+    });
+    let env = Env::new("hermes-system-instruction", &server.url);
+    let run = |event, extra| {
+        with_stdin(
+            command(&env.home).args(["hook", event, "--agent", "hermes"]),
+            &env.payload("session", extra).to_string(),
+        )
+    };
+    let instruction = |extra| {
+        let output = run("Instruction", extra);
+        serde_json::from_slice::<Value>(&output.stdout).expect("instruction JSON")
+    };
+    assert_eq!(
+        instruction(json!({})),
+        json!({"instruction": "global instructions"})
+    );
+    with_project(&env);
+    assert_eq!(
+        instruction(json!({"gateway": true})),
+        json!({"instruction": "chat instructions"})
+    );
+    assert_eq!(
+        instruction(json!({})),
+        json!({"instruction": "project or server fallback"})
+    );
+    assert_eq!(
+        server.to("brief")[0].body,
+        json!({"context": {"project_id": "prj_demo"}})
+    );
+    let managed = run("SessionStart", json!({"system_prompt_instruction": true}));
+    assert_eq!(injected(&managed).as_deref(), Some("brief card"));
+    let legacy = run("SessionStart", json!({}));
+    assert_eq!(
+        injected(&legacy).as_deref(),
+        Some("brief card\nproject or server fallback")
+    );
+    let mut config: Value = serde_json::from_slice(&std::fs::read(env.config()).unwrap()).unwrap();
+    config["nudge"] = json!(false);
+    std::fs::write(env.config(), config.to_string()).unwrap();
+    let before = server.requests().len();
+    assert_eq!(instruction(json!({})), json!({"instruction": null}));
+    assert_eq!(server.requests().len(), before);
+}
+
+#[test]
+fn hermes_instruction_failure_has_no_block_or_brief_fallback() {
+    let server = fake_with(
+        |_, request| match request.path.rsplit('/').next().unwrap() {
+            "agent-instructions" => (
+                200,
+                json!({"chat_instruction": {"text": "é".repeat(301)}}).to_string(),
+            ),
+            "brief" => (503, String::new()),
+            _ => default_reply(request),
+        },
+    );
+    let env = Env::new("hermes-instruction-failure", &server.url);
+    let run = |event, extra| {
+        with_stdin(
+            command(&env.home).args(["hook", event, "--agent", "hermes"]),
+            &env.payload("session", extra).to_string(),
+        )
+    };
+    assert!(
+        run("Instruction", json!({"gateway": true}))
+            .stdout
+            .is_empty()
+    );
+    with_project(&env);
+    assert!(run("Instruction", json!({})).stdout.is_empty());
+    assert!(
+        run("SessionStart", json!({"system_prompt_instruction": true}))
+            .stdout
+            .is_empty()
+    );
+    assert_eq!(
+        injected(&run("SessionStart", json!({}))).as_deref(),
+        Some(DEFAULT_SESSION_INSTRUCTION)
+    );
 }
 
 fn stop(env: &Env, session: &str, extra: Value) -> Output {

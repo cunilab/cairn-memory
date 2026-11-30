@@ -1,6 +1,7 @@
 """The Hermes plugin and memory provider against stubbed Hermes callbacks (no Hermes install needed)."""
 
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -82,6 +83,10 @@ class Hermes(unittest.TestCase):
         home = tempfile.TemporaryDirectory(prefix="cairn-hermes-test-")
         self.addCleanup(home.cleanup)
         self.home = home.name
+        self.config = Path(self.home) / "selected.json"
+        self.config.write_text("{}")
+        self.instruction_output = '{"instruction":"custom instruction"}'
+        self.instruction_timeouts = []
         env = patch.dict("os.environ", {"HERMES_HOME": home.name})
         env.start()
         self.addCleanup(env.stop)
@@ -95,7 +100,7 @@ class Hermes(unittest.TestCase):
         runtime_cwd = types.ModuleType("agent.runtime_cwd")
         runtime_cwd.scoped_session_cwd = lambda: self.turn_cwd
         constants = types.ModuleType("hermes_constants")
-        constants.hermes_home_key = lambda path=None: str(Path(path or self.home).resolve())
+        constants.hermes_home_key = lambda path=None: str(Path(path or os.environ["HERMES_HOME"]).resolve())
         modules = patch.dict(sys.modules, {
             "gateway.session_context": gateway, "agent.delegation_context": delegation,
             "agent.memory_provider": provider, "hermes_constants": constants,
@@ -118,7 +123,7 @@ class Hermes(unittest.TestCase):
 
     def load_plugin(self):
         namespace = {}
-        script = PLUGIN.read_text().replace("__CAIRN_PATHS__", '["cairn", "selected.json"]')
+        script = PLUGIN.read_text().replace("__CAIRN_PATHS__", json.dumps(["cairn", str(self.config)]))
         script = script.replace("__CAIRN_GATEWAY__", str(self.gateway)).replace(
             "__CAIRN_TOOLS__", json.dumps(json.dumps(TOOLS))
         )
@@ -137,11 +142,18 @@ class Hermes(unittest.TestCase):
         provider.initialize(session_id, **{key: value for key, value in details.items() if value is not None})
         return provider
 
-    def run_hook(self, command, input, cwd=None, **_):
+    def run_hook(self, command, input, cwd=None, timeout=None, **_):
         request = json.loads(input)
         event = command[2]
         self.requests.append((event, request))
-        notes = {"SessionStart": "custom instruction", "UserPromptSubmit": "recall"}
+        if event == "Instruction":
+            self.instruction_timeouts.append(timeout)
+            if self.instruction_output is None:
+                raise self.plugin["subprocess"].TimeoutExpired(command, timeout)
+            return types.SimpleNamespace(stdout=self.instruction_output)
+        notes = {"SessionStart": "brief card", "UserPromptSubmit": "recall"}
+        if event == "SessionStart":
+            self.assertIs(request.get("system_prompt_instruction"), True)
         if event in notes:
             return types.SimpleNamespace(stdout=json.dumps({"hookSpecificOutput": {"additionalContext": notes[event]}}))
         if event == "PostToolUse" and request["tool_name"] == "terminal":
@@ -160,6 +172,22 @@ class Hermes(unittest.TestCase):
 
 
 class CommandLine(Hermes):
+    def test_system_instruction_uses_the_bound_cwd_before_first_turn(self):
+        provider = self.provider(cwd=None)
+        self.turn_cwd = "/checkout"
+        self.assertEqual(self.requests, [])
+        block = provider.system_prompt_block()
+        self.assertEqual(block.count("custom instruction"), 1)
+        self.assertEqual(self.requests, [("Instruction", {"session_id": "host-session", "cwd": "/checkout",
+                                                         "gateway": False})])
+        self.assertEqual(self.instruction_timeouts, [2])
+        provider.on_turn_start(1, "first prompt")
+        self.assertEqual(provider.prefetch("first prompt"), "brief card\nrecall")
+        self.instruction_output = '{"instruction":null}'
+        self.assertIn("Cairn tools", provider.system_prompt_block())
+        self.instruction_output = '{"instruction":404}'
+        self.assertEqual(provider.system_prompt_block(), "")
+
     def test_plugin_load_registers_provider_and_tool_hooks_only(self):
         self.assertEqual(set(self.ctx.hooks), {"post_tool_call", "transform_tool_result", "on_session_end"})
 
@@ -198,7 +226,7 @@ class CommandLine(Hermes):
         self.assertTrue(all(body["cwd"] == "/repo" and body["session_id"] == "host-session"
                             for _, body in self.requests))
         self.assertEqual(self.requests[-1][1]["user_message"], "first prompt")
-        self.assertEqual(provider.prefetch("first prompt"), "custom instruction\nrecall")
+        self.assertEqual(provider.prefetch("first prompt"), "brief card\nrecall")
         self.assertEqual(provider.prefetch("again"), "")
         provider.on_turn_start(2, "second prompt")
         self.assertEqual(self.events()[-1], "UserPromptSubmit")
@@ -235,7 +263,7 @@ class CommandLine(Hermes):
         provider = self.provider()
         provider.on_turn_start(1, "hi")  # Hermes skips prefetch for a trivial prompt.
         provider.on_turn_start(2, "real question")
-        self.assertEqual(provider.prefetch("real question"), "custom instruction\nrecall")
+        self.assertEqual(provider.prefetch("real question"), "brief card\nrecall")
         self.assertEqual(self.events().count("SessionStart"), 1)
 
     def test_tools_mirror_mcp_and_run_through_the_cli(self):
@@ -333,11 +361,38 @@ class CommandLine(Hermes):
         self.bound.clear()
         older_hermes = self.provider("live", agent_context=None)
         older_hermes.on_turn_start(1, "interactive")
-        self.assertEqual(older_hermes.prefetch("interactive"), "custom instruction\nrecall")
+        self.assertEqual(older_hermes.prefetch("interactive"), "brief card\nrecall")
 
 
 class Gateway(Hermes):
     gateway = True
+
+    def test_system_instruction_cache_is_per_profile_and_expires(self):
+        provider = self.provider()
+        with patch.object(self.plugin["time"], "monotonic", return_value=100) as now:
+            self.assertIn("custom instruction", provider.system_prompt_block())
+            self.assertEqual(self.requests, [("Instruction", {"session_id": "host-session", "cwd": None,
+                                                             "gateway": True})])
+            self.assertEqual(self.instruction_timeouts, [2])
+            self.instruction_output = '{"instruction":"updated instruction"}'
+            now.return_value = 159
+            self.assertIn("custom instruction", self.provider("another").system_prompt_block())
+            other_home = str(Path(self.home) / "other")
+            with patch.dict("os.environ", {"HERMES_HOME": other_home}):
+                self.plugin["register"](Context({"chat_salt": self.salt}))
+            self.assertIn("updated instruction", self.provider(hermes_home=other_home).system_prompt_block())
+            now.return_value = 160
+            self.assertIn("updated instruction", provider.system_prompt_block())
+            self.config.write_text('{"changed":true}')
+            self.instruction_output = None
+            self.assertEqual(provider.system_prompt_block(), "")
+            self.instruction_output = '{"instruction":"recovered instruction"}'
+            now.return_value = 164
+            self.assertEqual(self.provider("recovering").system_prompt_block(), "")
+            self.assertEqual(self.events(), ["Instruction"] * 4)
+            now.return_value = 165
+            self.assertIn("recovered instruction", provider.system_prompt_block())
+            self.assertEqual(self.events(), ["Instruction"] * 5)
 
     def route(self, platform="telegram", chat="chat-transport-id", kind="dm", actor="user-owner", thread="",
               parent="", session="host-session"):
@@ -358,6 +413,8 @@ class Gateway(Hermes):
         self.assertEqual([schema["name"] for schema in schemas],
                          ["memory_search", "memory_save", *(tool["name"] for tool in SKILL_TOOLS)])
         self.assertIn("memory_search, memory_save, skill_search, skill_get", provider.system_prompt_block())
+        self.assertEqual(self.events(), ["Instruction"])
+        self.requests.clear()
         for skill in SKILL_TOOLS:
             self.assertIn({"name": skill["name"], "description": skill["description"],
                            "parameters": skill["inputSchema"]}, schemas)
@@ -370,7 +427,7 @@ class Gateway(Hermes):
         self.assertEqual(self.requests, [])
 
         self.route("new_platform-2")
-        self.assertEqual(self.turn(provider), "custom instruction\nrecall")
+        self.assertEqual(self.turn(provider), "brief card\nrecall")
         self.assertEqual(self.turn(provider), "recall")
         provider.handle_tool_call("memory_search", {"query": "needle", "project": "E2E Hermes", "owner": "sender-id"})
         event, request = self.requests[-1]
@@ -453,7 +510,7 @@ class Gateway(Hermes):
         self.assertEqual(self.requests[-1][1]["session_id"], first["session_id"])
         self.assertEqual(self.requests[-1][1]["chat_context"], same["chat_context"])
         self.route("discord", "raw-thread-1", "thread", "actor1", "raw-thread-1", "raw-channel")
-        self.assertEqual(self.turn(self.provider()), "custom instruction\nrecall")
+        self.assertEqual(self.turn(self.provider()), "brief card\nrecall")
         self.assertNotEqual(first["session_id"], self.requests[-1][1]["session_id"])
 
     def finalize(self, session="host-session", reason="new_session", new="fresh"):
@@ -488,7 +545,7 @@ class Gateway(Hermes):
         self.assertEqual(self.events().count("SessionEnd"), 1)
         self.route(session="fresh")
         provider = self.provider("fresh")
-        self.assertEqual(self.turn(provider), "custom instruction\nrecall")
+        self.assertEqual(self.turn(provider), "brief card\nrecall")
         second = self.requests[-1][1]["session_id"]
         self.assertNotEqual(second, first)
         before = len(self.requests)
@@ -512,7 +569,7 @@ class Gateway(Hermes):
         third = self.requests[-1][1]["session_id"]
         self.finalize("third", reason="shutdown", new=None)
         self.route(session="fourth")
-        self.assertEqual(self.turn(self.provider("fourth")), "custom instruction\nrecall")
+        self.assertEqual(self.turn(self.provider("fourth")), "brief card\nrecall")
         self.assertEqual([(event, body["session_id"]) for event, body in self.requests[-4:-2]],
                          [("Stop", third), ("SessionEnd", third)])
         self.end("third")
@@ -532,7 +589,7 @@ class Gateway(Hermes):
         self.assertEqual(self.events()[-2:], ["Stop", "SessionEnd"])
         self.assertEqual(self.requests[-1][1]["session_id"], first)
         self.route(session="fresh")
-        self.assertEqual(self.turn(provider), "custom instruction\nrecall")
+        self.assertEqual(self.turn(provider), "brief card\nrecall")
         self.assertNotEqual(self.requests[-1][1]["session_id"], first)
 
     def test_terminal_recall_and_background_turns(self):
