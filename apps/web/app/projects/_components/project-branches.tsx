@@ -1,18 +1,12 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
+import type { ColumnDef } from "@tanstack/react-table";
+import { DataTable } from "@/components/data-table";
 import { ChevronRightIcon } from "lucide-react";
 import { Time } from "@/components/time";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import type { BranchHandoff } from "@/lib/generated/BranchHandoff";
 import type { BranchSummary } from "@/lib/generated/BranchSummary";
@@ -59,6 +53,34 @@ function Handoff({ handoff }: { handoff: BranchHandoff }) {
 
 /** Read-only: where work stopped per branch. */
 export function ProjectBranches({ branches }: { branches: BranchSummary[] }) {
+  const columns = useMemo<ColumnDef<BranchSummary>[]>(
+    () => [
+      {
+        accessorKey: "branch",
+        header: "Branch",
+        cell: ({ row }) => <code className="font-mono text-xs break-all">{row.original.branch}</code>,
+      },
+      {
+        accessorKey: "memories",
+        header: "Memories",
+        cell: ({ row }) => <span className="tabular-nums">{row.original.memories}</span>,
+      },
+      {
+        id: "handoff",
+        header: "Latest handoff",
+        accessorFn: (branch) => branch.handoff?.summary ?? "",
+        cell: ({ row }) => (row.original.handoff ? <Handoff handoff={row.original.handoff} /> : <span className="text-muted-foreground">—</span>),
+        meta: { className: "hidden md:table-cell" },
+      },
+      {
+        accessorKey: "last_updated",
+        header: "Updated",
+        cell: ({ row }) => <Time value={row.original.last_updated} className="text-xs whitespace-nowrap text-muted-foreground" />,
+        meta: { className: "hidden sm:table-cell" },
+      },
+    ],
+    [],
+  );
   if (branches.length === 0) {
     return (
       <Empty className="border">
@@ -70,33 +92,14 @@ export function ProjectBranches({ branches }: { branches: BranchSummary[] }) {
     );
   }
   return (
-    <div className="min-w-0 overflow-hidden rounded-lg border bg-card">
-      <Table aria-label="Branches">
-        <TableHeader>
-          <TableRow>
-            <TableHead scope="col">Branch</TableHead>
-            <TableHead scope="col">Memories</TableHead>
-            <TableHead scope="col" className="hidden md:table-cell">Latest handoff</TableHead>
-            <TableHead scope="col" className="hidden sm:table-cell">Updated</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {branches.map((branch) => (
-            <TableRow key={branch.branch}>
-              <TableCell className="align-top">
-                <code className="font-mono text-xs break-all">{branch.branch}</code>
-              </TableCell>
-              <TableCell className="align-top tabular-nums">{branch.memories}</TableCell>
-              <TableCell className="hidden align-top whitespace-normal md:table-cell">
-                {branch.handoff ? <Handoff handoff={branch.handoff} /> : <span className="text-muted-foreground">—</span>}
-              </TableCell>
-              <TableCell className="hidden align-top sm:table-cell">
-                <Time value={branch.last_updated} className="text-xs whitespace-nowrap text-muted-foreground" />
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
+    <DataTable
+      label="branches"
+      data={branches}
+      columns={columns}
+      getRowId={(b) => b.branch}
+      filterPlaceholder="Filter branches"
+      pageKey="branchPage"
+      empty={<p className="p-6 text-sm text-muted-foreground">No branches yet.</p>}
+    />
   );
 }

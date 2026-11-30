@@ -3,7 +3,7 @@ use crate::auth::{Admin, Agent, Web};
 use crate::error::ApiError;
 use axum::extract::{Path, Query, State};
 use axum::{Json, http::StatusCode};
-use cairn_core::skill::{DEFAULT_LIMIT, MAX_LIMIT};
+use cairn_core::skill::{DEFAULT_LIMIT, LIST_MAX_LIMIT, MAX_LIMIT};
 use cairn_store::skill::{
     SkillCard, SkillDetail, SkillDraft, SkillSearchResults, SkillSuggestion, SkillVersion,
     SkillVote,
@@ -28,13 +28,14 @@ async fn find(
     search: Search,
     archived: bool,
     default: u32,
+    max: u32,
 ) -> Reply<SkillSearchResults> {
     Ok(Json(
         state
             .store
             .search_skills(
                 &search.query,
-                search.limit.unwrap_or(default),
+                search.limit.unwrap_or(default).min(max),
                 search.offset,
                 archived,
             )
@@ -50,7 +51,7 @@ pub async fn search(
     if search.query.trim().is_empty() {
         return Err(ApiError::invalid("query is required"));
     }
-    find(&state, search, false, DEFAULT_LIMIT).await
+    find(&state, search, false, DEFAULT_LIMIT, MAX_LIMIT).await
 }
 
 pub async fn list(
@@ -59,7 +60,7 @@ pub async fn list(
     Query(search): Query<Search>,
 ) -> Reply<SkillSearchResults> {
     let archived = search.archived;
-    find(&state, search, archived, MAX_LIMIT).await
+    find(&state, search, archived, MAX_LIMIT, LIST_MAX_LIMIT).await
 }
 
 #[derive(Deserialize)]

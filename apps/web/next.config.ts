@@ -1,6 +1,11 @@
+import { readFileSync } from "node:fs";
 import type { NextConfig } from "next";
 
+// The release bump changes package.json, so the console shows the version it was built from.
+const { version } = JSON.parse(readFileSync("./package.json", "utf8")) as { version: string };
+
 const nextConfig: NextConfig = {
+  env: { NEXT_PUBLIC_CAIRN_VERSION: version },
   /* config options here */
   output: "standalone",
   cacheComponents: true,

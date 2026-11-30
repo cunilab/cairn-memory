@@ -64,8 +64,10 @@ export function Jobs() {
   const columns = useMemo<ColumnDef<Job>[]>(
     () => [
       {
-        accessorKey: "kind",
+        id: "job",
         header: "Job",
+        // The filter reads this text, so the key shown under the kind is searchable too.
+        accessorFn: (job) => `${job.kind} ${job.key}`,
         cell: ({ row }) => (
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="font-medium break-words">{row.original.kind}</span>

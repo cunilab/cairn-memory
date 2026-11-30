@@ -3,7 +3,9 @@ use crate::{Result, Store, StoreError};
 use cairn_core::capture::redact_sensitive_content;
 use cairn_core::id::new_id;
 use cairn_core::retrieve::prompt::PROMPT_QUERY_MAX_BYTES;
-use cairn_core::skill::{BODY_MAX, DESCRIPTION_MAX, MAX_LIMIT, NAME_MAX, NOTE_MAX, TITLE_MAX};
+use cairn_core::skill::{
+    BODY_MAX, DESCRIPTION_MAX, LIST_MAX_LIMIT, MAX_LIMIT, NAME_MAX, NOTE_MAX, TITLE_MAX,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
@@ -47,6 +49,9 @@ pub struct SkillCard {
 pub struct SkillSearchResults {
     pub results: Vec<SkillCard>,
     pub next_offset: Option<u32>,
+    /// Every skill the query and archive filter match, whatever `limit` and `offset` are.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub total: i64,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -235,7 +240,7 @@ impl Store {
             return Err(StoreError::Validation("invalid skill search query".into()));
         }
         let query = redact_sensitive_content(query.trim());
-        let limit = limit.clamp(1, MAX_LIMIT);
+        let limit = limit.clamp(1, LIST_MAX_LIMIT);
         let rows = sqlx::query(&format!(
             "WITH q AS (SELECT websearch_to_tsquery('english', $1) AS terms)
              SELECT v.skill_id, s.name, v.title, v.description, v.version, votes.*,
@@ -246,11 +251,23 @@ impl Store {
                 AND ($1 = '' OR s.name = lower($1) OR ({SEARCH_VECTOR}) @@ q.terms)
               ORDER BY score DESC, s.name LIMIT $2 OFFSET $3"
         ))
-        .bind(query)
+        .bind(&query)
         .bind(i64::from(limit) + 1)
         .bind(i64::from(offset))
         .bind(archived)
         .fetch_all(&self.pool)
+        .await?;
+        let total: i64 = sqlx::query_scalar(&format!(
+            "WITH q AS (SELECT websearch_to_tsquery('english', $1) AS terms)
+             SELECT count(*)
+               FROM skills s JOIN skill_versions v ON (v.skill_id, v.version) = (s.skill_id, s.current_version)
+               CROSS JOIN q
+              WHERE (s.archived_at IS NOT NULL) = $2
+                AND ($1 = '' OR s.name = lower($1) OR ({SEARCH_VECTOR}) @@ q.terms)"
+        ))
+        .bind(query)
+        .bind(archived)
+        .fetch_one(&self.pool)
         .await?;
         let next_offset = if rows.len() > limit as usize {
             offset.checked_add(limit)
@@ -264,6 +281,7 @@ impl Store {
                 .map(card)
                 .collect::<Result<_>>()?,
             next_offset,
+            total,
         })
     }
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AuditEvent } from "../../../lib/generated/AuditEvent.ts";
 import { readFileSync } from "node:fs";
-import { auditLabel, dayKey, dayLabel, describeEvent, TIMELINE_FILTERS } from "./events.ts";
+import { actionsLabelled, auditLabel, dayKey, dayLabel, describeEvent, TIMELINE_FILTERS } from "./events.ts";
 
 const event = (action: string, metadata: Record<string, unknown> | null = {}, extra: Partial<AuditEvent> = {}): AuditEvent => ({
   audit_id: "a",
@@ -60,4 +60,11 @@ test("days are labelled relative to now", () => {
   const now = Math.floor(new Date(2026, 10, 22, 12).getTime() / 1000);
   assert.equal(dayLabel(dayKey(now), now), "Today");
   assert.equal(dayLabel(dayKey(now - 86400), now), "Yesterday");
+});
+
+test("a text search also sends the actions whose label contains it", () => {
+  assert.deepEqual(actionsLabelled("signed in"), ["login"]);
+  assert.deepEqual(actionsLabelled("DEVICE TOKEN"), ["device_registered", "device_rotated", "device_revoked"]);
+  assert.deepEqual(actionsLabelled("  "), []);
+  assert.deepEqual(actionsLabelled("zzz"), []);
 });

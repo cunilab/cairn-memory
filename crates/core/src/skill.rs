@@ -6,3 +6,5 @@ pub const BODY_MAX: usize = 32_000;
 pub const NOTE_MAX: usize = 240;
 pub const DEFAULT_LIMIT: u32 = 5;
 pub const MAX_LIMIT: u32 = 20;
+/// The most rows one console list page may ask for; agents stay at `MAX_LIMIT`.
+pub const LIST_MAX_LIMIT: u32 = 100;

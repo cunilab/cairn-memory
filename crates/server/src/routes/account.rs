@@ -3,8 +3,9 @@ use crate::auth::{Admin, Agent, Web, token};
 use crate::error::{ApiError, ApiResult};
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use cairn_core::account::{Account, AuditEvent};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use cairn_core::account::Account;
 use cairn_store::StoreError;
 use cairn_store::account::AuthSession;
 use cairn_store::account::{AuditActor, AuditQuery};
@@ -53,11 +54,30 @@ pub struct AuditParams {
     limit: Option<i64>,
     before: Option<i64>,
     before_id: Option<String>,
+    /// Rows to skip; numbered pages use this instead of `before`.
+    offset: Option<i64>,
+    /// `true` adds the matching row count in the `x-total-count` header.
+    #[serde(default)]
+    total: bool,
     /// `system` (what Cairn did) or `person` (what people and their devices did).
     actor: Option<String>,
     /// Action names, comma separated.
     #[serde(rename = "type")]
     kinds: Option<String>,
+    /// Text to find in the action name, subject or device name.
+    q: Option<String>,
+    /// Action names, comma separated, that also match `q`.
+    q_actions: Option<String>,
+}
+
+/// A comma separated list as trimmed, non-empty items.
+fn names(list: &Option<String>) -> Vec<String> {
+    list.iter()
+        .flat_map(|list| list.split(','))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 pub async fn bootstrap(
@@ -156,30 +176,33 @@ pub async fn audit(
     State(state): State<AppState>,
     Web(account): Web,
     Query(params): Query<AuditParams>,
-) -> ApiResult<Vec<AuditEvent>> {
+) -> Result<Response, ApiError> {
     let actor = match params.actor.as_deref() {
         None | Some("") => None,
         Some("system") => Some(AuditActor::System),
         Some("person") => Some(AuditActor::Person),
         Some(_) => return Err(ApiError::invalid("actor must be system or person")),
     };
+    if params.q.as_ref().is_some_and(|q| q.len() > 200) {
+        return Err(ApiError::invalid("q must be at most 200 bytes"));
+    }
     let query = AuditQuery {
         limit: params.limit,
         before: params.before,
         before_id: params.before_id,
+        offset: params.offset,
         actor,
-        types: params
-            .kinds
-            .iter()
-            .flat_map(|k| k.split(','))
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .map(str::to_owned)
-            .collect(),
+        types: names(&params.kinds),
+        text: params.q,
+        text_actions: names(&params.q_actions),
     };
-    Ok(Json(
-        state.store.list_audit(&account.person_id, &query).await?,
-    ))
+    let events = state.store.list_audit(&account.person_id, &query).await?;
+    let mut headers = HeaderMap::new();
+    if params.total {
+        let total = state.store.count_audit(&account.person_id, &query).await?;
+        headers.insert("x-total-count", HeaderValue::from(total));
+    }
+    Ok((headers, Json(events)).into_response())
 }
 
 pub async fn accounts(State(state): State<AppState>, Admin(_): Admin) -> ApiResult<Vec<Account>> {

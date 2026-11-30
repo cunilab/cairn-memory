@@ -340,3 +340,61 @@ async fn procedure_suggestions_require_usage_and_publish_only_on_click() {
     assert_eq!(app.get(suggestions_url, &admin).await, json!([]));
     app.finish().await;
 }
+
+#[tokio::test]
+async fn skill_list_total_counts_every_match_not_the_page() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("e2e-admin").await;
+    let device = app.device(&admin, "E2E total device").await;
+    let mut created = Vec::new();
+    for (name, title) in [
+        ("e2e-alpha-deploy", "Alpha deploy"),
+        ("e2e-beta-deploy", "Beta deploy"),
+        ("e2e-gamma-rollback", "Gamma rollback"),
+    ] {
+        let saved = app
+            .post("skills/save", draft(name, title, "Release steps"), &device)
+            .await;
+        created.push(saved["id"].as_str().unwrap().to_owned());
+    }
+    app.post(
+        &format!("skills/{}/archive", created[2]),
+        Value::Null,
+        &admin,
+    )
+    .await;
+
+    let page = app.get("skills?limit=1&offset=0", &admin).await;
+    assert_eq!(
+        (
+            page["results"].as_array().unwrap().len(),
+            page["total"].as_i64()
+        ),
+        (1, Some(2))
+    );
+    let last = app.get("skills?limit=1&offset=1", &admin).await;
+    assert_eq!(
+        (
+            last["results"].as_array().unwrap().len(),
+            last["total"].as_i64()
+        ),
+        (1, Some(2))
+    );
+    assert!(last["next_offset"].is_null());
+    assert_eq!(app.get("skills?archived=true", &admin).await["total"], 1);
+    assert_eq!(app.get("skills?query=deploy", &admin).await["total"], 2);
+    assert_eq!(app.get("skills?query=rollback", &admin).await["total"], 0);
+    assert_eq!(
+        app.get("skills?query=rollback&archived=true", &admin).await["total"],
+        1
+    );
+    // The console may ask for up to 100 rows; agents stay at 20.
+    assert_eq!(
+        app.get("skills?limit=100", &admin).await["results"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    app.finish().await;
+}

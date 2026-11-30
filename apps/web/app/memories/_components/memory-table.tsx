@@ -15,7 +15,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useQueryParams } from "@/hooks/use-query-params";
+import { useQueryParams, useQueryText } from "@/hooks/use-query-params";
 import { useResetOnHide } from "@/hooks/use-reset-on-hide";
 import { ApiError, cairn } from "@/lib/cairn";
 import { canTogglePin, quotaFor, type ConsoleMatch, type ConsoleMemory, type ConsolePage, type PinQuota } from "@/lib/console";
@@ -78,7 +78,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
   const page = Math.max(1, Number(params.get("page")) || 1);
   const pageSize = PAGE_SIZES.has(params.get("pageSize") ?? "") ? Number(params.get("pageSize")) : 25;
   const focusSearch = params.get("focus") === "search";
-  const [search, setSearch] = useState(q);
+  const { text: search, setText: setSearch } = useQueryText();
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [branches, setBranches] = useState<{ project: string; rows: BranchSummary[] }>({ project: "", rows: [] });
   const [data, setData] = useState<ConsolePage | null>(null);
@@ -166,16 +166,13 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
 
   useEffect(() => onMemoriesChanged(() => setAttempt((n) => n + 1)), []);
 
+  // The server clamps an out-of-range page. Put that page in the URL, but only from the answer to
+  // this request: until it lands, `data` is the previous page and would undo the click.
   useEffect(() => {
-    if (search === q) return;
-    const timer = setTimeout(() => set({ q: search || null, page: null }, "push"), 250);
-    return () => clearTimeout(timer);
-  }, [search, q, set]);
-
-  // The server clamps an out-of-range page. Put that page in the URL.
-  useEffect(() => {
-    if (data && data.page !== page) set({ page: data.page === 1 ? null : String(data.page) });
-  }, [data, page, set]);
+    if (data && !error && loadedKey === serverQuery && data.page !== page) {
+      set({ page: data.page === 1 ? null : String(data.page) });
+    }
+  }, [data, error, loadedKey, serverQuery, page, set]);
 
   const loading = loadedKey !== serverQuery;
   const rows = data?.items ?? [];
@@ -276,11 +273,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
             aria-label="Search memories"
             placeholder="Search memories"
             value={search}
-            onChange={(event) => {
-              const value = event.target.value;
-              setSearch(value);
-              if (!value) set({ q: null, page: null }, "push");
-            }}
+            onChange={(event) => setSearch(event.target.value)}
           />
         </InputGroup>
         <label className="flex items-center gap-2 text-sm">

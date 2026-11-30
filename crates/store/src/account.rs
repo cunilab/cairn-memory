@@ -36,9 +36,15 @@ pub struct AuditQuery {
     /// Epoch seconds; with `before_id`, the row it names is the last one already seen.
     pub before: Option<i64>,
     pub before_id: Option<String>,
+    /// Rows to skip, for numbered pages; `before` is the cursor alternative.
+    pub offset: Option<i64>,
     pub actor: Option<AuditActor>,
     /// Exact action names; empty means all.
     pub types: Vec<String>,
+    /// Case-insensitive text; keeps events whose action, subject or device name contains it.
+    pub text: Option<String>,
+    /// Actions that also match `text` (the console's labels for an action differ from its name).
+    pub text_actions: Vec<String>,
 }
 
 /// A web console login: the bearer token is shown once and stored hashed.
@@ -64,6 +70,26 @@ pub(crate) fn account_from_row(row: &PgRow) -> Result<Account> {
         },
         created_at: row.try_get("created_at")?,
     })
+}
+
+/// The `text` filter as a LIKE pattern, `%`, `_` and `\` taken literally.
+fn like_pattern(query: &AuditQuery) -> Option<String> {
+    let text = query.text.as_deref()?.trim();
+    (!text.is_empty()).then(|| {
+        let escaped = text
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        format!("%{escaped}%")
+    })
+}
+
+/// The text condition over `a` and the joined device `d`; `pattern` and `actions` are placeholders.
+fn text_clause(pattern: &str, actions: &str) -> String {
+    format!(
+        "AND ({pattern}::text IS NULL OR a.action = ANY({actions}) OR replace(a.action, '_', ' ') ILIKE {pattern}
+              OR a.subject_id ILIKE {pattern} OR d.name ILIKE {pattern})"
+    )
 }
 
 impl Store {
@@ -254,9 +280,11 @@ impl Store {
                 AND ($3 = 'any' OR ($3 = 'system') = (a.action = ANY($4)))
                 AND ($5::bigint IS NULL OR {at} < $5
                      OR ($6::text IS NOT NULL AND {at} = $5 AND a.audit_id < $6))
-              ORDER BY {at} DESC, a.audit_id DESC LIMIT $7",
+                {text}
+              ORDER BY {at} DESC, a.audit_id DESC LIMIT $7 OFFSET $8",
             epoch!("a.created_at"),
             at = epoch!("a.created_at"),
+            text = text_clause("$9", "$10"),
         ))
         .bind(person_id)
         .bind(&query.types)
@@ -265,6 +293,9 @@ impl Store {
         .bind(query.before)
         .bind(&query.before_id)
         .bind(query.limit.unwrap_or(50).clamp(1, 200))
+        .bind(query.offset.unwrap_or(0).max(0))
+        .bind(like_pattern(query))
+        .bind(&query.text_actions)
         .fetch_all(&self.pool)
         .await?;
         let mut events = rows
@@ -284,6 +315,34 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         self.resolve_titles(person_id, &mut events).await?;
         Ok(events)
+    }
+
+    /// How many events match `actor`, `types` and `text`, ignoring the paging fields, for numbered pages.
+    pub async fn count_audit(&self, person_id: &str, query: &AuditQuery) -> Result<i64> {
+        let actor = match query.actor {
+            None => "any",
+            Some(AuditActor::System) => "system",
+            Some(AuditActor::Person) => "person",
+        };
+        let system: Vec<&str> = SYSTEM_ACTIONS.to_vec();
+        Ok(sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM audit_events a
+               LEFT JOIN devices d ON d.person_id = a.person_id
+                                  AND d.device_id = COALESCE(a.device_id, a.metadata ->> 'device_id')
+              WHERE a.person_id = $1
+                AND (cardinality($2::text[]) = 0 OR a.action = ANY($2))
+                AND ($3 = 'any' OR ($3 = 'system') = (a.action = ANY($4)))
+                {}",
+            text_clause("$5", "$6"),
+        ))
+        .bind(person_id)
+        .bind(&query.types)
+        .bind(actor)
+        .bind(&system)
+        .bind(like_pattern(query))
+        .bind(&query.text_actions)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// Fills `titles` from the memory ids in each event's subject and metadata. A memory the
