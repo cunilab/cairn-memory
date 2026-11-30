@@ -599,6 +599,14 @@ const resolve = Module._resolveFilename;
 Module._resolveFilename = function (request, parent, ...args) {
   return resolve.call(this, request.startsWith("@/") ? path.join(process.cwd(), request.slice(2)) : request, parent, ...args);
 };
+// The table keeps its page in the URL, so it reads the app router the console provides; stand in for it.
+const load = Module._load;
+Module._load = function (request, ...args) {
+  if (request === "next/navigation") {
+    return { useRouter: () => ({ push() {}, replace() {} }), usePathname: () => "/", useSearchParams: () => new URLSearchParams() };
+  }
+  return load.call(this, request, ...args);
+};
 for (const ext of [".ts", ".tsx"]) {
   require.extensions[ext] = (mod, file) => mod._compile(ts.transpileModule(fs.readFileSync(file, "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
