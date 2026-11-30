@@ -1,6 +1,6 @@
 "use client";
 
-const SIZES = [25, 50, 100] as const;
+export const PAGE_SIZES = [25, 50, 100] as const;
 
 /** Numbered pager. `page` is 1-based and already clamped by the server. */
 export function PageNav({
@@ -33,7 +33,7 @@ export function PageNav({
             value={pageSize}
             onChange={(event) => onPageSize(Number(event.target.value))}
           >
-            {SIZES.map((size) => (
+            {PAGE_SIZES.map((size) => (
               <option key={size} value={size}>
                 {size} per page
               </option>

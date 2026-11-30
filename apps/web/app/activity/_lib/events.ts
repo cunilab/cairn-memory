@@ -47,6 +47,12 @@ export function auditLabel(action: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** Actions whose label contains `text`. The server searches action names, so the labels it cannot know ride along. */
+export function actionsLabelled(text: string): string[] {
+  const needle = text.trim().toLowerCase();
+  return needle ? Object.keys(AUDIT_LABEL).filter((action) => AUDIT_LABEL[action].toLowerCase().includes(needle)) : [];
+}
+
 function count(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }

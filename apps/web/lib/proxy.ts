@@ -85,6 +85,8 @@ function responseHeaders(upstream: Response): Headers {
   // Paged lists carry their next cursor in a header.
   const cursor = upstream.headers.get("x-next-cursor");
   if (cursor) headers.set("x-next-cursor", cursor);
+  const total = upstream.headers.get("x-total-count");
+  if (total) headers.set("x-total-count", total);
   return headers;
 }
 

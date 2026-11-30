@@ -82,8 +82,8 @@ export function Fixes() {
     finally { setBusy(false); }
   }
   const columns: ColumnDef<Fix>[] = [
-    { id: "issue", header: "Issue", cell: ({ row }) => <Button variant="link" className="h-auto whitespace-normal p-0 text-left" onClick={() => setSelected(row.original)}>{issueTitle(row.original.detector)}</Button> },
-    { id: "subject", header: "Affected", cell: ({ row }) => row.original.project_name ?? row.original.device_name ?? row.original.subject_id ?? "Server" },
+    { id: "issue", header: "Issue", accessorFn: (fix) => issueTitle(fix.detector), cell: ({ row }) => <Button variant="link" className="h-auto whitespace-normal p-0 text-left" onClick={() => setSelected(row.original)}>{issueTitle(row.original.detector)}</Button> },
+    { id: "subject", header: "Affected", accessorFn: (fix) => fix.project_name ?? fix.device_name ?? fix.subject_id ?? "Server", cell: ({ row }) => row.original.project_name ?? row.original.device_name ?? row.original.subject_id ?? "Server" },
     { accessorKey: "status", header: "Status" },
   ];
   const table = (rows: Fix[], empty: string) => <DataTable columns={columns} data={rows} label="Fixes" filterPlaceholder="Filter fixes" empty={<p className="p-4 text-sm">{error ? "Could not load this list." : empty}</p>} />;

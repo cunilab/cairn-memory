@@ -513,6 +513,7 @@ impl Hook<'_> {
                 })
                 .ok_or_else(|| Error::Input("unknown chat skill tool".into()))?;
             let schema = (tool.schema)();
+            require_arguments(tool.name, &schema, arguments)?;
             let body: serde_json::Map<_, _> = arguments
                 .iter()
                 .filter(|(key, _)| schema["properties"].get(key.as_str()).is_some())
@@ -523,14 +524,32 @@ impl Hook<'_> {
                 &Value::Object(body),
             );
         }
-        let (route, keys): (&str, &[&str]) = if self.event == "ChatSearch" {
-            ("/cairn-memory/search", &["query"])
-        } else {
-            (
-                "/cairn-memory/remember",
-                &["kind", "title", "summary", "reason", "fields"],
-            )
-        };
+        let (name, route, keys, required): (&str, &str, &[&str], &[&str]) =
+            if self.event == "ChatSearch" {
+                (
+                    "memory_search",
+                    "/cairn-memory/search",
+                    &["query"],
+                    &["query"],
+                )
+            } else {
+                (
+                    "memory_save",
+                    "/cairn-memory/remember",
+                    &["kind", "title", "summary", "reason", "fields"],
+                    &["kind", "title", "summary"],
+                )
+            };
+        let properties: serde_json::Map<_, _> = keys
+            .iter()
+            .chain(&["project"])
+            .map(|key| ((*key).to_owned(), json!({})))
+            .collect();
+        require_arguments(
+            name,
+            &json!({"properties": properties, "required": required}),
+            arguments,
+        )?;
         let mut body = serde_json::Map::new();
         for key in keys {
             if let Some(value) = arguments.get(*key) {
@@ -1360,4 +1379,27 @@ impl Hook<'_> {
         }
         None
     }
+}
+
+/// Hermes models sometimes name an argument wrongly (`name` for `name_or_id`) and the call
+/// then loses it; say which argument is missing and which one was dropped so the model can retry.
+fn require_arguments(
+    tool: &str,
+    schema: &Value,
+    arguments: &serde_json::Map<String, Value>,
+) -> Result<(), Error> {
+    let missing = crate::tools::missing_required(schema, arguments);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut message = format!("{tool} needs {}", missing.join(", "));
+    let unknown: Vec<&str> = arguments
+        .keys()
+        .map(String::as_str)
+        .filter(|key| schema["properties"].get(*key).is_none())
+        .collect();
+    if !unknown.is_empty() {
+        message.push_str(&format!("; unknown argument: {}", unknown.join(", ")));
+    }
+    Err(Error::Input(message))
 }

@@ -1,11 +1,10 @@
 "use client";
 
-import { Suspense, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
 import {
   flexRender,
   getCoreRowModel,
   getFilteredRowModel,
-  getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
   type ColumnDef,
@@ -13,7 +12,8 @@ import {
   type SortingState,
 } from "@tanstack/react-table";
 import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon, SearchIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { PAGE_SIZES, PageNav } from "@/components/page-nav";
+import { usePageParams } from "@/hooks/use-query-params";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import {
   Table,
@@ -42,16 +42,23 @@ type DataTableProps<T> = {
   filterPlaceholder: string;
   empty: ReactNode;
   initialSort?: SortingState;
-  pageSize?: number;
   toolbar?: ReactNode;
   getRowId?: (row: T) => string;
   /** Prefills the filter box. A branch link uses this; it is not a session citation. */
   initialFilter?: string;
   /** False when the caller filters (for example from the URL) and the box would duplicate it. */
   searchable?: boolean;
+  /**
+   * Rows come one server page at a time: `data` is the current page, `total` every row. Filtering
+   * and sorting would only touch that page, so they are off; the caller fetches from usePageParams().
+   * `search` is a filter box the caller sends to the server (see useQueryText).
+   */
+  server?: { total: number; search?: { text: string; onChange: (text: string) => void } };
+  /** URL key of the page number when a page holds two paged tables (see usePageParams). */
+  pageKey?: string;
 };
 
-/** Sortable, filterable, paged table (shadcn data-table pattern on TanStack Table). */
+/** Sortable, filterable table with the same numbered pager as Memories (shadcn data-table pattern on TanStack Table). */
 export function DataTable<T>(props: DataTableProps<T>) {
   // TanStack Table calls Date.now() while building rows in development. That blocks
   // Cache Components prerender unless the table is under Suspense.
@@ -104,14 +111,17 @@ function DataTableReady<T>({
   filterPlaceholder,
   empty,
   initialSort = [],
-  pageSize = 10,
   toolbar,
   getRowId,
-  searchable = true,
+  searchable: searchableProp = true,
   initialFilter = "",
+  server,
+  pageKey,
 }: DataTableProps<T>) {
+  const searchable = server ? server.search !== undefined : searchableProp;
   const [sorting, setSorting] = useState<SortingState>(initialSort);
   const [filter, setFilter] = useState(initialFilter);
+  const { page, pageSize, setPage, setPageSize, resetPage } = usePageParams(pageKey);
   // TanStack Table returns unstable function references; nothing here is memoized on them.
   // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
@@ -119,19 +129,23 @@ function DataTableReady<T>({
     columns,
     getRowId,
     state: { sorting, globalFilter: filter },
+    enableSorting: !server,
     onSortingChange: setSorting,
     onGlobalFilterChange: setFilter,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
-    initialState: { pagination: { pageSize } },
   });
-  const rows = table.getRowModel().rows;
-  const total = table.getFilteredRowModel().rows.length;
-  const { pageIndex } = table.getState().pagination;
-  const first = pageIndex * pageSize + 1;
-
+  const matching = table.getRowModel().rows;
+  const total = server ? server.total : matching.length;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  // A page past the end (rows were removed, or a stale link) shows the last one; the URL is left alone
+  // unless this table is the only one the page asked the server for.
+  const shown = Math.min(page, pages);
+  const rows = server ? matching : matching.slice((shown - 1) * pageSize, shown * pageSize);
+  useEffect(() => {
+    if (server && page > pages) setPage(pages, "replace");
+  }, [server, page, pages, setPage]);
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {searchable || toolbar ? (
@@ -145,8 +159,12 @@ function DataTableReady<T>({
                 type="search"
                 aria-label={`Filter ${label}`}
                 placeholder={filterPlaceholder}
-                value={filter}
-                onChange={(event) => setFilter(event.target.value)}
+                value={server?.search ? server.search.text : filter}
+                onChange={(event) => {
+                  if (server?.search) return server.search.onChange(event.target.value);
+                  setFilter(event.target.value);
+                  resetPage();
+                }}
               />
             </InputGroup>
           ) : null}
@@ -172,7 +190,10 @@ function DataTableReady<T>({
                       {header.isPlaceholder ? null : header.column.getCanSort() ? (
                         <button
                           type="button"
-                          onClick={header.column.getToggleSortingHandler()}
+                          onClick={(event) => {
+                            header.column.getToggleSortingHandler()?.(event);
+                            resetPage();
+                          }}
                           className="-mx-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-1 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
                         >
                           {flexRender(header.column.columnDef.header, header.getContext())}
@@ -217,32 +238,8 @@ function DataTableReady<T>({
           </TableBody>
         </Table>
       </div>
-      {total > pageSize ? (
-        <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-          <span aria-live="polite">
-            {first}–{Math.min(first + pageSize - 1, total)} of {total}
-          </span>
-          <div className="flex gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!table.getCanPreviousPage()}
-              onClick={() => table.previousPage()}
-            >
-              Previous
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!table.getCanNextPage()}
-              onClick={() => table.nextPage()}
-            >
-              Next
-            </Button>
-          </div>
-        </div>
+      {total > PAGE_SIZES[0] ? (
+        <PageNav page={shown} pageSize={pageSize} total={total} onPage={setPage} onPageSize={setPageSize} />
       ) : null}
     </div>
   );

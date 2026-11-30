@@ -200,25 +200,28 @@ pub fn tools_list() -> Value {
     json!({ "tools": tools })
 }
 
-/// Runs one tool against the server and returns the server's JSON result. The work context
-/// comes from the checkout unless the caller sent one.
-pub fn call(client: &Client, tool: &Tool, mut args: Map<String, Value>) -> Result<Value, Error> {
-    let schema = (tool.schema)();
-    for key in schema["required"]
+/// The schema's `required` keys that `args` lacks, or holds as null, blank text or an empty list.
+pub fn missing_required<'a>(schema: &'a Value, args: &Map<String, Value>) -> Vec<&'a str> {
+    schema["required"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-    {
-        let present = match args.get(key) {
-            None | Some(Value::Null) => false,
-            Some(Value::String(text)) => !text.trim().is_empty(),
-            Some(Value::Array(items)) => !items.is_empty(),
-            Some(_) => true,
-        };
-        if !present {
-            return Err(Error::Input(format!("{key} is required")));
-        }
+        .filter(|key| match args.get(*key) {
+            None | Some(Value::Null) => true,
+            Some(Value::String(text)) => text.trim().is_empty(),
+            Some(Value::Array(items)) => items.is_empty(),
+            Some(_) => false,
+        })
+        .collect()
+}
+
+/// Runs one tool against the server and returns the server's JSON result. The work context
+/// comes from the checkout unless the caller sent one.
+pub fn call(client: &Client, tool: &Tool, mut args: Map<String, Value>) -> Result<Value, Error> {
+    let schema = (tool.schema)();
+    if let Some(key) = missing_required(&schema, &args).first() {
+        return Err(Error::Input(format!("{key} is required")));
     }
     if tool.cli.is_empty() {
         args.retain(|name, _| schema["properties"].get(name).is_some());

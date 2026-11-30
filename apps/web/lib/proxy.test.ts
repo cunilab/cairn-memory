@@ -151,13 +151,14 @@ test("logout clears the cookie when it worked or the session was already gone, n
   }
 });
 
-test("refused paths, an unreachable server and the next-page header", async () => {
-  const { calls, fetchImpl } = upstream(() => new Response("[]", { headers: { "content-type": "application/json", "x-next-cursor": "c1", "set-cookie": "leak=1" } }));
+test("refused paths, an unreachable server and the next-page and total headers", async () => {
+  const { calls, fetchImpl } = upstream(() => new Response("[]", { headers: { "content-type": "application/json", "x-next-cursor": "c1", "x-total-count": "42", "set-cookie": "leak=1" } }));
   const refused = await handleProxy(new Request("https://x.test/api/cairn/export"), ["export"], API, fetchImpl);
   assert.equal(refused.status, 400);
   assert.equal(calls.length, 0);
   const listed = await handleProxy(new Request("https://x.test/api/cairn/auth/audit"), ["auth", "audit"], API, fetchImpl);
   assert.equal(listed.headers.get("x-next-cursor"), "c1");
+  assert.equal(listed.headers.get("x-total-count"), "42");
   assert.equal(listed.headers.get("set-cookie"), null, "upstream headers are not copied wholesale");
   const down = (async () => {
     throw new Error("ECONNREFUSED");

@@ -624,3 +624,173 @@ async fn a_poison_job_is_reported_once_and_attention_clears_when_it_heals() {
     assert_eq!(quarantined().await, 1, "one flagged row per job key");
     app.finish().await;
 }
+
+#[tokio::test]
+async fn audit_total_and_offset_match_the_filtered_rows() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let person = me(&app, &admin).await;
+    let other = app.member(&admin, "other").await;
+    let other_person = me(&app, &other).await;
+    sql(&app, "DELETE FROM audit_events").await;
+    let record = |who: String, action: &'static str, subject: String| {
+        let store = app.state.store.clone();
+        async move {
+            store
+                .record_audit(&who, None, action, Some(&subject), json!({}))
+                .await
+                .unwrap();
+        }
+    };
+    for i in 0..5 {
+        record(person.clone(), "device_registered", format!("dev_{i}")).await;
+        sql(&app, &format!("UPDATE audit_events SET created_at = now() - interval '{} minutes' WHERE subject_id = 'dev_{i}'", i + 1)).await;
+    }
+    for i in 0..2 {
+        record(person.clone(), "memory_merged", format!("sys_{i}")).await;
+    }
+    record(other_person, "device_registered", "theirs".into()).await;
+
+    let total = |path: &str| {
+        let app = &app;
+        let admin = admin.clone();
+        let path = path.to_owned();
+        async move {
+            let (status, headers, bytes) = app
+                .send_raw("GET", &path, Value::Null, Some(&admin), &[])
+                .await;
+            assert_eq!(status, 200, "{path}");
+            let rows: Value = serde_json::from_slice(&bytes).unwrap();
+            let count = headers
+                .get("x-total-count")
+                .map(|v| v.to_str().unwrap().to_owned());
+            (rows, count)
+        }
+    };
+    // Only on request, and only this person's rows.
+    assert_eq!(total("auth/audit").await.1, None);
+    assert_eq!(total("auth/audit?total=true").await.1.as_deref(), Some("7"));
+    // The count follows the actor and type filters, not the page.
+    let (rows, count) = total("auth/audit?total=true&actor=person&limit=2").await;
+    assert_eq!(
+        (rows.as_array().unwrap().len(), count.as_deref()),
+        (2, Some("5"))
+    );
+    assert_eq!(
+        total("auth/audit?total=true&actor=system&limit=1")
+            .await
+            .1
+            .as_deref(),
+        Some("2")
+    );
+    assert_eq!(
+        total("auth/audit?total=true&type=memory_merged")
+            .await
+            .1
+            .as_deref(),
+        Some("2")
+    );
+    // Offsets walk the same newest-first order as the cursor.
+    let (page, _) = total("auth/audit?actor=person&limit=2&offset=2").await;
+    let subjects: Vec<_> = page
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["subject_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(subjects, ["dev_2", "dev_3"]);
+    assert_eq!(
+        actions(&total("auth/audit?actor=person&limit=2&offset=4").await.0),
+        ["device_registered"]
+    );
+    assert!(
+        total("auth/audit?actor=person&offset=5")
+            .await
+            .0
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn audit_text_filter_matches_action_subject_device_and_counts_the_filtered_rows() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let person = me(&app, &admin).await;
+    let other = app.member(&admin, "other").await;
+    let other_person = me(&app, &other).await;
+    app.device(&admin, "Build_Box 100%").await;
+    let device_id = app.get("devices", &admin).await[0]["device_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    sql(&app, "DELETE FROM audit_events").await;
+    let record = |who: String, action: &'static str, subject: String, device: Option<String>| {
+        let store = app.state.store.clone();
+        async move {
+            store
+                .record_audit(&who, device.as_deref(), action, Some(&subject), json!({}))
+                .await
+                .unwrap();
+        }
+    };
+    for i in 0..3 {
+        record(
+            person.clone(),
+            "device_registered",
+            format!("dev_{i}"),
+            None,
+        )
+        .await;
+    }
+    record(person.clone(), "login", "alpha-subject".into(), None).await;
+    record(
+        person.clone(),
+        "memory_forgotten",
+        "mem_x".into(),
+        Some(device_id),
+    )
+    .await;
+    record(other_person, "device_registered", "dev_theirs".into(), None).await;
+
+    let get = |query: &str| {
+        let (app, admin, path) = (
+            &app,
+            admin.clone(),
+            format!("auth/audit?actor=person&total=true&{query}"),
+        );
+        async move {
+            let (status, headers, bytes) = app
+                .send_raw("GET", &path, Value::Null, Some(&admin), &[])
+                .await;
+            assert_eq!(status, 200, "{path}");
+            let rows: Value = serde_json::from_slice(&bytes).unwrap();
+            (rows, headers["x-total-count"].to_str().unwrap().to_owned())
+        }
+    };
+    // Action name (underscores read as spaces), case-insensitive; the total counts every match.
+    let (rows, total) = get("q=DEVICE%20regis&limit=2").await;
+    assert_eq!((rows.as_array().unwrap().len(), total.as_str()), (2, "3"));
+    // Subject and device name; only this person's rows.
+    assert_eq!(get("q=dev_theirs").await.1, "0");
+    assert_eq!(get("q=alpha").await.1, "1");
+    assert_eq!(actions(&get("q=build_box").await.0), ["memory_forgotten"]);
+    // LIKE wildcards in the text are literal.
+    assert_eq!(get("q=100%25").await.1, "1");
+    assert_eq!(get("q=%25").await.1, "1");
+    assert_eq!(get("q=_").await.1, "4");
+    // Console labels differ from action names: q_actions adds the actions whose label matched.
+    assert_eq!(get("q=Signed%20in&q_actions=login").await.1, "1");
+    assert_eq!(get("q=Signed%20in").await.1, "0");
+    // The filter composes with offset, cursor-free paging and the type filter.
+    assert_eq!(
+        actions(&get("q=dev&limit=1&offset=2").await.0),
+        ["device_registered"]
+    );
+    assert_eq!(get("q=dev&type=login").await.1, "0");
+    // Blank text is no filter.
+    assert_eq!(get("q=%20").await.1, "5");
+    app.finish().await;
+}

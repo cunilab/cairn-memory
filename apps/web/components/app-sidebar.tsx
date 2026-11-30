@@ -220,6 +220,9 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         </SidebarGroup>
       </SidebarContent>
       <SidebarFooter>
+        <p className="px-2 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
+          Cairn v{process.env.NEXT_PUBLIC_CAIRN_VERSION}
+        </p>
         <SidebarMenu>
           <SidebarMenuItem>
             <AccountMenu />

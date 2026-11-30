@@ -46,7 +46,7 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 | `/auth/login` | POST | Public | `email`, `password` | Create new web session |
 | `/auth/logout` | POST | Web | None | Revoke active session (204) |
 | `/auth/me` | GET | Either | None | Get current account details |
-| `/auth/audit` | GET | Web | `limit?`, `before?`, `kinds?` | Retrieve audit events (admins see all) |
+| `/auth/audit` | GET | Web | `limit?`, `before?`, `kinds?`, `offset?`, `total?`, `q?`, `q_actions?` | Retrieve audit events (admins see all); `total=true` adds an `x-total-count` header |
 | `/devices` | GET | Web | None | List user devices |
 | `/devices/register` | POST | Web | `name`, `device_id?` | Create device and receive bearer token |
 | `/devices/revoke` | POST | Web | `device_id` | Revoke device access |

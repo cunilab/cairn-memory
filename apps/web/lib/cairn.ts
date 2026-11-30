@@ -51,8 +51,9 @@ export async function cairn<T>(path: string, init?: RequestInit): Promise<T> {
   return (await request(path, init)).body as T;
 }
 
-/** A paged list: the next cursor comes from the `x-next-cursor` response header. */
-export async function cairnPage<T>(path: string): Promise<{ items: T[]; next: string | null }> {
+/** A paged list: the next cursor comes from the `x-next-cursor` header, the row count (when asked for) from `x-total-count`. */
+export async function cairnPage<T>(path: string): Promise<{ items: T[]; next: string | null; total: number | null }> {
   const { body, headers } = await request(path);
-  return { items: body as T[], next: headers.get("x-next-cursor") };
+  const total = headers.get("x-total-count");
+  return { items: body as T[], next: headers.get("x-next-cursor"), total: total === null ? null : Number(total) };
 }

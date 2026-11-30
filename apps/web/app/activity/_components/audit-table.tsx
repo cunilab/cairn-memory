@@ -5,13 +5,15 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "@/components/data-table";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
 import { Time } from "@/components/time";
-import { Button } from "@/components/ui/button";
+import { usePageParams, useQueryText } from "@/hooks/use-query-params";
 import type { AuditEvent } from "@/lib/generated/AuditEvent";
 import { auditLabel } from "../_lib/events";
-import { useAudit } from "../_lib/use-audit";
+import { useAuditPage } from "../_lib/use-audit";
 
 export function AuditTable() {
-  const { events, error, retry, hasMore, loadingMore, loadOlder } = useAudit("person");
+  const { page, pageSize } = usePageParams();
+  const { text, setText, value: filter } = useQueryText();
+  const { events, total, error, retry } = useAuditPage("person", page, pageSize, filter);
 
   const columns = useMemo<ColumnDef<AuditEvent>[]>(
     () => [
@@ -54,17 +56,9 @@ export function AuditTable() {
         columns={columns}
         getRowId={(e) => e.audit_id}
         filterPlaceholder="Filter audit log"
-        initialSort={[{ id: "created_at", desc: true }]}
-        pageSize={20}
-        empty={<p className="p-6 text-sm text-muted-foreground">No sign-ins or changes recorded yet.</p>}
+        server={{ total, search: { text, onChange: setText } }}
+        empty={<p className="p-6 text-sm text-muted-foreground">{filter ? "Nothing matches this filter." : "No sign-ins or changes recorded yet."}</p>}
       />
-      {hasMore ? (
-        <div className="flex justify-center">
-          <Button type="button" variant="outline" disabled={loadingMore} onClick={() => void loadOlder()}>
-            {loadingMore ? "Loading…" : "Load older"}
-          </Button>
-        </div>
-      ) : null}
     </div>
   );
 }
