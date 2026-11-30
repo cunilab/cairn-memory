@@ -18,7 +18,7 @@ use cairn_core::capture::{
 use cairn_core::id::{new_id, now_seconds, sha256_hex};
 use cairn_core::instructions::{
     DEFAULT_CHAT_INSTRUCTION, DEFAULT_SESSION_INSTRUCTION, DEFAULT_STOP_NUDGE,
-    fill_correction_nudge, fill_stop_nudge,
+    fill_correction_nudge, fill_stop_nudge, validate_instruction,
 };
 use cairn_core::process::distill::{
     HANDOFF_FILES_MAX, first_correction, has_typed_line, is_test_command,
@@ -218,12 +218,24 @@ fn session(options: &Options) -> Result<(), String> {
         println!("{}", provider_tool(config, &payload, &options.agent));
         return Ok(());
     }
+    let gateway_instruction =
+        options.agent == "hermes" && options.event == "Instruction" && payload.flag("gateway");
     let cwd = match payload.cwd() {
         Some(cwd) => PathBuf::from(cwd),
         None => std::env::current_dir().map_err(|e| format!("no working folder: {e}"))?,
     };
-    let top = chat.is_none().then(|| git::top_level(&cwd)).flatten();
-    if chat.is_none() && git::ignored(&cwd, top.as_deref()) {
+    let local = chat.is_none() && !gateway_instruction;
+    let top = local.then(|| git::top_level(&cwd)).flatten();
+    if local && git::ignored(&cwd, top.as_deref()) {
+        return Ok(());
+    }
+    if options.event == "Instruction" {
+        if options.agent == "hermes"
+            && chat.is_none()
+            && let Some(reply) = hermes_instruction(config, gateway_instruction, top.as_deref())
+        {
+            println!("{reply}");
+        }
         return Ok(());
     }
     let session_id = payload
@@ -285,6 +297,37 @@ fn session(options: &Options) -> Result<(), String> {
     }
     hook.report_repo_state();
     Ok(())
+}
+
+/// Fetch only the configured instruction for a new Hermes system prompt.
+fn hermes_instruction(config: Config, gateway: bool, top: Option<&Path>) -> Option<Value> {
+    if !gateway && !config.nudge() {
+        return Some(json!({"instruction": null}));
+    }
+    let client = Client::identified(config, RECALL_TIMEOUT, "hermes", ClientKind::Hook);
+    let field = if gateway {
+        "chat_instruction"
+    } else {
+        "session_instruction"
+    };
+    let project_id = top.and_then(git::project_id);
+    let reply = if let Some(project_id) = project_id {
+        // The brief applies the membership check even for an admin device token.
+        client
+            .post(
+                "/cairn-memory/session/brief",
+                &json!({"context": {"project_id": project_id}}),
+            )
+            .ok()?["instructions"][field]
+            .as_str()
+            .map(str::to_owned)
+    } else {
+        client.get("/cairn-memory/agent-instructions").ok()?[field]["text"]
+            .as_str()
+            .map(str::to_owned)
+    }?;
+    let instruction = validate_instruction(field, &reply).ok()?;
+    (!instruction.is_empty()).then(|| json!({"instruction": instruction}))
 }
 
 /// A Hermes memory-provider tool call: the MCP tool of the same name, run in the session's folder
@@ -621,6 +664,9 @@ impl Hook<'_> {
     }
 
     fn brief(&self) -> Option<String> {
+        let in_system_prompt = self.agent == "hermes"
+            && self.event == "SessionStart"
+            && self.payload.flag("system_prompt_instruction");
         let body = json!({
             "session_id": self.session_id,
             "context": self.work_context(),
@@ -634,6 +680,9 @@ impl Hook<'_> {
                     "Cairn brief unavailable; use memory tools when connected",
                     &error,
                 );
+                if in_system_prompt {
+                    return None;
+                }
                 if self.chat.is_some() {
                     return Some(DEFAULT_CHAT_INSTRUCTION.to_owned());
                 }
@@ -671,18 +720,16 @@ impl Hook<'_> {
             self.with_state(|s| s.project_id = Some(id));
         }
         let line = if self.chat.is_some() {
-            Some(inject::server_text(
-                &reply,
-                "chat_instruction",
-                DEFAULT_CHAT_INSTRUCTION,
-            ))
+            (!in_system_prompt)
+                .then(|| inject::server_text(&reply, "chat_instruction", DEFAULT_CHAT_INSTRUCTION))
         } else if !self.config.nudge() {
             None
         } else {
             let stop = inject::server_text(&reply, "stop_nudge", DEFAULT_STOP_NUDGE);
             self.with_state(|s| s.stop_nudge = Some(stop));
-            let mut instruction =
-                inject::server_text(&reply, "session_instruction", DEFAULT_SESSION_INSTRUCTION);
+            let mut instruction = (!in_system_prompt).then(|| {
+                inject::server_text(&reply, "session_instruction", DEFAULT_SESSION_INSTRUCTION)
+            });
             if resolved.is_none() && !self.file_project() {
                 let first = self
                     .with_state(|state| {
@@ -692,11 +739,15 @@ impl Hook<'_> {
                     })
                     .unwrap_or(false);
                 if first {
-                    instruction.push('\n');
-                    instruction.push_str(NO_PROJECT_HINT);
+                    if let Some(line) = &mut instruction {
+                        line.push('\n');
+                        line.push_str(NO_PROJECT_HINT);
+                    } else {
+                        instruction = Some(NO_PROJECT_HINT.to_owned());
+                    }
                 }
             }
-            Some(instruction)
+            instruction
         };
         let notice = self.top.as_deref()
             .and_then(|top| crate::project::read_at(top).ok().flatten())

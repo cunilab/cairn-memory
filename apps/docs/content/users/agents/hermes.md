@@ -19,12 +19,16 @@ flowchart TD
 
 The provider prefetches at turn start and supplies native tools. Hermes cannot extend a finished turn, so after a turn that edited files, Cairn's one save reminder arrives with your next prompt, also when you resume that session later. The plugin captures tool activity and returns failed-command warnings. A coding checkout uses project and personal memory. A [gateway profile](hermes-gateway.md) can also keep chat-tagged personal memories.
 
+Starting with Cairn 0.1.14, Hermes's system prompt carries the global session instruction or the current checkout's project override if you're a member. Start a new conversation after editing the instruction. Resuming a conversation can reuse its previous system prompt.
+
 ## Check the Hermes version
 
 Cairn requires **Hermes v2026.4.23 or newer**:
 - v2026.4.16 lacks `transform_tool_result`, preventing failed-command recall.
 - Releases prior to v2026.4.16 cannot load external memory providers.
 - `cairn setup` and `cairn doctor` verify `__release_date__` in `hermes_cli/__init__.py`.
+
+The system prompt behavior was tested on Hermes v0.23.5.
 
 ## Connect a profile
 

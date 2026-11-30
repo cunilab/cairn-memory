@@ -16,8 +16,9 @@ In Hermes Agent, Cairn operates both as the external memory provider and as a st
 | Provider callback | Cairn implementation |
 | --- | --- |
 | `initialize` | Registers working directory and agent context. The working directory is the `cwd` Hermes passes, else the session's directory that Hermes binds for the turn (a gateway process runs CLI turns from its own install folder), else the process's. Bypasses subagent, cron, and flush agents. |
+| `system_prompt_block` | Loads the effective Cairn instruction when Hermes builds its cached system prompt with the `memory` toolset enabled. The lookup has a two-second budget. |
 | `on_turn_start` | Reads the turn's session directory again, then evaluates `SessionStart` (once per session) and `UserPromptSubmit`. |
-| `prefetch` | Injects session brief and prompt recall cards into user message context. |
+| `prefetch` | Injects session brief and prompt recall cards into user message context. The instruction comes through the system prompt. |
 | `sync_turn` | Executes `Stop` checkpoint after completed turns. Hermes cannot continue a finished turn, so a coding session's Stop reminder is held and delivered once, phrased as "Last turn you changed N file(s)...", with the next prompt's recall, also after `hermes chat --resume` of the same session; gateway chats get none. |
 | `on_pre_compress` | Runs `PreCompact` checkpoint before context compression. |
 | `on_session_end` | Finalizes session and queues distillation at session boundaries. |
@@ -30,6 +31,8 @@ Plugin hooks manage tool capture:
 
 See [Native tool schemas](../../users/reference/mcp.md#hermes-provider-tools).
 
+CLI sessions use the current checkout's project instruction for members and the global session instruction otherwise. Gateway profiles read the global chat instruction and cache it per profile for 60 seconds. A failed lookup omits the block and is cached for five seconds in gateway mode. Hermes reuses the saved prompt on resume and picks up changes only when it builds a new prompt, for example after `/new` or live compression. Independently initialized background providers skip the block. Hermes review and plugin forks can inherit it when they reuse the foreground prompt.
+
 ## Gateway routing
 
 For chat platform gateways, Cairn isolates personal memory by chat thread:
@@ -37,7 +40,7 @@ For chat platform gateways, Cairn isolates personal memory by chat thread:
 - **Salted hashes**: Sends salted hashes of platform chat and thread routes rather than raw user IDs.
 - **Version requirements**: Verifies that the server reports ≥ 0.1.10 before activating chat memory.
 - **Session lifecycles**: Chat sessions persist across Hermes conversation turns, finalizing after 30 minutes of idle time or upon `/new`, `/reset`, or gateway shutdown (`on_session_finalize`).
-- **Chat instruction**: First prompt injects the Hermes chat instruction (up to 600 bytes).
+- **Chat instruction**: The cached system prompt carries the global Hermes chat instruction (up to 600 bytes).
 - **Project sharing**: Searches and saves with an explicit project ID or exact project name share memory with project members rather than tagging to the chat.
 
 See [Hermes chat recall](../../users/agents/hermes-gateway.md#hermes-chat-recall).

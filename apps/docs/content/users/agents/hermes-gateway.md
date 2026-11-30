@@ -11,7 +11,7 @@ A [gateway](../../glossary.md#gateway) gives Hermes a dedicated messaging profil
 
 ## Hermes gateway
 
-Prerequisites: Dedicated Hermes profile with `plugins.isolation: in_process`, Hermes v2026.4.23+, Cairn CLI 0.1.11+, and a Cairn server no older than the CLI ([upgrade together](../upgrade.md)).
+Use a dedicated Hermes profile with `plugins.isolation: in_process`. The Cairn 0.1.14 system prompt behavior was tested on Hermes v0.23.5 with a Cairn 0.1.13 server. See the [upgrade guide](../upgrade.md) for version compatibility.
 
 ```sh
 HERMES_HOME=/path/to/gateway/profile cairn setup hermes --gateway
@@ -28,6 +28,7 @@ HERMES_HOME=/path/to/gateway/profile cairn setup hermes --gateway
 - **Chat boundary**: Memories saved without an explicit project are stored as personal records tagged with the chat thread ID. Only that specific chat and the gateway account's web session can read them.
 - **Project sharing**: Explicit searches and saves can target a project by exact name or ID if the gateway account is a member. Project saves are shared across all project members without chat tags.
 - **Candidates**: All memories saved from group chats default to candidate status (`new`).
+- **Chat instruction**: Hermes includes the global chat instruction in the system prompt for every turn. After an edit, allow up to 60 seconds for the lookup cache to expire, then send `/new`. Existing conversations can keep the prior instruction until Hermes rebuilds their prompts. Background reviews and plugin forks that reuse the prompt can see the same instruction.
 - **Session management**: Each thread maintains an independent session and 8-card recall ledger. Sessions finalize after 30 minutes of idle time or upon `/new` or `/reset`.
 
 See [Native chat tool arguments](../reference/mcp.md#hermes-gateway-tools) and [Gateway protocol](../../technical/hooks/hermes.md#gateway-routing).
