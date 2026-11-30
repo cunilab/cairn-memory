@@ -903,7 +903,7 @@ fn hermes_chat_hook_forwards_project_and_chat_instruction() {
         "ChatSave",
         &chat,
         json!({
-            "kind":"preference", "title":"User preference", "project":"E2E Tours"
+            "kind":"preference", "title":"User preference", "summary":"s", "project":"E2E Tours"
         }),
     );
     let reply: Value = serde_json::from_slice(&save.stdout).unwrap();
@@ -914,6 +914,44 @@ fn hermes_chat_hook_forwards_project_and_chat_instruction() {
     );
     invoke("ChatSearch", &Value::Null, json!({"query":"tour"}));
     assert_eq!(server.to("search").len(), 1);
+
+    // A wrong argument name is named back to the model and sends no request.
+    let reply = |event, arguments| {
+        let out = invoke(event, &chat, arguments);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let skill = |arguments| {
+        let out = with_stdin(
+            command(&env.home).args(["hook", "ChatSkill", "--agent", "hermes"]),
+            &json!({"session_id": format!("hchat_{}", "b".repeat(32)), "chat_context": chat,
+                    "skill_tool": "skill_get", "arguments": arguments})
+            .to_string(),
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(
+        skill(json!({"name": "agent-conduct"}))["error"],
+        "skill_get needs name_or_id; unknown argument: name"
+    );
+    assert_eq!(
+        reply("ChatSearch", json!({"q": "tour"})),
+        "memory_search needs query; unknown argument: q"
+    );
+    assert_eq!(
+        reply("ChatSave", json!({"kind": "fact", "name": "t"})),
+        "memory_save needs title, summary; unknown argument: name"
+    );
+    assert!(server.to("skills/get").is_empty() && server.to("get").is_empty());
+    assert_eq!(server.to("search").len(), 1, "no extra request was sent");
+    assert_eq!(server.to("remember").len(), 1);
+    skill(json!({"name_or_id": "agent-conduct", "name": "ignored"}));
+    assert_eq!(
+        server.to("get")[0].body,
+        json!({"name_or_id": "agent-conduct"})
+    );
 }
 
 /// A 0.1.9 server ignores `context.chat`: chat memory must stay off, not fall back to personal
