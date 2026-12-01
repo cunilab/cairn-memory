@@ -70,7 +70,11 @@ impl Store {
 }
 
 /// An explicit lookup after muting restores eligibility, as does any use of a push.
-fn should_mute(pushed: i32, used: i32, revived: bool) -> bool {
+/// A rule or a preference is never muted.
+fn should_mute(kind: &str, pushed: i32, used: i32, revived: bool) -> bool {
+    if kind == "rule" || kind == "preference" {
+        return false;
+    }
     pushed >= 3 && used == 0 && !revived
 }
 
@@ -85,11 +89,13 @@ pub(crate) fn unmuted(memory: &str, person: &str) -> String {
 async fn refresh_mutes(
     db: &mut PgConnection,
     person_id: &str,
-    counts: Vec<(String, i32, i32, bool)>,
+    counts: Vec<(String, String, i32, i32, bool)>,
 ) -> Result<()> {
     let mute: Vec<_> = counts
         .into_iter()
-        .filter_map(|(id, pushed, used, revived)| should_mute(pushed, used, revived).then_some(id))
+        .filter_map(|(id, kind, pushed, used, revived)| {
+            should_mute(&kind, pushed, used, revived).then_some(id)
+        })
         .collect();
     if !mute.is_empty() {
         sqlx::query(
@@ -104,7 +110,7 @@ async fn refresh_mutes(
 }
 
 impl Store {
-    /// An explicit search hit, get or helpful vote is a use of a push, muted or not. It is charged
+    /// A get, a helpful vote, or a supersede is a use of a push, muted or not. It is charged
     /// once to its session's ledger row; with no session, or no row for it, each call credits one
     /// use. It also restores a muted card.
     pub async fn record_push_use(
@@ -189,7 +195,9 @@ pub(crate) async fn repeat_error(
          )
          UPDATE push_usage pu SET used = used - 1 FROM repeated r
           WHERE pu.person_id = $1 AND pu.memory_id = r.memory_id AND r.inferred_use
-          RETURNING pu.memory_id, pushed, used, revived",
+          RETURNING pu.memory_id,
+              (SELECT kind FROM memories WHERE memory_id = pu.memory_id),
+              pushed, used, revived",
     )
     .bind(person_id)
     .bind(session_id)
@@ -283,7 +291,9 @@ pub(crate) async fn finish_push(
                  INSERT INTO push_usage (person_id, memory_id, pushed)
                  SELECT $1, memory_id, 1 FROM shown ORDER BY memory_id
                  ON CONFLICT (person_id, memory_id) DO UPDATE SET pushed = push_usage.pushed + 1
-                 RETURNING memory_id, pushed, used, revived",
+                 RETURNING memory_id,
+                     (SELECT kind FROM memories WHERE memory_id = push_usage.memory_id),
+                     pushed, used, revived",
             )
             .bind(person_id)
             .bind(session_id)

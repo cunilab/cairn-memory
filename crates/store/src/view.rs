@@ -13,6 +13,7 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, Serialize)]
 pub struct UsageView {
     pub fetched: u32,
+    pub seen: u32,
     pub shown: u32,
     pub pushed: u32,
     pub push_used: u32,
@@ -133,6 +134,7 @@ struct Extra {
     missing: Vec<String>,
     pushed: u32,
     push_used: u32,
+    seen: u32,
 }
 
 impl Store {
@@ -152,11 +154,13 @@ impl Store {
                     (m.scope = 'project' AND p.archived_at IS NOT NULL) AS project_archived,
                     CASE WHEN m.owner_id = $2 THEN d.name END AS device_name,
                     {} AS checked_at, {} AS status_changed_at, m.missing_entities,
-                    coalesce(pu.pushed, 0) AS pushed, coalesce(pu.used, 0) AS push_used
+                    coalesce(pu.pushed, 0) AS pushed, coalesce(pu.used, 0) AS push_used,
+                    coalesce(u.seen, 0) AS seen
                FROM memories m
                LEFT JOIN projects p ON p.project_id = m.project_id
                LEFT JOIN devices d ON d.device_id = m.device_id AND d.person_id = m.owner_id
                LEFT JOIN push_usage pu ON pu.person_id = $2 AND pu.memory_id = m.memory_id
+               LEFT JOIN usage u ON u.memory_id = m.memory_id
               WHERE m.memory_id = ANY($1)",
             epoch!("m.checked_at"),
             epoch!("m.status_changed_at")
@@ -177,6 +181,7 @@ impl Store {
                     missing: row.try_get("missing_entities")?,
                     pushed: row.try_get::<i32, _>("pushed")?.max(0) as u32,
                     push_used: row.try_get::<i32, _>("push_used")?.max(0) as u32,
+                    seen: row.try_get::<i32, _>("seen")?.max(0) as u32,
                 },
             );
         }
@@ -318,8 +323,9 @@ impl Store {
                     memory.owner.clear();
                 }
                 let extra = extras.remove(&memory.id);
-                let (pushed, push_used) =
-                    extra.as_ref().map_or((0, 0), |e| (e.pushed, e.push_used));
+                let (pushed, push_used, seen) = extra
+                    .as_ref()
+                    .map_or((0, 0, 0), |e| (e.pushed, e.push_used, e.seen));
                 let (project_name, project_archived, device_name, checked_at, changed, missing) =
                     match extra {
                         Some(e) => (
@@ -377,6 +383,7 @@ impl Store {
                     trust,
                     usage: UsageView {
                         fetched: memory.usage.fetched,
+                        seen,
                         shown: memory.usage.shown,
                         pushed,
                         push_used,

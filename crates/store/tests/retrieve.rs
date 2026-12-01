@@ -786,7 +786,7 @@ async fn visibility_matrix_for_all_four_channels() {
 }
 
 #[tokio::test]
-async fn hook_context_counts_shown_and_search_counts_fetched() {
+async fn hook_context_counts_shown_and_search_counts_seen() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -859,7 +859,13 @@ async fn hook_context_counts_shown_and_search_counts_fetched() {
         .await
         .unwrap();
     assert_eq!(cards.results.first().map(|c| &c.id), Some(&id));
-    assert_eq!(usage().await, (2, 1, true, true));
+    assert_eq!(usage().await, (2, 0, true, false));
+    let seen: i32 = sqlx::query_scalar("SELECT seen FROM usage WHERE memory_id = $1")
+        .bind(&id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(seen, 1);
     sqlx::query(
         "UPDATE session_shown SET shown_at = now() - interval '8 days' WHERE session_id = 's1'",
     )
@@ -874,7 +880,7 @@ async fn hook_context_counts_shown_and_search_counts_fetched() {
             .await
             .unwrap();
     assert_eq!(retained, ["s2"]);
-    assert_eq!(usage().await, (2, 1, true, true));
+    assert_eq!(usage().await, (2, 0, true, false));
     db.finish().await;
 }
 
@@ -2767,7 +2773,7 @@ async fn explicit_use_before_muting_counts_without_a_session() {
         .await
         .unwrap();
     let mut ids = Vec::new();
-    for (kind, word) in [("search", "alpha"), ("get", "bravo"), ("helpful", "carol")] {
+    for (kind, word) in [("get", "bravo"), ("helpful", "carol")] {
         let command = format!("make {word}");
         let failure = format!("Error: {word} cache poisoned");
         let context = WorkContext {
@@ -2798,27 +2804,12 @@ async fn explicit_use_before_muting_counts_without_a_session() {
         };
         assert!(!push("s1").await.unwrap().is_empty());
         let one = std::slice::from_ref(&memory.id);
-        if kind == "search" {
-            let hits = store
-                .search(
-                    &person,
-                    word,
-                    None,
-                    5,
-                    1200,
-                    &cairn_core::retrieve::filter::Filter::default(),
-                )
-                .await
-                .unwrap();
-            assert!(hits.results.iter().any(|c| c.id == memory.id), "{word}");
-        } else {
-            // Get and helpful votes may carry no session id (a session the ledger never saw too).
-            let session = (kind == "get").then_some("elsewhere");
-            store
-                .record_push_use(&person, session, one, true)
-                .await
-                .unwrap();
-        }
+        // Get and helpful votes may carry no session id (a session the ledger never saw too).
+        let session = (kind == "get").then_some("elsewhere");
+        store
+            .record_push_use(&person, session, one, true)
+            .await
+            .unwrap();
         assert!(!push("s2").await.unwrap().is_empty());
         assert!(!push("s3").await.unwrap().is_empty(), "{kind} was muted");
         ids.push(memory.id);
@@ -2830,7 +2821,7 @@ async fn explicit_use_before_muting_counts_without_a_session() {
     .fetch_all(store.pool())
     .await
     .unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 2);
     assert!(
         rows.iter().all(|&(used, muted)| used == 1 && !muted),
         "{rows:?}"
@@ -3448,4 +3439,254 @@ async fn a_failed_command_recalls_a_gotcha_by_the_file_it_runs_and_the_error_lin
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn search_hit_increments_seen_and_not_fetched() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("seen").await;
+    let id = store
+        .save(&me, rule("Ledger audit trail"), &WorkContext::default())
+        .await
+        .unwrap()
+        .id;
+    let cards = store
+        .search(
+            &me,
+            "ledger audit",
+            None,
+            5,
+            1200,
+            &cairn_core::retrieve::filter::Filter::default(),
+        )
+        .await
+        .unwrap();
+    assert!(cards.results.iter().any(|card| card.id == id));
+    let fetched: i32 = sqlx::query_scalar("SELECT fetched FROM usage WHERE memory_id = $1")
+        .bind(&id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(fetched, 0, "a search hit is seen, not used");
+    let seen: i32 = sqlx::query_scalar("SELECT seen FROM usage WHERE memory_id = $1")
+        .bind(&id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(seen, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn agent_save_supersede_increments_fetched() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("supersede-use").await;
+    let work = WorkContext::default();
+    let old = store
+        .save(&me, rule("Old supersede target"), &work)
+        .await
+        .unwrap()
+        .id;
+    let mut newer = rule("New supersede version");
+    newer.supersedes = Some(old.clone());
+    store.save(&me, newer, &work).await.unwrap();
+    let fetched: i32 = sqlx::query_scalar("SELECT fetched FROM usage WHERE memory_id = $1")
+        .bind(&old)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(fetched, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn search_hit_does_not_use_a_push() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("search-push").await;
+    let (project, _) = store
+        .init_project(&me, "local:search-push", Some("Search push"))
+        .await
+        .unwrap();
+    let context = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let id = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha",
+                "title": "Zebraquorum latch gotcha",
+                "summary": "The zebraquorum latch sticks when the cache is warm.",
+                "reason": "The test needs a pushed gotcha that search can find.",
+                "fields": {"fix": "Reset the zebraquorum latch."}
+            })),
+            &context,
+        )
+        .await
+        .unwrap()
+        .id;
+    for session in ["d1", "d2", "d3"] {
+        let brief = store
+            .brief(&me, &context, Some(session), BriefBudget::Extended)
+            .await
+            .unwrap();
+        assert!(
+            brief.memory_ids.contains(&id),
+            "{session} lost the gotcha before muting: {}",
+            brief.text
+        );
+    }
+    let hits = store
+        .search(
+            &me,
+            "zebraquorum",
+            None,
+            5,
+            1200,
+            &cairn_core::retrieve::filter::Filter::default(),
+        )
+        .await
+        .unwrap();
+    assert!(hits.results.iter().any(|card| card.id == id));
+    let row: (i32, bool) =
+        sqlx::query_as("SELECT used, muted FROM push_usage WHERE memory_id = $1")
+            .bind(&id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(row, (0, true), "a search hit does not use or unmute a push");
+    let later = store
+        .brief(&me, &context, Some("d4"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(
+        !later.memory_ids.contains(&id),
+        "the gotcha stayed unmuted: {}",
+        later.text
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn rule_and_preference_are_never_muted() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("never-mute").await;
+    let work = WorkContext::default();
+    let rule_id = store
+        .save(&me, rule("Personal quiet hours rule"), &work)
+        .await
+        .unwrap()
+        .id;
+    let preference_id = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "preference",
+                "scope": "personal",
+                "title": "Personal quiet hours preference",
+                "summary": "Quiet hours stay on the calendar even after several unread briefs.",
+                "reason": "A preference the person asked to keep showing."
+            })),
+            &work,
+        )
+        .await
+        .unwrap()
+        .id;
+    for session in ["e1", "e2", "e3", "e4"] {
+        let brief = store
+            .brief(&me, &work, Some(session), BriefBudget::Extended)
+            .await
+            .unwrap();
+        assert!(
+            brief.memory_ids.contains(&rule_id),
+            "{session} dropped the rule: {}",
+            brief.text
+        );
+        assert!(
+            brief.memory_ids.contains(&preference_id),
+            "{session} dropped the preference: {}",
+            brief.text
+        );
+    }
+    let muted: Vec<bool> = sqlx::query_scalar(
+        "SELECT muted FROM push_usage WHERE memory_id = ANY($1) ORDER BY memory_id",
+    )
+    .bind(vec![rule_id, preference_id])
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(muted, [false, false]);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn gotcha_three_unused_pushes_is_muted() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("mute-gotcha").await;
+    let (project, _) = store
+        .init_project(&me, "local:mute-gotcha", Some("Mute gotcha"))
+        .await
+        .unwrap();
+    let context = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let id = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha",
+                "title": "Amber latch gotcha",
+                "summary": "The amber latch sticks when the build cache is warm.",
+                "reason": "The test needs a gotcha that mutes after three pushes.",
+                "fields": {"fix": "Reset the amber latch and retry the build."}
+            })),
+            &context,
+        )
+        .await
+        .unwrap()
+        .id;
+    for session in ["f1", "f2", "f3"] {
+        let brief = store
+            .brief(&me, &context, Some(session), BriefBudget::Extended)
+            .await
+            .unwrap();
+        assert!(
+            brief.memory_ids.contains(&id),
+            "{session} lost the gotcha: {}",
+            brief.text
+        );
+    }
+    let muted: bool = sqlx::query_scalar("SELECT muted FROM push_usage WHERE memory_id = $1")
+        .bind(&id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert!(muted);
+    let later = store
+        .brief(&me, &context, Some("f4"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(
+        !later.memory_ids.contains(&id),
+        "a gotcha with three unused pushes stayed in the brief: {}",
+        later.text
+    );
+    db.finish().await;
 }

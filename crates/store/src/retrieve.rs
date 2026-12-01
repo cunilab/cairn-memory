@@ -532,7 +532,7 @@ impl Store {
     /// the search rule (`searchable`), so no hit can come from another person's private memory;
     /// the vector channel applies it inside the index scan. Hits pass the relevance gate, are
     /// scored `relevance * (1 + adjust)` and packed under the diversity cap, `budget` tokens and `limit`.
-    /// An agent read counts as a fetch; nothing else does.
+    /// A search hit counts as seen. A get or a supersede counts as a fetch.
     pub async fn search(
         &self,
         person_id: &str,
@@ -552,8 +552,7 @@ impl Store {
         }
         let cards = pack(&hits, limit, budget);
         let ids: Vec<String> = cards.results.iter().map(|c| c.id.clone()).collect();
-        self.mark_fetched(&ids).await?;
-        self.record_push_use(person_id, None, &ids, true).await?;
+        self.mark_seen(&ids).await?;
         Ok(cards)
     }
 

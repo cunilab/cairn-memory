@@ -144,6 +144,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0028_memory_text_caps",
         include_str!("../../../migrations/0028_memory_text_caps.sql"),
     ),
+    (
+        "0029_usage_seen",
+        include_str!("../../../migrations/0029_usage_seen.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on

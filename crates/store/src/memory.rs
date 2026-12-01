@@ -415,6 +415,8 @@ impl Store {
             project_id =
                 resolve_chat_project(&mut *tx, person_id, work.project_id.as_deref()).await?;
         }
+        let count_supersede = matches!(source, SaveSource::Agent | SaveSource::StrictAgent);
+        let superseded = input.supersedes.clone();
         let saved = save_in_tx(
             &mut tx,
             person_id,
@@ -432,6 +434,11 @@ impl Store {
                 .await?;
         }
         tx.commit().await?;
+        if count_supersede && let Some(target) = superseded.filter(|target| target != &saved.id) {
+            self.mark_fetched(std::slice::from_ref(&target)).await?;
+            self.record_push_use(person_id, session_id, std::slice::from_ref(&target), true)
+                .await?;
+        }
         Ok(saved)
     }
 
@@ -541,9 +548,32 @@ impl Store {
         Ok(memories.remove(0))
     }
 
-    /// Counts an explicit fetch by an agent (`get` or search).
+    /// Counts an explicit use (`get`, or an agent save that supersedes this memory).
     pub async fn mark_fetched(&self, memory_ids: &[String]) -> Result<()> {
         self.mark_agent_read(memory_ids, false).await
+    }
+
+    /// Counts a search hit. A hit is seen, not used.
+    pub async fn mark_seen(&self, memory_ids: &[String]) -> Result<()> {
+        if memory_ids.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        let ids: Vec<&str> = memory_ids.iter().map(String::as_str).collect();
+        match crate::project::lock_memory_projects(&mut tx, &ids).await {
+            Err(StoreError::Conflict(_)) => return Ok(()),
+            result => result?,
+        }
+        sqlx::query(
+            "INSERT INTO usage (memory_id, seen)
+             SELECT memory_id, 1 FROM memories WHERE memory_id = ANY($1) ORDER BY memory_id
+             ON CONFLICT (memory_id) DO UPDATE SET seen = usage.seen + 1",
+        )
+        .bind(memory_ids)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// A full-detail get is also a fetch. Count both in the same transaction.

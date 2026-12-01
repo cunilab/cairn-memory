@@ -44,6 +44,7 @@ async fn migrate_twice_is_a_no_op() {
             "0026_session_provenance_pin_order",
             "0027_retrieval_trace",
             "0028_memory_text_caps",
+            "0029_usage_seen",
         ]
     );
     let tables: i64 = sqlx::query_scalar(
@@ -1040,6 +1041,7 @@ async fn fixes_migration_additive() {
     versions.push("0026_session_provenance_pin_order".into());
     versions.push("0027_retrieval_trace".into());
     versions.push("0028_memory_text_caps".into());
+    versions.push("0029_usage_seen".into());
     versions.sort();
     let after_versions: Vec<String> =
         sqlx::query_scalar("SELECT version FROM schema_version ORDER BY version")

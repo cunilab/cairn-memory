@@ -423,3 +423,19 @@ async fn attention_is_a_session_only_slice_of_stats() {
     }
     app.finish().await;
 }
+
+#[tokio::test]
+async fn get_increments_fetched() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "d").await;
+    let id = app.save(&device, rule("Get counts as used")).await;
+    app.post("get", json!({"ids": [id]}), &device).await;
+    let fetched: i32 = sqlx::query_scalar("SELECT fetched FROM usage WHERE memory_id = $1")
+        .bind(&id)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(fetched, 1);
+    app.finish().await;
+}
