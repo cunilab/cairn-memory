@@ -354,6 +354,17 @@ fn provider_tool(config: Config, payload: &Payload, agent: &str) -> Value {
         .unwrap_or_else(|error| json!({"error": error.to_string()}))
 }
 
+/// `name` appears in `text` as a whole word or phrase, ignoring ASCII case.
+fn names_word(text: &str, name: &str) -> bool {
+    let haystack = text.to_ascii_lowercase();
+    let needle = name.to_ascii_lowercase();
+    haystack.match_indices(&needle).any(|(at, _)| {
+        let before = haystack[..at].chars().next_back();
+        let after = haystack[at + needle.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
 struct Hook<'a> {
     event: &'a str,
     /// Sent in the user agent so the console knows the device's host.
@@ -395,6 +406,14 @@ impl Hook<'_> {
                     .payload
                     .prompt_text()
                     .and_then(|text| self.prompt_recall(text));
+                let name = self
+                    .payload
+                    .prompt_text()
+                    .and_then(|text| self.name_card(text));
+                recall = match (recall, name) {
+                    (Some(recall), Some(name)) => Some(format!("{recall}\n{name}")),
+                    (recall, name) => recall.or(name),
+                };
                 let mut pending = Vec::new();
                 if self.agent == "grok" && recall.is_some() {
                     self.with_state(|s| s.pending_prompt_recall = recall.take());
@@ -426,6 +445,11 @@ impl Hook<'_> {
                 .then(|| self.brief())
                 .flatten();
                 let topic = self.tool()?;
+                let named = self
+                    .payload
+                    .tool()
+                    .filter(|tool| !tool.name.starts_with("mcp__cairn__"))
+                    .and_then(|tool| self.name_card(&tool.output_text()));
                 let prompt = (self.agent == "grok")
                     .then(|| {
                         self.with_state(|s| s.pending_prompt_recall.take())
@@ -441,7 +465,7 @@ impl Hook<'_> {
                 {
                     self.with_state(|s| s.pending_command_recall.push(text));
                 }
-                let text: Vec<_> = [brief, prompt, topic, warning, recall]
+                let text: Vec<_> = [brief, prompt, topic, named, warning, recall]
                     .into_iter()
                     .flatten()
                     .collect();
@@ -715,6 +739,20 @@ impl Hook<'_> {
         if let Some(check) = reply.get("check").filter(|check| check.is_object()) {
             let _ = self.check.set(check.clone());
         }
+        let projects: Vec<(String, String)> = reply["projects"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|project| {
+                        Some((
+                            project["name"].as_str()?.to_owned(),
+                            project["about"].as_str().unwrap_or_default().to_owned(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.with_state(|s| s.projects = projects);
         let brief = reply
             .get("brief")
             .and_then(Value::as_str)
@@ -807,6 +845,36 @@ impl Hook<'_> {
             (Some(brief), None) => Some(brief.to_owned()),
             (None, line) => line,
         }
+    }
+
+    /// One card the first time this session's prompt or tool output names another of the
+    /// person's projects. Never in chats.
+    fn name_card(&self, text: &str) -> Option<String> {
+        if self.chat.is_some() || text.is_empty() {
+            return None;
+        }
+        let text = event::truncate(text, 65_536);
+        self.with_state(|s| {
+            if s.named.len() >= inject::NAME_CARDS_PER_SESSION {
+                return None;
+            }
+            let (name, about) = s
+                .projects
+                .iter()
+                .find(|(name, _)| !s.named.contains(name) && names_word(text, name))?
+                .clone();
+            s.named.push(name.clone());
+            let about = if about.is_empty() {
+                "a project in your Cairn".to_owned()
+            } else {
+                about
+            };
+            Some(event::clip(
+                &format!("Cairn project \"{name}\": {about}"),
+                inject::TOPIC_MAX_BYTES,
+            ))
+        })
+        .flatten()
     }
 
     /// A readable `.cairn/project.json` at the resolved root.

@@ -592,6 +592,11 @@ impl Tool<'_> {
         )
     }
 
+    /// The tool's result text, for name recall.
+    pub(super) fn output_text(&self) -> String {
+        self.result_texts(None).collect::<Vec<_>>().join("\n")
+    }
+
     /// The result's text fields, each without a leading `Exit code N`, `exit status N` or Grok's
     /// `exit: N` line.
     fn result_texts<'b>(&'b self, error: Option<&'b str>) -> impl Iterator<Item = &'b str> {

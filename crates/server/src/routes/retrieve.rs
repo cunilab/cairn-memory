@@ -5,6 +5,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use cairn_core::capture::{ChatContext, WorkContext, redact_sensitive_content};
 use cairn_core::memory::{Kind, Relation, Scope};
+use cairn_core::project::model::TEST_PROJECT_ABOUT;
 use cairn_core::retrieve::brief::BriefBudget;
 use cairn_core::retrieve::command::ERROR_TAIL_MAX_BYTES;
 use cairn_core::retrieve::filter::Filter;
@@ -308,6 +309,7 @@ pub async fn brief(
     if let Some(check) = check {
         reply["check"] = json!(check);
     }
+    let in_chat = context.chat.is_some();
     let brief_context = WorkContext {
         project_id: resolved.project_id.clone(),
         ..context
@@ -332,6 +334,32 @@ pub async fn brief(
         reply["pins_not_shown"] = json!(brief.pins_not_shown);
     }
     record(&state, &account.person_id, Lookup::Brief, &reply, hit).await;
+    if !in_chat {
+        let current = reply["project_id"].as_str().map(str::to_owned);
+        let projects: Vec<_> = state
+            .store
+            .list_projects(&account.person_id)
+            .await?
+            .into_iter()
+            .filter(|project| {
+                project.archived_at.is_none()
+                    && current.as_deref() != Some(project.project_id.as_str())
+                    && project.name.chars().count() >= 4
+            })
+            .take(50)
+            .map(|project| {
+                let about = if project.about.is_empty() && project.is_test {
+                    TEST_PROJECT_ABOUT.to_owned()
+                } else {
+                    project.about
+                };
+                json!({"name": project.name, "about": about})
+            })
+            .collect();
+        if !projects.is_empty() {
+            reply["projects"] = json!(projects);
+        }
+    }
     Ok(Json(reply))
 }
 

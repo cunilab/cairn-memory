@@ -21,6 +21,9 @@ pub struct Project {
     pub is_test: bool,
 }
 
+/// Shown for a test project that has no about line of its own.
+pub const TEST_PROJECT_ABOUT: &str = "Test project; its data is not real work.";
+
 /// Repository and project names: non-empty after trimming, at most 512 bytes.
 pub fn validate_project_text(value: &str, field: &str) -> Result<(), Error> {
     if value.trim().is_empty() {

@@ -2474,3 +2474,95 @@ async fn search_projects_require_membership_and_keep_the_current_project_first()
     assert_eq!(status, 400);
     app.finish().await;
 }
+
+#[tokio::test]
+async fn brief_lists_other_projects_for_name_recall_and_omits_them_in_chat() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("name-recall").await;
+    let device = app.device(&admin, "name-recall").await;
+    let init = |repository: &str, name: &str, about: Option<&str>| {
+        let mut body = json!({"repository": repository, "name": name});
+        if let Some(about) = about {
+            body["about"] = json!(about);
+        }
+        body
+    };
+    let alpha = app
+        .post(
+            "projects/init",
+            init("github.com/acme/alpha", "Project A", None),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.post(
+        "projects/init",
+        init("github.com/acme/other", "Other Project", Some("Second one")),
+        &device,
+    )
+    .await;
+    let archived = app
+        .post(
+            "projects/init",
+            init("github.com/acme/archived", "Archived Work", None),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.post(&format!("projects/{archived}/archive"), json!(null), &admin)
+        .await;
+    app.post(
+        "projects/init",
+        init("github.com/acme/probe", "E2E Probe", None),
+        &device,
+    )
+    .await;
+
+    let reply = app
+        .post(
+            "session/brief",
+            json!({"session_id": "name-recall", "context": {"project_id": alpha}}),
+            &device,
+        )
+        .await;
+    assert!(reply["projects"].is_array(), "{reply}");
+    let mut got = reply["projects"].as_array().unwrap().clone();
+    got.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+    assert_eq!(
+        got,
+        vec![
+            json!({"name": "E2E Probe", "about": "Test project; its data is not real work."}),
+            json!({"name": "Other Project", "about": "Second one"}),
+        ],
+        "{reply}"
+    );
+    let listed = reply["projects"].to_string();
+    assert!(
+        !listed.contains("Project A") && !listed.contains("Archived Work"),
+        "{reply}"
+    );
+
+    let chat = app
+        .post(
+            "session/brief",
+            json!({
+                "session_id": format!("hchat_{}", "a".repeat(32)),
+                "context": {
+                    "project_id": alpha,
+                    "chat": {
+                        "platform": "slack",
+                        "kind": "group",
+                        "chat_id_hash": "b".repeat(64)
+                    }
+                }
+            }),
+            &device,
+        )
+        .await;
+    assert!(chat.get("projects").is_none(), "{chat}");
+    app.finish().await;
+}

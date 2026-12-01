@@ -4043,3 +4043,63 @@ fn grok_delivers_prompt_recall_once_on_the_next_tool_result() {
     );
     assert!(run("PostToolUse", tool).stdout.is_empty());
 }
+
+fn brief_listing_projects(request: &Req) -> (u16, String) {
+    if request.path.ends_with("/brief") {
+        return (
+            200,
+            json!({
+                "brief": "BRIEF",
+                "projects": [
+                    {"name": "E2E Grok real usage", "about": "Test project; its data is not real work."},
+                    {"name": "Kivori", "about": ""}
+                ]
+            })
+            .to_string(),
+        );
+    }
+    default_reply(request)
+}
+
+#[test]
+fn name_recall_matches_a_whole_project_name_and_injects_one_card() {
+    let server = fake_with(|_, request| brief_listing_projects(request));
+    let env = Env::new("name-recall", &server.url);
+    let start = |session: &str| {
+        env.run("SessionStart", &env.payload(session, json!({})));
+    };
+    let shown = |output: &Output| injected(output).unwrap_or_default();
+    let usage = "Cairn project \"E2E Grok real usage\": Test project; its data is not real work.";
+
+    // Whole word or phrase, ASCII case ignored. A glued prefix or suffix is not a name.
+    start("words");
+    assert!(shown(&env.prompt("words", "E2E Grok real usages")).is_empty());
+    assert!(shown(&env.prompt("words", "xE2E Grok real usage")).is_empty());
+    assert!(shown(&env.prompt("words", "see E2E Grok real usage now")).contains(usage));
+    start("case");
+    assert!(shown(&env.prompt("case", "e2e grok REAL usage")).contains(usage));
+
+    start("cards");
+    let shell = |output: &str| env.bash("cards", "pwd", json!({"output": output, "exit_code": 0}));
+    assert!(shown(&shell("project E2E Grok real usage has 62 memories")).contains(usage));
+    assert!(shown(&shell("project E2E Grok real usage has 62 memories")).is_empty());
+    assert!(
+        shown(&env.prompt("cards", "check Kivori later"))
+            .contains("Cairn project \"Kivori\": a project in your Cairn")
+    );
+
+    start("mcp");
+    let mcp = env.run(
+        "PostToolUse",
+        &env.payload(
+            "mcp",
+            json!({
+                "tool_name": "mcp__cairn__memory_search",
+                "tool_input": {"query": "usage"},
+                "tool_response": {"output": "project E2E Grok real usage has 62 memories"},
+                "tool_use_id": "search"
+            }),
+        ),
+    );
+    assert!(shown(&mcp).is_empty(), "{}", shown(&mcp));
+}

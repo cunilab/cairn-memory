@@ -11,6 +11,8 @@ pub const TOPICS_PER_SESSION: u8 = 4;
 /// Server lookups one session may make for topic notes, found or not. A path is asked once, but a
 /// session that opens hundreds of files with no notes would otherwise make one request each.
 pub const TOPIC_LOOKUPS_PER_SESSION: u8 = 16;
+/// Project name cards per session.
+pub const NAME_CARDS_PER_SESSION: usize = 3;
 
 /// The server's text for a field (`reply["instructions"][key]`) when it is usable: not empty, and
 /// cut to the stored limit on a character boundary; else the built-in default. A stop text of
