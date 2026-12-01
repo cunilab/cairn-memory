@@ -719,6 +719,14 @@ impl Hook<'_> {
             .get("brief")
             .and_then(Value::as_str)
             .filter(|brief| !brief.is_empty())
+            .map(|brief| {
+                let rendered = inject::render_brief(brief);
+                if rendered.len() <= inject::BRIEF_MAX_BYTES {
+                    rendered
+                } else {
+                    brief.to_owned()
+                }
+            })
             .filter(|brief| {
                 let fits = brief.len() <= inject::BRIEF_MAX_BYTES;
                 if !fits {

@@ -35,6 +35,69 @@ pub fn card(card: &str) -> String {
     truncate(&one_line(card), TOPIC_MAX_BYTES).to_owned()
 }
 
+/// The brief the hook injects. Rule and preference one-liners (`{id, title}` only) become one
+/// title line each, and `rules_not_shown` becomes the overflow line when N > 0.
+pub fn render_brief(text: &str) -> String {
+    let Some((head, json, tail)) = brief_fence(text) else {
+        return text.to_owned();
+    };
+    let Ok(mut value) = serde_json::from_str::<Value>(json) else {
+        return text.to_owned();
+    };
+    let Some(cards) = value.get_mut("L1 Essential").and_then(Value::as_array_mut) else {
+        return text.to_owned();
+    };
+    let mut titles = Vec::new();
+    cards.retain(|card| {
+        let Some(obj) = card.as_object() else {
+            return true;
+        };
+        if obj.len() == 2 && obj.contains_key("id") && obj.contains_key("title") {
+            if let Some(title) = obj["title"].as_str() {
+                let line = one_line(title);
+                if !line.is_empty() {
+                    titles.push(line);
+                }
+            }
+            return false;
+        }
+        true
+    });
+    let overflow = value
+        .get("rules_not_shown")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if titles.is_empty() && overflow == 0 {
+        return text.to_owned();
+    }
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove("rules_not_shown");
+    }
+    let mut rendered = String::new();
+    rendered.push_str(head);
+    rendered.push_str(&value.to_string());
+    rendered.push_str(tail);
+    for title in titles {
+        rendered.push('\n');
+        rendered.push_str(&title);
+    }
+    if overflow > 0 {
+        rendered.push('\n');
+        rendered.push_str(&format!(
+            "{overflow} more rules and preferences (memory_search kind=rule or kind=preference)"
+        ));
+    }
+    rendered
+}
+
+fn brief_fence(text: &str) -> Option<(&str, &str, &str)> {
+    let marker = "```json\n";
+    let start = text.find(marker)?;
+    let json_at = start + marker.len();
+    let end = text[json_at..].find("\n```")? + json_at;
+    Some((&text[..json_at], &text[json_at..end], &text[end..]))
+}
+
 /// The host's reply: context to inject, or for `Stop` a block whose reason is the next turn.
 pub fn output(agent: &str, event: &str, text: Option<&str>) -> Option<Value> {
     if agent == "antigravity" {

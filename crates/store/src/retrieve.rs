@@ -44,11 +44,11 @@ const PROMPT_RELEVANCE_MIN: f32 = 0.60;
 const PUSH_TRUST: &str =
     "m.status <> 'stale' AND m.rank <> 'candidate' AND coalesce(u.wrong, 0) = 0";
 
-/// L1 ranks the normal and proven cases of Memory::trust before applying the card limit.
+/// L1 order: kind (rule, then preference, then the rest), then proven, then newest.
 fn essential_order() -> String {
     format!(
-        "ORDER BY (m.proof_count >= {PROVEN_SAVES} OR coalesce(u.helpful, 0) >= {PROVEN_HELPFUL}) DESC,
-                  (coalesce(u.fetched, 0)::bigint + coalesce(u.helpful, 0)) DESC,
+        "ORDER BY CASE m.kind WHEN 'rule' THEN 0 WHEN 'preference' THEN 1 ELSE 2 END,
+                  (m.proof_count >= {PROVEN_SAVES} OR coalesce(u.helpful, 0) >= {PROVEN_HELPFUL}) DESC,
                   m.updated_at DESC, m.memory_id"
     )
 }
@@ -1033,6 +1033,7 @@ impl Store {
         } else {
             None
         };
+        // Every visible rule is loaded so the overflow count includes the ones past the byte cap.
         let essentials = sqlx::query(&format!(
             "{MEMORY_SELECT}
               WHERE {visible} AND {PUSH_TRUST} AND {unmuted} AND m.pinned_at IS NULL AND m.memory_id <> ALL($4)
@@ -1042,7 +1043,7 @@ impl Store {
                         AND (m.repo_branch IS NULL OR m.repo_branch = $3
                              OR coalesce(m.repo_branch = (SELECT default_branch FROM projects WHERE project_id = $2),
                                          m.repo_branch IN ('main','master')))))))
-              {} LIMIT 32",
+              {}",
             chat_visibility("m", 6), essential_order()
         ))
         .bind(person_id)

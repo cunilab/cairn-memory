@@ -15,10 +15,18 @@ fn decode_brief(text: &str) -> Value {
 
 #[test]
 fn renders_independent_byte_budgets_and_only_records_shown_ids() {
-    let make = |prefix, pinned| {
+    let make = |prefix, pinned: Option<i64>| {
         (0..12)
             .map(|index| {
-                let mut m = memory(&format!("{prefix}{index}"), Kind::Rule, Scope::Personal);
+                let mut m = memory(
+                    &format!("{prefix}{index}"),
+                    if pinned.is_some() {
+                        Kind::Rule
+                    } else {
+                        Kind::Fact
+                    },
+                    Scope::Personal,
+                );
                 m.pinned_at = pinned;
                 m.title = "`é".repeat(100);
                 m.summary = "\n\"".repeat(140);
@@ -171,15 +179,29 @@ fn l1_labels_personal_rule_distinct_from_project_rule() {
     project_rule.title = "Project rule".into();
     let brief = session_brief(
         &[],
-        &[personal_rule, project_rule],
+        &[personal_rule.clone(), project_rule.clone()],
         0,
         usize::MAX,
         BriefBudget::Extended,
     );
     let data = decode_brief(&brief.text);
-    let l1 = data["L1 Essential"].as_array().unwrap();
-    assert_eq!(l1[0]["why"], "personal rule");
-    assert_eq!(l1[1]["why"], "project rule");
+    let lines = rule_line_ids(&data);
+    assert_eq!(lines, ["jrule", "prule"], "{}", brief.text);
+    assert!(data.get("rules_not_shown").is_none());
+    let pref = memory("pref", Kind::Preference, Scope::Personal);
+    let with_pref = session_brief(
+        &[],
+        &[personal_rule, project_rule, pref],
+        0,
+        usize::MAX,
+        BriefBudget::Extended,
+    );
+    assert_eq!(
+        rule_line_ids(&decode_brief(&with_pref.text)),
+        ["jrule", "pref", "prule"],
+        "{}",
+        with_pref.text
+    );
 }
 
 #[test]
@@ -245,10 +267,18 @@ fn topic_card_is_one_bounded_line() {
 /// budget must be reachable exactly (so the reserved suffix is neither short nor too generous).
 #[test]
 fn brief_budgets_are_exact_boundaries() {
-    let make = |prefix: &str, pinned, title: usize, summary: usize| {
+    let make = |prefix: &str, pinned: Option<i64>, title: usize, summary: usize| {
         (0..20)
             .map(|index| {
-                let mut m = memory(&format!("{prefix}{index}"), Kind::Rule, Scope::Personal);
+                let mut m = memory(
+                    &format!("{prefix}{index}"),
+                    if pinned.is_some() {
+                        Kind::Rule
+                    } else {
+                        Kind::Fact
+                    },
+                    Scope::Personal,
+                );
                 m.pinned_at = pinned;
                 m.title = "t".repeat(title);
                 m.summary = "s".repeat(summary);
@@ -279,7 +309,7 @@ fn brief_budgets_are_exact_boundaries() {
 
 #[test]
 fn cards_show_at_most_the_suggested_title_and_summary() {
-    let mut long = memory("long", Kind::Rule, Scope::Personal);
+    let mut long = memory("long", Kind::Fact, Scope::Personal);
     long.title = "t".repeat(200);
     long.summary = "s".repeat(1000);
     let brief = session_brief(&[], &[long.clone()], 0, 20, BriefBudget::Extended);
@@ -361,7 +391,7 @@ fn brief_title_cuts_at_a_space_before_the_byte_budget() {
     let title = "éééé ".repeat(16);
     assert_eq!(title.chars().count(), 80);
     assert!(title.len() > 96, "{}", title.len());
-    let mut memory = memory("spaced", Kind::Rule, Scope::Personal);
+    let mut memory = memory("spaced", Kind::Fact, Scope::Personal);
     memory.title = title.clone();
     memory.summary = "short summary".to_owned();
     let brief = session_brief(&[], &[memory], 0, 20, BriefBudget::Extended);
@@ -406,9 +436,182 @@ fn brief_title_without_spaces_cuts_on_a_char_boundary() {
     assert!(shown.len() <= 96, "{}", shown.len());
 }
 
+fn rule_line_ids(data: &Value) -> Vec<String> {
+    data["L1 Essential"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|card| card.get("kind").is_none())
+        .map(|card| {
+            let keys: Vec<_> = card.as_object().unwrap().keys().cloned().collect();
+            assert_eq!(keys, ["id", "title"], "{card}");
+            card["id"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+fn rules_not_shown(data: &Value) -> usize {
+    match data.get("rules_not_shown") {
+        None => 0,
+        Some(value) => value.as_u64().unwrap() as usize,
+    }
+}
+
+/// Thirty active rules: each shown rule is one `{id, title}`, the rest are counted, and both
+/// budgets stay inside today's ceilings. A handoff still leads L1.
+#[test]
+fn brief_lists_each_rule_once_and_counts_the_rest() {
+    let rules: Vec<_> = (0..30)
+        .map(|index| {
+            let mut rule = memory(&format!("rule{index:02}"), Kind::Rule, Scope::Personal);
+            rule.title = format!("Active rule {index:02} {}", "word ".repeat(10));
+            rule.summary = "this summary must not be copied onto the rule line".into();
+            rule.updated_at = 1_000 - index as i64;
+            rule.proof_count = if index == 3 { 3 } else { 1 };
+            rule
+        })
+        .collect();
+    let mut preference = memory("pref", Kind::Preference, Scope::Personal);
+    preference.title = "Prefer short answers".into();
+    preference.summary = "Keep the reply short.".into();
+    preference.proof_count = 3;
+    preference.updated_at = 500;
+    let mut handoff = memory("handoff", Kind::Handoff, Scope::Personal);
+    handoff.title = "Handoff: main".into();
+    handoff.summary =
+        "Task: ship the brief. Edited brief.rs; last run cargo test; 0 open items.".into();
+
+    let check = |extras: &[Memory], budget: BriefBudget, max: usize| {
+        let mut essentials = extras.to_vec();
+        essentials.extend(rules.iter().cloned());
+        essentials.push(preference.clone());
+        let brief = session_brief(&[], &essentials, 0, usize::MAX, budget);
+        assert!(brief.text.len() <= max, "{}", brief.text.len());
+        let data = decode_brief(&brief.text);
+        let l1 = data["L1 Essential"].as_array().unwrap();
+        if extras.iter().any(|memory| memory.kind == Kind::Handoff) {
+            assert_eq!(l1[0]["id"], "handoff", "{}", brief.text);
+            assert!(l1[0].get("summary").is_some());
+        }
+        let shown = rule_line_ids(&data);
+        assert!(
+            shown.contains(&"pref".to_string()),
+            "the preference is a one-liner: {shown:?} {}",
+            brief.text
+        );
+        let mut unique = shown.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), shown.len(), "a line appears twice: {shown:?}");
+        let rest = rules.len() + 1 - shown.len();
+        assert!(
+            rest > 0,
+            "the fixture must overflow: showed {}",
+            shown.len()
+        );
+        assert_eq!(rules_not_shown(&data), rest, "{}", brief.text);
+        assert_eq!(brief.rules_not_shown, rest);
+        assert!(
+            l1.iter()
+                .all(|card| card["id"] != "pref" || card.get("summary").is_none()),
+            "a preference is not a full card: {l1:?}"
+        );
+        assert_eq!(shown[0], "rule03", "proven before newer normal rules");
+        let pref_at = shown.iter().position(|id| id == "pref").unwrap();
+        assert!(
+            shown[pref_at + 1..].iter().all(|id| id.starts_with("rule")),
+            "unproven rules follow the proven preference: {shown:?}"
+        );
+        if max == SESSION_BRIEF_MAX_BYTES {
+            let essential = brief.text.split("\"L1 Essential\"").nth(1).unwrap();
+            assert!(
+                essential.len() + "\"L1 Essential\"".len() <= ESSENTIAL_MAX_BYTES,
+                "{}",
+                essential.len()
+            );
+        }
+    };
+
+    check(&[], BriefBudget::Extended, SESSION_BRIEF_MAX_BYTES);
+    check(&[], BriefBudget::Legacy, LEGACY_SESSION_BRIEF_MAX_BYTES);
+    check(
+        &[handoff.clone()],
+        BriefBudget::Extended,
+        SESSION_BRIEF_MAX_BYTES,
+    );
+    check(
+        &[handoff],
+        BriefBudget::Legacy,
+        LEGACY_SESSION_BRIEF_MAX_BYTES,
+    );
+}
+
+#[test]
+fn pinned_rule_shown_in_l0_is_left_out_of_the_rule_list() {
+    let mut pinned = memory("pinned-rule", Kind::Rule, Scope::Personal);
+    pinned.pinned_at = Some(1);
+    pinned.title = "Pinned rule".into();
+    let mut other = memory("other-rule", Kind::Rule, Scope::Personal);
+    other.title = "Other rule".into();
+    let mut pinned_pref = memory("pinned-pref", Kind::Preference, Scope::Personal);
+    pinned_pref.pinned_at = Some(2);
+    pinned_pref.title = "Pinned preference".into();
+    let mut listed = memory("listed-pref", Kind::Preference, Scope::Personal);
+    listed.title = "Listed preference".into();
+    let brief = session_brief(
+        &[pinned.clone(), pinned_pref.clone()],
+        &[pinned, pinned_pref, other, listed],
+        0,
+        usize::MAX,
+        BriefBudget::Extended,
+    );
+    let data = decode_brief(&brief.text);
+    let l0: Vec<_> = data["L0 Identity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|card| card["id"].as_str().unwrap())
+        .collect();
+    assert!(l0.contains(&"pinned-rule"), "{l0:?}");
+    assert!(l0.contains(&"pinned-pref"), "{l0:?}");
+    let lines = rule_line_ids(&data);
+    assert_eq!(lines, ["listed-pref", "other-rule"], "{}", brief.text);
+    assert_eq!(rules_not_shown(&data), 0);
+    assert!(data.get("rules_not_shown").is_none(), "{}", brief.text);
+}
+
+#[test]
+fn proven_preference_ranks_before_newer_unproven_rules() {
+    let mut preference = memory("pref", Kind::Preference, Scope::Personal);
+    preference.title = "Proven preference".into();
+    preference.proof_count = 3;
+    preference.updated_at = 1;
+    let mut newer = memory("new-rule", Kind::Rule, Scope::Project);
+    newer.title = "Newer unproven rule".into();
+    newer.updated_at = 100;
+    let mut older_rule = memory("old-rule", Kind::Rule, Scope::Personal);
+    older_rule.title = "Older proven rule".into();
+    older_rule.proof_count = 3;
+    older_rule.updated_at = 50;
+    let brief = session_brief(
+        &[],
+        &[newer, preference, older_rule],
+        0,
+        usize::MAX,
+        BriefBudget::Extended,
+    );
+    assert_eq!(
+        rule_line_ids(&decode_brief(&brief.text)),
+        ["old-rule", "pref", "new-rule"],
+        "{}",
+        brief.text
+    );
+    assert_eq!(brief.rules_not_shown, 0);
+}
+
 #[test]
 fn brief_title_that_fits_is_unchanged() {
-    let mut memory = memory("fit", Kind::Rule, Scope::Personal);
+    let mut memory = memory("fit", Kind::Fact, Scope::Personal);
     memory.title = "Keep this title".to_owned();
     memory.summary = "Keep this summary".to_owned();
     let brief = session_brief(&[], &[memory], 0, 20, BriefBudget::Extended);

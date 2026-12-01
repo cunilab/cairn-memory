@@ -96,6 +96,27 @@ fn cards_cut_to_the_suggested_size_on_a_character_boundary() {
 }
 
 #[test]
+fn card_text_cuts_a_long_title_at_a_space_and_a_spaceless_title_on_a_char() {
+    let spaced = "alpha beta ".repeat(8);
+    assert!(spaced.chars().count() > 80, "{}", spaced.chars().count());
+    let cut = card_text(&spaced, 80);
+    assert!(cut.chars().count() <= 80, "{} {cut}", cut.chars().count());
+    let stem = cut.strip_suffix('\u{2026}').expect(&cut.to_string());
+    assert!(spaced.starts_with(stem), "{cut}");
+    assert!(
+        spaced[stem.len()..].starts_with(|c: char| c.is_whitespace()),
+        "{cut}"
+    );
+    assert!(!stem.ends_with(' '), "{cut}");
+
+    let solid = "é".repeat(81);
+    let solid_cut = card_text(&solid, 80);
+    assert_eq!(solid_cut.chars().count(), 80);
+    assert_eq!(solid_cut, format!("{}\u{2026}", "é".repeat(79)));
+    assert_eq!(card_text("short title", 80), "short title");
+}
+
+#[test]
 fn quality_messages() {
     let mut gotcha = base("gotcha");
     gotcha["fields"] = json!({"fix": "dedupe by event id"});

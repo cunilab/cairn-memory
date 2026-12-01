@@ -58,13 +58,33 @@ pub fn length_hints(title: &str, summary: &str) -> Vec<String> {
     .collect()
 }
 
-/// What an agent-facing card shows: at most `max` characters, cut on a character boundary with an
-/// ellipsis. `memory_get` and the web show the full text.
+/// What an agent-facing card shows: at most `max` characters. Longer text is cut at the last
+/// whitespace before the cap, or on a character boundary when there is none, and ends with an
+/// ellipsis inside the same cap. Text that fits is unchanged. `memory_get` and the web show the full text.
 pub fn card_text(text: &str, max: usize) -> std::borrow::Cow<'_, str> {
-    match text.char_indices().nth(max.saturating_sub(1)) {
-        Some((end, _)) if chars(text) > max => format!("{}\u{2026}", &text[..end]).into(),
-        _ => text.into(),
+    if chars(text) <= max {
+        return text.into();
     }
+    const ELLIPSIS: &str = "\u{2026}";
+    if max == 0 {
+        return "".into();
+    }
+    let keep = max - 1;
+    if keep == 0 {
+        return ELLIPSIS.into();
+    }
+    let end = text
+        .char_indices()
+        .nth(keep)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    let head = &text[..end];
+    let cut = match head.rfind(|c: char| c.is_whitespace()) {
+        Some(at) if at > 0 => head[..at].trim_end(),
+        _ => head,
+    };
+    let cut = if cut.is_empty() { head } else { cut };
+    format!("{cut}{ELLIPSIS}").into()
 }
 
 /// Checks everything that needs no IO. Runs after redaction, so the stored text is what is checked.

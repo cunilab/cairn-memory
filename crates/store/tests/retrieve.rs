@@ -818,7 +818,9 @@ async fn hook_context_counts_shown_and_search_counts_seen() {
         .unwrap();
     assert_eq!(brief.memory_ids, std::slice::from_ref(&id));
     assert!(
-        brief.text.contains(r#""why":"personal preference""#),
+        brief
+            .text
+            .contains(&format!(r#"{{"id":"{id}","title":"Usage probe words"}}"#)),
         "{}",
         brief.text
     );
@@ -3026,7 +3028,9 @@ async fn brief_includes_personal_rules_in_l1_cross_project_and_respects_chat_sco
             .unwrap();
         assert!(brief.memory_ids.contains(&rule_id), "{}", brief.text);
         assert!(
-            brief.text.contains(r#""why":"personal rule""#),
+            brief.text.contains(&format!(
+                r#"{{"id":"{rule_id}","title":"Priority rules first"}}"#
+            )),
             "{}",
             brief.text
         );
