@@ -620,3 +620,21 @@ fn brief_title_that_fits_is_unchanged() {
     assert_eq!(card["title"], "Keep this title");
     assert_eq!(card["summary"], "Keep this summary");
 }
+
+#[test]
+fn a_relearned_gotcha_is_a_one_liner() {
+    let mut gotcha = memory("g1", Kind::Gotcha, Scope::Personal);
+    gotcha.title = "Latch must be open".into();
+    gotcha.proof_count = 3;
+    let brief = session_brief(&[], &[gotcha.clone()], 0, usize::MAX, BriefBudget::Extended);
+    let data = decode_brief(&brief.text);
+    assert_eq!(rule_line_ids(&data), ["g1"]);
+    assert_eq!(data["L1 Essential"][0]["title"], "Latch must be open");
+    gotcha.proof_count = 1;
+    let brief = session_brief(&[], &[gotcha], 0, usize::MAX, BriefBudget::Extended);
+    assert!(
+        rule_line_ids(&decode_brief(&brief.text)).is_empty(),
+        "{}",
+        brief.text
+    );
+}

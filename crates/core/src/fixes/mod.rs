@@ -8,6 +8,7 @@
 use crate::account::version_older;
 use crate::capture::redact_sensitive_content;
 use crate::id::sha256_hex;
+use crate::memory::PROVEN_SAVES;
 use crate::process::consolidate::rare_tokens_differ;
 use serde_json::{Value, json};
 
@@ -178,6 +179,18 @@ pub fn f12(
             "",
             json!({"searches":searches}),
             json!({"type":"fade","memory_id":subject}),
+        )
+    })
+}
+/// A lesson saved again and again: agents keep re-learning it.
+pub fn f13(subject: &str, saves: u32) -> Option<Fix> {
+    (saves >= PROVEN_SAVES).then(|| {
+        fix(
+            "F13",
+            subject,
+            "",
+            json!({"saved": saves}),
+            json!({"type":"agent_prompt","memory_id":subject}),
         )
     })
 }

@@ -1042,7 +1042,9 @@ impl Store {
                     OR ({project} AND m.kind IN ('rule','decision','gotcha')
                         AND (m.repo_branch IS NULL OR m.repo_branch = $3
                              OR coalesce(m.repo_branch = (SELECT default_branch FROM projects WHERE project_id = $2),
-                                         m.repo_branch IN ('main','master')))))))
+                                         m.repo_branch IN ('main','master'))))
+                    OR (({personal} OR {project}) AND m.kind IN ('decision','gotcha','fact','procedure')
+                        AND m.proof_count >= {PROVEN_SAVES}))))
               {}",
             chat_visibility("m", 6), essential_order()
         ))

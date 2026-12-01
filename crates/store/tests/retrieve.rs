@@ -3696,3 +3696,67 @@ async fn gotcha_three_unused_pushes_is_muted() {
     );
     db.finish().await;
 }
+
+#[tokio::test]
+async fn brief_lists_a_relearned_personal_gotcha_as_a_one_liner() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("relearn").await;
+    let proven = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha",
+                "scope": "personal",
+                "title": "Relearned personal gotcha",
+                "summary": "Agents keep rediscovering this latch.",
+                "reason": "Saved again across sessions.",
+                "fields": {"symptom": "repeated save", "cause": "missed", "fix": "read it"}
+            })),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap()
+        .id;
+    sqlx::query("UPDATE memories SET proof_count = 3 WHERE memory_id = $1")
+        .bind(&proven)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let once = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha",
+                "scope": "personal",
+                "title": "Once personal gotcha",
+                "summary": "Seen a single time and not proven.",
+                "reason": "One save is not enough.",
+                "fields": {"symptom": "single save", "cause": "new", "fix": "leave it"}
+            })),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap()
+        .id;
+    let brief = store
+        .brief(&me, &WorkContext::default(), None, BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(
+        brief.text.contains(&format!(
+            r#"{{"id":"{proven}","title":"Relearned personal gotcha"}}"#
+        )),
+        "{}",
+        brief.text
+    );
+    assert!(
+        !brief.text.contains("Once personal gotcha"),
+        "{}",
+        brief.text
+    );
+    assert!(!brief.memory_ids.contains(&once));
+    db.finish().await;
+}

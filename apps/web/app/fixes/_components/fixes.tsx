@@ -18,7 +18,7 @@ type Search = { query: string | null; email: string; at: number };
 const TABS = ["action", "waiting", "history", "searches", "pending"] as const;
 const NEEDS_ACTION = ["pending", "failed"];
 const WAITING = ["queued", "waiting", "applying"];
-const DETECTORS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"];
+const DETECTORS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13"];
 const HISTORY_STATUS = ["applying", "done", "failed", "resolved", "ignored", "expired"];
 
 function historyPath(detector: string, status: string, cursor: string | null) {

@@ -206,7 +206,8 @@ pub fn session_brief(
     for memory in essentials {
         if memory.kind == Kind::Handoff {
             handoffs.push(memory);
-        } else if matches!(memory.kind, Kind::Rule | Kind::Preference)
+        } else if (matches!(memory.kind, Kind::Rule | Kind::Preference)
+            || (memory.proof_count >= PROVEN_SAVES && memory.kind != Kind::Handoff))
             && !memory_ids.iter().any(|id| id == &memory.id)
         {
             rules.push(memory);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buttonsFor } from "./fixes-buttons.ts";
+import { buttonsFor, issueTitle } from "./fixes-buttons.ts";
 import { readFileSync } from "node:fs";
 
 test("buttons follow fix type and status; Undo is never offered", () => {
@@ -29,6 +29,10 @@ test("searches load with the searches tab and history is paged", () => {
   assert.match(sheet, /group: "history"/);
   assert.match(sheet, /tab !== "searches"/);
   assert.doesNotMatch(sheet, /Promise\.all\(\[cairn<Fix\[\]>\("admin\/fixes"\), cairn<Search\[\]>\("admin\/searches"\)\]\)/);
+});
+
+test("issueTitle names a relearned lesson", () => {
+  assert.equal(issueTitle("F13"), "Review a lesson agents keep re-learning");
 });
 
 test("F9 Apply requires confirmation and names the covered fields", () => {
