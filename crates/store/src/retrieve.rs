@@ -1673,6 +1673,9 @@ fn entity_names(texts: &[&str], work: &WorkContext) -> Vec<String> {
         .into_iter()
         .map(|e| e.name)
         .collect();
+    for text in texts {
+        names.extend(entities::acronym_terms(text));
+    }
     names.sort();
     names.dedup();
     names

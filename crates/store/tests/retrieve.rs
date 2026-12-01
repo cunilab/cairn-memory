@@ -1,5 +1,5 @@
 use cairn_core::capture::WorkContext;
-use cairn_core::memory::{Scope, Status};
+use cairn_core::memory::{EntityKind, Scope, Status};
 use cairn_core::process::jobs::JobKind;
 use cairn_core::retrieve::brief::BriefBudget;
 use cairn_core::retrieve::hybrid::fuse;
@@ -3758,5 +3758,93 @@ async fn brief_lists_a_relearned_personal_gotcha_as_a_one_liner() {
         brief.text
     );
     assert!(!brief.memory_ids.contains(&once));
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn rule_acronym_is_a_key_term_a_query_finds() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("me").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/cairn", None)
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let rule_id = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule",
+                "scope": "project",
+                "title": "Test memories stay in an E2E project",
+                "summary": "Every memory made while testing goes into a dedicated E2E project.",
+                "reason": "because the test needs one"
+            })),
+            &work,
+        )
+        .await
+        .unwrap()
+        .id;
+    let decision_id = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "decision",
+                "scope": "project",
+                "title": "E2E runs use a disposable server",
+                "summary": "Runs use a disposable server and database.",
+                "reason": "because the test needs one"
+            })),
+            &work,
+        )
+        .await
+        .unwrap()
+        .id;
+    let rule = store.get(&me, &rule_id).await.unwrap();
+    assert!(
+        rule.entities
+            .iter()
+            .any(|entity| entity.kind == EntityKind::Term && entity.name == "e2e"),
+        "{:?}",
+        rule.entities
+    );
+    let decision = store.get(&me, &decision_id).await.unwrap();
+    assert!(
+        !decision
+            .entities
+            .iter()
+            .any(|entity| entity.kind == EntityKind::Term && entity.name == "e2e"),
+        "{:?}",
+        decision.entities
+    );
+    let found = store
+        .search(
+            &me,
+            "E2E Grok real usage",
+            None,
+            5,
+            1200,
+            &cairn_core::retrieve::filter::Filter {
+                context: Some(work),
+                ..cairn_core::retrieve::filter::Filter::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        found.results.iter().any(|card| card.id == rule_id),
+        "{:?}",
+        found
+            .results
+            .iter()
+            .map(|card| &card.id)
+            .collect::<Vec<_>>()
+    );
     db.finish().await;
 }

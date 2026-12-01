@@ -4,7 +4,7 @@ use crate::error::Error;
 use crate::memory::identity::{evidence_hash, identity_hash, normalize_evidence};
 use crate::memory::kind::{expires_at, resolve_scope};
 use crate::memory::validate::{validate_quality, validate_save};
-use crate::memory::{Context, Entity, Fields, Kind, SaveInput, Scope};
+use crate::memory::{Context, Entity, EntityKind, Fields, Kind, SaveInput, Scope};
 
 /// Who is saving. Only the system path may write a handoff.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -137,7 +137,7 @@ fn prepare(
         resolve_scope(input.kind, input.scope, has_project)?
     };
     let evidence = normalize_evidence(&input.evidence);
-    let entities = entities::derive_with_evidence(
+    let mut entities = entities::derive_with_evidence(
         &[
             input.title.as_str(),
             input.summary.as_str(),
@@ -147,6 +147,23 @@ fn prepare(
         &evidence,
         work,
     );
+    // Rules carry their acronyms as key terms, so a query naming one finds the rule exactly.
+    if input.kind == Kind::Rule {
+        for term in entities::acronym_terms(&format!("{} {}", input.title, input.summary)) {
+            if entities.len() >= entities::ENTITY_CAP {
+                break;
+            }
+            if !entities
+                .iter()
+                .any(|entity| entity.kind == EntityKind::Term && entity.name == term)
+            {
+                entities.push(Entity {
+                    kind: EntityKind::Term,
+                    name: term,
+                });
+            }
+        }
+    }
     let mut new = NewMemory {
         chat_id_hash: None,
         chat_candidate: false,

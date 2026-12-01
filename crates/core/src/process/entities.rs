@@ -76,6 +76,26 @@ pub fn derive_with_evidence(
     out
 }
 
+/// Acronym-like words in prose ("E2E", "MCP", "L1"): 3-12 ASCII capitals or digits with at
+/// least one capital, lowercased. Rules keep them as key terms; queries look them up.
+pub fn acronym_terms(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if (3..=12).contains(&word.len())
+            && word
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            && word.chars().any(|c| c.is_ascii_uppercase())
+        {
+            let term = word.to_ascii_lowercase();
+            if !out.contains(&term) {
+                out.push(term);
+            }
+        }
+    }
+    out
+}
+
 fn push(out: &mut Vec<Entity>, kind: EntityKind, name: String) {
     if name.is_empty() || name.chars().count() > 200 {
         return;
@@ -544,5 +564,21 @@ mod tests {
         let got = derive(&[], &context);
         assert_eq!(got.len(), ENTITY_CAP);
         assert_eq!(got.iter().filter(|e| e.name == "f0.rs").count(), 1);
+    }
+
+    #[test]
+    fn acronym_terms_keep_short_capital_words() {
+        assert_eq!(
+            acronym_terms("Test memories stay in an E2E project"),
+            vec!["e2e".to_owned()]
+        );
+        assert_eq!(
+            acronym_terms("Use MCP and L1 here, MCP again"),
+            vec!["mcp".to_owned()]
+        );
+        assert!(acronym_terms("ID and DB stay out").is_empty());
+        assert!(acronym_terms("ABCDEFGHIJKLM is long").is_empty());
+        assert!(acronym_terms("A plan for 2026").is_empty());
+        assert!(acronym_terms("lowercase e2e stays").is_empty());
     }
 }
