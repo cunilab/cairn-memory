@@ -3541,6 +3541,12 @@ async fn search_hit_does_not_use_a_push() {
         .await
         .unwrap()
         .id;
+    // Re-learned, so it stays in the brief (0.1.16 keeps plain gotchas out).
+    sqlx::query("UPDATE memories SET proof_count = 3 WHERE memory_id = $1")
+        .bind(&id)
+        .execute(store.pool())
+        .await
+        .unwrap();
     for session in ["d1", "d2", "d3"] {
         let brief = store
             .brief(&me, &context, Some(session), BriefBudget::Extended)
@@ -3668,6 +3674,12 @@ async fn gotcha_three_unused_pushes_is_muted() {
         .await
         .unwrap()
         .id;
+    // Re-learned, so it stays in the brief (0.1.16 keeps plain gotchas out).
+    sqlx::query("UPDATE memories SET proof_count = 3 WHERE memory_id = $1")
+        .bind(&id)
+        .execute(store.pool())
+        .await
+        .unwrap();
     for session in ["f1", "f2", "f3"] {
         let brief = store
             .brief(&me, &context, Some(session), BriefBudget::Extended)
@@ -3974,7 +3986,7 @@ async fn brief_lists_the_active_status_first_and_topic_skips_status() {
 }
 
 #[tokio::test]
-async fn brief_shows_a_project_decision_from_another_branch_and_hides_that_branch_status() {
+async fn brief_shows_a_project_rule_from_another_branch_and_hides_that_branch_status() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -3994,7 +4006,7 @@ async fn brief_shows_a_project_decision_from_another_branch_and_hides_that_branc
         .save(
             &me,
             save_input(serde_json::json!({
-                "kind": "decision",
+                "kind": "rule",
                 "scope": "project",
                 "title": "Ship the queue on every branch",
                 "summary": "The queue decision applies on every project branch.",
@@ -4034,6 +4046,101 @@ async fn brief_shows_a_project_decision_from_another_branch_and_hides_that_branc
         "feature-x status leaked into the main brief: {}",
         brief.text
     );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn brief_keeps_a_project_rule_and_relearned_decision_and_prompt_recall_returns_the_plain_one()
+{
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("brief-lanes").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/brief-lanes", None)
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let save = |kind: &str, title: &str, fields: serde_json::Value| {
+        let (kind, title) = (kind.to_owned(), title.to_owned());
+        let work = work.clone();
+        let me = me.clone();
+        async move {
+            store
+                .save(
+                    &me,
+                    save_input(serde_json::json!({
+                        "kind": kind,
+                        "scope": "project",
+                        "title": title,
+                        "summary": format!("{title} is recorded for this project."),
+                        "reason": "because the test needs one",
+                        "fields": fields
+                    })),
+                    &work,
+                )
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let rule = save(
+        "rule",
+        "Keep the amber queue isolated",
+        serde_json::json!({}),
+    )
+    .await;
+    let plain_decision = save(
+        "decision",
+        "Choose the violet scheduler",
+        serde_json::json!({"context": "The project picks one scheduler."}),
+    )
+    .await;
+    let plain_gotcha = save(
+        "gotcha",
+        "Amber latch sticks closed",
+        serde_json::json!({"symptom": "the latch sticks", "cause": "warm cache", "fix": "reset the latch"}),
+    )
+    .await;
+    let relearned = save(
+        "decision",
+        "Pin the cobalt release owner",
+        serde_json::json!({"context": "One person owns the release."}),
+    )
+    .await;
+    sqlx::query("UPDATE memories SET proof_count = 3 WHERE memory_id = $1")
+        .bind(&relearned)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let brief = store
+        .brief(&me, &work, None, BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(brief.memory_ids.contains(&rule), "{}", brief.text);
+    assert!(brief.memory_ids.contains(&relearned), "{}", brief.text);
+    assert!(
+        !brief.memory_ids.contains(&plain_decision),
+        "{}",
+        brief.text
+    );
+    assert!(!brief.memory_ids.contains(&plain_gotcha), "{}", brief.text);
+    let (text, spent) = store
+        .prompt_recall(
+            &me,
+            "plain-decision",
+            work,
+            "Choose the violet scheduler",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!spent, "{text}");
+    assert!(text.contains("Choose the violet scheduler"), "{text}");
     db.finish().await;
 }
 

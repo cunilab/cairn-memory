@@ -1041,7 +1041,7 @@ impl Store {
               WHERE {visible} AND {PUSH_TRUST} AND {unmuted} AND m.pinned_at IS NULL AND m.memory_id <> ALL($4)
                 {} AND (m.memory_id = $5 OR (m.status = 'active' AND (
                     ({personal} AND m.kind IN ('preference','rule'))
-                    OR ({project} AND m.kind IN ('rule','decision','gotcha'))
+                    OR ({project} AND m.kind = 'rule')
                     OR (({personal} OR {project}) AND m.kind IN ('decision','gotcha','fact','procedure')
                         AND m.proof_count >= {PROVEN_SAVES})
                     OR (({personal} OR {project}) AND m.kind = 'status'

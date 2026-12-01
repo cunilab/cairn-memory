@@ -1084,7 +1084,8 @@ async fn brief_ranks_proven_ahead_of_recency_and_recent_file_matches() {
     };
     for (session, file) in [("queues", "src/jobs/worker.rs"), ("docs", "docs/build.md")] {
         let text = brief(session, json!([file])).await;
-        assert!(position(&text, "Queue lock order") < position(&text, "Docs build flag"));
+        let _proven = position(&text, "Queue lock order");
+        assert!(text.find("Docs build flag").is_none(), "{text}");
     }
     app.finish().await;
 }
@@ -1672,12 +1673,12 @@ async fn legacy_brief_keeps_identity_and_packs_essentials_within_1200_bytes() {
         )
         .await;
     let project_id = project["project_id"].as_str().unwrap();
-    // Pinned rules fill L0; unpinned decisions stay full L1 cards so the extended brief
-    // still exceeds 1,200 bytes (rules are one-liners since 0.1.16).
+    // Pinned rules fill L0; unpinned rules are long one-liners so the extended brief still
+    // exceeds 1,200 bytes (decisions left the brief in 0.1.16).
     sqlx::query(
         "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary,
                                evidence_hash, identity_hash, pinned_at)
-         SELECT 'brief_' || n, p.owner_id, p.project_id, 'project', CASE WHEN n <= 2 THEN 'rule' ELSE 'decision' END, 'Brief card ' || n,
+         SELECT 'brief_' || n, p.owner_id, p.project_id, 'project', 'rule', 'Brief card ' || n || ' ' || repeat('long title ', 6),
                 repeat('é', 120), 'e', 'brief_' || n, CASE WHEN n <= 2 THEN now() END
            FROM projects p CROSS JOIN generate_series(1, 8) n WHERE p.project_id = $1",
     )
