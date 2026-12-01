@@ -67,6 +67,13 @@ pub(crate) fn active_project_memory(alias: &str) -> String {
     )
 }
 
+/// Not in a test project ("E2E ..." name). Console lists and stats hide test data.
+pub(crate) fn not_test_project_memory(alias: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM projects tp WHERE tp.project_id = {alias}.project_id AND tp.is_test)"
+    )
+}
+
 pub(crate) fn visible(alias: &str, me: &str) -> String {
     visible_with_archive(alias, me, false)
 }

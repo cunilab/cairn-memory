@@ -466,6 +466,49 @@ async fn pinned_tab_reports_quotas_without_changing_filters() {
     app.finish().await;
 }
 
+#[tokio::test]
+async fn test_project_memory_is_hidden_until_that_project_is_chosen() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/e2e-list", "name": "E2E List"}),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let hidden = app
+        .save(
+            &device,
+            json!({
+                "kind": "rule",
+                "title": "Hidden test memory",
+                "summary": "This memory lives in a test project.",
+                "reason": "the console hides it until the project is chosen",
+                "context": {"project_id": project, "repository": "github.com/acme/e2e-list", "branch": "main"}
+            }),
+        )
+        .await;
+
+    let open = ids(&app.get("console/memories?pageSize=100", &admin).await);
+    assert!(
+        !open.contains(&hidden),
+        "a test-project memory stays off the unfiltered list: {open:?}"
+    );
+    let chosen = ids(&app
+        .get(
+            &format!("console/memories?pageSize=100&projectId={project}"),
+            &admin,
+        )
+        .await);
+    assert_eq!(chosen, vec![hidden]);
+    app.finish().await;
+}
+
 fn urlencoding(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {

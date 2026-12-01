@@ -33,6 +33,7 @@ export function ProjectList() {
   const router = useRouter();
   const account = useAccount();
   const [tab, setTab] = useState("active");
+  const [showTest, setShowTest] = useState(false);
   const [restoring, setRestoring] = useState<string | null>(null);
   const [projects, setProjects] = useState<ProjectView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -159,6 +160,10 @@ export function ProjectList() {
     return cols;
   }, [account?.is_admin, restore, restoring, tab]);
 
+  const inTab = (projects ?? []).filter((project) => (project.archived_at != null) === (tab === "archived"));
+  const testCount = inTab.filter((project) => project.is_test === true).length;
+  const listed = showTest ? inTab : inTab.filter((project) => project.is_test !== true);
+
   if (error) {
     return <ErrorAlert message={error} onRetry={() => { setError(null); setProjects(null); setAttempt((n) => n + 1); }} />;
   }
@@ -180,7 +185,7 @@ export function ProjectList() {
       <TabsContent value={tab}>
         <DataTable
           label="projects"
-          data={projects.filter((project) => (project.archived_at != null) === (tab === "archived"))}
+          data={listed}
           columns={columns}
           getRowId={(project) => project.project_id}
           filterPlaceholder="Filter projects"
@@ -204,6 +209,14 @@ export function ProjectList() {
             </Empty>
           )}
         />
+        {testCount > 0 ? (
+          <p className="text-sm text-muted-foreground">
+            {testCount} test project(s) {showTest ? "shown" : "hidden"}{" "}
+            <Button type="button" variant="link" onClick={() => setShowTest((value) => !value)}>
+              {showTest ? "Hide" : "Show"}
+            </Button>
+          </p>
+        ) : null}
       </TabsContent>
     </Tabs>
   );

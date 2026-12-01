@@ -928,6 +928,61 @@ async fn project_archive_keeps_console_reads_and_hides_agent_memory_until_restor
 }
 
 #[tokio::test]
+async fn owner_sets_project_about() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("owner").await;
+    let stranger = app.member(&owner, "stranger").await;
+    let device = app.device(&owner, "laptop").await;
+    let created = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/about", "name": "About"}),
+            &device,
+        )
+        .await;
+    let id = created["project_id"].as_str().unwrap();
+
+    let updated = app
+        .post(
+            &format!("projects/{id}/about"),
+            json!({"about": "One line about the project."}),
+            &owner,
+        )
+        .await;
+    assert_eq!(updated["project_id"], id);
+    assert_eq!(updated["about"], "One line about the project.");
+
+    let (status, _) = app
+        .send(
+            "POST",
+            &format!("projects/{id}/about"),
+            json!({"about": "x".repeat(241)}),
+            Some(&owner),
+        )
+        .await;
+    assert_eq!(status, 400);
+
+    let (missing, _) = app
+        .send(
+            "POST",
+            "projects/proj_missing/about",
+            json!({"about": "nope"}),
+            Some(&owner),
+        )
+        .await;
+    let (denied, _) = app
+        .send(
+            "POST",
+            &format!("projects/{id}/about"),
+            json!({"about": "nope"}),
+            Some(&stranger),
+        )
+        .await;
+    assert_eq!(denied, missing);
+    app.finish().await;
+}
+
+#[tokio::test]
 async fn init_about_is_stored_and_a_long_line_is_refused() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;

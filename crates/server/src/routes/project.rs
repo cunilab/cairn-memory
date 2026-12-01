@@ -80,6 +80,11 @@ pub struct Rename {
 }
 
 #[derive(Deserialize)]
+pub struct About {
+    about: String,
+}
+
+#[derive(Deserialize)]
 pub struct Transfer {
     #[serde(rename = "personId", alias = "person_id")]
     person_id: String,
@@ -209,6 +214,32 @@ pub async fn rename(
             "project_renamed",
             Some(&project_id),
             serde_json::json!({"name": project.name}),
+        )
+        .await?;
+    Ok(Json(project))
+}
+
+/// The web console sets a project's one-line about text.
+pub async fn set_about(
+    State(state): State<AppState>,
+    Web(account): Web,
+    Path(project_id): Path<String>,
+    Json(body): Json<About>,
+) -> ApiResult<Project> {
+    let about =
+        cairn_core::project::model::validate_about(&body.about).map_err(ApiError::invalid)?;
+    let project = state
+        .store
+        .set_project_about(&account.person_id, &project_id, &about)
+        .await?;
+    state
+        .store
+        .record_audit(
+            &account.person_id,
+            None,
+            "project_about_changed",
+            Some(&project_id),
+            serde_json::json!({"about": project.about}),
         )
         .await?;
     Ok(Json(project))

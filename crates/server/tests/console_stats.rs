@@ -439,3 +439,42 @@ async fn get_increments_fetched() {
     assert_eq!(fetched, 1);
     app.finish().await;
 }
+
+#[tokio::test]
+async fn stats_skip_memories_in_a_test_project() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let test_project = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/e2e-stats", "name": "E2E Stats"}),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let real_project = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/cairn-stats", "name": "Cairn Stats"}),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.save(&device, in_project(rule("Hidden test rule"), &test_project))
+        .await;
+    app.save(
+        &device,
+        in_project(rule("Counted work rule"), &real_project),
+    )
+    .await;
+
+    let stats = app.get("stats", &admin).await;
+    assert_eq!(stats["memories"]["total"], 1, "{stats}");
+    assert_eq!(stats["memories"]["by_scope"], json!({"project": 1}));
+    app.finish().await;
+}

@@ -410,22 +410,22 @@ impl Store {
         person_id: &str,
         project_id: &str,
         about: &str,
-    ) -> Result<()> {
-        let updated = sqlx::query(
+    ) -> Result<Project> {
+        let row = sqlx::query(&format!(
             "UPDATE projects p SET about = $3, updated_at = now()
               WHERE p.project_id = $2
-                AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id AND pm.person_id = $1)",
-        )
+                AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id AND pm.person_id = $1)
+             RETURNING {PROJECT_COLUMNS}"
+        ))
         .bind(person_id)
         .bind(project_id)
         .bind(about)
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
-        if updated == 0 {
-            return Err(StoreError::NotFound("project".into()));
+        .fetch_optional(&self.pool)
+        .await?;
+        match row {
+            Some(row) => project_from_row(&row),
+            None => Err(StoreError::NotFound("project".into())),
         }
-        Ok(())
     }
 
     /// Archive and restore are idempotent. The project transition and audit record commit together.

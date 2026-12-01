@@ -72,6 +72,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const [notFound, setNotFound] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [renaming, setRenaming] = useState(false);
+  const [editingAbout, setEditingAbout] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [archivePending, setArchivePending] = useState(false);
   const [transfer, setTransfer] = useState<ProjectMember | null>(null);
@@ -180,6 +181,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   }
 
   const owner = data?.project.role === "owner";
+  const aboutText = data?.project.about || (data?.project.is_test ? "Test project; its data is not real work." : "");
   const archived = data?.project.archived_at != null;
   const archiveCount = data?.project.archive_memory_count ?? 0;
   const canTransfer = owner || account?.is_admin === true;
@@ -280,6 +282,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
         description={
           data ? (
             <>
+              {aboutText ? <span className="block text-foreground">{aboutText}</span> : null}
               <code className="font-mono text-xs">{data.project.repository}</code>
               {data.project.default_branch ? ` · default branch ${data.project.default_branch}` : ""}
               {owner ? " · owner you" : ""}
@@ -292,6 +295,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           data && canTransfer ? (
             <>
               {owner ? <Button type="button" variant="outline" onClick={() => setRenaming(true)}>Rename</Button> : null}
+              {owner ? <Button type="button" variant="outline" onClick={() => setEditingAbout(true)}>Edit about</Button> : null}
               {archived ? (
                 <Button type="button" variant="outline" disabled={archivePending} onClick={() => void changeArchive(false)}>Restore</Button>
               ) : (
@@ -395,6 +399,24 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           <FieldLabel htmlFor="project-name">Name</FieldLabel>
           <Input id="project-name" name="name" defaultValue={data?.project.name} maxLength={80} required autoComplete="off" />
           <FieldDescription>1 to 80 characters.</FieldDescription>
+        </Field>
+      </FormDialog>
+      <FormDialog
+        open={editingAbout}
+        onOpenChange={setEditingAbout}
+        title="Project about"
+        description="One line agents see when this project comes up."
+        submitLabel="Save"
+        onSubmit={async (form) => {
+          const about = String(form.get("about")).trim();
+          if (about.length > 240) throw new Error("Use at most 240 characters.");
+          await submit(() => cairn(`${path}/about`, { method: "POST", body: JSON.stringify({ about }) }), "About updated.");
+        }}
+      >
+        <Field>
+          <FieldLabel htmlFor="project-about">About</FieldLabel>
+          <Input id="project-about" name="about" defaultValue={data?.project.about} maxLength={240} autoComplete="off" />
+          <FieldDescription>One line, up to 240 characters. Leave empty to clear.</FieldDescription>
         </Field>
       </FormDialog>
       <FormDialog
