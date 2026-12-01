@@ -759,18 +759,18 @@ async fn consolidation_records_memory_merged_for_the_owner() {
             .await
             .unwrap();
     }
-    store.consolidate_memory(&older).await.unwrap();
+    let out = store.consolidate_memory(&older).await.unwrap();
     store.consolidate_memory(&newer).await.unwrap();
+    assert!(
+        out.superseded.is_empty() && out.related == vec![newer.clone()],
+        "{out:?}"
+    );
     let events = store.list_audit(&a, &Default::default()).await.unwrap();
     let merged: Vec<_> = events
         .iter()
         .filter(|e| e.action == "memory_merged")
         .collect();
-    assert_eq!(merged.len(), 1, "{events:?}");
-    assert_eq!(merged[0].subject_id.as_deref(), Some(newer.as_str()));
-    assert_eq!(merged[0].metadata["into"], newer.as_str());
-    assert_eq!(merged[0].metadata["merged"], serde_json::json!([older]));
-    assert_eq!(merged[0].titles[&newer], "Money is stored as cents");
+    assert!(merged.is_empty(), "{events:?}");
     assert!(
         store
             .list_audit(&b, &Default::default())
@@ -1471,10 +1471,11 @@ async fn restatement_promotes_a_system_candidate() {
         .await
         .unwrap();
     let out = store.consolidate_memory(&older).await.unwrap();
-    assert_eq!(out.superseded, vec![older.clone()]);
-    assert_eq!(column_rank(store, &newer).await, "normal");
+    assert!(out.superseded.is_empty(), "{out:?}");
+    assert_eq!(out.related, vec![newer.clone()]);
+    assert_eq!(column_rank(store, &newer).await, "candidate");
     assert_eq!(column_rank(store, &older).await, "normal");
-    assert_eq!(column_proof(store, &newer).await, 2);
+    assert_eq!(column_proof(store, &newer).await, 1);
     assert_eq!(column_proof(store, &older).await, 1);
     db.finish().await;
 }
@@ -2938,5 +2939,62 @@ async fn forgotten_matching_handoff_records_none() {
             .await
             .unwrap();
     assert_eq!(statuses, ["forgotten"]);
+    db.finish().await;
+}
+
+/// Same owner, scope, project and kind at cosine 0.92 used to supersede. Save-time merge owns
+/// that cohort, so consolidate only adds `relates`.
+#[tokio::test]
+async fn same_cohort_pair_at_92_relates_and_does_not_supersede() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("a").await;
+    let older = store
+        .save(
+            &person,
+            rule("Queue claims use leases"),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap()
+        .id;
+    let newer = store
+        .save(
+            &person,
+            rule("Queue claims still use leases"),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap()
+        .id;
+    store
+        .upsert_embedding(
+            &older,
+            &current_embedding_hash(store, &older).await,
+            &tilted(1.0, 1),
+        )
+        .await
+        .unwrap();
+    store
+        .upsert_embedding(
+            &newer,
+            &current_embedding_hash(store, &newer).await,
+            &tilted(0.92, 1),
+        )
+        .await
+        .unwrap();
+    let out = store.consolidate_memory(&newer).await.unwrap();
+    assert!(out.superseded.is_empty(), "{out:?}");
+    assert_eq!(out.related, vec![older.clone()]);
+    assert_eq!(
+        store.get(&person, &older).await.unwrap().status,
+        cairn_core::memory::Status::Active
+    );
+    assert_eq!(
+        store.get(&person, &newer).await.unwrap().status,
+        cairn_core::memory::Status::Active
+    );
     db.finish().await;
 }

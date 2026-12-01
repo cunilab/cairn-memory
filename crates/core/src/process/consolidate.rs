@@ -1,9 +1,12 @@
 use super::Origin;
 use std::collections::BTreeSet;
 
-/// Cosine at or above this: the newer memory supersedes the older. The cohort (same owner, scope,
-/// project and kind) is enforced by `Store::consolidate_memory`'s candidate query.
+/// Cross-project promotion still uses this cosine. Same-cohort consolidate no longer supersedes;
+/// an agent save at `MERGE_AT` is the writer for that cohort. `band` still names this line so a
+/// neighbour at or above it is linked with `relates`.
 pub const SUPERSEDE_AT: f32 = 0.92;
+/// An agent save at or above this cosine merges into the nearest active memory in the same cohort.
+pub const MERGE_AT: f32 = 0.85;
 /// Cosine in `[RELATE_AT, SUPERSEDE_AT)`: add an automatic `relates` link.
 pub const RELATE_AT: f32 = 0.75;
 /// Neighbours considered per memory.
@@ -105,6 +108,7 @@ mod tests {
 
     #[test]
     fn bands_follow_the_thresholds() {
+        assert!((MERGE_AT - 0.85).abs() < f32::EPSILON);
         assert_eq!(band(0.99), Some(Band::Supersede));
         assert_eq!(band(0.92), Some(Band::Supersede));
         assert_eq!(band(0.919), Some(Band::Relate));

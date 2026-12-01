@@ -994,15 +994,16 @@ async fn consolidate_supersedes_in_cohort_and_relates_in_band() {
             .unwrap();
     }
 
-    // beta is newer than alpha, so beta supersedes alpha and takes its evidence.
+    // beta is newer and close, so it relates to alpha. Save-time merge, not consolidate, absorbs it.
     let outcome = store.consolidate_memory(&beta).await.unwrap();
-    assert_eq!(outcome.superseded, std::slice::from_ref(&alpha));
+    assert!(outcome.superseded.is_empty(), "{outcome:?}");
+    assert!(outcome.related.contains(&alpha), "{outcome:?}");
     let alpha_memory = store.get(&me, &alpha).await.unwrap();
-    assert_eq!(alpha_memory.status, Status::Superseded, "stays in history");
+    assert_eq!(alpha_memory.status, Status::Active);
     let beta_memory = store.get(&me, &beta).await.unwrap();
     assert_eq!(beta_memory.status, Status::Active);
-    assert_eq!(beta_memory.evidence, ["evidence-beta", "evidence-alpha"]);
-    assert_eq!(beta_memory.evidence_count, 2);
+    assert_eq!(beta_memory.evidence, ["evidence-beta"]);
+    assert_eq!(beta_memory.evidence_count, 1);
     assert!(
         beta_memory
             .links
@@ -1022,8 +1023,7 @@ async fn consolidate_supersedes_in_cohort_and_relates_in_band() {
         Status::Active
     );
 
-    // gamma (0.80 to alpha) relates; alpha is superseded and no longer a candidate, so its
-    // neighbours among live memories are beta (cos 0.80*0.95+...), which is below the band here.
+    // gamma (0.80 to alpha) relates. Both alpha and beta are still active.
     let gamma_outcome = store.consolidate_memory(&gamma).await.unwrap();
     assert!(gamma_outcome.superseded.is_empty());
     let delta_outcome = store.consolidate_memory(&delta).await.unwrap();
@@ -1208,7 +1208,8 @@ async fn consolidate_finds_a_duplicate_among_many_other_peoples_vectors() {
         .await
         .unwrap();
     let outcome = indexed.consolidate_memory(&b).await.unwrap();
-    assert_eq!(outcome.superseded, std::slice::from_ref(&a), "{outcome:?}");
+    assert!(outcome.superseded.is_empty(), "{outcome:?}");
+    assert_eq!(outcome.related, std::slice::from_ref(&a), "{outcome:?}");
     indexed.pool().close().await;
     db.finish().await;
 }
@@ -1264,9 +1265,10 @@ async fn consolidate_does_not_merge_across_projects() {
         "{outcome:?}"
     );
     assert_eq!(store.get(&me, &a).await.unwrap().status, Status::Active);
-    // Within one project the same pair does merge.
+    // Within one project the same pair relates, and is not superseded.
     let outcome = store.consolidate_memory(&c).await.unwrap();
-    assert_eq!(outcome.superseded, std::slice::from_ref(&a), "{outcome:?}");
+    assert!(outcome.superseded.is_empty(), "{outcome:?}");
+    assert_eq!(outcome.related, std::slice::from_ref(&a), "{outcome:?}");
     db.finish().await;
 }
 

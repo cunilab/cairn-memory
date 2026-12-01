@@ -813,7 +813,7 @@ async fn project_archive_keeps_console_reads_and_hides_agent_memory_until_restor
     assert!(ids(&app.post("search", search_body.clone(), &device).await).contains(&memory));
     let before = app.post("get", get_body.clone(), &device).await;
     assert_eq!(before["memories"][0]["detail"], "Detailed blueprint.");
-    assert_eq!(before["memories"][0]["trust"], "normal · used 1×");
+    assert_eq!(before["memories"][0]["trust"], "normal");
     assert!(
         app.post("session/brief", brief_body.clone(), &device).await["brief"]
             .as_str()
@@ -906,7 +906,7 @@ async fn project_archive_keeps_console_reads_and_hides_agent_memory_until_restor
     // Admin can restore even without project membership.
     assert!(app.post(&restore, json!(null), &admin).await["archived_at"].is_null());
     let mut expected = before;
-    expected["memories"][0]["trust"] = json!("normal · used 2×");
+    expected["memories"][0]["trust"] = json!("normal · used 1×");
     assert_eq!(app.post("get", get_body, &device).await, expected);
     assert!(ids(&app.post("search", search_body, &device).await).contains(&memory));
     assert!(

@@ -93,8 +93,15 @@ async fn detail_is_saved_and_searchable_but_requires_an_explicit_single_get() {
     body["supersedes"] = json!(id);
     body["detail"] = json!("Corrected detail with password=fake_secret_value");
     let correction = app.post("remember", body, &device).await;
-    assert_eq!(correction["id"], id);
-    let corrected = app.post("get", request, &device).await;
+    assert_ne!(correction["id"], id);
+    assert_eq!(correction["deduplicated"], false);
+    let corrected = app
+        .post(
+            "get",
+            json!({"ids": [correction["id"]], "detail": true}),
+            &device,
+        )
+        .await;
     assert_eq!(
         corrected["memories"][0]["detail"],
         "Corrected detail with password=[REDACTED]"

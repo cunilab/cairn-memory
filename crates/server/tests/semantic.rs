@@ -116,71 +116,28 @@ async fn consolidate_supersedes_near_duplicates_and_links_related() {
         .unwrap()
         .to_owned();
     app.settle().await;
-    let new = save(
+    let merged = save(
         "Store money as integer cents.",
         "Never store money as floats; use integer cents everywhere!",
     )
-    .await["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    // Confirm the lexical near-duplicate before exercising automatic consolidation of normal notes.
-    let owner_id = app.get("auth/me", &owner).await["person_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    app.db
-        .store
-        .feedback(&owner_id, &new, cairn_store::memory::Vote::Helpful)
-        .await
-        .unwrap();
-    let related = save(
-        "Keep money as integer cents in the database",
-        "Amounts are persisted as whole cents, never as floating point numbers.",
-    )
-    .await["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    save(
-        "Prices are stored in minor currency units",
-        "Prices are kept as an integer number of minor currency units.",
-    )
     .await;
-    save(
-        "Currency amounts use integer storage",
-        "Do not use float columns for currency amounts.",
-    )
-    .await;
+    // A near copy merges at save. Consolidate no longer supersedes this cohort.
+    assert_eq!(merged["id"], old);
+    assert_eq!(merged["deduplicated"], true);
     app.settle().await;
     let old_memory = app.get(&format!("memories/{old}"), &owner).await;
-    assert_eq!(old_memory["status"], "superseded", "{old_memory}");
+    assert_eq!(old_memory["status"], "active", "{old_memory}");
     let links = old_memory["links"].as_array().unwrap();
     assert!(
-        links.iter().any(|l| l["relation"] == "supersedes"
-            && l["source"] == new.as_str()
-            && l["auto"] == true),
+        links.iter().all(|l| l["relation"] != "supersedes"),
         "{links:?}"
-    );
-    assert_eq!(
-        app.get(&format!("memories/{new}"), &owner).await["status"],
-        "active"
-    );
-    let near = app.get(&format!("memories/{related}"), &owner).await;
-    assert!(
-        near["links"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|l| l["relation"] == "relates" && l["auto"] == true),
-        "{near}"
     );
     // Another person's near-identical memory is left alone.
     let other = app.member(&owner, "other").await;
     app.post("remember", json!({"kind": "rule", "title": "Store money as integer cents", "summary": "Never store money as floats; use integer cents everywhere.", "reason": "money and the test says why", "scope": "personal"}), &other).await;
     app.settle().await;
     assert_eq!(
-        app.get(&format!("memories/{new}"), &owner).await["status"],
+        app.get(&format!("memories/{old}"), &owner).await["status"],
         "active"
     );
     app.finish().await;
@@ -325,4 +282,110 @@ async fn ranking_follows_the_match_not_the_kind_or_the_age_of_the_embedding() {
         );
     }
     app.finish().await;
+}
+
+/// A real MiniLM paraphrase of a personal rule merges into the first row at save time.
+#[tokio::test]
+async fn paraphrase_merges_on_save() {
+    let Some(model) = model() else { return };
+    let Some(app) = App::with_model(Some(model)).await else {
+        return;
+    };
+    let owner = app.admin("owner").await;
+    let first = json!({
+        "kind": "rule",
+        "title": "Store money as integer cents",
+        "summary": "Never store money as floats; use integer cents everywhere.",
+        "reason": "money and the test says why",
+        "scope": "personal",
+    });
+    let second = json!({
+        "kind": "rule",
+        "title": "Store money as integer cents.",
+        "summary": "Never store money as floats; use integer cents everywhere!",
+        "reason": "money and the test says why",
+        "scope": "personal",
+    });
+    let saved = app.post("remember", first, &owner).await;
+    let id = saved["id"].as_str().unwrap().to_owned();
+    assert_eq!(saved["deduplicated"], false);
+    app.settle().await;
+    let stored: String =
+        sqlx::query_scalar("SELECT embedding::text FROM memories WHERE memory_id = $1")
+            .bind(&id)
+            .fetch_one(app.db.store.pool())
+            .await
+            .unwrap();
+    let stored = parse_vector(&stored);
+    let again_text = embedding_text(&second);
+    let started = std::time::Instant::now();
+    let again = app
+        .state
+        .embeddings
+        .as_ref()
+        .unwrap()
+        .query(&again_text)
+        .await
+        .expect("embed the paraphrase");
+    let embed_time = started.elapsed();
+    let cosine = cosine(&stored, &again);
+    println!("paraphrase cosine {cosine}; one query embed {embed_time:?}");
+    assert!(
+        cosine >= 0.85,
+        "paraphrase cosine {cosine} is below the merge line"
+    );
+    let merged = app.post("remember", second, &owner).await;
+    assert_eq!(merged["id"], id, "{merged}");
+    assert_eq!(merged["deduplicated"], true, "{merged}");
+    let hint = format!("merged into {id}: a similar rule already exists");
+    assert!(
+        merged["hints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == &hint),
+        "{merged}"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM memories")
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    app.finish().await;
+}
+
+fn embedding_text(body: &serde_json::Value) -> String {
+    let input: cairn_core::memory::SaveInput = serde_json::from_value(body.clone()).unwrap();
+    let redact = cairn_core::capture::redact_sensitive_content;
+    let fields = cairn_core::memory::Fields::parse(input.kind, input.fields.clone())
+        .unwrap()
+        .map_text(redact);
+    let title = redact(input.title.trim());
+    let summary = redact(input.summary.trim());
+    let reason = redact(input.reason.trim());
+    let evidence = cairn_core::memory::identity::normalize_evidence(&[]);
+    let entities = cairn_core::process::entities::derive_with_evidence(
+        &[
+            title.as_str(),
+            summary.as_str(),
+            reason.as_str(),
+            fields.text().as_str(),
+        ],
+        &evidence,
+        &cairn_core::capture::WorkContext::default(),
+    );
+    cairn_core::process::embed::embedding_text_parts(&title, &summary, &reason, &fields, &entities)
+}
+
+fn parse_vector(text: &str) -> Vec<f32> {
+    text.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|item| item.trim().parse().unwrap())
+        .collect()
+}
+
+fn cosine(left: &[f32], right: &[f32]) -> f32 {
+    left.iter().zip(right).map(|(a, b)| a * b).sum()
 }

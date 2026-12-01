@@ -87,10 +87,7 @@ async fn long_titles_and_summaries_save_with_a_size_hint_up_to_the_cap() {
         .iter()
         .find(|card| card["id"] == id)
         .unwrap_or_else(|| panic!("{found}"));
-    assert_eq!(
-        card["summary"],
-        format!("{}\u{2026}", summary.chars().take(239).collect::<String>())
-    );
+    assert_eq!(card["summary"], "Long summaries are kept as sent.\u{2026}");
 
     let (status, body) = app
         .send(

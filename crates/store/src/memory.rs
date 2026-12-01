@@ -4,11 +4,14 @@ use crate::{Result, Store, StoreError};
 use cairn_core::capture::WorkContext;
 use cairn_core::id::{new_id, now_seconds};
 use cairn_core::memory::coaching::save_hints;
+use cairn_core::memory::identity::evidence_hash;
 use cairn_core::memory::model::Rank;
+use cairn_core::memory::validate::LIST_MAX_ITEMS;
 use cairn_core::memory::{
     Context, Entity, EntityKind, Fields, Kind, Link, Memory, Relation, SaveInput, Scope, Status,
     TrustLevel, Usage,
 };
+use cairn_core::process::consolidate::MERGE_AT;
 use cairn_core::process::jobs::JobKind;
 use cairn_core::process::prepare::prepare_coached_save;
 use cairn_core::process::{NewMemory, Origin, prepare_save};
@@ -359,8 +362,16 @@ impl Store {
         input: SaveInput,
         work: &WorkContext,
     ) -> Result<Saved> {
-        self.save_as(person_id, input, work, SaveSource::StrictAgent, None, None)
-            .await
+        self.save_as(
+            person_id,
+            input,
+            work,
+            SaveSource::StrictAgent,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     /// Explicit agent save with advisory coaching and optional device provenance.
@@ -371,8 +382,16 @@ impl Store {
         work: &WorkContext,
         device_id: Option<&str>,
     ) -> Result<Saved> {
-        self.save_as(person_id, input, work, SaveSource::Agent, device_id, None)
-            .await
+        self.save_as(
+            person_id,
+            input,
+            work,
+            SaveSource::Agent,
+            device_id,
+            None,
+            None,
+        )
+        .await
     }
 
     /// An agent save that records provenance when `session_id` is an existing session.
@@ -392,6 +411,29 @@ impl Store {
             SaveSource::Agent,
             device_id,
             session_id,
+            None,
+        )
+        .await
+    }
+
+    /// `save_from_session`, plus the caller's embedding of this save. `None` inserts as today.
+    pub async fn save_from_session_with_embedding(
+        &self,
+        person_id: &str,
+        input: SaveInput,
+        work: &WorkContext,
+        device_id: Option<&str>,
+        session_id: Option<&str>,
+        embedding: Option<Vec<f32>>,
+    ) -> Result<Saved> {
+        self.save_as(
+            person_id,
+            input,
+            work,
+            SaveSource::Agent,
+            device_id,
+            session_id,
+            embedding,
         )
         .await
     }
@@ -404,6 +446,7 @@ impl Store {
         source: SaveSource,
         device_id: Option<&str>,
         session_id: Option<&str>,
+        embedding: Option<Vec<f32>>,
     ) -> Result<Saved> {
         let mut project_id = if work.chat.is_none() {
             self.context_project(person_id, work, device_id).await?
@@ -425,6 +468,7 @@ impl Store {
             source,
             device_id,
             project_id.as_deref(),
+            embedding.as_deref(),
         )
         .await?;
         if !saved.deduplicated
@@ -1249,6 +1293,7 @@ pub(crate) async fn save_in_tx(
     source: SaveSource,
     device_id: Option<&str>,
     project_id: Option<&str>,
+    embedding: Option<&[f32]>,
 ) -> Result<Saved> {
     let aliases: Vec<String> = input
         .aliases
@@ -1286,6 +1331,7 @@ pub(crate) async fn save_in_tx(
         None,
         device_id,
         matches!(source, SaveSource::Agent),
+        embedding,
     )
     .await?;
     if !saved.deduplicated {
@@ -1387,6 +1433,120 @@ async fn insert_memory_row(
     .await?)
 }
 
+/// The closest active neighbour at cosine >= `MERGE_AT` in this save's cohort, if the caller
+/// supplied a vector. Exact-identity rows are left for the conflict path. Global, system, handoff
+/// and `supersedes` saves do not merge.
+async fn nearest_merge(
+    tx: &mut PgConnection,
+    person_id: &str,
+    project_id: Option<&str>,
+    new: &NewMemory,
+    vector: &[f32],
+) -> Result<Option<String>> {
+    if new.origin != Origin::Agent
+        || new.kind == Kind::Handoff
+        || new.supersedes.is_some()
+        || new.scope == Scope::Global
+    {
+        return Ok(None);
+    }
+    let vector = crate::embed::vector_text(vector);
+    let threshold = f64::from(MERGE_AT);
+    let id = match new.scope {
+        Scope::Personal => {
+            sqlx::query_scalar(
+                "WITH cohort AS MATERIALIZED (
+                    SELECT m.memory_id, m.embedding FROM memories m
+                     WHERE m.embedding IS NOT NULL AND m.status = 'active'
+                       AND m.kind = $4 AND m.scope = 'personal' AND m.owner_id = $2
+                       AND m.chat_id_hash IS NOT DISTINCT FROM $7
+                       AND NOT (m.identity_hash = $5 AND coalesce(m.project_id, '') = coalesce($3, ''))
+                 )
+                 SELECT memory_id FROM cohort
+                  WHERE 1 - (embedding <=> $1::vector) >= $6
+                  ORDER BY embedding <=> $1::vector, memory_id
+                  LIMIT 1",
+            )
+            .bind(&vector)
+            .bind(person_id)
+            .bind(project_id)
+            .bind(new.kind.as_str())
+            .bind(&new.identity_hash)
+            .bind(threshold)
+            .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
+            .fetch_optional(&mut *tx)
+            .await?
+        }
+        Scope::Project => {
+            let Some(project_id) = project_id else {
+                return Ok(None);
+            };
+            sqlx::query_scalar(
+                "WITH cohort AS MATERIALIZED (
+                    SELECT m.memory_id, m.embedding FROM memories m
+                     WHERE m.embedding IS NOT NULL AND m.status = 'active'
+                       AND m.kind = $4 AND m.scope = 'project' AND m.project_id = $3
+                       AND EXISTS (SELECT 1 FROM project_members pm
+                                    WHERE pm.project_id = m.project_id AND pm.person_id = m.owner_id)
+                       AND NOT (m.owner_id = $2 AND m.identity_hash = $5
+                                AND coalesce(m.project_id, '') = coalesce($3, ''))
+                 )
+                 SELECT memory_id FROM cohort
+                  WHERE 1 - (embedding <=> $1::vector) >= $6
+                  ORDER BY embedding <=> $1::vector, memory_id
+                  LIMIT 1",
+            )
+            .bind(&vector)
+            .bind(person_id)
+            .bind(project_id)
+            .bind(new.kind.as_str())
+            .bind(&new.identity_hash)
+            .bind(threshold)
+            .fetch_optional(&mut *tx)
+            .await?
+        }
+        Scope::Global => None,
+    };
+    Ok(id)
+}
+
+/// Proof + 1 and the new evidence unioned onto `id`. Text stays as stored.
+async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<Saved> {
+    let row = sqlx::query(
+        "SELECT evidence, evidence_count FROM memories WHERE memory_id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let mut evidence: Vec<String> = row.try_get("evidence")?;
+    let count: i32 = row.try_get("evidence_count")?;
+    for item in &new.evidence {
+        if evidence.len() < LIST_MAX_ITEMS && !evidence.contains(item) {
+            evidence.push(item.clone());
+        }
+    }
+    sqlx::query(
+        "UPDATE memories SET evidence = $2, evidence_count = $3, evidence_hash = $4,
+                proof_count = proof_count + 1, updated_at = now()
+          WHERE memory_id = $1",
+    )
+    .bind(id)
+    .bind(&evidence)
+    .bind(count + new.evidence.len() as i32)
+    .bind(evidence_hash(&evidence))
+    .execute(&mut *tx)
+    .await?;
+    Ok(Saved {
+        id: id.to_owned(),
+        status: Status::Active,
+        deduplicated: true,
+        hints: vec![format!(
+            "merged into {id}: a similar {} already exists",
+            new.kind.as_str()
+        )],
+    })
+}
+
 /// Inserts a derived memory with its entities, usage row, agent links and embed job. An identical
 /// memory (same owner, scope, project and identity hash) returns as a duplicate. A forgotten one
 /// is a 409. `fixed_id` is for a caller that already chose the id.
@@ -1398,6 +1558,7 @@ pub(crate) async fn insert_memory(
     fixed_id: Option<&str>,
     device_id: Option<&str>,
     coach: bool,
+    embedding: Option<&[f32]>,
 ) -> Result<Saved> {
     lock_project_memory(tx, new.scope, project_id).await?;
     let project_id = if new.scope == Scope::Global || new.chat_id_hash.is_some() {
@@ -1405,6 +1566,11 @@ pub(crate) async fn insert_memory(
     } else {
         project_id
     };
+    if let Some(vector) = embedding
+        && let Some(existing) = nearest_merge(tx, person_id, project_id, new, vector).await?
+    {
+        return merge_save(tx, &existing, new).await;
+    }
     let id = fixed_id.map_or_else(|| new_id("mem"), str::to_owned);
     let mut hints = if coach && new.kind != Kind::Handoff {
         let duplicate = crate::consolidate::save_duplicate(tx, person_id, project_id, new).await?;
@@ -1721,6 +1887,7 @@ impl Store {
             None,
             None,
             false,
+            None,
         )
         .await?;
         if saved.deduplicated {

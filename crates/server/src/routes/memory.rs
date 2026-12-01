@@ -38,12 +38,63 @@ impl Coaching {
     /// The store's coaching hints (they made the save a candidate) plus size notes, which change
     /// nothing about the save and ask for no second one.
     fn from_saved(saved: &mut Saved, title: &str, summary: &str) -> Option<Self> {
-        let improve = (!saved.hints.is_empty())
-            .then(|| format!("Improve it: save again with supersedes={}.", saved.id));
         let mut hints = std::mem::take(&mut saved.hints);
+        // A merge hint is the result, not a request to save a replacement.
+        let coaching = hints.iter().any(|hint| !hint.starts_with("merged into "));
+        let improve =
+            coaching.then(|| format!("Improve it: save again with supersedes={}.", saved.id));
         hints.extend(length_hints(title, summary));
         (!hints.is_empty()).then_some(Self { hints, improve })
     }
+}
+
+/// Embedding text for this save, using the same redaction and entity derivation as the embed job.
+/// Global, handoff and `supersedes` saves are not merged, so they are not embedded here.
+fn save_embedding_text(input: &SaveInput, context: &WorkContext) -> Option<String> {
+    if input.supersedes.is_some()
+        || input.kind == Kind::Handoff
+        || input.scope == Some(Scope::Global)
+    {
+        return None;
+    }
+    let redact = cairn_core::capture::redact_sensitive_content;
+    let fields = cairn_core::memory::Fields::parse(input.kind, input.fields.clone())
+        .ok()?
+        .map_text(redact);
+    let title = redact(input.title.trim());
+    let summary = redact(input.summary.trim());
+    let reason = redact(input.reason.trim());
+    let evidence = cairn_core::memory::identity::normalize_evidence(
+        &input
+            .evidence
+            .iter()
+            .map(|item| redact(item.trim()))
+            .collect::<Vec<_>>(),
+    );
+    let entities = cairn_core::process::entities::derive_with_evidence(
+        &[
+            title.as_str(),
+            summary.as_str(),
+            reason.as_str(),
+            fields.text().as_str(),
+        ],
+        &evidence,
+        context,
+    );
+    Some(cairn_core::process::embed::embedding_text_parts(
+        &title, &summary, &reason, &fields, &entities,
+    ))
+}
+
+/// One vector from the model already loaded on the server. `None` when there is no model, the
+/// text cannot be built, or inference fails: the save then inserts as it does today.
+async fn save_vector(
+    state: &AppState,
+    input: &SaveInput,
+    context: &WorkContext,
+) -> Option<Vec<f32>> {
+    let text = save_embedding_text(input, context)?;
+    state.embeddings.as_ref()?.query(&text).await
 }
 
 /// An id, under any of the names the console, the CLI and the hook use.
@@ -171,14 +222,16 @@ pub async fn remember(
     let input: SaveInput =
         serde_json::from_value(body).map_err(|e| ApiError::invalid(e.to_string()))?;
     let (title, summary) = (input.title.clone(), input.summary.clone());
+    let embedding = save_vector(&state, &input, &context).await;
     let mut saved = state
         .store
-        .save_from_session(
+        .save_from_session_with_embedding(
             &account.person_id,
             input,
             &context,
             caller.device_id.as_deref(),
             session_id.as_deref(),
+            embedding,
         )
         .await?;
     Ok(Json(Receipt {
@@ -247,9 +300,12 @@ async fn save_item(
         }
     };
     let (title, summary) = (input.title.clone(), input.summary.clone());
+    let embedding = save_vector(state, &input, context).await;
     match state
         .store
-        .save_from_session(person_id, input, context, device_id, session_id)
+        .save_from_session_with_embedding(
+            person_id, input, context, device_id, session_id, embedding,
+        )
         .await
     {
         Ok(mut saved) => ItemResult {

@@ -1006,3 +1006,352 @@ async fn alias_limits() {
     assert_eq!(kept, 5);
     db.finish().await;
 }
+
+fn basis() -> Vec<f32> {
+    let mut vector = vec![0.0; 384];
+    vector[0] = 1.0;
+    vector
+}
+
+/// Unit vector whose cosine with `basis()` is `cosine`.
+fn near(cosine: f32) -> Vec<f32> {
+    let mut vector = vec![0.0; 384];
+    vector[0] = cosine;
+    vector[1] = (1.0 - cosine * cosine).sqrt();
+    vector
+}
+
+fn note(title: &str, summary: &str, evidence: &str) -> cairn_core::memory::SaveInput {
+    save_input(serde_json::json!({
+        "kind": "rule",
+        "title": title,
+        "summary": summary,
+        "reason": "Agreed in the release review and written down here.",
+        "evidence": [evidence],
+    }))
+}
+
+async fn save_near(
+    store: &Store,
+    person: &str,
+    input: cairn_core::memory::SaveInput,
+    work: &WorkContext,
+    vector: Option<Vec<f32>>,
+) -> cairn_store::memory::Saved {
+    store
+        .save_from_session_with_embedding(person, input, work, None, None, vector)
+        .await
+        .unwrap()
+}
+
+async fn embed(store: &Store, id: &str, vector: &[f32]) {
+    store
+        .upsert_embedding(id, &current_embedding_hash(store, id).await, vector)
+        .await
+        .unwrap();
+}
+
+async fn rows(store: &Store) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM memories")
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_personal_paraphrase_merges_into_the_existing_memory() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let again = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+            "docs/runbook.md",
+        ),
+        &work,
+        Some(near(0.90)),
+    )
+    .await;
+    assert_eq!(again.id, first.id);
+    assert!(again.deduplicated);
+    assert_eq!(
+        again.hints,
+        vec![format!(
+            "merged into {}: a similar rule already exists",
+            first.id
+        )]
+    );
+    assert_eq!(rows(&db.store).await, 1);
+    let got = db.store.get(&me, &first.id).await.unwrap();
+    assert_eq!(got.title, "Deploy from the main branch");
+    assert_eq!(got.proof_count, 2);
+    assert_eq!(
+        got.evidence,
+        ["docs/release.md".to_owned(), "docs/runbook.md".to_owned()]
+    );
+    assert_eq!(got.evidence_count, 2);
+    let hash: String =
+        sqlx::query_scalar("SELECT evidence_hash FROM memories WHERE memory_id = $1")
+            .bind(&first.id)
+            .fetch_one(db.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        hash,
+        cairn_core::memory::identity::evidence_hash(&got.evidence)
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn project_paraphrases_merge_across_members() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let owner = db.person("owner").await;
+    let member = db.person("member").await;
+    let (project, _) = db
+        .store
+        .init_project(&owner, "github.com/acme/merge", None)
+        .await
+        .unwrap();
+    db.store
+        .join_project(&member, &project.project_id, None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let first = save_near(
+        &db.store,
+        &owner,
+        note(
+            "Queue claims use leases",
+            "A worker holds a claim only until the lease expires.",
+            "src/jobs/queue.rs",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let again = save_near(
+        &db.store,
+        &member,
+        note(
+            "Workers lease queue claims",
+            "Claims last only as long as the worker's lease.",
+            "docs/queue.md",
+        ),
+        &work,
+        Some(near(0.90)),
+    )
+    .await;
+    assert_eq!(again.id, first.id);
+    assert!(again.deduplicated);
+    assert_eq!(
+        again.hints,
+        vec![format!(
+            "merged into {}: a similar rule already exists",
+            first.id
+        )]
+    );
+    assert_eq!(rows(&db.store).await, 1);
+    let got = db.store.get(&owner, &first.id).await.unwrap();
+    assert_eq!(got.proof_count, 2);
+    assert_eq!(got.evidence_count, 2);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_different_kind_does_not_merge() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let fact = save_near(
+        &db.store,
+        &me,
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "title": "Ship releases off main",
+            "summary": "Deploys are cut from the main branch once checks pass.",
+            "reason": "Agreed in the release review and written down here.",
+            "fields": {"source": "the release notes"},
+        })),
+        &work,
+        Some(near(0.99)),
+    )
+    .await;
+    assert!(!fact.deduplicated);
+    assert_ne!(fact.id, first.id);
+    assert_eq!(rows(&db.store).await, 2);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn personal_does_not_merge_with_project_or_another_chat() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/scopes", None)
+        .await
+        .unwrap();
+    let personal = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &WorkContext::default(),
+        None,
+    )
+    .await;
+    embed(&db.store, &personal.id, &basis()).await;
+    let project_save = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+            "docs/runbook.md",
+        ),
+        &in_project(&project.project_id),
+        Some(near(0.90)),
+    )
+    .await;
+    assert!(!project_save.deduplicated);
+    assert_ne!(project_save.id, personal.id);
+    let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
+        "platform": "telegram",
+        "kind": "dm",
+        "chat_id_hash": "b".repeat(64),
+    }))
+    .unwrap();
+    let tagged = save_near(
+        &db.store,
+        &me,
+        note(
+            "Chat releases stay on main",
+            "This chat cuts deploys from main after the checks pass.",
+            "docs/chat.md",
+        ),
+        &WorkContext {
+            chat: Some(chat),
+            ..WorkContext::default()
+        },
+        Some(near(0.90)),
+    )
+    .await;
+    assert!(!tagged.deduplicated);
+    assert_ne!(tagged.id, personal.id);
+    assert_eq!(rows(&db.store).await, 3);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_save_with_supersedes_never_merges() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let mut next = note(
+        "Ship releases off main",
+        "Deploys are cut from the main branch once checks pass.",
+        "docs/runbook.md",
+    );
+    next.supersedes = Some(first.id.clone());
+    let saved = save_near(&db.store, &me, next, &work, Some(near(0.90))).await;
+    assert!(!saved.deduplicated);
+    assert_ne!(saved.id, first.id);
+    assert_eq!(rows(&db.store).await, 2);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_distant_memory_inserts_a_new_row() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let other = save_near(
+        &db.store,
+        &me,
+        note(
+            "Backup the database nightly",
+            "A fresh dump is taken every night and kept for a week.",
+            "docs/backup.md",
+        ),
+        &work,
+        Some(near(0.80)),
+    )
+    .await;
+    assert!(!other.deduplicated);
+    assert_ne!(other.id, first.id);
+    assert_eq!(rows(&db.store).await, 2);
+    assert_eq!(db.store.get(&me, &first.id).await.unwrap().proof_count, 1);
+    db.finish().await;
+}

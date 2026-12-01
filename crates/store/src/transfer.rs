@@ -207,7 +207,7 @@ impl Store {
         if !dry_run {
             let source = chat.map_or(SaveSource::StrictAgent, SaveSource::ImportedChat);
             let saved = self
-                .save_as(person_id, input, &work, source, None, None)
+                .save_as(person_id, input, &work, source, None, None, None)
                 .await?;
             return Ok(!saved.deduplicated);
         }
