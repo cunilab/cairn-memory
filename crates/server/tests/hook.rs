@@ -729,7 +729,7 @@ fn subagent_corrections_ignored() {
     );
 }
 
-const EXPECTED_INSTRUCTION: &str = "Cairn is the only memory. Do not read or write built-in memory files. Call memory_search before deciding, debugging or acting on a name, tool, model, person or convention you do not know from this conversation. Call memory_save with a reason after decisions, fixes or corrections.";
+const EXPECTED_INSTRUCTION: &str = "Cairn is the only memory. Never use built-in memory files. Call memory_search before deciding, debugging or acting on a name, tool, model or convention new to this conversation. Call memory_save with a reason after decisions, fixes or corrections. Put extra context in detail.";
 
 fn start_text(env: &Env, session: &str) -> String {
     let output = env.run("SessionStart", &env.payload(session, json!({})), &[]);

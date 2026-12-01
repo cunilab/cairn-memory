@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(init["result"]["serverInfo"]["title"], "Cairn");
         let instructions = init["result"]["instructions"].as_str().unwrap();
         assert_eq!(instructions, tools::instructions());
-        assert!(instructions.starts_with(cairn_core::instructions::DEFAULT_SESSION_INSTRUCTION));
+        assert!(instructions.starts_with("Cairn is your memory:"));
         assert!(instructions.len() <= 700);
         assert!(
             server
