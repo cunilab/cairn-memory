@@ -1509,7 +1509,7 @@ async fn pins_are_web_only_and_both_brief_layers_deduplicate_automatic_recall() 
     let essential = save_rule("Startup policy").await;
     let superseded = save_rule("Previous policy").await;
     let forgotten = save_rule("Retired policy").await;
-    save(
+    let feature = save(
         &app,
         &device,
         json!({
@@ -1579,17 +1579,26 @@ async fn pins_are_web_only_and_both_brief_layers_deduplicate_automatic_recall() 
     .unwrap();
     assert_eq!(data["L0 Identity"][0]["id"], pin);
     assert_eq!(data["L0 Identity"][0]["age"], "3d");
-    assert_eq!(data["L1 Essential"][0]["id"], essential);
     assert_eq!(data["L0 Identity"].as_array().unwrap().len(), 1, "{text}");
-    assert_eq!(data["L1 Essential"].as_array().unwrap().len(), 1, "{text}");
+    let essential_ids: Vec<&str> = data["L1 Essential"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(essential_ids.len(), 2, "{text}");
+    assert!(
+        essential_ids.contains(&essential.as_str()) && essential_ids.contains(&feature.as_str()),
+        "{text}"
+    );
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT memory_id FROM session_shown WHERE session_id = 'layers' AND source = 'brief'",
     )
     .fetch_all(app.db.store.pool())
     .await
     .unwrap();
-    assert_eq!(ids.len(), 2);
-    assert!(ids.contains(&pin) && ids.contains(&essential));
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&pin) && ids.contains(&essential) && ids.contains(&feature));
     let topic = |session| {
         app.post(
             "session/topic",

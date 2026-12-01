@@ -822,7 +822,7 @@ async fn repo_state_marks_stale_only_when_sure_the_file_is_gone() {
 }
 
 #[tokio::test]
-async fn repo_state_never_rewrites_another_members_branches_or_handoffs() {
+async fn repo_state_promotes_every_members_memories_but_not_handoffs() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -846,7 +846,10 @@ async fn repo_state_never_rewrites_another_members_branches_or_handoffs() {
     let mut report = state(&pid, "main");
     report.merged_branches = strings(&["dev"]);
     let out = store.repo_state(&a, &report).await.unwrap();
-    assert_eq!(out.promoted, 1, "only the reporter's own rows move");
+    assert_eq!(
+        out.promoted, 2,
+        "every member's rows on the merged branch move"
+    );
     let branch = |id: String| {
         let store = store.clone();
         async move {
@@ -860,7 +863,7 @@ async fn repo_state_never_rewrites_another_members_branches_or_handoffs() {
         }
     };
     assert_eq!(branch(mine).await.as_deref(), Some("main"));
-    assert_eq!(branch(theirs).await.as_deref(), Some("dev"));
+    assert_eq!(branch(theirs).await.as_deref(), Some("main"));
     let expired: Vec<(String, bool)> = sqlx::query(
         "SELECT owner_id, coalesce(expires_at <= now(), false) AS expired FROM memories WHERE kind = 'handoff'",
     )
@@ -874,6 +877,83 @@ async fn repo_state_never_rewrites_another_members_branches_or_handoffs() {
     for (owner, expired) in expired {
         assert!(!expired, "{owner} handoff stays");
     }
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn merge_promotes_another_members_memory_and_keeps_its_date_handoff_and_status() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, a, b) = (&db.store, db.person("a").await, db.person("b").await);
+    let pid = project(&db, &a).await;
+    store.join_project(&b, &pid, None).await.unwrap();
+    let theirs = saved_on(&db, &b, &pid, "Billing rounds to cents", "dev").await;
+    let status_id = store
+        .save(
+            &b,
+            save_input(json!({
+                "kind": "status",
+                "scope": "project",
+                "title": "Feature plan stays on its branch",
+                "summary": "The feature plan describes work that has not merged.",
+                "reason": "because the test needs one"
+            })),
+            &work(&pid, "dev", &[], &[]),
+        )
+        .await
+        .unwrap()
+        .id;
+    store
+        .capture(&b, edit_capture("e2", "sb", "dev", "src/b.rs", &pid))
+        .await
+        .unwrap();
+    store.end_session(&b, "sb").await.unwrap();
+    assert!(store.distill_session(&b, "sb").await.unwrap().handoff);
+    let stamp = |id: String| {
+        let store = store.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT updated_at::text FROM memories WHERE memory_id = $1",
+            )
+            .bind(id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    };
+    let branch = |id: String| {
+        let store = store.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT repo_branch FROM memories WHERE memory_id = $1",
+            )
+            .bind(id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    };
+    let before = stamp(theirs.clone()).await;
+    let mut report = state(&pid, "main");
+    report.merged_branches = strings(&["dev"]);
+    let out = store.repo_state(&a, &report).await.unwrap();
+    assert_eq!(out.promoted, 1, "the other member's memory moves");
+    assert_eq!(branch(theirs.clone()).await.as_deref(), Some("main"));
+    assert_eq!(
+        stamp(theirs).await,
+        before,
+        "promotion leaves updated_at alone"
+    );
+    assert_eq!(branch(status_id).await.as_deref(), Some("dev"));
+    let handoff_branch: Option<String> = sqlx::query_scalar(
+        "SELECT repo_branch FROM memories WHERE kind = 'handoff' AND project_id = $1",
+    )
+    .bind(&pid)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(handoff_branch.as_deref(), Some("dev"));
     db.finish().await;
 }
 

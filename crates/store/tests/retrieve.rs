@@ -3972,3 +3972,67 @@ async fn brief_lists_the_active_status_first_and_topic_skips_status() {
     );
     db.finish().await;
 }
+
+#[tokio::test]
+async fn brief_shows_a_project_decision_from_another_branch_and_hides_that_branch_status() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("branch-brief").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/branch-brief", None)
+        .await
+        .unwrap();
+    let on = |branch: &str| WorkContext {
+        project_id: Some(project.project_id.clone()),
+        repository: Some("github.com/acme/branch-brief".into()),
+        branch: Some(branch.into()),
+        ..WorkContext::default()
+    };
+    let decision = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "decision",
+                "scope": "project",
+                "title": "Ship the queue on every branch",
+                "summary": "The queue decision applies on every project branch.",
+                "reason": "because the test needs one"
+            })),
+            &on("feature-x"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let status = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "status",
+                "scope": "project",
+                "title": "Feature checkout plan for the release",
+                "summary": "The feature checkout plan covers work still on that branch.",
+                "reason": "because the test needs one"
+            })),
+            &on("feature-x"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let brief = store
+        .brief(&me, &on("main"), None, BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(
+        brief.memory_ids.contains(&decision),
+        "feature-x decision missing from the main brief: {}",
+        brief.text
+    );
+    assert!(
+        !brief.memory_ids.contains(&status) && !brief.text.contains(&status),
+        "feature-x status leaked into the main brief: {}",
+        brief.text
+    );
+    db.finish().await;
+}
