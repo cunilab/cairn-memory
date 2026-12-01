@@ -819,7 +819,7 @@ async fn search_budget_caps_bytes_and_kind_filters() {
 }
 
 #[tokio::test]
-async fn hook_replies_count_shown_and_agent_search_and_get_count_used() {
+async fn hook_replies_count_shown_search_seen_and_get_used() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;
     let device = app.device(&admin, "laptop").await;
@@ -863,17 +863,18 @@ async fn hook_replies_count_shown_and_agent_search_and_get_count_used() {
     assert_eq!(search["results"][0]["trust"], "normal");
     let after_search = usage().await;
     assert_eq!(after_search["shown"], 2);
-    assert_eq!(after_search["fetched"], 1);
+    assert_eq!(after_search["fetched"], 0);
+    assert_eq!(after_search["seen"], 1);
     let get = app.post("get", json!({"ids": [&id]}), &device).await;
-    assert_eq!(get["memories"][0]["trust"], "normal · used 1×");
+    assert_eq!(get["memories"][0]["trust"], "normal");
     let after_get = usage().await;
-    assert_eq!(after_get["fetched"], 2);
+    assert_eq!(after_get["fetched"], 1);
     assert_eq!(after_get["detail_opened"], 0);
     app.post("get", json!({"ids": [&id], "detail": true}), &device)
         .await;
     let after_detail = usage().await;
     assert_eq!(after_detail["shown"], 2);
-    assert_eq!(after_detail["fetched"], 3);
+    assert_eq!(after_detail["fetched"], 2);
     assert_eq!(after_detail["detail_opened"], 1);
     assert!(after_detail["last_used_at"].is_number());
     app.finish().await;
@@ -922,8 +923,11 @@ async fn brief_and_concurrent_topics_share_a_trusted_eight_card_budget() {
     let brief_body = json!({"session_id": "shared", "context": {"project_id": project_id}});
     let brief = app.post("session/brief", brief_body.clone(), &device).await;
     let text = brief["brief"].as_str().unwrap();
+    // 0.1.16: rules are {id, title} one-liners.
     assert!(
-        text.contains(&shared) && text.contains(r#""why":"project rule""#),
+        text.contains(&format!(
+            r#"{{"id":"{shared}","title":"Shared lookup rule"}}"#
+        )),
         "{brief}"
     );
     for label in ["Candidate rule", "Doubted rule"] {
@@ -1203,13 +1207,15 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
         .await["project_id"]
         .clone();
     let context = json!({"project_id": project, "files": ["src/push.rs"]});
+    // A project decision: preferences are never muted (0.1.16), decisions still are.
     let id = save(
         &app,
         &device,
         json!({
-            "kind": "preference", "scope": "personal", "title": "Sol means Codex on high effort",
+            "kind": "decision", "scope": "project", "title": "Sol means Codex on high effort",
             "summary": "Launch the worker on high effort when asked to work with Sol.",
             "reason": "The coordinator specifies this worker by its short name.",
+            "fields": {"context": "The coordinator names workers by short labels."},
             "context": context
         }),
     )
@@ -1236,7 +1242,8 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
             "session_id": session, "prompt": text, "context": {"project_id": project}
         })
     };
-    let query = "Can we proceed with sol?";
+    // A decision has no named-preference boost, so the prompt must match its words.
+    let query = "Should we launch Sol on high effort?";
     let run = |session, text| app.post("session/prompt-recall", prompt(session, text), &device);
     for skip in [
         "with sol",
@@ -1253,7 +1260,7 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
         let reply = run(session, query).await;
         let text = reply["text"].as_str().unwrap();
         assert!(
-            text.contains(r#"why: matches "sol" in your prompt"#),
+            text.contains(r#"why: matches "effort" in your prompt"#),
             "{reply}"
         );
         assert!(text.len() <= 300);
@@ -1302,19 +1309,21 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
         )
         .await;
     assert_eq!(ids(&search), std::slice::from_ref(&id));
-    assert!(
-        run("revived", query).await["text"]
-            .as_str()
-            .unwrap()
-            .contains("Sol means")
-    );
+    // 0.1.16: a search hit is only seen, so the card stays muted.
+    assert_eq!(run("revived", query).await["text"], "");
     let get = json!({"ids":[id], "session_id":"revived"});
     for _ in 0..2 {
         app.post("get", get.clone(), &device).await;
     }
+    // Gets in a session that never showed the card each credit one use and unmute it.
+    assert!(
+        run("revived-again", query).await["text"]
+            .as_str()
+            .unwrap()
+            .contains("Sol means")
+    );
     let view = app.get(&format!("memories/{id}"), &admin).await;
     assert_eq!(view["usage"]["pushed"], 4);
-    // One credit for the search hit and one for the session's gets (repeats count once).
     assert_eq!(view["usage"]["push_used"], 2);
     assert_eq!(view["trust_level"], before["trust_level"]);
 
@@ -1340,14 +1349,17 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
     let shared = format!("memories/{project_rule}");
     assert_eq!(app.get(&shared, &admin).await["usage"]["push_used"], 1);
     assert_eq!(app.get(&shared, &member).await["usage"]["push_used"], 0);
-    assert_eq!(
+    // Muting is per person: the member still gets the project decision.
+    assert!(
         app.post(
             "session/prompt-recall",
             prompt("other-person", query),
             &other
         )
-        .await["text"],
-        ""
+        .await["text"]
+            .as_str()
+            .unwrap()
+            .contains("Sol means")
     );
     assert!(
         !app.post(
@@ -1651,10 +1663,12 @@ async fn legacy_brief_keeps_identity_and_packs_essentials_within_1200_bytes() {
         )
         .await;
     let project_id = project["project_id"].as_str().unwrap();
+    // Pinned rules fill L0; unpinned decisions stay full L1 cards so the extended brief
+    // still exceeds 1,200 bytes (rules are one-liners since 0.1.16).
     sqlx::query(
         "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary,
                                evidence_hash, identity_hash, pinned_at)
-         SELECT 'brief_' || n, p.owner_id, p.project_id, 'project', 'rule', 'Brief card ' || n,
+         SELECT 'brief_' || n, p.owner_id, p.project_id, 'project', CASE WHEN n <= 2 THEN 'rule' ELSE 'decision' END, 'Brief card ' || n,
                 repeat('é', 120), 'e', 'brief_' || n, CASE WHEN n <= 2 THEN now() END
            FROM projects p CROSS JOIN generate_series(1, 8) n WHERE p.project_id = $1",
     )
@@ -2122,9 +2136,12 @@ async fn web_pin_summary_reports_quotas_and_overflow_matching_brief() {
     assert!(text.contains(&format!(
         "\"L0_not_shown\":\"{not_shown} more pinned not shown\""
     )));
-    // Unpinned personal rule reaches L1 with "personal rule" why-label.
+    // Unpinned personal rule reaches L1 as a one-liner (0.1.16).
     assert!(
-        text.contains(&per_ids[3]) && text.contains(r#""why":"personal rule""#),
+        text.contains(&format!(
+            r#"{{"id":"{}","title":"Personal rule number 3"}}"#,
+            per_ids[3]
+        )),
         "{text}"
     );
     app.finish().await;
