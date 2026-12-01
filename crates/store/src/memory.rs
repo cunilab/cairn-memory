@@ -1467,8 +1467,8 @@ async fn insert_memory_row(
 const RELATED_AT: f32 = 0.60;
 
 /// The closest active neighbour at cosine >= `MERGE_AT` in this save's cohort, if the caller
-/// supplied a vector. Exact-identity rows are left for the conflict path. Global, system, handoff
-/// and `supersedes` saves do not merge.
+/// supplied a vector. Exact-identity rows are left for the conflict path. Global, system, handoff,
+/// status and `supersedes` saves do not merge.
 async fn nearest_merge(
     tx: &mut PgConnection,
     person_id: &str,
@@ -1478,6 +1478,7 @@ async fn nearest_merge(
 ) -> Result<Option<String>> {
     if new.origin != Origin::Agent
         || new.kind == Kind::Handoff
+        || new.kind == Kind::Status
         || new.supersedes.is_some()
         || new.scope == Scope::Global
     {
@@ -1788,6 +1789,43 @@ pub(crate) async fn insert_memory(
     enqueue_tx(tx, JobKind::Embed, &id).await?;
     if new.kind != Kind::Handoff {
         enqueue_tx(tx, JobKind::Link, &id).await?;
+    }
+    if new.kind == Kind::Status {
+        // The newest status of a place replaces the older ones.
+        let older: Vec<String> = sqlx::query_scalar(
+            "SELECT memory_id FROM memories
+              WHERE kind = 'status' AND memory_id <> $1 AND status IN ('active','stale')
+                AND scope = $2 AND project_id IS NOT DISTINCT FROM $3
+                AND chat_id_hash IS NOT DISTINCT FROM $4
+                AND ($2 = 'project' OR owner_id = $5)
+              FOR UPDATE",
+        )
+        .bind(&id)
+        .bind(new.scope.as_str())
+        .bind(project_id)
+        .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
+        .bind(person_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        for old in older {
+            sqlx::query(
+                "INSERT INTO links (source_id, target_id, relation, origin)
+                 VALUES ($1, $2, 'supersedes', 'system')
+                 ON CONFLICT (source_id, target_id, relation) DO NOTHING",
+            )
+            .bind(&id)
+            .bind(&old)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE memories SET status = 'superseded', stale_cause = NULL,
+                        status_changed_at = now(), updated_at = now()
+                  WHERE memory_id = $1 AND status IN ('active','stale')",
+            )
+            .bind(&old)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     let related = match embedding {
         Some(vector) if new.origin == Origin::Agent && new.kind != Kind::Handoff => {

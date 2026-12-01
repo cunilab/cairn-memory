@@ -27,7 +27,7 @@ import type { ProjectView } from "@/lib/generated/ProjectView";
 import type { TrustLevel } from "@/lib/generated/TrustLevel";
 import { cn } from "@/lib/utils";
 
-const KINDS = ["decision", "rule", "gotcha", "procedure", "fact", "preference", "note", "handoff"];
+const KINDS = ["decision", "rule", "gotcha", "procedure", "fact", "preference", "note", "handoff", "status"];
 const STATUSES: FilterOption[] = [
   { value: "active", label: "Active" },
   { value: "stale", label: "Stale" },

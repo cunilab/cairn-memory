@@ -9,7 +9,12 @@ pub fn expires_at(_kind: Kind, _system: bool, _scope: Scope, _created_at: i64) -
 /// The scope a save gets when the agent names none.
 pub fn default_scope(kind: Kind, has_project: bool) -> Scope {
     match kind {
-        Kind::Decision | Kind::Rule | Kind::Gotcha | Kind::Procedure | Kind::Fact
+        Kind::Decision
+        | Kind::Rule
+        | Kind::Gotcha
+        | Kind::Procedure
+        | Kind::Fact
+        | Kind::Status
             if has_project =>
         {
             Scope::Project
@@ -63,6 +68,18 @@ mod tests {
         assert_eq!(
             resolve_scope(Kind::Rule, Some(Scope::Global), false),
             Ok(Scope::Global)
+        );
+    }
+
+    #[test]
+    fn status_parses_and_defaults_to_project_when_a_project_exists() {
+        assert_eq!("status".parse::<Kind>(), Ok(Kind::Status));
+        assert_eq!(Kind::Status.as_str(), "status");
+        assert_eq!(default_scope(Kind::Status, true), Scope::Project);
+        assert_eq!(default_scope(Kind::Status, false), Scope::Personal);
+        assert!(crate::memory::Fields::parse(Kind::Status, Some(serde_json::json!({}))).is_ok());
+        assert!(
+            crate::memory::Fields::parse(Kind::Status, Some(serde_json::json!({"x": 1}))).is_err()
         );
     }
 

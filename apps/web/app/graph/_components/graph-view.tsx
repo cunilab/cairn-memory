@@ -31,7 +31,7 @@ const RELATIONS = ["relates", "causes", "fixes", "depends_on", "contradicts", "s
   label: value.replaceAll("_", " "),
 }));
 const SCOPES = ["personal", "project", "global"].map((value) => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) }));
-const KINDS = ["decision", "rule", "gotcha", "procedure", "fact", "preference", "note", "handoff"].map((value) => ({
+const KINDS = ["decision", "rule", "gotcha", "procedure", "fact", "preference", "note", "handoff", "status"].map((value) => ({
   value,
   label: value.charAt(0).toUpperCase() + value.slice(1),
 }));

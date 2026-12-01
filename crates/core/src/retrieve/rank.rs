@@ -38,7 +38,7 @@ pub fn adjust(m: &Memory, ctx: &WorkContext, now: i64) -> f32 {
     let kind = match m.kind {
         Kind::Rule | Kind::Decision => 0.10,
         Kind::Gotcha | Kind::Procedure => 0.05,
-        Kind::Fact | Kind::Preference => 0.0,
+        Kind::Fact | Kind::Preference | Kind::Status => 0.0,
         Kind::Note => -0.05,
         Kind::Handoff => -0.10,
     };

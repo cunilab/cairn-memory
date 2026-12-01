@@ -1044,7 +1044,11 @@ impl Store {
                              OR coalesce(m.repo_branch = (SELECT default_branch FROM projects WHERE project_id = $2),
                                          m.repo_branch IN ('main','master'))))
                     OR (({personal} OR {project}) AND m.kind IN ('decision','gotcha','fact','procedure')
-                        AND m.proof_count >= {PROVEN_SAVES}))))
+                        AND m.proof_count >= {PROVEN_SAVES})
+                    OR (({personal} OR {project}) AND m.kind = 'status'
+                        AND (m.repo_branch IS NULL OR m.repo_branch = $3
+                             OR coalesce(m.repo_branch = (SELECT default_branch FROM projects WHERE project_id = $2),
+                                         m.repo_branch IN ('main','master')))))))
               {}",
             chat_visibility("m", 6), essential_order()
         ))
@@ -1318,7 +1322,7 @@ impl Store {
                FROM memories m
                JOIN entities e ON e.memory_id = m.memory_id
                LEFT JOIN usage u ON u.memory_id = m.memory_id
-              WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND {unmuted} AND m.kind <> 'handoff'
+              WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND {unmuted} AND m.kind NOT IN ('handoff','status')
                 AND m.memory_id <> ALL($6){}
                 AND ($8::text IS NULL OR m.scope <> 'project' OR m.project_id = $3)
                 AND ((e.kind = 'file' AND e.name = $2) OR (e.kind = 'module' AND e.name = $4)

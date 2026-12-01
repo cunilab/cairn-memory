@@ -57,6 +57,7 @@ fields_struct!(Fact { source: String });
 fields_struct!(Preference { example: String });
 fields_struct!(Note {});
 fields_struct!(Handoff { next_steps: Vec<String>, open_questions: Vec<String>, files: Vec<String> });
+fields_struct!(StatusFields {});
 
 /// Serialize only; the kind travels in `Memory::kind`.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -71,6 +72,7 @@ pub enum Fields {
     Preference(Preference),
     Note(Note),
     Handoff(Handoff),
+    Status(StatusFields),
 }
 
 impl Fields {
@@ -93,6 +95,7 @@ impl Fields {
             Kind::Preference => Self::Preference(serde_json::from_value(value).map_err(wrong)?),
             Kind::Note => Self::Note(serde_json::from_value(value).map_err(wrong)?),
             Kind::Handoff => Self::Handoff(serde_json::from_value(value).map_err(wrong)?),
+            Kind::Status => Self::Status(serde_json::from_value(value).map_err(wrong)?),
         })
     }
 
@@ -111,6 +114,7 @@ impl Fields {
             Self::Preference(_) => Kind::Preference,
             Self::Note(_) => Kind::Note,
             Self::Handoff(_) => Kind::Handoff,
+            Self::Status(_) => Kind::Status,
         }
     }
 
@@ -150,6 +154,7 @@ impl Fields {
             Self::Fact(value) => label(&mut out, "source", "Source", &value.source),
             Self::Preference(value) => label(&mut out, "example", "Example", &value.example),
             Self::Note(_) => {}
+            Self::Status(_) => {}
             Self::Handoff(value) => {
                 for item in &value.next_steps {
                     label(&mut out, "next_steps", "Next steps", item);

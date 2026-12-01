@@ -33,6 +33,7 @@ macro_rules! text_enum {
 text_enum!(Kind {
     Decision => "decision", Rule => "rule", Gotcha => "gotcha", Procedure => "procedure",
     Fact => "fact", Preference => "preference", Note => "note", Handoff => "handoff",
+    Status => "status",
 });
 text_enum!(Scope { Personal => "personal", Project => "project", Global => "global" });
 text_enum!(Status {

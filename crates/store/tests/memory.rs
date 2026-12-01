@@ -1659,3 +1659,245 @@ async fn a_merged_save_has_no_related() {
     assert_eq!(rows(&db.store).await, 1);
     db.finish().await;
 }
+
+fn status(title: &str, summary: &str, scope: &str) -> cairn_core::memory::SaveInput {
+    save_input(serde_json::json!({
+        "kind": "status",
+        "scope": scope,
+        "title": title,
+        "summary": summary,
+        "reason": "The plan changed after the design review this morning.",
+    }))
+}
+
+async fn memory_status(store: &Store, id: &str) -> String {
+    sqlx::query_scalar("SELECT status FROM memories WHERE memory_id = $1")
+        .bind(id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+async fn supersedes_link(store: &Store, source: &str, target: &str) -> (String, String) {
+    sqlx::query_as("SELECT relation, origin FROM links WHERE source_id = $1 AND target_id = $2")
+        .bind(source)
+        .bind(target)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_newer_project_status_supersedes_the_older_one() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/status", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let older = db
+        .store
+        .save(
+            &me,
+            status(
+                "Alpha plan for this project",
+                "The alpha plan is the current project status.",
+                "project",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    let newer = db
+        .store
+        .save(
+            &me,
+            status(
+                "Beta plan for this project",
+                "The beta plan replaced the alpha project status.",
+                "project",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(!newer.deduplicated);
+    assert_ne!(newer.id, older.id);
+    assert_eq!(memory_status(&db.store, &newer.id).await, "active");
+    assert_eq!(memory_status(&db.store, &older.id).await, "superseded");
+    assert_eq!(
+        supersedes_link(&db.store, &newer.id, &older.id).await,
+        ("supersedes".to_owned(), "system".to_owned())
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn personal_and_project_status_do_not_supersede_each_other() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/status", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let project_status = db
+        .store
+        .save(
+            &me,
+            status(
+                "Shared plan for this project",
+                "The shared plan is the project status for everyone.",
+                "project",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    let personal_status = db
+        .store
+        .save(
+            &me,
+            status(
+                "Private plan for this person",
+                "The private plan is this person's own status.",
+                "personal",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        memory_status(&db.store, &project_status.id).await,
+        "active",
+        "a personal status does not supersede the project status"
+    );
+    assert_eq!(
+        memory_status(&db.store, &personal_status.id).await,
+        "active"
+    );
+    let newer_project = db
+        .store
+        .save(
+            &me,
+            status(
+                "Updated shared plan for this project",
+                "The shared plan moved ahead for the whole project.",
+                "project",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert_eq!(memory_status(&db.store, &newer_project.id).await, "active");
+    assert_eq!(
+        memory_status(&db.store, &project_status.id).await,
+        "superseded"
+    );
+    assert_eq!(
+        memory_status(&db.store, &personal_status.id).await,
+        "active",
+        "a project status does not supersede the personal status"
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn personal_statuses_of_different_people_do_not_supersede() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let ann = db.person("ann").await;
+    let bo = db.person("bo").await;
+    let (project, _) = db
+        .store
+        .init_project(&ann, "github.com/acme/status", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let ann_status = db
+        .store
+        .save(
+            &ann,
+            status(
+                "Ann plan for this project",
+                "Ann keeps a personal plan beside the project.",
+                "personal",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    let bo_status = db
+        .store
+        .save(
+            &bo,
+            status(
+                "Bo plan for this project",
+                "Bo keeps a different personal plan beside the project.",
+                "personal",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert_eq!(memory_status(&db.store, &ann_status.id).await, "active");
+    assert_eq!(memory_status(&db.store, &bo_status.id).await, "active");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_near_project_status_inserts_a_new_row_and_supersedes() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/status", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let first = save_near(
+        &db.store,
+        &me,
+        status(
+            "Vector plan for this project",
+            "The first plan is stored with a hand-made vector.",
+            "project",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let second = save_near(
+        &db.store,
+        &me,
+        status(
+            "Revised vector plan for this project",
+            "The second plan is close in meaning and still a new row.",
+            "project",
+        ),
+        &work,
+        Some(near(0.95)),
+    )
+    .await;
+    assert!(!second.deduplicated);
+    assert_ne!(second.id, first.id);
+    assert_eq!(rows(&db.store).await, 2);
+    assert_eq!(memory_status(&db.store, &second.id).await, "active");
+    assert_eq!(memory_status(&db.store, &first.id).await, "superseded");
+    assert_eq!(
+        supersedes_link(&db.store, &second.id, &first.id).await,
+        ("supersedes".to_owned(), "system".to_owned())
+    );
+    db.finish().await;
+}

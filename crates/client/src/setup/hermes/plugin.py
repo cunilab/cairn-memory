@@ -146,7 +146,7 @@ CHAT_TOOLS = [
     ("memory_save", "ChatSave",
      "Save lasting knowledge for this chat. Pass a project ID or exact name only to share a note, rule, decision, gotcha, procedure, or fact with that project. Save preferences without a project. Extra context goes in detail.",
      {"kind": {"type": "string", "enum": ["note", "decision", "rule", "preference",
-                                         "procedure", "gotcha", "fact"]},
+                                         "procedure", "gotcha", "fact", "status"]},
       "title": {"type": "string", "maxLength": 200, "description": "About 80 characters."},
       "summary": {"type": "string", "maxLength": 1000, "description": "About 240 characters."},
       "reason": {"type": "string"},

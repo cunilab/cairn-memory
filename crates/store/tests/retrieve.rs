@@ -3848,3 +3848,127 @@ async fn rule_acronym_is_a_key_term_a_query_finds() {
     );
     db.finish().await;
 }
+
+#[tokio::test]
+async fn brief_lists_the_active_status_first_and_topic_skips_status() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("status-brief").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/status-brief", None)
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        repository: Some("github.com/acme/status-brief".into()),
+        branch: Some("main".into()),
+        worktree: Some("wt".into()),
+        ..WorkContext::default()
+    };
+    let with_file = WorkContext {
+        files: vec!["src/plan.rs".into()],
+        ..work.clone()
+    };
+    let note = |title: &str, kind: &str| {
+        save_input(serde_json::json!({
+            "kind": kind,
+            "scope": "project",
+            "title": title,
+            "summary": format!("{title} is written down for this project."),
+            "reason": "because the test needs one"
+        }))
+    };
+    let older = store
+        .save(&me, note("Older plan for the release", "status"), &work)
+        .await
+        .unwrap()
+        .id;
+    let active = store
+        .save(
+            &me,
+            note("Current plan for the release", "status"),
+            &with_file,
+        )
+        .await
+        .unwrap()
+        .id;
+    let rules = [
+        store
+            .save(&me, note("Ship from the main branch", "rule"), &with_file)
+            .await
+            .unwrap()
+            .id,
+        store
+            .save(&me, note("Name one release owner", "rule"), &work)
+            .await
+            .unwrap()
+            .id,
+        store
+            .save(&me, note("Page after two failures", "rule"), &work)
+            .await
+            .unwrap()
+            .id,
+    ];
+    sqlx::query(
+        r#"INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary,
+                                 evidence_hash, identity_hash, fields, repo, repo_branch, repo_worktree)
+           VALUES ('status_brief_handoff', $1, $2, 'personal', 'handoff', 'Handoff for the plan',
+                   'The checkout handoff names the current plan.',
+                   'e_status_handoff', 'id_status_handoff', '{"files":["src/plan.rs"]}'::jsonb,
+                   $3, 'main', 'wt')"#,
+    )
+    .bind(&me)
+    .bind(&project.project_id)
+    .bind("github.com/acme/status-brief")
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let brief = store
+        .brief(&me, &work, None, BriefBudget::Extended)
+        .await
+        .unwrap()
+        .text;
+    let status_line = format!(r#"{{"id":"{active}","title":"Current plan for the release"}}"#);
+    let status_at = brief
+        .find(&status_line)
+        .unwrap_or_else(|| panic!("status one-liner missing: {brief}"));
+    let handoff_at = brief
+        .find("status_brief_handoff")
+        .unwrap_or_else(|| panic!("handoff missing: {brief}"));
+    assert!(handoff_at < status_at, "{brief}");
+    for (id, title) in [
+        (&rules[0], "Ship from the main branch"),
+        (&rules[1], "Name one release owner"),
+        (&rules[2], "Page after two failures"),
+    ] {
+        let line = format!(r#"{{"id":"{id}","title":"{title}"}}"#);
+        let at = brief
+            .find(&line)
+            .unwrap_or_else(|| panic!("rule one-liner missing: {brief}"));
+        assert!(status_at < at, "{brief}");
+    }
+    assert!(!brief.contains(&older), "{brief}");
+    assert!(!brief.contains("Older plan for the release"), "{brief}");
+    let topic = store
+        .topic(&me, "src/plan.rs", &with_file, None)
+        .await
+        .unwrap();
+    assert!(
+        topic.notes.iter().all(|note| note.id != active) && !topic.memory_ids.contains(&active),
+        "status returned by topic: {topic:?}"
+    );
+    assert!(
+        topic
+            .card
+            .as_ref()
+            .is_none_or(|card| !card.contains(&active)),
+        "{topic:?}"
+    );
+    assert!(
+        topic.memory_ids.contains(&rules[0]) || topic.notes.iter().any(|note| note.id == rules[0]),
+        "the file rule should still match: {topic:?}"
+    );
+    db.finish().await;
+}

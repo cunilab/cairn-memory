@@ -156,6 +156,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0031_rule_acronym_terms",
         include_str!("../../../migrations/0031_rule_acronym_terms.sql"),
     ),
+    (
+        "0032_status_kind",
+        include_str!("../../../migrations/0032_status_kind.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on
