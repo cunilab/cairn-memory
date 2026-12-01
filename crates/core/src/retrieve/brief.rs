@@ -64,8 +64,24 @@ fn omitted_notice(count: usize) -> String {
     format!("\"L0_not_shown\":\"{count} more pinned not shown\",\n")
 }
 
-fn bounded(text: &str, bytes: usize) -> &str {
-    &text[..text.floor_char_boundary(bytes)]
+fn bounded(text: &str, bytes: usize) -> std::borrow::Cow<'_, str> {
+    if text.len() <= bytes {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    const ELLIPSIS: &str = "\u{2026}";
+    // "…" is 3 bytes and cannot fit in a smaller budget.
+    if bytes < ELLIPSIS.len() {
+        let end = text.floor_char_boundary(bytes);
+        return std::borrow::Cow::Borrowed(&text[..end]);
+    }
+    let end = text.floor_char_boundary(bytes - ELLIPSIS.len());
+    let head = &text[..end];
+    let cut = match head.rfind(|c: char| c.is_whitespace()) {
+        Some(at) if at > 0 => head[..at].trim_end(),
+        _ => head,
+    };
+    let cut = if cut.is_empty() { head } else { cut };
+    std::borrow::Cow::Owned(format!("{cut}{ELLIPSIS}"))
 }
 
 /// Compact age from the original save time. Round down and clamp future timestamps.
@@ -102,7 +118,7 @@ pub fn topic_card(path: &str, count: usize, first: &[(Kind, &str, &str, &str)]) 
         if room < 12 {
             break;
         }
-        text.push_str(bounded(&item, room));
+        text.push_str(&bounded(&item, room));
         text.push_str(&suffix);
         shown += 1;
     }
@@ -139,7 +155,7 @@ pub fn topic_notes(path: &str, notes: &[(&str, &str, &str, &str)]) -> (String, u
         let room = TOPIC_MAX_BYTES - text.len() - suffix.len();
         if !summary.is_empty() && room > 2 {
             text.push_str(": ");
-            text.push_str(bounded(&summary, room - 2));
+            text.push_str(&bounded(&summary, room - 2));
         }
         text.push_str(&suffix);
     }
@@ -437,7 +453,7 @@ fn brief_card(memory: &Memory, now: i64, room: usize) -> Option<String> {
             card["summary"] = json!(if memory.kind == Kind::Handoff {
                 handoff_summary(&memory.summary, summary)
             } else {
-                bounded(&full_summary, summary).to_owned()
+                bounded(&full_summary, summary).into_owned()
             });
         }
         if items > 0
@@ -446,7 +462,7 @@ fn brief_card(memory: &Memory, now: i64, room: usize) -> Option<String> {
             let take = |list: &[String]| {
                 list.iter()
                     .take(items)
-                    .map(|s| bounded(s, 120).to_owned())
+                    .map(|s| bounded(s, 120).into_owned())
                     .collect::<Vec<_>>()
             };
             card["next_steps"] = json!(take(&handoff.next_steps));
@@ -475,10 +491,10 @@ fn handoff_summary(summary: &str, bytes: usize) -> String {
             if room >= 12 {
                 format!("Task: {}. {tail}", bounded(task, room))
             } else {
-                bounded(tail, bytes).to_owned()
+                bounded(tail, bytes).into_owned()
             }
         }
-        _ => bounded(summary, bytes).to_owned(),
+        _ => bounded(summary, bytes).into_owned(),
     }
 }
 

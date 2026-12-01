@@ -144,12 +144,13 @@ CHAT_TOOLS = [
      "Search this chat's memories. Pass a project ID or exact name when you also need memories from that project.",
      {"query": {"type": "string"}}, ["query"]),
     ("memory_save", "ChatSave",
-     "Save lasting knowledge for this chat. Pass a project ID or exact name only to share a note, rule, decision, gotcha, procedure, or fact with that project. Save preferences without a project.",
+     "Save lasting knowledge for this chat. Pass a project ID or exact name only to share a note, rule, decision, gotcha, procedure, or fact with that project. Save preferences without a project. Extra context goes in detail.",
      {"kind": {"type": "string", "enum": ["note", "decision", "rule", "preference",
                                          "procedure", "gotcha", "fact"]},
       "title": {"type": "string", "maxLength": 200, "description": "About 80 characters."},
       "summary": {"type": "string", "maxLength": 1000, "description": "About 240 characters."},
       "reason": {"type": "string"},
+      "detail": {"type": "string", "maxLength": 8000},
       "fields": {"type": "object"}}, ["kind", "title", "summary"]),
 ]
 for _name, _event, _description, _properties, _required in CHAT_TOOLS:

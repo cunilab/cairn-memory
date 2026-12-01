@@ -947,6 +947,21 @@ fn hermes_chat_hook_forwards_project_and_chat_instruction() {
     assert!(server.to("skills/get").is_empty() && server.to("get").is_empty());
     assert_eq!(server.to("search").len(), 1, "no extra request was sent");
     assert_eq!(server.to("remember").len(), 1);
+    invoke(
+        "ChatSave",
+        &chat,
+        json!({
+            "kind": "fact",
+            "title": "Tour fact",
+            "summary": "s",
+            "reason": "checked",
+            "detail": "extra context for the tour"
+        }),
+    );
+    assert_eq!(
+        server.to("remember")[1].body["detail"],
+        "extra context for the tour"
+    );
     skill(json!({"name_or_id": "agent-conduct", "name": "ignored"}));
     assert_eq!(
         server.to("get")[0].body,

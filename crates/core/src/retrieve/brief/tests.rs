@@ -347,3 +347,73 @@ fn the_handoff_leads_l1_and_keeps_files_last_run_and_next_step() {
         "gotcha0"
     );
 }
+
+fn l1_title(brief: &SessionBrief) -> String {
+    decode_brief(&brief.text)["L1 Essential"][0]["title"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn brief_title_cuts_at_a_space_before_the_byte_budget() {
+    // 80 characters, so the character cap keeps it; 144 bytes, so the 96-byte title rung must cut.
+    let title = "éééé ".repeat(16);
+    assert_eq!(title.chars().count(), 80);
+    assert!(title.len() > 96, "{}", title.len());
+    let mut memory = memory("spaced", Kind::Rule, Scope::Personal);
+    memory.title = title.clone();
+    memory.summary = "short summary".to_owned();
+    let brief = session_brief(&[], &[memory], 0, 20, BriefBudget::Extended);
+    assert!(
+        brief.text.len() <= SESSION_BRIEF_MAX_BYTES,
+        "{}",
+        brief.text.len()
+    );
+    let shown = l1_title(&brief);
+    let stem = shown.strip_suffix('\u{2026}').expect(&shown);
+    assert!(title.starts_with(stem), "{shown}");
+    assert!(
+        title[stem.len()..].starts_with(|c: char| c.is_whitespace()),
+        "{shown}"
+    );
+    assert!(shown.len() <= 96, "{}", shown.len());
+    assert!(
+        stem.split_whitespace().all(|word| word == "éééé"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn brief_title_without_spaces_cuts_on_a_char_boundary() {
+    // 80 é is 160 bytes. Reserving 3 bytes for "…" lands inside an é (byte 93).
+    let title = "é".repeat(80);
+    assert_eq!(title.len(), 160);
+    let mut memory = memory("nospace", Kind::Fact, Scope::Personal);
+    memory.title = title.clone();
+    memory.summary = "short summary".to_owned();
+    let brief = session_brief(&[], &[memory], 0, 20, BriefBudget::Extended);
+    assert!(
+        brief.text.len() <= SESSION_BRIEF_MAX_BYTES,
+        "{}",
+        brief.text.len()
+    );
+    let shown = l1_title(&brief);
+    let stem = shown.strip_suffix('\u{2026}').expect(&shown);
+    assert!(title.starts_with(stem), "{shown}");
+    assert!(stem.chars().all(|c| c == 'é'), "{shown}");
+    assert_eq!(stem.len() % 2, 0, "{shown}");
+    assert!(shown.len() <= 96, "{}", shown.len());
+}
+
+#[test]
+fn brief_title_that_fits_is_unchanged() {
+    let mut memory = memory("fit", Kind::Rule, Scope::Personal);
+    memory.title = "Keep this title".to_owned();
+    memory.summary = "Keep this summary".to_owned();
+    let brief = session_brief(&[], &[memory], 0, 20, BriefBudget::Extended);
+    assert!(brief.text.len() <= SESSION_BRIEF_MAX_BYTES);
+    let card = &decode_brief(&brief.text)["L1 Essential"][0];
+    assert_eq!(card["title"], "Keep this title");
+    assert_eq!(card["summary"], "Keep this summary");
+}

@@ -536,7 +536,7 @@ impl Hook<'_> {
                 (
                     "memory_save",
                     "/cairn-memory/remember",
-                    &["kind", "title", "summary", "reason", "fields"],
+                    &["kind", "title", "summary", "reason", "detail", "fields"],
                     &["kind", "title", "summary"],
                 )
             };
