@@ -1277,6 +1277,86 @@ async fn lock_project_memory(
     Ok(())
 }
 
+/// Frees the identity slot so a successor with the same kind, title, summary and fields can
+/// insert. Retires this version, or a superseded row still holding the hash. Returns whether a
+/// row was retired.
+async fn retire_identity_holder(
+    tx: &mut PgConnection,
+    owner_id: &str,
+    scope: &str,
+    project_id: Option<&str>,
+    identity_hash: &str,
+    version_id: &str,
+) -> Result<bool> {
+    let holder: Option<(String, String)> = sqlx::query_as(
+        "SELECT memory_id, status FROM memories
+          WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '')
+            AND identity_hash = $4 FOR UPDATE",
+    )
+    .bind(owner_id)
+    .bind(scope)
+    .bind(project_id)
+    .bind(identity_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((holder, status)) = holder
+        && (holder == version_id || status == Status::Superseded.as_str())
+    {
+        let retired = cairn_core::id::sha256_hex(&["superseded", &holder, identity_hash]);
+        sqlx::query("UPDATE memories SET identity_hash=$2 WHERE memory_id=$1")
+            .bind(&holder)
+            .bind(retired)
+            .execute(&mut *tx)
+            .await?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn insert_memory_row(
+    tx: &mut PgConnection,
+    id: &str,
+    person_id: &str,
+    project_id: Option<&str>,
+    new: &NewMemory,
+    device_id: Option<&str>,
+    rank: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary, reason, fields,
+                               evidence, evidence_count, evidence_hash, identity_hash,
+                               repo, repo_branch, repo_worktree, repo_commit, expires_at, origin, device_id, rank, detail, chat_id_hash)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, to_timestamp($18), $19, $20, $21, $22, $23)
+         ON CONFLICT (owner_id, scope, (coalesce(project_id, '')), identity_hash) DO NOTHING
+         RETURNING memory_id",
+    )
+    .bind(id)
+    .bind(person_id)
+    .bind(project_id)
+    .bind(new.scope.as_str())
+    .bind(new.kind.as_str())
+    .bind(&new.title)
+    .bind(&new.summary)
+    .bind(&new.reason)
+    .bind(new.fields.to_json())
+    .bind(&new.evidence)
+    .bind(new.evidence.len() as i32)
+    .bind(&new.evidence_hash)
+    .bind(&new.identity_hash)
+    .bind(&new.context.repo)
+    .bind(&new.context.branch)
+    .bind(&new.context.worktree)
+    .bind(&new.context.commit)
+    .bind(new.expires_at.map(|t| t as f64))
+    .bind(new.origin.as_str())
+    .bind(device_id)
+    .bind(rank)
+    .bind(new.detail.as_deref().unwrap_or_default())
+    .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
+    .fetch_optional(&mut *tx)
+    .await?)
+}
+
 /// Inserts a derived memory with its entities, usage row, agent links and embed job. An identical
 /// memory (same owner, scope, project and identity hash) returns as a duplicate. A forgotten one
 /// is a 409. `fixed_id` is for a caller that already chose the id.
@@ -1318,42 +1398,19 @@ pub(crate) async fn insert_memory(
     } else {
         Rank::Normal
     };
-    let inserted: Option<String> = sqlx::query_scalar(
-        "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary, reason, fields,
-                               evidence, evidence_count, evidence_hash, identity_hash,
-                               repo, repo_branch, repo_worktree, repo_commit, expires_at, origin, device_id, rank, detail, chat_id_hash)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, to_timestamp($18), $19, $20, $21, $22, $23)
-         ON CONFLICT (owner_id, scope, (coalesce(project_id, '')), identity_hash) DO NOTHING
-         RETURNING memory_id",
+    let mut inserted = insert_memory_row(
+        tx,
+        &id,
+        person_id,
+        project_id,
+        new,
+        device_id,
+        rank.as_str(),
     )
-    .bind(&id)
-    .bind(person_id)
-    .bind(project_id)
-    .bind(new.scope.as_str())
-    .bind(new.kind.as_str())
-    .bind(&new.title)
-    .bind(&new.summary)
-    .bind(&new.reason)
-    .bind(new.fields.to_json())
-    .bind(&new.evidence)
-    .bind(new.evidence.len() as i32)
-    .bind(&new.evidence_hash)
-    .bind(&new.identity_hash)
-    .bind(&new.context.repo)
-    .bind(&new.context.branch)
-    .bind(&new.context.worktree)
-    .bind(&new.context.commit)
-    .bind(new.expires_at.map(|t| t as f64))
-    .bind(new.origin.as_str())
-    .bind(device_id)
-    .bind(rank.as_str())
-    .bind(new.detail.as_deref().unwrap_or_default())
-    .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
-    .fetch_optional(&mut *tx)
     .await?;
-    let Some(id) = inserted else {
+    if inserted.is_none() {
         let existing = sqlx::query(
-            "SELECT memory_id, status, origin, rank FROM memories
+            "SELECT memory_id, status, origin, rank, reason, detail FROM memories
               WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '') AND identity_hash = $4",
         )
         .bind(person_id)
@@ -1366,46 +1423,81 @@ pub(crate) async fn insert_memory(
         if status == Status::Forgotten {
             return Err(StoreError::Conflict("forgotten".into()));
         }
-        let id: String = existing.try_get("memory_id")?;
+        let existing_id: String = existing.try_get("memory_id")?;
         let coached = parse::<Origin>(&existing, "origin")? == Origin::Agent
             && parse::<Rank>(&existing, "rank")? == Rank::Candidate;
-        let self_correction = new.supersedes.as_deref() == Some(id.as_str());
-        if !new.chat_candidate
-            && new.origin != Origin::System
-            && (!coached || (self_correction && coach && hints.is_empty()))
-        {
-            promote_candidates(&mut *tx, std::slice::from_ref(&id), true).await?;
-            sqlx::query("UPDATE memories SET proof_count = proof_count + 1 WHERE memory_id = $1")
-                .bind(&id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        // A correction to non-identifying text dedupes onto its own target.
+        let self_correction = new.supersedes.as_deref() == Some(existing_id.as_str());
+        // Reason and detail are not identity. A supersede that changes either is a new version.
         if self_correction {
-            sqlx::query("UPDATE memories SET reason = $2, detail = coalesce($3, detail), updated_at = now() WHERE memory_id = $1")
-                .bind(&id)
-                .bind(&new.reason)
-                .bind(&new.detail)
+            let old_reason: String = existing.try_get("reason")?;
+            let old_detail: String = existing.try_get("detail")?;
+            let detail_changed = new
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail != old_detail);
+            if (new.reason != old_reason || detail_changed)
+                && retire_identity_holder(
+                    tx,
+                    person_id,
+                    new.scope.as_str(),
+                    project_id,
+                    &new.identity_hash,
+                    &existing_id,
+                )
+                .await?
+            {
+                inserted = insert_memory_row(
+                    tx,
+                    &id,
+                    person_id,
+                    project_id,
+                    new,
+                    device_id,
+                    rank.as_str(),
+                )
+                .await?;
+            }
+        }
+        if inserted.is_none() {
+            if !new.chat_candidate
+                && new.origin != Origin::System
+                && (!coached || (self_correction && coach && hints.is_empty()))
+            {
+                promote_candidates(&mut *tx, std::slice::from_ref(&existing_id), true).await?;
+                sqlx::query(
+                    "UPDATE memories SET proof_count = proof_count + 1 WHERE memory_id = $1",
+                )
+                .bind(&existing_id)
                 .execute(&mut *tx)
                 .await?;
-        } else if let Some(detail) = new.detail.as_deref().filter(|detail| !detail.is_empty()) {
-            sqlx::query("UPDATE memories SET detail = $2 WHERE memory_id = $1 AND detail = ''")
-                .bind(&id)
-                .bind(detail)
-                .execute(&mut *tx)
-                .await?;
+            }
+            // Same reason and detail: the named row already is this save.
+            if self_correction {
+                sqlx::query("UPDATE memories SET reason = $2, detail = coalesce($3, detail), updated_at = now() WHERE memory_id = $1")
+                    .bind(&existing_id)
+                    .bind(&new.reason)
+                    .bind(&new.detail)
+                    .execute(&mut *tx)
+                    .await?;
+            } else if let Some(detail) = new.detail.as_deref().filter(|detail| !detail.is_empty()) {
+                sqlx::query("UPDATE memories SET detail = $2 WHERE memory_id = $1 AND detail = ''")
+                    .bind(&existing_id)
+                    .bind(detail)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            if !coached {
+                hints.clear();
+            }
+            save_links(tx, person_id, &existing_id, project_id, new).await?;
+            return Ok(Saved {
+                id: existing_id,
+                status,
+                deduplicated: true,
+                hints,
+            });
         }
-        if !coached {
-            hints.clear();
-        }
-        save_links(tx, person_id, &id, project_id, new).await?;
-        return Ok(Saved {
-            id,
-            status,
-            deduplicated: true,
-            hints,
-        });
-    };
+    }
     let (kinds, names): (Vec<&str>, Vec<&str>) = new
         .entities
         .iter()
@@ -1582,28 +1674,15 @@ impl Store {
         }
         // Detail is not part of identity, and a rewrite may return to an older version's text.
         // Free the slot held by this version or a superseded one so the successor can take it.
-        let holder: Option<(String, String)> = sqlx::query_as(
-            "SELECT memory_id, status FROM memories
-              WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '')
-                AND identity_hash = $4 FOR UPDATE",
+        retire_identity_holder(
+            &mut tx,
+            &old.owner,
+            old.scope.as_str(),
+            old.project_id.as_deref(),
+            &prepared.identity_hash,
+            id,
         )
-        .bind(&old.owner)
-        .bind(old.scope.as_str())
-        .bind(old.project_id.as_deref())
-        .bind(&prepared.identity_hash)
-        .fetch_optional(&mut *tx)
         .await?;
-        if let Some((holder, status)) = holder
-            && (holder == id || status == Status::Superseded.as_str())
-        {
-            let retired =
-                cairn_core::id::sha256_hex(&["superseded", &holder, &prepared.identity_hash]);
-            sqlx::query("UPDATE memories SET identity_hash=$2 WHERE memory_id=$1")
-                .bind(&holder)
-                .bind(retired)
-                .execute(&mut *tx)
-                .await?;
-        }
         let saved = insert_memory(
             &mut tx,
             &old.owner,

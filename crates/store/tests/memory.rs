@@ -747,7 +747,7 @@ async fn a_duplicate_save_still_adds_its_links() {
 }
 
 #[tokio::test]
-async fn a_correction_that_only_changes_the_reason_keeps_the_reason() {
+async fn a_correction_that_only_changes_the_reason_creates_a_new_version() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -758,13 +758,77 @@ async fn a_correction_that_only_changes_the_reason_keeps_the_reason() {
     again.reason = "the first reason was wrong".into();
     again.supersedes = Some(old.id.clone());
     let saved = db.store.save(&me, again, &work).await.unwrap();
+    assert!(!saved.deduplicated);
+    assert_ne!(saved.id, old.id);
+    let successor = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(successor.status, Status::Active);
+    assert_eq!(successor.reason, "the first reason was wrong");
+    let old_memory = db.store.get(&me, &old.id).await.unwrap();
+    assert_eq!(old_memory.status, Status::Superseded);
+    assert_eq!(old_memory.reason, "because the test needs one");
+    assert_eq!(supersedes_links(&db, &saved.id, &old.id).await, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_correction_that_only_changes_the_detail_creates_a_new_version() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let old = db.store.save(&me, rule("same rule"), &work).await.unwrap();
+    let mut again = rule("same rule");
+    again.detail = Some("the longer note is new".into());
+    again.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&me, again, &work).await.unwrap();
+    assert!(!saved.deduplicated);
+    assert_ne!(saved.id, old.id);
+    let successor = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(successor.status, Status::Active);
+    assert_eq!(successor.detail, "the longer note is new");
+    assert_eq!(successor.reason, "because the test needs one");
+    let old_memory = db.store.get(&me, &old.id).await.unwrap();
+    assert_eq!(old_memory.status, Status::Superseded);
+    assert_eq!(old_memory.detail, "");
+    assert_eq!(old_memory.reason, "because the test needs one");
+    assert_eq!(supersedes_links(&db, &saved.id, &old.id).await, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_supersede_with_unchanged_reason_and_detail_stays_one_row() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let old = db.store.save(&me, rule("same rule"), &work).await.unwrap();
+    let mut again = rule("same rule");
+    again.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&me, again, &work).await.unwrap();
     assert!(saved.deduplicated);
     assert_eq!(saved.id, old.id);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM memories")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
     let memory = db.store.get(&me, &old.id).await.unwrap();
-    assert_eq!(memory.reason, "the first reason was wrong");
     assert_eq!(memory.status, Status::Active);
     assert!(memory.links.is_empty());
     db.finish().await;
+}
+
+async fn supersedes_links(db: &TestDb, source: &str, target: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM links WHERE relation = 'supersedes' AND source_id = $1 AND target_id = $2",
+    )
+    .bind(source)
+    .bind(target)
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
