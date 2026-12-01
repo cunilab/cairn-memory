@@ -370,6 +370,90 @@ async fn globals(db: &TestDb) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn promoted_global_copy_keeps_source_detail() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let (a, b) = (db.person("a").await, db.person("b").await);
+    let (pa, _) = store
+        .init_project(&a, "github.com/acme/one", None)
+        .await
+        .unwrap();
+    let (pb, _) = store
+        .init_project(&b, "github.com/acme/two", None)
+        .await
+        .unwrap();
+    let gotcha = |title: &str, detail: &str| {
+        save_input(serde_json::json!({
+            "kind": "gotcha",
+            "title": title,
+            "summary": "Webhooks are delivered twice by the provider.",
+            "reason": "Seen in production.",
+            "detail": detail,
+            "fields": {"symptom": "double charge", "fix": "Dedupe on the event id"}
+        }))
+    };
+    let older = store
+        .save(
+            &a,
+            gotcha(
+                "Webhook replays double charge",
+                "older detail stays on its own row",
+            ),
+            &in_project(&pa.project_id, &[]),
+        )
+        .await
+        .unwrap()
+        .id;
+    let newer = store
+        .save(
+            &b,
+            gotcha(
+                "Provider replays webhook events",
+                "newer detail must be copied onto the global row",
+            ),
+            &in_project(&pb.project_id, &[]),
+        )
+        .await
+        .unwrap()
+        .id;
+    sqlx::query(
+        "UPDATE memories SET created_at = now() - interval '1 minute' WHERE memory_id = $1",
+    )
+    .bind(&older)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    store
+        .upsert_embedding(
+            &older,
+            &current_embedding_hash(store, &older).await,
+            &tilted(1.0, 1),
+        )
+        .await
+        .unwrap();
+    store
+        .upsert_embedding(
+            &newer,
+            &current_embedding_hash(store, &newer).await,
+            &tilted(0.97, 2),
+        )
+        .await
+        .unwrap();
+    let global = store.promote_memory(&newer).await.unwrap().expect("copy");
+    let (title, detail): (String, String) =
+        sqlx::query_as("SELECT title, detail FROM memories WHERE memory_id = $1")
+            .bind(&global)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(title, "Provider replays webhook events");
+    assert_eq!(detail, "newer detail must be copied onto the global row");
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn promotion_creates_one_global_across_owners() {
     let Some(db) = TestDb::new().await else {
         return;
@@ -1914,9 +1998,65 @@ async fn chat_session_keeps_richer_handoff() {
 }
 
 #[tokio::test]
+async fn ended_session_writes_handoff_and_no_session_note() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("a").await;
+    let (project, _) = store
+        .init_project(&person, "github.com/acme/one", None)
+        .await
+        .unwrap();
+    let session = "ended";
+    store
+        .capture(
+            &person,
+            capture(
+                "e1",
+                session,
+                "edit",
+                "Edit src/lib.rs\nx",
+                None,
+                Some(&project.project_id),
+                Some("src/lib.rs"),
+            ),
+        )
+        .await
+        .unwrap();
+    store.end_session(&person, session).await.unwrap();
+    let report = store.distill_session(&person, session).await.unwrap();
+    assert!(report.handoff, "an ended session still writes its handoff");
+    let memories = store
+        .list(&person, &ListFilter::default())
+        .await
+        .unwrap()
+        .memories;
+    assert!(
+        memories.iter().any(|memory| memory.kind == Kind::Handoff),
+        "handoff row: {memories:?}"
+    );
+    let session_notes: Vec<_> = memories
+        .iter()
+        .filter(|memory| memory.kind == Kind::Note && memory.title.starts_with("Session "))
+        .map(|memory| memory.title.clone())
+        .collect();
+    assert!(session_notes.is_empty(), "{session_notes:?}");
+    let digest_written: Option<bool> = sqlx::query_scalar(
+        "SELECT digest_written FROM sessions WHERE person_id = $1 AND session_id = $2",
+    )
+    .bind(&person)
+    .bind(session)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(digest_written, Some(false));
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn digest_is_project_candidate_with_note_ttl() {
     use cairn_core::memory::Kind;
-    use cairn_core::process::Origin;
     use cairn_store::memory::ListFilter;
 
     let Some(db) = TestDb::new().await else {
@@ -2006,25 +2146,11 @@ async fn digest_is_project_candidate_with_note_ttl() {
         .into_iter()
         .filter(|memory| memory.kind == Kind::Note)
         .collect();
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    let note = &notes[0];
-    assert_eq!(note.scope, Scope::Project);
-    assert_eq!(note.origin, Origin::System);
-    assert_eq!(column_rank(store, &note.id).await, "candidate");
-    assert!(note.expires_at.is_none(), "a digest does not expire");
     assert!(
-        note.title.starts_with("Session ") && note.title.ends_with(" on feat"),
-        "{}",
-        note.title
+        notes.iter().all(|note| !note.title.starts_with("Session ")),
+        "{notes:?}"
     );
-    assert_eq!(
-        note.summary,
-        "Changed src/ui/LedControls.tsx, src/panel/removed.tsx. Tests: cargo test pass."
-    );
-    assert!(!note.summary.contains("zephyr-quilt"));
-    // Finding 1: System re-distill must not confirm its own notes, so rank stays candidate.
     store.distill_session(&person, session).await.unwrap();
-    assert_eq!(column_rank(store, &note.id).await, "candidate");
     let again = store
         .list(
             &person,
@@ -2036,8 +2162,10 @@ async fn digest_is_project_candidate_with_note_ttl() {
         .await
         .unwrap()
         .memories;
-    assert_eq!(again.len(), 1);
-    assert_eq!(again[0].id, note.id);
+    assert!(
+        again.iter().all(|note| !note.title.starts_with("Session ")),
+        "{again:?}"
+    );
     db.finish().await;
 }
 
@@ -2246,7 +2374,7 @@ async fn checkpoints_write_only_notes_handoff_and_digest_written_on_end_or_sweep
         .unwrap();
     let pid = project.project_id;
 
-    // Part 1: 3 checkpoints then end -> exactly 1 handoff and 1 digest for that session
+    // Part 1: 3 checkpoints then end -> exactly 1 handoff and no session digest
     let s1 = "s1";
     for i in 1..=3 {
         store
@@ -2328,9 +2456,9 @@ async fn checkpoints_write_only_notes_handoff_and_digest_written_on_end_or_sweep
         .filter(|m| m.kind == Kind::Note && m.title.starts_with("Session "))
         .count();
     assert_eq!(post_handoffs, 1, "exactly 1 handoff after end");
-    assert_eq!(post_digests, 1, "exactly 1 digest after end");
+    assert_eq!(post_digests, 0, "no session digest after end");
 
-    // Part 2: checkpoints then idle -> 1 handoff + 1 digest via sweep
+    // Part 2: checkpoints then idle -> 1 handoff via sweep
     let s2 = "s2";
     store
         .capture(
@@ -2675,7 +2803,7 @@ async fn distill_records_session_outcome() {
     let digest2: bool = row2.try_get("digest_written").unwrap();
     assert_eq!(notes2, checkpoint.notes as i32);
     assert!(files2 >= 1);
-    assert!(digest2);
+    assert!(!digest2);
 
     let mut automated = capture(
         "auto-e",

@@ -2864,10 +2864,10 @@ fn digest_uses_last_command_execution_even_when_its_failure_is_identical() {
     server.distill(&team.owner_id, "test-order");
     let list = team
         .owner_web
-        .get("/cairn-memory/memories?kind=note")
+        .get("/cairn-memory/memories?kind=handoff")
         .unwrap();
-    let digest = &list[0]["summary"].as_str().unwrap();
-    assert!(digest.contains("cargo test fail"), "{digest}");
+    let handoff = &list[0]["summary"].as_str().unwrap();
+    assert!(handoff.contains("`cargo test` failed"), "{handoff}");
 }
 
 #[test]

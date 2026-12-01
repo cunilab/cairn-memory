@@ -1,5 +1,5 @@
 use crate::link::insert_link;
-use crate::memory::{MEMORY_SELECT, SaveSource, memory_from_row, visible};
+use crate::memory::{MEMORY_SELECT_WITH_DETAIL, SaveSource, memory_from_row, visible};
 use crate::{Result, Store};
 use cairn_core::capture::WorkContext;
 use cairn_core::memory::identity::evidence_hash;
@@ -314,7 +314,7 @@ impl Store {
         .await?;
         let active = crate::memory::active_project_memory("m");
         let rows = sqlx::query(&format!(
-            "{MEMORY_SELECT} WHERE m.memory_id = $1 AND {active} AND m.scope = 'project' AND m.kind IN ('rule','gotcha')
+            "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id = $1 AND {active} AND m.scope = 'project' AND m.kind IN ('rule','gotcha')
                 AND m.origin = 'agent' AND m.rank <> 'candidate' AND m.status = 'active' AND m.embedding IS NOT NULL"
         ))
         .bind(memory_id)
@@ -353,10 +353,12 @@ impl Store {
         lock_promotion(&mut lock, source.kind.as_str()).await?;
         crate::project::lock_memory_projects(&mut lock, &[memory_id, &twin_id]).await?;
         let twin = memory_from_row(
-            &sqlx::query(&format!("{MEMORY_SELECT} WHERE m.memory_id = $1"))
-                .bind(&twin_id)
-                .fetch_one(&mut *lock)
-                .await?,
+            &sqlx::query(&format!(
+                "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id = $1"
+            ))
+            .bind(&twin_id)
+            .fetch_one(&mut *lock)
+            .await?,
         )?;
         // An existing copy (live or withdrawn) is reused: first the one already linked to either
         // source (it may not be embedded yet), then the nearest embedded one.
@@ -434,7 +436,7 @@ fn global_copy(a: &Memory, b: &Memory) -> SaveInput {
         title: newer.title.clone(),
         summary: newer.summary.clone(),
         reason: newer.reason.clone(),
-        detail: None,
+        detail: (!newer.detail.is_empty()).then(|| newer.detail.clone()),
         fields: Some(newer.fields.to_json()),
         evidence: Vec::new(),
         supersedes: None,

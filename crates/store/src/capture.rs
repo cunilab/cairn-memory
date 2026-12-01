@@ -440,54 +440,8 @@ impl Store {
                 Err(error) => return Err(error),
             }
         }
-        let mut digest_written_flag = false;
-        if let Some(mut digest) = output.digest.filter(|_| session_ended) {
-            digest.scope = Some(note_scope);
-            let mut files = Vec::new();
-            for observation in &observations {
-                if observation.kind != CaptureKind::Edit {
-                    continue;
-                }
-                for file in &observation.context.files {
-                    if !file.is_empty() && !files.contains(file) {
-                        files.push(file.clone());
-                    }
-                }
-            }
-            let digest_work = WorkContext {
-                files,
-                ..work.clone()
-            };
-            match save_in_tx(
-                &mut tx,
-                person_id,
-                digest,
-                &digest_work,
-                SaveSource::System,
-                device,
-                session_project.as_deref(),
-            )
-            .await
-            {
-                Ok(saved) => {
-                    digest_written_flag = !saved.deduplicated;
-                    if !saved.deduplicated {
-                        crate::provenance::record_output(
-                            &mut tx,
-                            person_id,
-                            session_id,
-                            &saved.id,
-                            "distilled",
-                        )
-                        .await?;
-                    }
-                    written.push(saved.id);
-                }
-                Err(StoreError::Conflict(_)) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        let digest_written = session_ended.then_some(digest_written_flag);
+        // Session digests are not written. The column stays false once the session has ended.
+        let digest_written = session_ended.then_some(false);
         let mut handoff_written = None;
         let mut kept_id = None;
         let mut handoff_outcome_val = None;
