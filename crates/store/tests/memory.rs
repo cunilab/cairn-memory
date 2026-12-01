@@ -2050,3 +2050,105 @@ async fn an_agent_global_save_cannot_name_a_path_or_a_project() {
     assert_eq!(rank(&db.store, &saved.id).await, "candidate");
     db.finish().await;
 }
+
+#[tokio::test]
+async fn a_new_save_suggests_sharing_only_for_a_general_agent_fact() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("suggest").await;
+    let work = WorkContext::default();
+    let fact = |title: &str, summary: &str| {
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "title": title,
+            "summary": summary,
+            "reason": "The suggestion is checked on this new personal fact."
+        }))
+    };
+    let saved = db
+        .store
+        .save(
+            &me,
+            fact(
+                "Prefer SKIP LOCKED for job queues",
+                "Workers claim queued jobs without waiting on a locked row.",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    let suggest = saved.suggest.as_deref().expect("a general fact suggests");
+    assert!(
+        suggest.contains(&format!("scope global and supersedes={}", saved.id)),
+        "{suggest}"
+    );
+
+    let path = db
+        .store
+        .save(
+            &me,
+            fact(
+                "Repo file in a personal fact",
+                "Edit crates/store/src/memory.rs to fix it before sharing.",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(path.suggest.is_none(), "{:?}", path.suggest);
+
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/widgets", Some("Widget Bench"))
+        .await
+        .unwrap();
+    let mut project_fact = fact(
+        "Claim queued jobs with SKIP LOCKED",
+        "A project fact stays with the project that already holds it.",
+    );
+    project_fact.scope = Some(Scope::Project);
+    let project_saved = db
+        .store
+        .save(&me, project_fact, &in_project(&project.project_id))
+        .await
+        .unwrap();
+    assert!(
+        project_saved.suggest.is_none(),
+        "{:?}",
+        project_saved.suggest
+    );
+
+    let rule = db
+        .store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule",
+                "scope": "personal",
+                "title": "Keep personal rules with the person",
+                "summary": "A personal rule is not offered to the Library.",
+                "reason": "The suggestion is only for a gotcha, fact or procedure."
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(rule.suggest.is_none(), "{:?}", rule.suggest);
+
+    let system = db
+        .store
+        .save_system_with_embedding(
+            &me,
+            fact(
+                "Prefer advisory locks for schedulers",
+                "A scheduler claims work with an advisory lock instead of a row lock.",
+            ),
+            &work,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(system.suggest.is_none(), "{:?}", system.suggest);
+    db.finish().await;
+}

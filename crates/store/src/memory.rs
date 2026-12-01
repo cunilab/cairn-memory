@@ -272,6 +272,8 @@ pub struct Saved {
     pub hints: Vec<String>,
     /// Up to two existing rules or decisions close to a new save, to check for conflicts.
     pub related: Vec<String>,
+    /// One optional hint to share a new memory more widely; never affects rank.
+    pub suggest: Option<String>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -1605,6 +1607,7 @@ async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<
             new.kind.as_str()
         )],
         related: Vec::new(),
+        suggest: None,
     })
 }
 
@@ -1794,6 +1797,7 @@ pub(crate) async fn insert_memory(
                 deduplicated: true,
                 hints,
                 related: Vec::new(),
+                suggest: None,
             });
         }
     }
@@ -1860,13 +1864,88 @@ pub(crate) async fn insert_memory(
         }
         _ => Vec::new(),
     };
+    let suggest = share_suggestion(tx, person_id, &id, new).await?;
     Ok(Saved {
         id,
         status: Status::Active,
         deduplicated: false,
         hints,
         related,
+        suggest,
     })
+}
+
+/// True when `name` appears in `text` as a whole phrase. ASCII case is ignored, and the
+/// character on either side must not be alphanumeric, the same boundary `library_guard` uses.
+fn whole_phrase(text: &str, name: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let needle = name.to_ascii_lowercase();
+    lower.match_indices(&needle).any(|(at, _)| {
+        let before = lower[..at].chars().next_back();
+        let after = lower[at + needle.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
+/// At most one share hint for a new agent row. A personal gotcha, fact or procedure that the
+/// Library would accept offers a global save. A chat save that names a member project offers that
+/// project. Anything else, including a duplicate, offers nothing.
+async fn share_suggestion(
+    tx: &mut PgConnection,
+    person_id: &str,
+    id: &str,
+    new: &NewMemory,
+) -> Result<Option<String>> {
+    if new.origin != Origin::Agent {
+        return Ok(None);
+    }
+    if new.scope == Scope::Personal
+        && new.chat_id_hash.is_none()
+        && matches!(new.kind, Kind::Gotcha | Kind::Fact | Kind::Procedure)
+    {
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT name, repository FROM projects")
+            .fetch_all(&mut *tx)
+            .await?;
+        let mut names = Vec::new();
+        for (name, repository) in rows {
+            names.push(name);
+            if let Some((_, rest)) = repository.split_once('/') {
+                names.push(rest.to_owned());
+            }
+        }
+        let text = format!(
+            "{}\n{}\n{}\n{}\n{}",
+            new.title,
+            new.summary,
+            new.reason,
+            new.detail.as_deref().unwrap_or(""),
+            new.fields.text()
+        );
+        if cairn_core::memory::kind::library_guard(&text, &names).is_ok() {
+            return Ok(Some(format!(
+                "This looks useful beyond you: to share it in the Library, save it again with scope global and supersedes={id}."
+            )));
+        }
+    } else if new.chat_id_hash.is_some() {
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT p.name FROM projects p
+              JOIN project_members pm ON pm.project_id = p.project_id
+             WHERE pm.person_id = $1 AND p.archived_at IS NULL
+             ORDER BY p.name",
+        )
+        .bind(person_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        if let Some(name) = names.into_iter().find(|name| {
+            name.chars().count() >= 3
+                && (whole_phrase(&new.title, name) || whole_phrase(&new.summary, name))
+        }) {
+            return Ok(Some(format!(
+                "This names project {name}: to share it with the project, save it again with project {name} and supersedes={id}."
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// Agent aliases for a new memory, ords 0..4. A duplicate save leaves the stored rows as they are.

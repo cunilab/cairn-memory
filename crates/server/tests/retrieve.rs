@@ -2008,6 +2008,52 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
 }
 
 #[tokio::test]
+async fn hermes_chat_save_suggests_a_named_member_project() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("chat-suggest").await;
+    let token = app.device(&owner, "hermes-gateway").await;
+    app.post(
+        "projects/init",
+        json!({"repository": "local:arcane-warren", "name": "Arcane Warren"}),
+        &token,
+    )
+    .await;
+    let chat = json!({
+        "platform": "matrix", "kind": "dm", "chat_id_hash": "a".repeat(64),
+    });
+    let named = app
+        .post(
+            "remember",
+            json!({
+                "kind": "fact",
+                "title": "Arcane Warren keeps claims short",
+                "summary": "A short claim is enough for this chat to share.",
+                "reason": "The title names a project the account belongs to.",
+                "context": {"chat": chat}
+            }),
+            &token,
+        )
+        .await;
+    let suggest = named["suggest"].as_str().expect("suggest key");
+    assert!(suggest.starts_with("This names project"), "{named}");
+    let plain = app
+        .post(
+            "remember",
+            json!({
+                "kind": "fact",
+                "title": "Prefer SKIP LOCKED for job queues",
+                "summary": "Workers claim queued jobs without waiting on a locked row.",
+                "reason": "This chat save names no project at all.",
+                "context": {"chat": chat}
+            }),
+            &token,
+        )
+        .await;
+    assert!(plain.get("suggest").is_none(), "{plain}");
+    app.finish().await;
+}
+
+#[tokio::test]
 async fn web_pin_summary_reports_quotas_and_overflow_matching_brief() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("pin-web-owner").await;

@@ -27,6 +27,8 @@ pub struct Receipt {
     coaching: Option<Coaching>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     related: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suggest: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -176,6 +178,8 @@ struct ItemResult {
     coaching: Option<Coaching>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     related: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suggest: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -244,6 +248,7 @@ pub async fn remember(
         status: saved.status,
         deduplicated: saved.deduplicated,
         related: saved.related,
+        suggest: saved.suggest,
     })
     .into_response())
 }
@@ -302,6 +307,7 @@ async fn save_item(
                 error: Some(error.to_string()),
                 coaching: None,
                 related: Vec::new(),
+                suggest: None,
             };
         }
     };
@@ -324,6 +330,7 @@ async fn save_item(
             },
             error: None,
             related: saved.related,
+            suggest: saved.suggest,
         },
         Err(error) => ItemResult {
             id: None,
@@ -331,6 +338,7 @@ async fn save_item(
             error: Some(error.to_string()),
             coaching: None,
             related: Vec::new(),
+            suggest: None,
         },
     }
 }
