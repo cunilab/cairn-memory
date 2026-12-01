@@ -9,7 +9,7 @@ use std::collections::HashMap;
 const PROJECT_COLUMNS: &str = "project_id, owner_id, repository, name, default_branch,
     EXTRACT(EPOCH FROM created_at)::bigint AS created_at,
     EXTRACT(EPOCH FROM updated_at)::bigint AS updated_at,
-    EXTRACT(EPOCH FROM archived_at)::bigint AS archived_at";
+    EXTRACT(EPOCH FROM archived_at)::bigint AS archived_at, about, is_test";
 
 fn project_from_row(row: &PgRow) -> Result<Project> {
     Ok(Project {
@@ -21,6 +21,8 @@ fn project_from_row(row: &PgRow) -> Result<Project> {
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
         archived_at: row.try_get("archived_at")?,
+        about: row.try_get("about")?,
+        is_test: row.try_get("is_test")?,
     })
 }
 
@@ -400,6 +402,30 @@ impl Store {
                 "account does not own the project".into(),
             )),
         }
+    }
+
+    /// Sets a project's one-line about text. Any member may set it; the last write wins.
+    pub async fn set_project_about(
+        &self,
+        person_id: &str,
+        project_id: &str,
+        about: &str,
+    ) -> Result<()> {
+        let updated = sqlx::query(
+            "UPDATE projects p SET about = $3, updated_at = now()
+              WHERE p.project_id = $2
+                AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id AND pm.person_id = $1)",
+        )
+        .bind(person_id)
+        .bind(project_id)
+        .bind(about)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            return Err(StoreError::NotFound("project".into()));
+        }
+        Ok(())
     }
 
     /// Archive and restore are idempotent. The project transition and audit record commit together.

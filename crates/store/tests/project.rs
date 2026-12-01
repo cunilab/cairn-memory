@@ -371,3 +371,54 @@ async fn archive_preserves_memory_rows_and_pauses_project_jobs() {
     }
     db.finish().await;
 }
+
+#[tokio::test]
+async fn about_and_the_test_flag() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("owner").await;
+    let member = db.person("member").await;
+    let stranger = db.person("stranger").await;
+
+    let (probe, _) = store
+        .init_project(&owner, "github.com/acme/probe", Some("E2E Probe"))
+        .await
+        .unwrap();
+    assert!(probe.is_test);
+    let (cairn, _) = store
+        .init_project(&owner, "github.com/acme/cairn", Some("Cairn"))
+        .await
+        .unwrap();
+    assert!(!cairn.is_test);
+    let renamed = store
+        .rename_project(&owner, &cairn.project_id, "E2E Renamed")
+        .await
+        .unwrap();
+    assert!(renamed.is_test);
+
+    store
+        .join_project(&member, &probe.project_id, None)
+        .await
+        .unwrap();
+    store
+        .set_project_about(&member, &probe.project_id, "Probe notes")
+        .await
+        .unwrap();
+    let stored = store
+        .list_projects(&owner)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|project| project.project_id == probe.project_id)
+        .unwrap();
+    assert_eq!(stored.about, "Probe notes");
+    assert!(matches!(
+        store
+            .set_project_about(&stranger, &probe.project_id, "nope")
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+    db.finish().await;
+}

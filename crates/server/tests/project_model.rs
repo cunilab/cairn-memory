@@ -926,3 +926,46 @@ async fn project_archive_keeps_console_reads_and_hides_agent_memory_until_restor
     assert_eq!(events, ["project_archived", "project_restored"]);
     app.finish().await;
 }
+
+#[tokio::test]
+async fn init_about_is_stored_and_a_long_line_is_refused() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let created = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/about", "name": "About", "about": "Line one"}),
+            &device,
+        )
+        .await;
+    let id = created["project_id"].as_str().unwrap();
+    let listed = app.get("projects", &device).await;
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["project_id"] == id)
+        .unwrap();
+    assert_eq!(row["about"], "Line one");
+
+    let long = "x".repeat(241);
+    let (status, body) = app
+        .send(
+            "POST",
+            "projects/init",
+            json!({"repository": "github.com/acme/long-about", "name": "Long", "about": long}),
+            Some(&device),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    let listed = app.get("projects", &device).await;
+    let long_row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Long")
+        .unwrap();
+    assert_eq!(long_row["about"], "");
+    app.finish().await;
+}

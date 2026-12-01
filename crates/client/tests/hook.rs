@@ -3761,6 +3761,41 @@ fn init_updates_only_the_renamed_project_name() {
 }
 
 #[test]
+fn init_sends_about_and_refuses_a_bare_flag() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/init") {
+            return (
+                200,
+                json!({"project_id":"proj_test", "name":"Widget", "created":true}).to_string(),
+            );
+        }
+        default_reply(request)
+    });
+    let env = Env::new("init-about", &server.url);
+    let output = command(&env.home)
+        .current_dir(&env.repo)
+        .args(["init", "--about", "Short description"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let init = server.to("init");
+    assert_eq!(init.len(), 1);
+    assert_eq!(init[0].body["about"], "Short description");
+
+    let missing = command(&env.home)
+        .current_dir(&env.repo)
+        .args(["init", "--about"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(
+        stderr(&missing).contains("--about needs a text"),
+        "{}",
+        stderr(&missing)
+    );
+}
+
+#[test]
 fn rename_notice_marks_a_long_name_as_truncated() {
     let server = fake_with(|_, request| {
         if request.path.ends_with("/brief") {

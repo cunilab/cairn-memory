@@ -61,6 +61,9 @@ pub struct Init {
     /// accepts becoming its owner. Without it an unknown id is refused.
     #[serde(default)]
     confirm_register: bool,
+    /// One line on what the project is (`cairn init --about`).
+    #[serde(default)]
+    about: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -161,6 +164,13 @@ pub async fn init(
                 .await?
         }
     };
+    if let Some(about) = body.about.as_deref() {
+        let about = cairn_core::project::model::validate_about(about).map_err(ApiError::invalid)?;
+        state
+            .store
+            .set_project_about(&account.person_id, &project.project_id, &about)
+            .await?;
+    }
     if created {
         state
             .store
