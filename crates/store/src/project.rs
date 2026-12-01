@@ -429,6 +429,7 @@ impl Store {
     }
 
     /// Archive and restore are idempotent. The project transition and audit record commit together.
+    /// Archiving a test project ("E2E ..." name) also forgets its handoffs.
     pub async fn set_project_archived(
         &self,
         actor_id: &str,
@@ -460,6 +461,17 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
             project = project_from_row(&row)?;
+            // A test project's handoffs are leftovers of the test run: archiving forgets them.
+            if archived && project.is_test {
+                sqlx::query(
+                    "UPDATE memories SET status = 'forgotten', pinned_at = NULL, pin_position = NULL,
+                                         status_changed_at = now(), updated_at = now()
+                      WHERE project_id = $1 AND kind = 'handoff' AND status <> 'forgotten'",
+                )
+                .bind(project_id)
+                .execute(&mut *tx)
+                .await?;
+            }
             crate::account::audit_tx(
                 &mut tx,
                 actor_id,
