@@ -270,6 +270,8 @@ pub struct Saved {
     /// True when an identical memory already existed; nothing new was written.
     pub deduplicated: bool,
     pub hints: Vec<String>,
+    /// Up to two existing rules or decisions close to a new save, to check for conflicts.
+    pub related: Vec<String>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -440,6 +442,27 @@ impl Store {
             SaveSource::Agent,
             device_id,
             session_id,
+            embedding,
+        )
+        .await
+    }
+
+    /// A system save with an optional vector. Tests use it for the related list.
+    #[cfg(feature = "testing")]
+    pub async fn save_system_with_embedding(
+        &self,
+        person_id: &str,
+        input: SaveInput,
+        work: &WorkContext,
+        embedding: Option<Vec<f32>>,
+    ) -> Result<Saved> {
+        self.save_as(
+            person_id,
+            input,
+            work,
+            SaveSource::System,
+            None,
+            None,
             embedding,
         )
         .await
@@ -1440,6 +1463,9 @@ async fn insert_memory_row(
     .await?)
 }
 
+/// A new save lists existing rules and decisions at least this close as related.
+const RELATED_AT: f32 = 0.60;
+
 /// The closest active neighbour at cosine >= `MERGE_AT` in this save's cohort, if the caller
 /// supplied a vector. Exact-identity rows are left for the conflict path. Global, system, handoff
 /// and `supersedes` saves do not merge.
@@ -1551,7 +1577,48 @@ async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<
             "merged into {id}: a similar {} already exists",
             new.kind.as_str()
         )],
+        related: Vec::new(),
     })
+}
+
+/// Up to two active rules or decisions in this save's personal or project cohort, closest first.
+async fn related_lines(
+    tx: &mut PgConnection,
+    id: &str,
+    person_id: &str,
+    project_id: Option<&str>,
+    vector: &[f32],
+) -> Result<Vec<String>> {
+    let vector = crate::embed::vector_text(vector);
+    let rows = sqlx::query(
+        "SELECT m.memory_id, m.kind, m.title
+           FROM memories m
+          WHERE m.status = 'active' AND m.kind IN ('rule','decision') AND m.memory_id <> $1
+            AND m.embedding IS NOT NULL
+            AND ((m.scope = 'personal' AND m.owner_id = $2)
+                 OR (m.scope = 'project' AND m.project_id IS NOT DISTINCT FROM $3 AND $3 IS NOT NULL))
+            AND 1 - (m.embedding <=> $4::vector) >= $5
+          ORDER BY m.embedding <=> $4::vector
+          LIMIT 2",
+    )
+    .bind(id)
+    .bind(person_id)
+    .bind(project_id)
+    .bind(&vector)
+    .bind(f64::from(RELATED_AT))
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut lines = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: String = row.try_get("memory_id")?;
+        let kind: String = row.try_get("kind")?;
+        let title: String = row.try_get("title")?;
+        let title: String = title.chars().take(60).collect();
+        lines.push(format!(
+            "Related {kind} {id} '{title}': check it still agrees."
+        ));
+    }
+    Ok(lines)
 }
 
 /// Inserts a derived memory with its entities, usage row, agent links and embed job. An identical
@@ -1698,6 +1765,7 @@ pub(crate) async fn insert_memory(
                 status,
                 deduplicated: true,
                 hints,
+                related: Vec::new(),
             });
         }
     }
@@ -1721,11 +1789,18 @@ pub(crate) async fn insert_memory(
     if new.kind != Kind::Handoff {
         enqueue_tx(tx, JobKind::Link, &id).await?;
     }
+    let related = match embedding {
+        Some(vector) if new.origin == Origin::Agent && new.kind != Kind::Handoff => {
+            related_lines(tx, &id, person_id, project_id, vector).await?
+        }
+        _ => Vec::new(),
+    };
     Ok(Saved {
         id,
         status: Status::Active,
         deduplicated: false,
         hints,
+        related,
     })
 }
 

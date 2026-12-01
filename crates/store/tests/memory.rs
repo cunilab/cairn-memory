@@ -1355,3 +1355,307 @@ async fn a_distant_memory_inserts_a_new_row() {
     assert_eq!(db.store.get(&me, &first.id).await.unwrap().proof_count, 1);
     db.finish().await;
 }
+
+fn decision(title: &str, summary: &str) -> cairn_core::memory::SaveInput {
+    save_input(serde_json::json!({
+        "kind": "decision",
+        "title": title,
+        "summary": summary,
+        "reason": "Chosen in the release review after comparing the options.",
+        "fields": {"context": "The release review compared the two options."},
+    }))
+}
+
+async fn rank(store: &Store, id: &str) -> String {
+    sqlx::query_scalar("SELECT rank FROM memories WHERE memory_id = $1")
+        .bind(id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_close_project_rule_is_related_and_a_distant_one_is_not() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/related", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let title = "Renew queue claim leases before they expire during the nightly deploy window";
+    assert!(title.chars().count() > 60);
+    let close = save_near(
+        &db.store,
+        &me,
+        note(
+            title,
+            "A worker renews its queue claim before the lease runs out.",
+            "src/jobs/queue.rs",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &close.id, &near(0.70)).await;
+    let far = save_near(
+        &db.store,
+        &me,
+        note(
+            "Keep local notes out of the shared project",
+            "A personal note stays with its owner and is not a project rule.",
+            "docs/notes.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &far.id, &near(0.40)).await;
+    let saved = save_near(
+        &db.store,
+        &me,
+        decision(
+            "Record the release owner in the runbook",
+            "The runbook names one owner for each release before it ships.",
+        ),
+        &work,
+        Some(basis()),
+    )
+    .await;
+    assert!(!saved.deduplicated);
+    assert_eq!(saved.status, Status::Active);
+    assert_eq!(
+        db.store.get(&me, &saved.id).await.unwrap().scope,
+        Scope::Project
+    );
+    assert_eq!(
+        db.store.get(&me, &close.id).await.unwrap().scope,
+        Scope::Project
+    );
+    assert!(saved.hints.is_empty(), "{:?}", saved.hints);
+    assert_eq!(rank(&db.store, &saved.id).await, "normal");
+    assert_eq!(saved.related.len(), 1, "{:?}", saved.related);
+    let line = &saved.related[0];
+    assert!(
+        line.starts_with(&format!("Related rule {} '", close.id)),
+        "{line}"
+    );
+    let quoted = line.split('\'').nth(1).unwrap();
+    assert_eq!(quoted.chars().count(), 60);
+    assert!(title.starts_with(quoted));
+    assert!(line.ends_with("': check it still agrees."), "{line}");
+    assert!(!line.contains(&far.id), "{line}");
+    assert_eq!(rows(&db.store).await, 3);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn related_lists_the_two_closest_rules_or_decisions() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let near_rule = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off the main branch",
+            "Deploys are cut from main once the checks have passed.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &near_rule.id, &near(0.90)).await;
+    let mid = save_near(
+        &db.store,
+        &me,
+        decision(
+            "Keep the nightly backup window",
+            "Backups stay in the nightly window so deploys do not overlap them.",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &mid.id, &near(0.75)).await;
+    let low = save_near(
+        &db.store,
+        &me,
+        note(
+            "Page the on-call after two failures",
+            "Two failed deploys page the on-call instead of retrying again.",
+            "docs/oncall.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &low.id, &near(0.65)).await;
+    let saved = save_near(
+        &db.store,
+        &me,
+        decision(
+            "Name one owner for each release",
+            "Each release names one owner before the deploy starts.",
+        ),
+        &work,
+        Some(basis()),
+    )
+    .await;
+    assert!(!saved.deduplicated);
+    assert_eq!(saved.related.len(), 2, "{:?}", saved.related);
+    assert!(
+        saved.related[0].starts_with(&format!("Related rule {} '", near_rule.id)),
+        "{:?}",
+        saved.related
+    );
+    assert!(
+        saved.related[1].starts_with(&format!("Related decision {} '", mid.id)),
+        "{:?}",
+        saved.related
+    );
+    assert!(
+        saved.related.iter().all(|line| !line.contains(&low.id)),
+        "{:?}",
+        saved.related
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn system_and_handoff_saves_have_no_related() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let rule = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &rule.id, &basis()).await;
+    let system = db
+        .store
+        .save_system_with_embedding(
+            &me,
+            decision(
+                "Keep money as integer cents",
+                "Invoice totals stay exact when money is integer cents.",
+            ),
+            &work,
+            Some(basis()),
+        )
+        .await
+        .unwrap();
+    assert!(!system.deduplicated);
+    assert!(system.related.is_empty(), "{:?}", system.related);
+    let handoff = db
+        .store
+        .save_system_with_embedding(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "handoff",
+                "title": "Stop after the related check",
+                "summary": "The session stopped after checking the related rule.",
+                "reason": "The distill job writes the handoff for this checkout.",
+                "fields": {"next_steps": ["Check the related rule"]},
+            })),
+            &work,
+            Some(basis()),
+        )
+        .await
+        .unwrap();
+    assert!(!handoff.deduplicated);
+    assert!(handoff.related.is_empty(), "{:?}", handoff.related);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_save_without_a_vector_has_no_related() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let rule = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &rule.id, &basis()).await;
+    let saved = save_near(
+        &db.store,
+        &me,
+        decision(
+            "Name one owner for each release",
+            "Each release names one owner before the deploy starts.",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    assert!(!saved.deduplicated);
+    assert_ne!(saved.id, rule.id);
+    assert!(saved.related.is_empty(), "{:?}", saved.related);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_merged_save_has_no_related() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let merged = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+            "docs/runbook.md",
+        ),
+        &work,
+        Some(near(0.90)),
+    )
+    .await;
+    assert!(merged.deduplicated);
+    assert_eq!(merged.id, first.id);
+    assert!(merged.related.is_empty(), "{:?}", merged.related);
+    assert_eq!(rows(&db.store).await, 1);
+    db.finish().await;
+}

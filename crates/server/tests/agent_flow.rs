@@ -353,3 +353,127 @@ async fn single_save_missing_title_is_rejected() {
     );
     app.finish().await;
 }
+
+fn related_model() -> Option<cairn_server::LocalEmbeddings> {
+    let dir = std::env::var("CAIRN_TEST_EMBEDDING_MODEL_DIR")
+        .or_else(|_| std::env::var("CAIRN_EMBEDDING_MODEL_DIR"));
+    let Ok(dir) = dir else {
+        println!("SKIP related model (no CAIRN_TEST_EMBEDDING_MODEL_DIR)");
+        return None;
+    };
+    Some(cairn_server::LocalEmbeddings::load(std::path::Path::new(&dir)).expect("load model"))
+}
+
+/// Same text the remember route embeds, so a planted vector matches the next save.
+fn save_embedding_text(body: &Value) -> String {
+    let input: cairn_core::memory::SaveInput = serde_json::from_value(body.clone()).unwrap();
+    let context = cairn_core::capture::WorkContext::default();
+    let redact = cairn_core::capture::redact_sensitive_content;
+    let fields = cairn_core::memory::Fields::parse(input.kind, input.fields.clone())
+        .unwrap()
+        .map_text(redact);
+    let title = redact(input.title.trim());
+    let summary = redact(input.summary.trim());
+    let reason = redact(input.reason.trim());
+    let evidence = cairn_core::memory::identity::normalize_evidence(
+        &input
+            .evidence
+            .iter()
+            .map(|item| redact(item.trim()))
+            .collect::<Vec<_>>(),
+    );
+    let entities = cairn_core::process::entities::derive_with_evidence(
+        &[
+            title.as_str(),
+            summary.as_str(),
+            reason.as_str(),
+            fields.text().as_str(),
+        ],
+        &evidence,
+        &context,
+    );
+    cairn_core::process::embed::embedding_text_parts(&title, &summary, &reason, &fields, &entities)
+}
+
+#[tokio::test]
+async fn save_reply_includes_related_only_when_it_is_non_empty() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("related-empty").await;
+    let device = app.device(&admin, "related-empty").await;
+    let alone = app
+        .post(
+            "remember",
+            note(
+                "rule",
+                "Keep deploy notes in the runbook",
+                "The runbook holds the deploy notes for the next release.",
+            ),
+            &device,
+        )
+        .await;
+    assert!(alone.get("related").is_none(), "{alone}");
+    app.finish().await;
+
+    let Some(model) = related_model() else {
+        return;
+    };
+    let Some(app) = App::with_model(Some(model)).await else {
+        return;
+    };
+    let admin = app.admin("related").await;
+    let device = app.device(&admin, "related-laptop").await;
+    let rule = note(
+        "rule",
+        "Keep deploy notes in the runbook",
+        "The runbook holds the deploy notes for the next release.",
+    );
+    let first = app.post("remember", rule, &device).await;
+    assert!(first.get("related").is_none(), "{first}");
+    let decision = json!({
+        "kind": "decision",
+        "title": "Name one owner for each release",
+        "summary": "Each release names one owner before the deploy starts.",
+        "reason": "Chosen in the release review after comparing the options.",
+        "fields": {"context": "The release review compared the two options."},
+        "scope": "personal",
+    });
+    let vector = app
+        .state
+        .embeddings
+        .as_ref()
+        .unwrap()
+        .query(&save_embedding_text(&decision))
+        .await
+        .expect("embed the decision");
+    let rule_id = first["id"].as_str().unwrap().to_owned();
+    let hash = app
+        .db
+        .store
+        .embed_items(&[rule_id.clone()])
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.alias_ord.is_none())
+        .unwrap()
+        .source_hash;
+    assert!(
+        app.db
+            .store
+            .upsert_embedding(&rule_id, &hash, &vector)
+            .await
+            .unwrap()
+    );
+    let saved = app.post("remember", decision, &device).await;
+    assert_eq!(saved["deduplicated"], false, "{saved}");
+    assert_ne!(saved["id"], rule_id);
+    let related = saved["related"].as_array().unwrap();
+    assert_eq!(related.len(), 1, "{saved}");
+    assert!(
+        related[0]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("Related rule {rule_id} '")),
+        "{saved}"
+    );
+    app.finish().await;
+}
