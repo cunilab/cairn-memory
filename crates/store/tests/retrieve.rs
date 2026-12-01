@@ -4036,3 +4036,194 @@ async fn brief_shows_a_project_decision_from_another_branch_and_hides_that_branc
     );
     db.finish().await;
 }
+
+#[tokio::test]
+async fn personal_status_stays_in_its_project_brief_and_a_personal_rule_travels() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("applies-brief").await;
+    let (project_a, _) = store
+        .init_project(&me, "local:applies-a", Some("Project A"))
+        .await
+        .unwrap();
+    let (project_b, _) = store
+        .init_project(&me, "local:applies-b", Some("Project B"))
+        .await
+        .unwrap();
+    let in_a = WorkContext {
+        project_id: Some(project_a.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let status = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "status",
+                "scope": "personal",
+                "title": "Personal checkout plan for project A",
+                "summary": "This personal status applies only inside the project where it was saved.",
+                "reason": "because the test needs one"
+            })),
+            &in_a,
+        )
+        .await
+        .unwrap()
+        .id;
+    let rule = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule",
+                "scope": "personal",
+                "title": "Personal rule saved inside project A",
+                "summary": "A personal rule saved in one project still applies in every project.",
+                "reason": "because the test needs one"
+            })),
+            &in_a,
+        )
+        .await
+        .unwrap()
+        .id;
+    let brief_a = store
+        .brief(
+            &me,
+            &WorkContext {
+                project_id: Some(project_a.project_id.clone()),
+                ..WorkContext::default()
+            },
+            None,
+            BriefBudget::Extended,
+        )
+        .await
+        .unwrap();
+    let brief_b = store
+        .brief(
+            &me,
+            &WorkContext {
+                project_id: Some(project_b.project_id.clone()),
+                ..WorkContext::default()
+            },
+            None,
+            BriefBudget::Extended,
+        )
+        .await
+        .unwrap();
+    assert!(
+        brief_a.memory_ids.contains(&status),
+        "personal status missing from its project brief: {}",
+        brief_a.text
+    );
+    assert!(
+        !brief_b.memory_ids.contains(&status) && !brief_b.text.contains(&status),
+        "personal status leaked into the other project brief: {}",
+        brief_b.text
+    );
+    assert!(
+        brief_b.memory_ids.contains(&rule),
+        "personal rule missing from the other project brief: {}",
+        brief_b.text
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn personal_gotcha_stays_in_its_project_topic_and_search_still_finds_it() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("applies-topic").await;
+    let (project_a, _) = store
+        .init_project(&me, "local:applies-topic-a", Some("Project A"))
+        .await
+        .unwrap();
+    let (project_b, _) = store
+        .init_project(&me, "local:applies-topic-b", Some("Project B"))
+        .await
+        .unwrap();
+    let gotcha = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha",
+                "scope": "personal",
+                "title": "Zetafile checkout gotcha",
+                "summary": "Opening src/a.rs from the wrong project hits this personal gotcha.",
+                "reason": "because the test needs one",
+                "fields": {
+                    "symptom": "the file note appears in the wrong project",
+                    "cause": "the gotcha was saved inside project A",
+                    "fix": "Keep the personal gotcha in the project where it was saved."
+                }
+            })),
+            &WorkContext {
+                project_id: Some(project_a.project_id.clone()),
+                files: vec!["src/a.rs".into()],
+                ..WorkContext::default()
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let topic_a = store
+        .topic(
+            &me,
+            "src/a.rs",
+            &WorkContext {
+                project_id: Some(project_a.project_id.clone()),
+                ..WorkContext::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let topic_b = store
+        .topic(
+            &me,
+            "src/a.rs",
+            &WorkContext {
+                project_id: Some(project_b.project_id.clone()),
+                ..WorkContext::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        topic_a.memory_ids.contains(&gotcha),
+        "personal gotcha missing from its project topic: {topic_a:?}"
+    );
+    assert!(
+        !topic_b.memory_ids.contains(&gotcha)
+            && topic_b.notes.iter().all(|note| note.id != gotcha)
+            && topic_b
+                .card
+                .as_ref()
+                .is_none_or(|card| !card.contains(&gotcha)),
+        "personal gotcha leaked into the other project topic: {topic_b:?}"
+    );
+    let found = store
+        .search(
+            &me,
+            "zetafile checkout gotcha",
+            None,
+            5,
+            1200,
+            &cairn_core::retrieve::filter::Filter {
+                context: Some(WorkContext {
+                    project_id: Some(project_b.project_id.clone()),
+                    ..WorkContext::default()
+                }),
+                ..cairn_core::retrieve::filter::Filter::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        found.results.iter().any(|card| card.id == gotcha),
+        "search from the other project missed the personal gotcha: {found:?}"
+    );
+    db.finish().await;
+}

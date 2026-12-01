@@ -1901,3 +1901,74 @@ async fn a_near_project_status_inserts_a_new_row_and_supersedes() {
     );
     db.finish().await;
 }
+
+#[tokio::test]
+async fn applies_here_is_true_only_for_a_personal_gotcha_saved_in_a_project() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("applies-save").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "local:applies-save", Some("Applies"))
+        .await
+        .unwrap();
+    let gotcha = |title: &str| {
+        save_input(serde_json::json!({
+            "kind": "gotcha",
+            "scope": "personal",
+            "title": title,
+            "summary": "The row records whether this personal gotcha applies only here.",
+            "reason": "because the test needs one",
+            "fields": {
+                "symptom": "the flag is wrong",
+                "cause": "the save did not set applies_here",
+                "fix": "Set applies_here from the scope, project and kind."
+            }
+        }))
+    };
+    let saved = db
+        .store
+        .save(
+            &me,
+            gotcha("Personal gotcha saved in a project"),
+            &in_project(&project.project_id),
+        )
+        .await
+        .unwrap();
+    let rule = db
+        .store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule",
+                "scope": "personal",
+                "title": "Personal rule saved in a project",
+                "summary": "A personal rule saved in a project still applies everywhere.",
+                "reason": "because the test needs one"
+            })),
+            &in_project(&project.project_id),
+        )
+        .await
+        .unwrap();
+    let unscoped = db
+        .store
+        .save(
+            &me,
+            gotcha("Personal gotcha saved with no project"),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap();
+    let applies = async |id| {
+        sqlx::query_scalar::<_, bool>("SELECT applies_here FROM memories WHERE memory_id = $1")
+            .bind(id)
+            .fetch_one(db.store.pool())
+            .await
+            .unwrap()
+    };
+    assert!(applies(saved.id).await);
+    assert!(!applies(rule.id).await);
+    assert!(!applies(unscoped.id).await);
+    db.finish().await;
+}

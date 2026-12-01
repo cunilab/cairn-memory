@@ -142,6 +142,7 @@ impl Narrow {
                        OR ({alias}.scope = 'project' AND {alias}.project_id = ${first}
                            AND {alias}.kind IN ('rule','decision','gotcha','procedure')))
                   AND {alias}.status = 'active' AND {alias}.rank <> 'candidate'
+                  AND ({alias}.scope <> 'personal' OR NOT {alias}.applies_here OR {alias}.project_id IS NOT DISTINCT FROM ${first})
                   AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.memory_id = {alias}.memory_id AND u.wrong > 0)
                   AND {}
                   AND NOT EXISTS (SELECT 1 FROM session_shown s
@@ -994,7 +995,8 @@ impl Store {
         let visible = visible("m", "$1");
         let project = "(m.scope = 'project' AND m.project_id = $2 AND EXISTS (
             SELECT 1 FROM project_members pm WHERE pm.project_id = $2 AND pm.person_id = $1))";
-        let personal = "(m.scope = 'personal' AND m.owner_id = $1)";
+        let personal = "(m.scope = 'personal' AND m.owner_id = $1
+            AND (NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $2))";
         let pins = fetch_brief_pins(
             &mut *tx,
             person_id,
@@ -1233,6 +1235,7 @@ impl Store {
                FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
               WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND {unmuted}
                 AND (m.scope <> 'project' OR m.project_id = $2)
+                AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $2)
                 AND m.kind IN ('gotcha', 'procedure') AND m.memory_id <> ALL($4)
                 AND {candidates} {} {error_match}
               ORDER BY (m.kind = 'gotcha') DESC, coalesce(u.helpful, 0) DESC,
@@ -1322,6 +1325,7 @@ impl Store {
               WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND {unmuted} AND m.kind NOT IN ('handoff','status')
                 AND m.memory_id <> ALL($6){}
                 AND ($8::text IS NULL OR m.scope <> 'project' OR m.project_id = $3)
+                AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $3)
                 AND ((e.kind = 'file' AND e.name = $2) OR (e.kind = 'module' AND e.name = $4)
                      OR (e.kind = 'symbol' AND e.name = ANY($5)
                          AND (m.scope <> 'project' OR m.project_id = $3)))

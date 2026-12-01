@@ -44,6 +44,8 @@ pub struct NewMemory {
     pub chat_candidate: bool,
     pub kind: Kind,
     pub scope: Scope,
+    /// A personal memory that applies only in the project or chat it was saved in.
+    pub applies_here: bool,
     pub origin: Origin,
     pub title: String,
     pub summary: String,
@@ -169,6 +171,9 @@ fn prepare(
         chat_candidate: false,
         kind: input.kind,
         scope,
+        applies_here: scope == Scope::Personal
+            && (has_project || work.chat.is_some())
+            && !matches!(input.kind, Kind::Rule | Kind::Preference),
         origin,
         identity_hash: identity_hash(input.kind, &input.title, &input.summary, &fields.to_json()),
         evidence_hash: evidence_hash(&evidence),
