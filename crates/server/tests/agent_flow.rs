@@ -477,3 +477,33 @@ async fn save_reply_includes_related_only_when_it_is_non_empty() {
     );
     app.finish().await;
 }
+
+#[tokio::test]
+async fn a_global_remember_that_names_a_repo_file_is_400() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("library").await;
+    let device = app.device(&admin, "library-laptop").await;
+    let (status, body) = app
+        .send(
+            "POST",
+            "remember",
+            json!({
+                "kind": "fact",
+                "scope": "global",
+                "title": "Read the store test first",
+                "summary": "Run crates/store/tests/memory.rs first",
+                "reason": "The guard must reject a repository path."
+            }),
+            Some(&device),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Library entries must not name"),
+        "{body}"
+    );
+    app.finish().await;
+}

@@ -1353,6 +1353,31 @@ pub(crate) async fn save_in_tx(
     if let SaveSource::ImportedChat(hash) = &source {
         new.tag_chat(hash.clone(), true);
     }
+    if new.scope == Scope::Global && new.origin == Origin::Agent {
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT name, repository FROM projects")
+            .fetch_all(&mut *tx)
+            .await?;
+        let mut names = Vec::new();
+        for (name, repository) in rows {
+            names.push(name);
+            if let Some((_, rest)) = repository.split_once('/') {
+                names.push(rest.to_owned());
+            }
+        }
+        let text = format!(
+            "{}\n{}\n{}\n{}\n{}",
+            new.title,
+            new.summary,
+            new.reason,
+            new.detail.as_deref().unwrap_or(""),
+            new.fields.text()
+        );
+        if let Err(reason) = cairn_core::memory::kind::library_guard(&text, &names) {
+            return Err(StoreError::Validation(format!(
+                "Library entries must not name projects, repo files or memory ids ({reason}); save it with scope project instead."
+            )));
+        }
+    }
     let saved = insert_memory(
         tx,
         person_id,
@@ -1665,6 +1690,7 @@ pub(crate) async fn insert_memory(
     let rank = if new.chat_candidate
         || !hints.is_empty()
         || (new.origin == Origin::System && new.kind != Kind::Handoff && new.scope != Scope::Global)
+        || (new.scope == Scope::Global && new.origin == Origin::Agent)
     {
         Rank::Candidate
     } else {

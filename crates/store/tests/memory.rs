@@ -1972,3 +1972,81 @@ async fn applies_here_is_true_only_for_a_personal_gotcha_saved_in_a_project() {
     assert!(!applies(unscoped.id).await);
     db.finish().await;
 }
+
+fn library(title: &str, summary: &str) -> cairn_core::memory::SaveInput {
+    let mut input = save_input(serde_json::json!({
+        "kind": "fact",
+        "title": title,
+        "summary": summary,
+        "reason": "The guard checks this text before a global save is stored."
+    }));
+    input.scope = Some(Scope::Global);
+    input
+}
+
+#[tokio::test]
+async fn an_agent_global_save_cannot_name_a_path_or_a_project() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("library").await;
+    let work = WorkContext::default();
+    let message = |error: StoreError| match error {
+        StoreError::Validation(message) => message,
+        other => panic!("expected validation, got {other}"),
+    };
+    let path = db
+        .store
+        .save(
+            &me,
+            library(
+                "Run the store memory test",
+                "Run crates/store/tests/memory.rs first",
+            ),
+            &work,
+        )
+        .await
+        .unwrap_err();
+    let path = message(path);
+    assert!(path.contains("Library entries must not name"), "{path}");
+
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/widgets", Some("Widget Bench"))
+        .await
+        .unwrap();
+    assert_eq!(project.name, "Widget Bench");
+    let named = db
+        .store
+        .save(
+            &me,
+            library(
+                "Widget Bench keeps claims short",
+                "A short claim lease is enough for this queue.",
+            ),
+            &work,
+        )
+        .await
+        .unwrap_err();
+    let named = message(named);
+    assert!(named.contains("Library entries must not name"), "{named}");
+
+    let saved = db
+        .store
+        .save(
+            &me,
+            library(
+                "Prefer SKIP LOCKED for job queues",
+                "Workers claim queued jobs without waiting on a locked row.",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(!saved.deduplicated);
+    let memory = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(memory.scope, Scope::Global);
+    assert_eq!(memory.trust().0.as_str(), "new");
+    assert_eq!(rank(&db.store, &saved.id).await, "candidate");
+    db.finish().await;
+}

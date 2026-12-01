@@ -454,6 +454,71 @@ async fn promoted_global_copy_keeps_source_detail() {
 }
 
 #[tokio::test]
+async fn promotion_skips_a_rule_that_names_a_project() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let (a, b) = (db.person("a").await, db.person("b").await);
+    let (pa, _) = store
+        .init_project(&a, "github.com/acme/north", Some("North Ledger"))
+        .await
+        .unwrap();
+    let (pb, _) = store
+        .init_project(&b, "github.com/acme/south", Some("South Ledger"))
+        .await
+        .unwrap();
+    let rule = |title: &str| {
+        save_input(serde_json::json!({
+            "kind": "rule",
+            "title": title,
+            "summary": "North Ledger claims jobs with a non-blocking lock.",
+            "reason": "Waiting on a locked job wastes the worker.",
+        }))
+    };
+    let older = store
+        .save(
+            &a,
+            rule("Claim jobs without waiting"),
+            &in_project(&pa.project_id, &[]),
+        )
+        .await
+        .unwrap()
+        .id;
+    let newer = store
+        .save(
+            &b,
+            rule("Take jobs without waiting"),
+            &in_project(&pb.project_id, &[]),
+        )
+        .await
+        .unwrap()
+        .id;
+    store
+        .upsert_embedding(
+            &older,
+            &current_embedding_hash(store, &older).await,
+            &tilted(1.0, 1),
+        )
+        .await
+        .unwrap();
+    store
+        .upsert_embedding(
+            &newer,
+            &current_embedding_hash(store, &newer).await,
+            &tilted(0.97, 2),
+        )
+        .await
+        .unwrap();
+    assert!(store.promote_memory(&newer).await.unwrap().is_none());
+    assert!(
+        globals(&db).await.is_empty(),
+        "a named project blocks the copy"
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn promotion_creates_one_global_across_owners() {
     let Some(db) = TestDb::new().await else {
         return;

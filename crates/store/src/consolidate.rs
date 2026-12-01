@@ -281,6 +281,27 @@ impl Store {
             .fetch_one(&mut *lock)
             .await?,
         )?;
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT name, repository FROM projects")
+            .fetch_all(&mut *lock)
+            .await?;
+        let mut names = Vec::new();
+        for (name, repository) in rows {
+            names.push(name);
+            if let Some((_, rest)) = repository.split_once('/') {
+                names.push(rest.to_owned());
+            }
+        }
+        let text = format!(
+            "{}\n{}\n{}\n{}\n{}",
+            source.title,
+            source.summary,
+            source.reason,
+            source.detail,
+            source.fields.text()
+        );
+        if cairn_core::memory::kind::library_guard(&text, &names).is_err() {
+            return Ok(None);
+        }
         // An existing copy (live or withdrawn) is reused: first the one already linked to either
         // source (it may not be embedded yet), then the nearest embedded one.
         let existing: Option<String> = sqlx::query_scalar(

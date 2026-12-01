@@ -41,6 +41,41 @@ pub fn resolve_scope(
     Ok(scope)
 }
 
+/// Why a text cannot be a Library (global) entry, if it names a memory or project id, a repo
+/// file path, or a distinctive project name or `org/repo` as a whole phrase (ASCII case ignored).
+pub fn library_guard(text: &str, project_names: &[String]) -> Result<(), String> {
+    if let Some(id) = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .find(|word| (word.starts_with("mem_") || word.starts_with("proj_")) && word.len() > 8)
+    {
+        return Err(format!("it names the id {id}"));
+    }
+    if let Some(path) =
+        crate::process::entities::derive(&[text], &crate::capture::WorkContext::default())
+            .into_iter()
+            .find(|entity| entity.kind == super::model::EntityKind::File)
+    {
+        return Err(format!("it names the repo file {}", path.name));
+    }
+    let lower = text.to_ascii_lowercase();
+    // shortcut: short single-word names ("main", "matrix") are too common to check; a
+    // distinctive name has several parts or 7+ characters. Upgrade if one-word names leak.
+    let distinctive =
+        |name: &&String| name.contains([' ', '-', '_', '.', '/']) || name.chars().count() >= 7;
+    for name in project_names.iter().filter(distinctive) {
+        let needle = name.to_ascii_lowercase();
+        let named = lower.match_indices(&needle).any(|(at, _)| {
+            let before = lower[..at].chars().next_back();
+            let after = lower[at + needle.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        });
+        if named {
+            return Err(format!("it names the project {name}"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +133,31 @@ mod tests {
             assert_eq!(at(kind, false, Scope::Project), None);
             assert_eq!(at(kind, true, Scope::Global), None);
         }
+    }
+
+    #[test]
+    fn library_guard_rejects_ids_paths_and_project_names() {
+        let names = |items: &[&str]| {
+            items
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(library_guard("Use SKIP LOCKED for job queues", &names(&["Cairn Memory"])).is_ok());
+        let id = library_guard("Read mem_abc123def456 first", &[]).unwrap_err();
+        assert!(id.contains("mem_abc123def456"), "{id}");
+        let path = library_guard("Edit crates/store/src/memory.rs to fix it", &[]).unwrap_err();
+        assert!(path.contains("repo file"), "{path}");
+        let project = library_guard(
+            "In Cairn Memory the brief is small",
+            &names(&["Cairn Memory"]),
+        )
+        .unwrap_err();
+        assert!(project.contains("Cairn Memory"), "{project}");
+        assert!(library_guard("cairnish tools are fine", &names(&["Cairn"])).is_ok());
+        assert!(library_guard("Merge to main first", &names(&["main"])).is_ok());
+        let repo = library_guard("Check acme/matrix docs", &names(&["acme/matrix"])).unwrap_err();
+        assert!(repo.contains("acme/matrix"), "{repo}");
+        assert!(library_guard("Use arcane-warren art", &names(&["arcane-warren"])).is_err());
     }
 }
