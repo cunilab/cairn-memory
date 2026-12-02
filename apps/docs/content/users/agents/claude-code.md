@@ -18,9 +18,10 @@ cairn doctor
 
 Supply the device token on stdin. On a previously configured device, run `cairn setup claude`.
 
-- **Instructions**: Writes managed prompt instructions into `CLAUDE.md`.
+- **Instructions**: Writes the 350-byte pointer line into `CLAUDE.md`. The hook delivers the full session instruction.
 - **Permissions**: Appends `mcp__cairn` to `permissions.allow` in the Claude Code settings.
 - **Verify**: Restart Claude Code and verify that `cairn` appears active under `/mcp`.
+- **Recall**: Name recall can add one "Cairn project" card, once per project and at most 3 per session, outside the 8-card budget. A personal memory saved in the project applies only there, except a rule or a preference.
 
 ## Native memory
 

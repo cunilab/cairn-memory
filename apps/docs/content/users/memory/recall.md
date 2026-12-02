@@ -14,8 +14,8 @@ The [recall glossary](../../glossary.md#recall-and-context) defines the layers, 
 ## Start from the brief
 
 At session startup, Cairn injects the opening brief:
-- **Identity & Pins (L0)**: Active personal and project pins.
-- **Essential Context (L1)**: Last checkout handoff, personal preferences and rules, and core project rules, decisions, and gotchas.
+- **[L0 Identity](../../glossary.md#l0-identity)**: Personal and current-project pins.
+- **[L1 Essential](../../glossary.md#l1-essential)**: The checkout handoff, then one-line titles for the current status, rules, preferences, and re-learned memories.
 - See [Recall layers](layers.md) for size caps and ordering.
 
 ## Search explicitly
@@ -24,11 +24,11 @@ When automatic context is insufficient, instruct your agent to call `memory_sear
 
 - **Keyword queries**: Search specific terms, file paths, tool names, or error messages (`cairn search "PostgreSQL schema"`).
 - **Handoff continuity**: Pass `kind: "handoff"` to retrieve recent session continuity summaries.
-- **Fetch full record**: Call `memory_get` with the returned ID. Pass `detail: true` (`cairn get <id> --detail`) to inspect long-form technical notes.
+- **Fetch full record**: Call `memory_get` with the returned ID. The summary stays short. Pass `detail: true` (`cairn get <id> --detail`) to read extra context in `detail`.
 
 ## When a record does not appear
 
 1. **Verify scope & membership**: Ensure your account belongs to the project where the memory was saved.
-2. **Check project status**: Confirm the project is active (archived projects are excluded from agent retrieval).
+2. **Check project status**: Confirm the project is active (archived projects are excluded from agent retrieval). A test project, whose name starts with `E2E `, is hidden from the project list until you turn on Show, and from the memories list unless you select it. Archiving a test project forgets its handoffs.
 3. **Test lexical match**: Query with an exact title word to verify whether the semantic relevance gate dropped a paraphrase.
-4. **Inspect muting**: Memories pushed three times without use are muted; fetch the record with `cairn get <id>` or vote helpful to restore automatic eligibility ([Troubleshooting](../help/troubleshooting.md)).
+4. **Inspect muting**: A memory pushed three times with zero uses is muted from automatic recall. Rules and preferences are never muted. A search hit does not bring it back. Fetch the record with `cairn get <id>` or vote helpful ([Troubleshooting](../help/troubleshooting.md)).

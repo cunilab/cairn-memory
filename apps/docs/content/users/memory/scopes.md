@@ -11,9 +11,10 @@ A memory’s [scope](../../glossary.md#scope) determines who can see it.
 
 ## Memory scopes and record
 
-- **[Personal](../../glossary.md#personal-scope)**: Visible only to the creating account. Preferences, session handoffs, and draft notes default to personal scope.
-- **[Project](../../glossary.md#project-scope)**: Visible to all registered members of the project. Decisions, rules, gotchas, facts, and procedures default to project scope when the caller belongs to the project.
-- **[Global](../../glossary.md#global-scope)**: Visible to all authenticated accounts on the Cairn server. Used for shared skills and server-wide instructions.
+- **[Personal](../../glossary.md#personal-scope)**: Visible only to the creating account. Preferences and notes default to personal scope. A personal memory saved inside a project or chat applies only there ([applies here](../../glossary.md#applies-here)), except a rule or a preference, which applies everywhere. Search and pins still show all of your own memories.
+- **[Project](../../glossary.md#project-scope)**: Visible to members of the project. Decisions, rules, gotchas, facts, procedures, and status default to project scope in a repository when you belong to the project.
+- **Chat**: A Hermes chat can store personal memories tagged to that thread. Only that chat and the gateway account’s web session can read them. See [Hermes chat recall](../agents/hermes-gateway.md#hermes-chat-recall).
+- **[Global](../../glossary.md#global-scope) (the Library)**: Visible to authenticated accounts on the server. An agent save to global must pass the [Library guard](../../glossary.md#library-guard). The text must not name a memory or project id, a repo file path, or a distinctive project name or org/repo. Otherwise the server returns 400 `Library entries must not name projects, repo files or memory ids (<reason>); save it with scope project instead.` The check uses only the caller’s own projects. Promotion checks the text it publishes. Short one-word project names are not checked. New Library entries start as candidates. The Library is not part of the session brief. Shared skills are a separate library.
 - **Retention**: Memories never expire by age. Forgotten memories are excluded from search; stale and superseded records remain retrievable with lower ranking and a label.
 
 See [CLI and MCP](../reference/mcp.md) for tool interfaces.
@@ -24,9 +25,12 @@ Initialize a project directory and commit `.cairn/project.json`:
 
 ```sh
 cairn init "Project name"
+cairn init --about "One-line description"
 ```
 
 - **Project ID is authority**: Anyone possessing the committed project ID can join and access project memories. A Git remote alone does not grant membership.
+- **About**: [`about`](../../glossary.md#about-line) is one line, at most 240 bytes, and Cairn redacts it. Any member can set it with `cairn init --about "..."`, and the last write wins. The owner can use Edit about on the project page.
+- **Test projects**: A name that starts with `E2E ` is a [test project](../../glossary.md#test-project). Test projects are hidden from dashboard stats, the memories list unless one is selected, and the project list until you use the Show toggle. Archiving a test project forgets its handoffs.
 - **Single-remote attachment**: A checkout lacking a `.cairn/project.json` file automatically attaches if its Git remote matches exactly one existing project membership for that user. Zero or multiple matching memberships default to personal scope.
 - **Renaming**: Project owners rename projects in the web console. Teammates update their local file by re-running `cairn init`.
 - **Ownership transfer**: Owners can transfer project ownership to any active member via the web console.
@@ -39,5 +43,6 @@ Project owners and administrators can archive inactive repositories from the pro
   - Project memories are hidden from agent retrieval, briefings, and topic notes.
   - Members can still view records in read-only mode under **Projects → Archived**.
   - Memory IDs, links, history, and memberships are completely preserved.
+  - A test project’s handoffs are forgotten and do not come back on restore.
 - **Restore**:
   - Click **Restore** under **Projects → Archived** to immediately re-enable agent search and resume queued processing.

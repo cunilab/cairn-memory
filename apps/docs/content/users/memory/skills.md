@@ -29,7 +29,7 @@ flowchart LR
 | --- | --- | --- |
 | **Name** | 1–64 characters | Lowercase ASCII letters, numbers, and hyphens |
 | **Title** | 80 UTF-8 bytes | Concise label |
-| **Description** | 240 UTF-8 bytes | Matched during automatic prompt recall |
+| **Description** | 240 UTF-8 bytes | Matched during automatic prompt recall. A skill card is this match. A Library entry is a global memory and is not part of the session brief. |
 | **Change note** | 240 UTF-8 bytes | Describes what changed in this version |
 | **Body** | 32,000 UTF-8 bytes | Full Markdown procedure or workflow |
 | **Search query** | 1,024 UTF-8 bytes | Maximum query length |

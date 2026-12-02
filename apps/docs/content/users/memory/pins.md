@@ -7,7 +7,7 @@ description: "Pin an owned memory so it leads the session brief."
 
 # Pins
 
-A [pin](../../glossary.md#pin) puts an owned personal or project memory at the front of the opening [session brief](../../glossary.md#session-brief).
+A [pin](../../glossary.md#pin) puts an owned personal or project memory at the front of the opening [session brief](../../glossary.md#session-brief). The pins list shows every memory you own, including a personal memory that applies only in another project.
 
 ## Pin management
 
@@ -24,5 +24,5 @@ A [pin](../../glossary.md#pin) puts an owned personal or project memory at the f
 - **Brief priority and layout**: L0 splits its 900-byte budget (600 bytes on legacy clients) evenly between personal and current-project pins (oldest first within each scope), with unused room spilling over to the other side.
 - **Overflow visibility**: When all eligible pins cannot fit in L0, the brief reports `"N more pinned not shown"`, and the web console displays both quota usage and how many pins fit.
 - **Existing pins over cap**: Pins saved above the quota before updating stay pinned until unpinned; new pins are blocked once a quota is reached.
-- **Bypass muting**: Pinned memories are exempt from automatic muting.
-- **Exclusions**: Archived projects, forgotten memories, and superseded records are excluded from L0. A superseded pin retains its slot until unpinned.
+- **Bypass muting**: Pinned memories are exempt from automatic muting. A search hit does not count as a use and does not bring a muted memory back. A `memory_get`, a helpful vote, or an agent save that supersedes the record does.
+- **Exclusions**: Archived projects, forgotten memories, and superseded records are excluded from L0. A superseded record keeps the text it had. A superseded pin retains its slot until unpinned.

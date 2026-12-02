@@ -23,22 +23,26 @@ Wrong votes flag a record as doubted. Superseding and forgetting change its stat
 Cairn evaluates confidence in order:
 
 1. **[Doubted](../../glossary.md#doubted)**: Displayed after a wrong vote or when the record is stale. Two wrong votes from different users, or one from the owner, mark a record [stale](../../glossary.md#stale) and lower its rank.
-2. **[New](../../glossary.md#new)**: Distilled candidate awaiting verification. Ranks lower and stays out of L1.
-3. **[Proven](../../glossary.md#proven)**: Validated with at least two helpful votes or three separate saves of the same knowledge. Prioritized in L1 briefs.
+2. **[New](../../glossary.md#new)**: A distilled candidate note, an unverified group-chat save, or a new Library entry. Ranks lower and stays out of L1. Distillation writes handoffs and candidate notes and keeps the uncut source in `detail`.
+3. **[Proven](../../glossary.md#proven)**: Validated with at least two helpful votes or three separate saves of the same knowledge. Proven one-liners come first in L1, then the newest. A memory saved 3 or more times is [re-learned](../../glossary.md#re-learned).
 4. **[Normal](../../glossary.md#normal)**: Standard verified memory.
 
 ## Corrections, links and forgetting
 
-- **Supersede**: Pass `supersedes: "<old_id>"` when saving an update. Links historical records and prevents stale advice.
-- **Contradict**: Save a `contradicts: "<id>"` link when disputing a record owned by another person or project.
+- **Supersede**: Pass `supersedes: "<old_id>"` when saving an update. The same title and summary with a changed reason or detail creates a new version (a new id, `deduplicated: false`). The old record stays superseded and keeps its old text. An exact duplicate replies `deduplicated: true`. Omitting `detail` on a reason-only correction keeps the stored detail. An empty string clears it.
+- **Contradict**: Save a `contradicts: "<id>"` link when disputing a record owned by another person or project. A save with `contradicts` does not merge.
+- **Merge**: A save merges at a cosine similarity of at least 0.85 when the kind and scope match (personal: the same owner and chat; project: the same project). The existing id is returned, the proof count increases by 1, evidence is combined, and the hint is `merged into <id>: a similar <kind> already exists`. Merge does not apply to a handoff, a status, a global or system save, or an explicit `supersedes`. Personal kinds other than rule and preference merge only inside the place they were saved. If the merge target was just forgotten or replaced, the save inserts a new row. Consolidation only adds `relates` links at a cosine similarity of at least 0.75. The 0.92 threshold is used only for cross-project promotion.
 - **Forget**: Call `memory_forget` or `cairn forget <id>` to hide an owned memory from normal recall. Age alone never deletes or hides records.
 
 ## Read the counters
 
 Inspect memory confidence metrics in the web console sheet:
 
-- **Shown**: Total times injected into session briefs or contextual tool replies.
-- **Used**: Explicit agent fetches, searches, and unprompted gets.
+- **Shown**: Brief and topic pushes.
+- **Used** (`fetched`): A `memory_get`, or an agent save that supersedes the record.
+- **[Seen](../../glossary.md#seen)**: Search hits. A search hit does not count as a use and does not bring a muted memory back.
 - **Detail**: Requests for full long-form technical content.
+
+Rules and preferences are never muted. A `memory_get`, a helpful vote, or an agent save that supersedes the record brings a muted memory back. See [Recall layers](layers.md).
 
 See [Recall layers](layers.md) for automatic recall eligibility and muting rules.
