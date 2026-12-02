@@ -1320,7 +1320,29 @@ struct Target {
     detail: String,
 }
 
-/// Locks the correction target before a save reads it. Missing and hidden targets share one
+/// One correction-target read. `for_update` holds the row until the transaction ends.
+async fn correction_row(
+    tx: &mut PgConnection,
+    person_id: &str,
+    target: &str,
+    chat_hash: Option<&str>,
+    for_update: bool,
+) -> Result<Option<PgRow>> {
+    let lock = if for_update { " FOR UPDATE" } else { "" };
+    Ok(sqlx::query(&format!(
+        "SELECT m.owner_id, m.scope, m.project_id, m.status, m.identity_hash, m.detail
+           FROM memories m WHERE m.memory_id = $2 AND {}
+            AND m.chat_id_hash IS NOT DISTINCT FROM $3{lock}",
+        visible("m", "$1")
+    ))
+    .bind(person_id)
+    .bind(target)
+    .bind(chat_hash)
+    .fetch_optional(&mut *tx)
+    .await?)
+}
+
+/// Authorizes a correction target, then locks it. Missing and hidden targets share one
 /// not-found error, so the caller learns nothing about a row they cannot see.
 async fn correction_target(
     tx: &mut PgConnection,
@@ -1331,21 +1353,17 @@ async fn correction_target(
     let Some(target) = new.supersedes.as_deref() else {
         return Ok(None);
     };
-    // An archived project refuses the save before a hidden target looks missing.
-    lock_project_memory(tx, new.scope, project_id).await?;
-    let row = sqlx::query(&format!(
-        "SELECT m.owner_id, m.scope, m.project_id, m.status, m.identity_hash, m.detail
-           FROM memories m WHERE m.memory_id = $2 AND {}
-            AND m.chat_id_hash IS NOT DISTINCT FROM $3
-           FOR UPDATE",
-        visible("m", "$1")
-    ))
-    .bind(person_id)
-    .bind(target)
-    .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| StoreError::NotFound(format!("memory {target}")))?;
+    // The project being written is refused before a hidden target looks missing.
+    // No row lock here: project locks are taken below, in id order, after this read.
+    if new.scope == Scope::Project
+        && let Some(id) = project_id
+    {
+        crate::project::reject_archived_project(tx, id).await?;
+    }
+    let chat_hash = new.chat_id_hash.as_ref().map(|hash| hash.as_str());
+    let row = correction_row(tx, person_id, target, chat_hash, false)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(format!("memory {target}")))?;
     let owner: String = row.try_get("owner_id")?;
     let scope: Scope = parse(&row, "scope")?;
     let target_project: Option<String> = row.try_get("project_id")?;
@@ -1357,6 +1375,26 @@ async fn correction_target(
             "cannot supersede another person's memory".into(),
         ));
     }
+    // Lock order: status place, projects, then memory rows, the same order archive uses.
+    let mut project_ids: Vec<&str> = Vec::new();
+    if new.scope == Scope::Project
+        && let Some(id) = project_id
+    {
+        project_ids.push(id);
+    }
+    if scope == Scope::Project
+        && let Some(id) = target_project.as_deref()
+        && !project_ids.contains(&id)
+    {
+        project_ids.push(id);
+    }
+    project_ids.sort_unstable();
+    for id in project_ids {
+        lock_project_memory(tx, Scope::Project, Some(id)).await?;
+    }
+    let row = correction_row(tx, person_id, target, chat_hash, true)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(format!("memory {target}")))?;
     let status: Status = parse(&row, "status")?;
     if status != Status::Active && status != Status::Stale {
         return Err(StoreError::Conflict(format!(
@@ -1364,8 +1402,8 @@ async fn correction_target(
         )));
     }
     Ok(Some(Target {
-        scope,
-        project_id: target_project,
+        scope: parse(&row, "scope")?,
+        project_id: row.try_get("project_id")?,
         status,
         identity_hash: row.try_get("identity_hash")?,
         detail: row.try_get("detail")?,
@@ -1436,6 +1474,9 @@ pub(crate) async fn save_in_tx(
     } else {
         project_id
     };
+    if new.kind == Kind::Status {
+        lock_status_place(tx, person_id, &new, effective_project).await?;
+    }
     if let Some(target) = correction_target(tx, person_id, &new, effective_project).await? {
         // A reason-only correction keeps the detail, but never carries it into a wider scope.
         if new.detail.is_none()
@@ -1665,15 +1706,11 @@ async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<
     };
     let mut evidence: Vec<String> = row.try_get("evidence")?;
     let count: i32 = row.try_get("evidence_count")?;
-    let added: Vec<String> = new
-        .evidence
-        .iter()
-        .filter(|item| !evidence.contains(item))
-        .cloned()
-        .collect();
+    let mut added = Vec::new();
     for item in &new.evidence {
         if evidence.len() < LIST_MAX_ITEMS && !evidence.contains(item) {
             evidence.push(item.clone());
+            added.push(item.clone());
         }
     }
     sqlx::query(
@@ -1774,6 +1811,33 @@ async fn related_lines(
     Ok(lines)
 }
 
+/// Serializes status saves of one place, so two first statuses cannot both stay active.
+/// The key is scope, effective project, chat hash, and the owner for non-project scopes.
+async fn lock_status_place(
+    tx: &mut PgConnection,
+    person_id: &str,
+    new: &NewMemory,
+    project_id: Option<&str>,
+) -> Result<()> {
+    let owner = if new.scope == Scope::Project {
+        ""
+    } else {
+        person_id
+    };
+    let place = format!(
+        "status:{}:{}:{}:{}",
+        new.scope.as_str(),
+        project_id.unwrap_or(""),
+        new.chat_id_hash.as_ref().map_or("", |hash| hash.as_str()),
+        owner
+    );
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(&place)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
 /// Inserts a derived memory with its entities, usage row, agent links and embed job. An identical
 /// memory (same owner, scope, project and identity hash) returns as a duplicate. A forgotten one
 /// is a 409. `fixed_id` is for a caller that already chose the id.
@@ -1795,23 +1859,7 @@ pub(crate) async fn insert_memory(
         project_id
     };
     if new.kind == Kind::Status {
-        // Serializes status saves of one place, so two first statuses cannot both stay active.
-        let owner = if new.scope == Scope::Project {
-            ""
-        } else {
-            person_id
-        };
-        let place = format!(
-            "status:{}:{}:{}:{}",
-            new.scope.as_str(),
-            project_id.unwrap_or(""),
-            new.chat_id_hash.as_ref().map_or("", |hash| hash.as_str()),
-            owner
-        );
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(&place)
-            .execute(&mut *tx)
-            .await?;
+        lock_status_place(tx, person_id, new, project_id).await?;
     }
     if let Some(vector) = embedding
         && let Some(existing) = nearest_merge(tx, person_id, project_id, new, vector).await?

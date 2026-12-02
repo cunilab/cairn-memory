@@ -53,6 +53,20 @@ pub(crate) async fn lock_active_project(tx: &mut PgConnection, project_id: &str)
     Ok(())
 }
 
+/// The same archive refusal as [`lock_active_project`], without a row lock.
+/// A correction checks the project it is about to write before it reads the target.
+pub(crate) async fn reject_archived_project(tx: &mut PgConnection, project_id: &str) -> Result<()> {
+    let state: Option<(String, bool)> =
+        sqlx::query_as("SELECT name, archived_at IS NOT NULL FROM projects WHERE project_id = $1")
+            .bind(project_id)
+            .fetch_optional(tx)
+            .await?;
+    if let Some((name, true)) = state {
+        return Err(archived_error(&name));
+    }
+    Ok(())
+}
+
 pub(crate) async fn lock_memory_projects(tx: &mut PgConnection, memory_ids: &[&str]) -> Result<()> {
     let states: Vec<(String, bool)> = sqlx::query_as(
         "SELECT p.name, p.archived_at IS NOT NULL FROM projects p

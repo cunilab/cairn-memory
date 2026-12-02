@@ -1538,6 +1538,81 @@ async fn a_merge_near_the_entity_cap_indexes_its_new_evidence() {
     db.finish().await;
 }
 
+async fn merge_indexes_stored_evidence(stored: usize, indexes_file: bool) {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let evidence: Vec<String> = (0..stored)
+        .map(|n| format!("https://example.com/evidence-{n}"))
+        .collect();
+    sqlx::query("UPDATE memories SET evidence = $2, evidence_count = $3 WHERE memory_id = $1")
+        .bind(&first.id)
+        .bind(&evidence)
+        .bind(stored as i32)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    let again = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+            "src/new_queue.rs:12",
+        ),
+        &work,
+        Some(near(0.90)),
+    )
+    .await;
+    assert_eq!(again.id, first.id);
+    assert!(again.deduplicated);
+    let memory = db.store.get(&me, &first.id).await.unwrap();
+    assert_eq!(
+        memory
+            .evidence
+            .iter()
+            .any(|item| item == "src/new_queue.rs:12"),
+        indexes_file
+    );
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM entities WHERE memory_id = $1 AND kind = 'file'")
+            .bind(&first.id)
+            .fetch_all(db.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        names.iter().any(|name| name == "src/new_queue.rs"),
+        indexes_file,
+        "{names:?}"
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_merge_with_full_evidence_indexes_nothing_new() {
+    merge_indexes_stored_evidence(cairn_core::memory::validate::LIST_MAX_ITEMS, false).await;
+}
+
+#[tokio::test]
+async fn a_merge_with_one_free_evidence_slot_indexes_it() {
+    merge_indexes_stored_evidence(cairn_core::memory::validate::LIST_MAX_ITEMS - 1, true).await;
+}
+
 #[tokio::test]
 async fn a_personal_decision_in_another_project_does_not_merge() {
     let Some(db) = TestDb::new().await else {
@@ -2566,6 +2641,136 @@ async fn two_concurrent_first_statuses_leave_one_active() {
             .count(),
         1
     );
+    db.finish().await;
+}
+
+fn assert_not_database<T: std::fmt::Debug>(result: &Result<T, StoreError>, what: &str) {
+    if let Err(StoreError::Database(error)) = result {
+        panic!("{what} database error: {error}");
+    }
+}
+
+#[tokio::test]
+async fn a_status_correction_and_a_status_save_do_not_deadlock() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    for n in 0..20 {
+        let (project, _) = db
+            .store
+            .init_project(&me, &format!("github.com/acme/status-n1-{n}"), None)
+            .await
+            .unwrap();
+        let work = in_project(&project.project_id);
+        let older = db
+            .store
+            .save(
+                &me,
+                status(
+                    "Alpha plan for this project",
+                    "The alpha plan is the current project status.",
+                    "project",
+                ),
+                &work,
+            )
+            .await
+            .unwrap();
+        let mut correction = status(
+            "Gamma plan for this project",
+            "The gamma plan replaced the alpha project status.",
+            "project",
+        );
+        correction.supersedes = Some(older.id);
+        let (plain, corrected) = tokio::join!(
+            db.store.save(
+                &me,
+                status(
+                    "Beta plan for this project",
+                    "The beta plan replaced the alpha project status.",
+                    "project",
+                ),
+                &work,
+            ),
+            db.store.save(&me, correction, &work),
+        );
+        assert_not_database(&plain, "status save");
+        assert_not_database(&corrected, "status correction");
+        let active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memories
+              WHERE project_id = $1 AND kind = 'status' AND status = 'active'",
+        )
+        .bind(&project.project_id)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(active, 1, "iteration {n}");
+    }
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_cross_scope_correction_and_an_archive_do_not_deadlock() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let mut both = 0;
+    let mut archive_only = 0;
+    let mut save_only = 0;
+    let mut neither = 0;
+    for n in 0..20 {
+        let name = format!("E2E Cross scope {n}");
+        let (project, _) = db
+            .store
+            .init_project(&me, &format!("github.com/acme/e2e-cross-{n}"), Some(&name))
+            .await
+            .unwrap();
+        assert!(project.is_test, "{}", project.name);
+        let work = in_project(&project.project_id);
+        let handoff = db
+            .store
+            .save_system_with_embedding(
+                &me,
+                save_input(serde_json::json!({
+                    "kind": "handoff",
+                    "scope": "project",
+                    "title": "Stop after the archive check",
+                    "summary": "The session stopped after writing the project handoff.",
+                    "reason": "The distill job writes the handoff for this checkout.",
+                    "fields": {"next_steps": ["Archive the test project"]},
+                })),
+                &work,
+                None,
+            )
+            .await
+            .unwrap();
+        let mut personal = save_input(serde_json::json!({
+            "kind": "fact",
+            "scope": "personal",
+            "title": "The handoff moved to a personal fact",
+            "summary": "The owner kept the handoff text as a personal fact.",
+            "reason": "The project is about to be archived after this session.",
+        }));
+        personal.supersedes = Some(handoff.id);
+        let (saved, archived) = tokio::join!(
+            db.store.save(&me, personal, &work),
+            db.store
+                .set_project_archived(&me, false, &project.project_id, true),
+        );
+        assert_not_database(&saved, "personal correction");
+        assert_not_database(&archived, "archive");
+        match (saved.is_ok(), archived.is_ok()) {
+            (true, true) => both += 1,
+            (false, true) => archive_only += 1,
+            (true, false) => save_only += 1,
+            (false, false) => neither += 1,
+        }
+    }
+    eprintln!(
+        "n2 winners over 20 runs: both={both} archive_only={archive_only} save_only={save_only} neither={neither}"
+    );
+    assert_eq!(both + archive_only + save_only + neither, 20);
     db.finish().await;
 }
 
