@@ -2511,3 +2511,37 @@ async fn a_new_save_suggests_sharing_only_for_a_general_agent_fact() {
     assert!(chat_saved.suggest.is_none(), "{:?}", chat_saved.suggest);
     db.finish().await;
 }
+
+#[tokio::test]
+async fn another_teams_project_name_does_not_change_the_share_suggestion() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("suggest-own").await;
+    let other = db.person("suggest-other").await;
+    db.store
+        .init_project(
+            &other,
+            "github.com/rival/secret-plan",
+            Some("Secret Acquisition Plan"),
+        )
+        .await
+        .unwrap();
+    let saved = db
+        .store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "fact",
+                "title": "Secret Acquisition Plan reviews run on Fridays",
+                "summary": "Reviews named Secret Acquisition Plan are held on Fridays.",
+                "reason": "Another team's project name must not change this reply."
+            })),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap();
+    // Not a member of that project, so its name is not checked and the offer stays.
+    assert!(saved.suggest.is_some(), "{:?}", saved.suggest);
+    db.finish().await;
+}

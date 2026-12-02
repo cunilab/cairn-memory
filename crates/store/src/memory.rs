@@ -1358,36 +1358,13 @@ pub(crate) async fn save_in_tx(
     if let SaveSource::ImportedChat(hash) = &source {
         new.tag_chat(hash.clone(), true);
     }
-    if new.scope == Scope::Global && new.origin == Origin::Agent {
-        // Only the caller's projects: another team's name must not change what this save returns.
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT p.name, p.repository FROM projects p
-              JOIN project_members pm ON pm.project_id = p.project_id
-             WHERE pm.person_id = $1",
-        )
-        .bind(person_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        let mut names = Vec::new();
-        for (name, repository) in rows {
-            names.push(name);
-            if let Some((_, rest)) = repository.split_once('/') {
-                names.push(rest.to_owned());
-            }
-        }
-        let text = format!(
-            "{}\n{}\n{}\n{}\n{}",
-            new.title,
-            new.summary,
-            new.reason,
-            new.detail.as_deref().unwrap_or(""),
-            new.fields.text()
-        );
-        if let Err(reason) = cairn_core::memory::kind::library_guard(&text, &names) {
-            return Err(StoreError::Validation(format!(
-                "Library entries must not name projects, repo files or memory ids ({reason}); save it with scope project instead."
-            )));
-        }
+    if new.scope == Scope::Global
+        && new.origin == Origin::Agent
+        && let Err(reason) = library_check(tx, person_id, &new).await?
+    {
+        return Err(StoreError::Validation(format!(
+            "Library entries must not name projects, repo files or memory ids ({reason}); save it with scope project instead."
+        )));
     }
     let saved = insert_memory(
         tx,
@@ -1931,80 +1908,59 @@ pub(crate) async fn insert_memory(
     })
 }
 
-/// True when `name` appears in `text` as a whole phrase. ASCII case is ignored, and the
-/// character on either side must not be alphanumeric, the same boundary `library_guard` uses.
-fn whole_phrase(text: &str, name: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    let needle = name.to_ascii_lowercase();
-    lower.match_indices(&needle).any(|(at, _)| {
-        let before = lower[..at].chars().next_back();
-        let after = lower[at + needle.len()..].chars().next();
-        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
-    })
+/// The Library guard over a new memory's text, checked against the caller's own projects only:
+/// another team's project name must not change what a save returns.
+async fn library_check(
+    tx: &mut PgConnection,
+    person_id: &str,
+    new: &NewMemory,
+) -> Result<std::result::Result<(), String>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT p.name, p.repository FROM projects p
+          JOIN project_members pm ON pm.project_id = p.project_id
+         WHERE pm.person_id = $1",
+    )
+    .bind(person_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut names = Vec::new();
+    for (name, repository) in rows {
+        names.push(name);
+        if let Some((_, rest)) = repository.split_once('/') {
+            names.push(rest.to_owned());
+        }
+    }
+    let text = format!(
+        "{}\n{}\n{}\n{}\n{}",
+        new.title,
+        new.summary,
+        new.reason,
+        new.detail.as_deref().unwrap_or(""),
+        new.fields.text()
+    );
+    Ok(cairn_core::memory::kind::library_guard(&text, &names))
 }
 
-/// At most one share hint for a new agent row. A personal gotcha, fact or procedure that the
-/// Library would accept offers a global save. A chat save that names a member project offers that
-/// project. Anything else, including a duplicate, offers nothing.
+/// At most one share hint for a new agent row: a personal (not chat) gotcha, fact or procedure
+/// that the Library would accept offers a global save. Anything else offers nothing.
 async fn share_suggestion(
     tx: &mut PgConnection,
     person_id: &str,
     id: &str,
     new: &NewMemory,
 ) -> Result<Option<String>> {
-    if new.chat_id_hash.is_some() {
-        return Ok(None);
-    }
-    if new.origin != Origin::Agent {
-        return Ok(None);
-    }
-    if new.scope == Scope::Personal
-        && new.chat_id_hash.is_none()
-        && matches!(new.kind, Kind::Gotcha | Kind::Fact | Kind::Procedure)
+    if new.origin != Origin::Agent
+        || new.scope != Scope::Personal
+        || new.chat_id_hash.is_some()
+        || !matches!(new.kind, Kind::Gotcha | Kind::Fact | Kind::Procedure)
     {
-        let rows: Vec<(String, String)> = sqlx::query_as("SELECT name, repository FROM projects")
-            .fetch_all(&mut *tx)
-            .await?;
-        let mut names = Vec::new();
-        for (name, repository) in rows {
-            names.push(name);
-            if let Some((_, rest)) = repository.split_once('/') {
-                names.push(rest.to_owned());
-            }
-        }
-        let text = format!(
-            "{}\n{}\n{}\n{}\n{}",
-            new.title,
-            new.summary,
-            new.reason,
-            new.detail.as_deref().unwrap_or(""),
-            new.fields.text()
-        );
-        if cairn_core::memory::kind::library_guard(&text, &names).is_ok() {
-            return Ok(Some(format!(
-                "This looks useful beyond you: to share it in the Library, save it again with scope global and supersedes={id}."
-            )));
-        }
-    } else if new.chat_id_hash.is_some() {
-        let names: Vec<String> = sqlx::query_scalar(
-            "SELECT p.name FROM projects p
-              JOIN project_members pm ON pm.project_id = p.project_id
-             WHERE pm.person_id = $1 AND p.archived_at IS NULL
-             ORDER BY p.name",
-        )
-        .bind(person_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        if let Some(name) = names.into_iter().find(|name| {
-            name.chars().count() >= 3
-                && (whole_phrase(&new.title, name) || whole_phrase(&new.summary, name))
-        }) {
-            return Ok(Some(format!(
-                "This names project {name}: to share it with the project, save it again with project {name} and supersedes={id}."
-            )));
-        }
+        return Ok(None);
     }
-    Ok(None)
+    Ok(library_check(tx, person_id, new).await?.is_ok().then(|| {
+        format!(
+            "This looks useful beyond you: to share it in the Library, save it again with scope global and supersedes={id}."
+        )
+    }))
 }
 
 /// Agent aliases for a new memory, ords 0..4. A duplicate save leaves the stored rows as they are.
