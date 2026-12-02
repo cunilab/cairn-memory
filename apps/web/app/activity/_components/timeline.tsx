@@ -3,30 +3,25 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { ChevronRightIcon, WorkflowIcon } from "lucide-react";
+import { PageNav } from "@/components/page-nav";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
+import { Time } from "@/components/time";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { useOpenMemory, useQueryParams } from "@/hooks/use-query-params";
+import { useOpenMemory, usePageParams, useQueryParams } from "@/hooks/use-query-params";
 import { cn } from "@/lib/utils";
 import type { AuditEvent } from "@/lib/generated/AuditEvent";
 import { dayKey, dayLabel, describeEvent, TIMELINE_FILTERS, touchedMemories } from "../_lib/events";
-import { useAudit } from "../_lib/use-audit";
+import { useAuditPage } from "../_lib/use-audit";
 
 function Row({ event }: { event: AuditEvent }) {
   const [open, setOpen] = useState(false);
   const openMemory = useOpenMemory();
   const touched = touchedMemories(event);
-  const date = new Date(event.created_at * 1000);
   return (
     <li className="flex flex-col gap-1 py-2">
       <div className="flex items-start gap-3">
-        <time
-          dateTime={date.toISOString()}
-          title={date.toLocaleString()}
-          className="w-12 shrink-0 pt-0.5 text-xs text-muted-foreground tabular-nums"
-        >
-          {date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-        </time>
+        <Time value={event.created_at} className="w-20 shrink-0 pt-0.5 text-xs text-muted-foreground tabular-nums" />
         <p className="min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">{describeEvent(event)}</p>
         {touched.length > 0 ? (
           <Button
@@ -63,8 +58,8 @@ function Row({ event }: { event: AuditEvent }) {
 
 /** Empty state. The audit log holds the person's own actions; point there when it has some. */
 function EmptyTimeline() {
-  const { events } = useAudit("person");
-  const hasAudit = (events?.length ?? 0) > 0;
+  const { total } = useAuditPage("person", 1, 25);
+  const hasAudit = total > 0;
   return (
     <Empty className="border">
       <EmptyHeader>
@@ -92,7 +87,8 @@ export function Timeline() {
   const [params, set] = useQueryParams();
   const [now] = useState(() => Math.floor(Date.now() / 1000));
   const filter = TIMELINE_FILTERS.find((item) => item.value === params.get("type")) ?? TIMELINE_FILTERS[0];
-  const { events, error, retry, hasMore, loadingMore, loadOlder } = useAudit("system", filter.actions);
+  const { page, pageSize, setPage, setPageSize } = usePageParams("eventsPage");
+  const { events, total, error, retry } = useAuditPage("system", page, pageSize, "", filter.actions);
 
   const days = useMemo(() => {
     const kept = events ?? [];
@@ -117,7 +113,7 @@ export function Timeline() {
             size="sm"
             variant={item.value === filter.value ? "default" : "outline"}
             aria-pressed={item.value === filter.value}
-            onClick={() => set({ type: item.value === "all" ? null : item.value })}
+            onClick={() => set({ type: item.value === "all" ? null : item.value, eventsPage: null })}
           >
             {item.label}
           </Button>
@@ -139,13 +135,7 @@ export function Timeline() {
           </section>
         ))
       )}
-      {hasMore ? (
-        <div className="flex justify-center">
-          <Button type="button" variant="outline" disabled={loadingMore} onClick={() => void loadOlder()}>
-            {loadingMore ? "Loading…" : "Load older"}
-          </Button>
-        </div>
-      ) : null}
+      {total > 0 ? <PageNav page={page} pageSize={pageSize} total={total} onPage={setPage} onPageSize={setPageSize} /> : null}
     </div>
   );
 }
