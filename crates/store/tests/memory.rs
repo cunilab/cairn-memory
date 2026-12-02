@@ -771,6 +771,35 @@ async fn a_correction_that_only_changes_the_reason_creates_a_new_version() {
 }
 
 #[tokio::test]
+async fn a_correction_of_a_replaced_version_is_refused() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let old = db.store.save(&me, rule("same rule"), &work).await.unwrap();
+    let mut again = rule("same rule");
+    again.reason = "the first reason was wrong".into();
+    again.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&me, again, &work).await.unwrap();
+    let mut third = rule("same rule");
+    third.reason = "a later reason that must not replace it".into();
+    third.supersedes = Some(old.id.clone());
+    let err = db.store.save(&me, third, &work).await.unwrap_err();
+    let StoreError::Conflict(message) = err else {
+        panic!("expected a conflict, got {err}");
+    };
+    assert!(
+        message.contains(&format!("was already replaced by {}", saved.id)),
+        "{message}"
+    );
+    let head = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(head.status, Status::Active);
+    assert_eq!(head.reason, "the first reason was wrong");
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn a_reason_only_correction_keeps_the_detail() {
     let Some(db) = TestDb::new().await else {
         return;
@@ -787,6 +816,45 @@ async fn a_reason_only_correction_keeps_the_detail() {
     assert!(!saved.deduplicated);
     assert_ne!(saved.id, old.id);
     let successor = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(successor.detail, "the stored longer note");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_teammates_reason_only_correction_keeps_the_detail() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let member_a = db.person("alice").await;
+    let member_b = db.person("bob").await;
+    let (project, _) = db
+        .store
+        .init_project(&member_a, "github.com/acme/cairn", None)
+        .await
+        .unwrap();
+    db.store
+        .join_project(&member_b, &project.project_id, None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let mut first = decision(
+        "Keep the stored detail",
+        "A reason-only correction keeps the longer note.",
+    );
+    first.scope = Some(Scope::Project);
+    first.detail = Some("the stored longer note".into());
+    let old = db.store.save(&member_a, first, &work).await.unwrap();
+    let mut again = decision(
+        "Keep the stored detail",
+        "A reason-only correction keeps the longer note.",
+    );
+    again.scope = Some(Scope::Project);
+    again.reason = "the first reason was wrong".into();
+    again.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&member_b, again, &work).await.unwrap();
+    assert!(!saved.deduplicated);
+    assert_ne!(saved.id, old.id);
+    let successor = db.store.get(&member_b, &saved.id).await.unwrap();
     assert_eq!(successor.detail, "the stored longer note");
     db.finish().await;
 }
@@ -838,6 +906,39 @@ async fn a_supersede_with_unchanged_reason_and_detail_stays_one_row() {
     let memory = db.store.get(&me, &old.id).await.unwrap();
     assert_eq!(memory.status, Status::Active);
     assert!(memory.links.is_empty());
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_supersedes_cycle_is_refused() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = db
+        .store
+        .save(&me, rule("rule a text"), &work)
+        .await
+        .unwrap();
+    let mut next = rule("rule b text");
+    next.supersedes = Some(first.id.clone());
+    let second = db.store.save(&me, next, &work).await.unwrap();
+    let mut again = rule("rule a text");
+    again.supersedes = Some(second.id.clone());
+    let err = db.store.save(&me, again, &work).await.unwrap_err();
+    let StoreError::Validation(message) = err else {
+        panic!("expected validation, got {err}");
+    };
+    assert!(message.contains("already replaces"), "{message}");
+    assert_eq!(
+        db.store.get(&me, &second.id).await.unwrap().status,
+        Status::Active
+    );
+    assert_eq!(
+        db.store.get(&me, &first.id).await.unwrap().status,
+        Status::Superseded
+    );
     db.finish().await;
 }
 
@@ -1138,6 +1239,53 @@ async fn a_personal_paraphrase_merges_into_the_existing_memory() {
     assert_eq!(
         hash,
         cairn_core::memory::identity::evidence_hash(&got.evidence)
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_merge_indexes_the_new_evidence() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let again = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+            "src/new_queue.rs:12",
+        ),
+        &work,
+        Some(near(0.90)),
+    )
+    .await;
+    assert_eq!(again.id, first.id);
+    assert!(again.deduplicated);
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM entities WHERE memory_id = $1 AND kind = 'file'")
+            .bind(&first.id)
+            .fetch_all(db.store.pool())
+            .await
+            .unwrap();
+    assert!(
+        names.iter().any(|name| name == "src/new_queue.rs"),
+        "{names:?}"
     );
     db.finish().await;
 }

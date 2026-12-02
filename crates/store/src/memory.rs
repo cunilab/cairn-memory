@@ -12,6 +12,7 @@ use cairn_core::memory::{
     TrustLevel, Usage,
 };
 use cairn_core::process::consolidate::MERGE_AT;
+use cairn_core::process::entities::ENTITY_CAP;
 use cairn_core::process::jobs::JobKind;
 use cairn_core::process::prepare::prepare_coached_save;
 use cairn_core::process::{NewMemory, Origin, prepare_save};
@@ -1280,6 +1281,18 @@ pub(crate) async fn link_tx(
                 "cannot supersede another person's memory".into(),
             ));
         }
+        let reverse: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM links WHERE source_id = $1 AND target_id = $2 AND relation = 'supersedes')",
+        )
+        .bind(target)
+        .bind(source)
+        .fetch_one(&mut *tx)
+        .await?;
+        if reverse {
+            return Err(StoreError::Validation(format!(
+                "{target} already replaces {source}; change the text to save it as a new version."
+            )));
+        }
     }
     sqlx::query(
         "INSERT INTO links (source_id, target_id, relation, origin) VALUES ($1, $2, $3, 'agent')
@@ -1591,6 +1604,25 @@ async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<
     .bind(evidence_hash(&evidence))
     .execute(&mut *tx)
     .await?;
+    // Evidence a merge adds must be findable by file and command recall, like a new row's.
+    let have: i64 = sqlx::query_scalar("SELECT count(*) FROM entities WHERE memory_id = $1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let room = ENTITY_CAP.saturating_sub(usize::try_from(have).unwrap_or(ENTITY_CAP));
+    let (kinds, names): (Vec<&str>, Vec<&str>) = new
+        .entities
+        .iter()
+        .take(room)
+        .map(|entity| (entity.kind.as_str(), entity.name.as_str()))
+        .unzip();
+    sqlx::query("INSERT INTO entities (memory_id, kind, name) SELECT $1, k, n FROM unnest($2::text[], $3::text[]) AS t(k, n) ON CONFLICT DO NOTHING")
+        .bind(id)
+        .bind(&kinds)
+        .bind(&names)
+        .execute(&mut *tx)
+        .await?;
+    enqueue_tx(tx, JobKind::Link, id).await?;
     Ok(Some(Saved {
         id: id.to_owned(),
         status: Status::Active,
@@ -1742,6 +1774,28 @@ pub(crate) async fn insert_memory(
         let existing_id: String = existing.try_get("memory_id")?;
         let coached = parse::<Origin>(&existing, "origin")? == Origin::Agent
             && parse::<Rank>(&existing, "rank")? == Rank::Candidate;
+        if let Some(target) = new.supersedes.as_deref()
+            && target != existing_id.as_str()
+        {
+            let target_status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM memories WHERE memory_id = $1")
+                    .bind(target)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if target_status.as_deref() == Some(Status::Superseded.as_str()) {
+                let head: Option<String> = sqlx::query_scalar(
+                    "SELECT source_id FROM links WHERE target_id = $1 AND relation = 'supersedes' ORDER BY created_at DESC LIMIT 1",
+                )
+                .bind(target)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if let Some(head) = head {
+                    return Err(StoreError::Conflict(format!(
+                        "{target} was already replaced by {head}; save again with supersedes={head}."
+                    )));
+                }
+            }
+        }
         let self_correction = new.supersedes.as_deref() == Some(existing_id.as_str());
         // Reason and detail are not identity. A supersede that changes either is a new version.
         if self_correction {
@@ -1751,8 +1805,8 @@ pub(crate) async fn insert_memory(
                 .detail
                 .as_deref()
                 .is_some_and(|detail| detail != old_detail);
-            if (new.reason != old_reason || detail_changed)
-                && retire_identity_holder(
+            if new.reason != old_reason || detail_changed {
+                if retire_identity_holder(
                     tx,
                     person_id,
                     new.scope.as_str(),
@@ -1761,32 +1815,37 @@ pub(crate) async fn insert_memory(
                     &existing_id,
                 )
                 .await?
-            {
-                inserted = if new.detail.is_none() {
-                    let mut successor = new.clone();
-                    successor.detail = Some(old_detail.clone());
-                    insert_memory_row(
-                        tx,
-                        &id,
-                        person_id,
-                        project_id,
-                        &successor,
-                        device_id,
-                        rank.as_str(),
-                    )
-                    .await?
+                {
+                    inserted = if new.detail.is_none() {
+                        let mut successor = new.clone();
+                        successor.detail = Some(old_detail.clone());
+                        insert_memory_row(
+                            tx,
+                            &id,
+                            person_id,
+                            project_id,
+                            &successor,
+                            device_id,
+                            rank.as_str(),
+                        )
+                        .await?
+                    } else {
+                        insert_memory_row(
+                            tx,
+                            &id,
+                            person_id,
+                            project_id,
+                            new,
+                            device_id,
+                            rank.as_str(),
+                        )
+                        .await?
+                    };
                 } else {
-                    insert_memory_row(
-                        tx,
-                        &id,
-                        person_id,
-                        project_id,
-                        new,
-                        device_id,
-                        rank.as_str(),
-                    )
-                    .await?
-                };
+                    return Err(StoreError::Conflict(format!(
+                        "{existing_id} was changed at the same time; get its current version and save again."
+                    )));
+                }
             }
         }
         if inserted.is_none() {
@@ -1830,6 +1889,19 @@ pub(crate) async fn insert_memory(
                 suggest: None,
             });
         }
+    }
+    // A reason-only correction by another member keeps the stored detail too.
+    if let Some(target) = new.supersedes.as_deref()
+        && new.detail.is_none()
+    {
+        sqlx::query(
+            "UPDATE memories m SET detail = t.detail FROM memories t WHERE m.memory_id = $1 AND t.memory_id = $2 AND t.identity_hash = $3 AND m.detail = ''",
+        )
+        .bind(&id)
+        .bind(target)
+        .bind(&new.identity_hash)
+        .execute(&mut *tx)
+        .await?;
     }
     let (kinds, names): (Vec<&str>, Vec<&str>) = new
         .entities

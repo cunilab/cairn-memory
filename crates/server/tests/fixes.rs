@@ -1144,6 +1144,30 @@ async fn fix_history_numbered_pages_report_the_total() {
 }
 
 #[tokio::test]
+async fn fix_history_page_past_the_end_reports_the_total() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("fix-history-pages").await;
+    sqlx::query("INSERT INTO fixes (fix_id,detector,fingerprint,subject_kind,fix_type,status,first_seen_at,last_seen_at,evidence)
+        SELECT 'fy_'||lpad(i::text,3,'0'),'F8',i::text,'server','report',CASE WHEN i=31 THEN 'pending' ELSE 'resolved' END,now(),now(),'{}' FROM generate_series(1,31) AS i")
+        .execute(app.db.store.pool()).await.unwrap();
+    let path = "admin/fixes?group=history&detector=F8";
+    let (status, headers, body) = app
+        .send_raw(
+            "GET",
+            &format!("{path}&offset=100&limit=25"),
+            json!(null),
+            Some(&admin),
+            &[],
+        )
+        .await;
+    assert_eq!(status, 200);
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    assert!(rows.is_empty());
+    assert_eq!(headers["x-total-count"].to_str().unwrap(), "30");
+    app.finish().await;
+}
+
+#[tokio::test]
 async fn f10_and_f12_apply_once_and_do_not_reappear() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;

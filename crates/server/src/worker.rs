@@ -85,27 +85,30 @@ impl LocalEmbeddings {
     }
 
     /// One query vector if the model is free within `wait`; `None` when it stays busy, so a save
-    /// proceeds without merge or related hints instead of queueing behind an embedding batch.
+    /// proceeds without merge or related hints. The wait is measured from the call, including time
+    /// queued for a blocking thread; inference that already started may finish in the background.
     pub async fn query_within(&self, query: &str, wait: Duration) -> Option<Vec<f32>> {
         let model = self.0.clone();
         let query = query.chars().take(8192).collect::<String>();
-        tokio::task::spawn_blocking(move || {
-            let deadline = std::time::Instant::now() + wait;
+        let deadline = std::time::Instant::now() + wait;
+        let task = tokio::task::spawn_blocking(move || {
             loop {
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
                 match model.try_lock() {
                     Ok(mut model) => return model.embed(vec![query], Some(1)).ok()?.pop(),
                     Err(std::sync::TryLockError::WouldBlock) => {
-                        if std::time::Instant::now() >= deadline {
-                            return None;
-                        }
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     Err(std::sync::TryLockError::Poisoned(_)) => return None,
                 }
             }
-        })
-        .await
-        .unwrap_or_default()
+        });
+        match tokio::time::timeout(wait, task).await {
+            Ok(Ok(vector)) => vector,
+            _ => None,
+        }
     }
 
     async fn embed(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, String> {
@@ -406,9 +409,8 @@ mod tests {
         assert!(missed.is_none());
         assert!(started.elapsed() < Duration::from_secs(1));
         drop(guard);
-        let hit = embeddings
-            .query_within("x", Duration::from_millis(50))
-            .await;
+        // The wait now covers inference too; a free model gets room even on a loaded machine.
+        let hit = embeddings.query_within("x", Duration::from_secs(5)).await;
         assert!(hit.is_some());
     }
 }

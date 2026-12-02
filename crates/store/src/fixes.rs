@@ -1037,6 +1037,11 @@ impl Store {
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<serde_json::Value>, i64)> {
+        let mut tx = self.pool.begin().await?;
+        // Rows and total from one snapshot, so a sweep between them cannot make the count disagree.
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await?;
         let rows = sqlx::query(&format!(
             "{FIX_DETAIL_SELECT} WHERE f.status NOT IN ('pending','queued','waiting') AND ($1::text IS NULL OR f.detector=$1) AND ($2::text IS NULL OR f.status=$2) ORDER BY f.last_seen_at DESC, f.fix_id LIMIT $3 OFFSET $4"
         ))
@@ -1044,7 +1049,7 @@ impl Store {
         .bind(status)
         .bind(limit)
         .bind(offset)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
         let mapped = rows
             .iter()
@@ -1055,8 +1060,9 @@ impl Store {
         )
         .bind(detector)
         .bind(status)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok((mapped, total))
     }
 
