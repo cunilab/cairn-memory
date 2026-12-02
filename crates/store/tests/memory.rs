@@ -2651,6 +2651,17 @@ fn is_stale_version(error: &StoreError) -> bool {
     )
 }
 
+fn is_rewrite_conflict(error: &StoreError) -> bool {
+    match error {
+        StoreError::Conflict(message) => {
+            message.contains("no longer the current version")
+                || message == "this memory changed at the same time; rewrite it again"
+                || message == "rewrite the current version"
+        }
+        _ => false,
+    }
+}
+
 #[tokio::test]
 async fn a_status_correction_and_a_status_save_do_not_deadlock() {
     let Some(db) = TestDb::new().await else {
@@ -2769,8 +2780,8 @@ async fn an_admin_rewrite_and_a_status_correction_do_not_deadlock() {
         );
         match (&rewritten, &corrected) {
             (Ok(_), Ok(_)) => both += 1,
-            (Ok(_), Err(error)) if is_stale_version(error) => rewrite_only += 1,
-            (Err(error), Ok(_)) if is_stale_version(error) => correction_only += 1,
+            (Ok(_), Err(error)) if is_rewrite_conflict(error) => rewrite_only += 1,
+            (Err(error), Ok(_)) if is_rewrite_conflict(error) => correction_only += 1,
             _ => panic!("iteration {n}: rewrite={rewritten:?} correction={corrected:?}"),
         }
         let active: i64 = sqlx::query_scalar(
@@ -2785,6 +2796,105 @@ async fn an_admin_rewrite_and_a_status_correction_do_not_deadlock() {
     }
     eprintln!(
         "n4 winners over 20 runs: both={both} rewrite_only={rewrite_only} correction_only={correction_only}"
+    );
+    assert_eq!(both + rewrite_only + correction_only, 20);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn an_old_version_rewrite_and_a_correction_of_its_head_do_not_deadlock() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let mut both = 0;
+    let mut rewrite_only = 0;
+    let mut correction_only = 0;
+    for n in 0..20 {
+        let (project, _) = db
+            .store
+            .init_project(&me, &format!("github.com/acme/status-n4-old-{n}"), None)
+            .await
+            .unwrap();
+        let personal_title = format!("Private plan {n} for this person");
+        let personal_summary = format!("The private plan {n} is this person's own status.");
+        let personal = db
+            .store
+            .save(
+                &me,
+                status(&personal_title, &personal_summary, "personal"),
+                &WorkContext::default(),
+            )
+            .await
+            .unwrap();
+        let (personal_scope, personal_project): (String, Option<String>) =
+            sqlx::query_as("SELECT scope, project_id FROM memories WHERE memory_id = $1")
+                .bind(&personal.id)
+                .fetch_one(db.store.pool())
+                .await
+                .unwrap();
+        assert_eq!(personal_scope, "personal");
+        assert!(personal_project.is_none(), "iteration {n}: P has a project");
+        let shared_title = format!("Shared plan {n} for this project");
+        let shared_summary = format!("The shared plan {n} replaced the private status.");
+        let mut successor = status(&shared_title, &shared_summary, "project");
+        successor.supersedes = Some(personal.id.clone());
+        let work = in_project(&project.project_id);
+        let head = db
+            .store
+            .save(&me, successor, &work)
+            .await
+            .expect("a project status may supersede the owner's personal status");
+        assert!(!head.deduplicated);
+        assert_eq!(memory_status(&db.store, &personal.id).await, "superseded");
+        assert_eq!(memory_status(&db.store, &head.id).await, "active");
+        let (head_scope, head_project): (String, Option<String>) =
+            sqlx::query_as("SELECT scope, project_id FROM memories WHERE memory_id = $1")
+                .bind(&head.id)
+                .fetch_one(db.store.pool())
+                .await
+                .unwrap();
+        assert_eq!(head_scope, "project");
+        assert_eq!(head_project.as_deref(), Some(project.project_id.as_str()));
+        let mut correction = status(
+            &format!("Gamma plan {n} for this project"),
+            &format!("The gamma plan {n} replaced the shared project status."),
+            "project",
+        );
+        correction.supersedes = Some(head.id.clone());
+        let (rewritten, corrected) = tokio::join!(
+            db.store.rewrite_memory(
+                &me,
+                &personal.id,
+                RewriteText {
+                    title: format!("Beta plan {n} rewritten by an admin"),
+                    summary: format!("The admin rewrite {n} replaced the shared project status."),
+                    reason: "The plan changed after the design review this morning.".into(),
+                    fields: None,
+                    detail: None,
+                },
+            ),
+            db.store.save(&me, correction, &work),
+        );
+        match (&rewritten, &corrected) {
+            (Ok(_), Ok(_)) => both += 1,
+            (Ok(_), Err(error)) if is_rewrite_conflict(error) => rewrite_only += 1,
+            (Err(error), Ok(_)) if is_rewrite_conflict(error) => correction_only += 1,
+            _ => panic!("iteration {n}: rewrite={rewritten:?} correction={corrected:?}"),
+        }
+        let active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memories
+              WHERE project_id = $1 AND scope = 'project' AND kind = 'status' AND status = 'active'
+                AND chat_id_hash IS NULL",
+        )
+        .bind(&project.project_id)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(active, 1, "iteration {n}");
+    }
+    eprintln!(
+        "old-version n4 winners over 20 runs: both={both} rewrite_only={rewrite_only} correction_only={correction_only}"
     );
     assert_eq!(both + rewrite_only + correction_only, 20);
     db.finish().await;

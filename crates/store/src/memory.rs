@@ -1818,8 +1818,25 @@ async fn related_lines(
     Ok(lines)
 }
 
+/// The advisory-lock key for one status place.
+/// Scope, effective project, chat hash, and the owner for non-project scopes.
+fn status_place_key(
+    scope: Scope,
+    project_id: Option<&str>,
+    chat_hash: Option<&str>,
+    owner: &str,
+) -> String {
+    let owner = if scope == Scope::Project { "" } else { owner };
+    format!(
+        "status:{}:{}:{}:{}",
+        scope.as_str(),
+        project_id.unwrap_or(""),
+        chat_hash.unwrap_or(""),
+        owner
+    )
+}
+
 /// Serializes status saves of one place, so two first statuses cannot both stay active.
-/// The key is scope, effective project, chat hash, and the owner for non-project scopes.
 async fn lock_status_place(
     tx: &mut PgConnection,
     scope: Scope,
@@ -1827,14 +1844,7 @@ async fn lock_status_place(
     chat_hash: Option<&str>,
     owner: &str,
 ) -> Result<()> {
-    let owner = if scope == Scope::Project { "" } else { owner };
-    let place = format!(
-        "status:{}:{}:{}:{}",
-        scope.as_str(),
-        project_id.unwrap_or(""),
-        chat_hash.unwrap_or(""),
-        owner
-    );
+    let place = status_place_key(scope, project_id, chat_hash, owner);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(&place)
         .execute(&mut *tx)
@@ -2205,6 +2215,23 @@ async fn save_links(
     Ok(())
 }
 
+/// The active or stale memory at the end of a supersedes chain, if one remains.
+async fn current_head(tx: &mut PgConnection, id: &str) -> Result<Option<String>> {
+    let head: Option<String> = sqlx::query_scalar(
+        "WITH RECURSIVE chain(id) AS (
+             SELECT $1::text
+             UNION SELECT l.source_id FROM links l JOIN chain c ON l.target_id = c.id
+               JOIN memories s ON s.memory_id = l.source_id
+              WHERE l.relation = 'supersedes' AND s.status <> 'forgotten')
+         SELECT m.memory_id FROM chain JOIN memories m ON m.memory_id = chain.id
+          WHERE m.status IN ('active','stale') ORDER BY m.created_at DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(head)
+}
+
 /// Text submitted with an administrator rewrite.
 /// `detail: None` keeps the stored detail. An empty string clears it.
 pub struct RewriteText {
@@ -2234,34 +2261,55 @@ impl Store {
             detail,
         } = text;
         let mut tx = self.pool.begin().await?;
-        let discovered = sqlx::query(
-            "SELECT kind, scope, project_id, chat_id_hash, owner_id
-               FROM memories WHERE memory_id = $1",
-        )
-        .bind(requested)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some(discovered) = discovered {
-            let kind: String = discovered.try_get("kind")?;
-            if kind == Kind::Status.as_str() {
-                let scope: Scope = parse(&discovered, "scope")?;
-                let project_id: Option<String> = discovered.try_get("project_id")?;
-                let chat_hash: Option<String> = discovered.try_get("chat_id_hash")?;
-                let owner: String = discovered.try_get("owner_id")?;
-                let effective_project = if scope == Scope::Global || chat_hash.is_some() {
-                    None
-                } else {
-                    project_id.as_deref()
-                };
-                // Lock order: status place, projects, then memory rows, the same as a save.
-                lock_status_place(
-                    &mut tx,
-                    scope,
-                    effective_project,
-                    chat_hash.as_deref(),
-                    &owner,
-                )
+        let requested_status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM memories WHERE memory_id = $1")
+                .bind(requested)
+                .fetch_optional(&mut *tx)
                 .await?;
+        let discovered_id = match requested_status.as_deref() {
+            Some(status) if status == Status::Superseded.as_str() => {
+                current_head(&mut tx, requested).await?
+            }
+            Some(_) => Some(requested.to_owned()),
+            None => None,
+        };
+        let mut locked_place: Option<String> = None;
+        if let Some(discovered_id) = discovered_id.as_deref() {
+            let discovered = sqlx::query(
+                "SELECT kind, scope, project_id, chat_id_hash, owner_id
+                   FROM memories WHERE memory_id = $1",
+            )
+            .bind(discovered_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(discovered) = discovered {
+                let kind: String = discovered.try_get("kind")?;
+                if kind == Kind::Status.as_str() {
+                    let scope: Scope = parse(&discovered, "scope")?;
+                    let project_id: Option<String> = discovered.try_get("project_id")?;
+                    let chat_hash: Option<String> = discovered.try_get("chat_id_hash")?;
+                    let owner: String = discovered.try_get("owner_id")?;
+                    let effective_project = if scope == Scope::Global || chat_hash.is_some() {
+                        None
+                    } else {
+                        project_id.as_deref()
+                    };
+                    // Lock order: the status place of the version being rewritten, then memory rows, the same as a save.
+                    locked_place = Some(status_place_key(
+                        scope,
+                        effective_project,
+                        chat_hash.as_deref(),
+                        &owner,
+                    ));
+                    lock_status_place(
+                        &mut tx,
+                        scope,
+                        effective_project,
+                        chat_hash.as_deref(),
+                        &owner,
+                    )
+                    .await?;
+                }
             }
         }
         let row = sqlx::query(&format!(
@@ -2278,19 +2326,9 @@ impl Store {
             ));
         }
         if old.status == Status::Superseded {
-            let head: String = sqlx::query_scalar(
-                "WITH RECURSIVE chain(id) AS (
-                     SELECT $1::text
-                     UNION SELECT l.source_id FROM links l JOIN chain c ON l.target_id = c.id
-                       JOIN memories s ON s.memory_id = l.source_id
-                      WHERE l.relation = 'supersedes' AND s.status <> 'forgotten')
-                 SELECT m.memory_id FROM chain JOIN memories m ON m.memory_id = chain.id
-                  WHERE m.status IN ('active','stale') ORDER BY m.created_at DESC LIMIT 1",
-            )
-            .bind(requested)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| StoreError::Conflict("rewrite the current version".into()))?;
+            let head = current_head(&mut tx, requested)
+                .await?
+                .ok_or_else(|| StoreError::Conflict("rewrite the current version".into()))?;
             let row = sqlx::query(&format!(
                 "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id=$1 FOR UPDATE OF m"
             ))
@@ -2300,6 +2338,21 @@ impl Store {
             old = memory_from_row(&row)?;
             if !matches!(old.status, Status::Active | Status::Stale) {
                 return Err(StoreError::Conflict("rewrite the current version".into()));
+            }
+        }
+        if old.kind == Kind::Status {
+            let head_chat = old.chat_id_hash.as_ref().map(|hash| hash.as_str());
+            let head_project = if old.scope == Scope::Global || head_chat.is_some() {
+                None
+            } else {
+                old.project_id.as_deref()
+            };
+            let head_place = status_place_key(old.scope, head_project, head_chat, &old.owner);
+            // A different place, or no place locked yet, would take another lock after the rows.
+            if locked_place.as_deref() != Some(head_place.as_str()) {
+                return Err(StoreError::Conflict(
+                    "this memory changed at the same time; rewrite it again".into(),
+                ));
             }
         }
         let id = old.id.clone();
