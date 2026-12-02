@@ -507,3 +507,33 @@ async fn a_global_remember_that_names_a_repo_file_is_400() {
     );
     app.finish().await;
 }
+
+#[tokio::test]
+async fn a_decision_with_alternatives_as_text_is_400() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("field-shape").await;
+    let device = app.device(&admin, "field-shape-laptop").await;
+    let (status, body) = app
+        .send(
+            "POST",
+            "remember",
+            json!({
+                "kind": "decision",
+                "title": "Keep alternatives as a list",
+                "summary": "A decision stores each option as its own text.",
+                "reason": "The agent sent one sentence instead of a list.",
+                "fields": {"alternatives": "A or B"}
+            }),
+            Some(&device),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("alternatives must be a list of texts"),
+        "{body}"
+    );
+    app.finish().await;
+}

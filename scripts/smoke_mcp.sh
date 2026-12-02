@@ -76,7 +76,8 @@ try:
     assert names == ["memory_search", "memory_get", "memory_save", "memory_feedback", "memory_forget",
                      "skill_search", "skill_get", "skill_save", "skill_feedback"], names
     memory_tools = {"tools": tools["result"]["tools"][:5]}
-    assert len(json.dumps(memory_tools, separators=(",", ":"))) <= 3500
+    # 0.1.16 adds the field-shape note to memory_save.
+    assert len(json.dumps(memory_tools, separators=(",", ":"))) <= 3528
     schema = next(t["inputSchema"] for t in tools["result"]["tools"] if t["name"] == "memory_save")
     assert "required" not in schema
     assert schema["properties"]["items"]["items"]["required"] == ["kind", "title", "summary"]

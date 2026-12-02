@@ -53,7 +53,7 @@ pub const TOOLS: [Tool; 5] = [
     },
     Tool {
         name: "memory_save",
-        description: "Save verified, reusable knowledge. Per note: title <=10 words, about 80 chars (200 max); summary one sentence, <=30 words, about 240 chars (1000 max). Extra context goes in detail. reason: why true or chosen (required except note), <=1,000 chars. fields by kind: decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}; preference {example}. status: newest replaces older. supersedes=<id> replaces an older version. contradicts=<id> for a conflict you cannot replace. Default scope: project in initialized repos, personal otherwise or for preference/note. No secrets, logs or guesses. items: up to 3 notes in one call. aliases: up to 5 short questions this answers.",
+        description: "Save verified, reusable knowledge. Per note: title <=10 words, about 80 chars (200 max); summary one sentence, <=30 words, about 240 chars (1000 max). Extra context goes in detail. reason: why true or chosen (required except note), <=1,000 chars. fields by kind (only these keys; [] = list of texts): decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}; preference {example}. status: newest replaces older. supersedes=<id> replaces an older version. contradicts=<id> for a conflict you cannot replace. Default scope: project in initialized repos, personal otherwise or for preference/note. No secrets, logs or guesses. items: up to 3 notes in one call. aliases: up to 5 short questions this answers.",
         cli: "save",
         route: "/remember",
         schema: || {
@@ -266,7 +266,8 @@ mod tests {
     fn tools_list_includes_skills_and_preserves_the_memory_budget() {
         let list = tools_list();
         let memory_tools = json!({"tools": TOOLS.iter().map(tool_schema).collect::<Vec<_>>()});
-        assert!(memory_tools.to_string().len() <= 3500);
+        // 0.1.16 adds the field-shape note to memory_save.
+        assert!(memory_tools.to_string().len() <= 3528);
         let names: Vec<_> = list["tools"]
             .as_array()
             .unwrap()
