@@ -1312,6 +1312,66 @@ pub(crate) async fn link_tx(
     Ok(())
 }
 
+struct Target {
+    scope: Scope,
+    project_id: Option<String>,
+    status: Status,
+    identity_hash: String,
+    detail: String,
+}
+
+/// Locks the correction target before a save reads it. Missing and hidden targets share one
+/// not-found error, so the caller learns nothing about a row they cannot see.
+async fn correction_target(
+    tx: &mut PgConnection,
+    person_id: &str,
+    new: &NewMemory,
+    project_id: Option<&str>,
+) -> Result<Option<Target>> {
+    let Some(target) = new.supersedes.as_deref() else {
+        return Ok(None);
+    };
+    // An archived project refuses the save before a hidden target looks missing.
+    lock_project_memory(tx, new.scope, project_id).await?;
+    let row = sqlx::query(&format!(
+        "SELECT m.owner_id, m.scope, m.project_id, m.status, m.identity_hash, m.detail
+           FROM memories m WHERE m.memory_id = $2 AND {}
+            AND m.chat_id_hash IS NOT DISTINCT FROM $3
+           FOR UPDATE",
+        visible("m", "$1")
+    ))
+    .bind(person_id)
+    .bind(target)
+    .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| StoreError::NotFound(format!("memory {target}")))?;
+    let owner: String = row.try_get("owner_id")?;
+    let scope: Scope = parse(&row, "scope")?;
+    let target_project: Option<String> = row.try_get("project_id")?;
+    let same_project = scope == Scope::Project
+        && new.scope == Scope::Project
+        && target_project.as_deref() == project_id;
+    if owner != person_id && !same_project {
+        return Err(StoreError::Forbidden(
+            "cannot supersede another person's memory".into(),
+        ));
+    }
+    let status: Status = parse(&row, "status")?;
+    if status != Status::Active && status != Status::Stale {
+        return Err(StoreError::Conflict(format!(
+            "{target} is no longer the current version; get its current version and save again with supersedes set to it."
+        )));
+    }
+    Ok(Some(Target {
+        scope,
+        project_id: target_project,
+        status,
+        identity_hash: row.try_get("identity_hash")?,
+        detail: row.try_get("detail")?,
+    }))
+}
+
 /// A read confirms system candidates. Agent candidates need a correction or a helpful vote.
 pub(crate) async fn promote_candidates<'e>(
     db: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
@@ -1370,6 +1430,23 @@ pub(crate) async fn save_in_tx(
     };
     if let SaveSource::ImportedChat(hash) = &source {
         new.tag_chat(hash.clone(), true);
+    }
+    let effective_project = if new.scope == Scope::Global || new.chat_id_hash.is_some() {
+        None
+    } else {
+        project_id
+    };
+    if let Some(target) = correction_target(tx, person_id, &new, effective_project).await? {
+        // A reason-only correction keeps the detail, but never carries it into a wider scope.
+        if new.detail.is_none()
+            && matches!(target.status, Status::Active | Status::Stale)
+            && target.identity_hash == new.identity_hash
+            && target.scope == new.scope
+            && target.project_id.as_deref() == effective_project
+            && !target.detail.is_empty()
+        {
+            new.detail = Some(target.detail);
+        }
     }
     if new.scope == Scope::Global
         && new.origin == Origin::Agent
@@ -1588,6 +1665,12 @@ async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<
     };
     let mut evidence: Vec<String> = row.try_get("evidence")?;
     let count: i32 = row.try_get("evidence_count")?;
+    let added: Vec<String> = new
+        .evidence
+        .iter()
+        .filter(|item| !evidence.contains(item))
+        .cloned()
+        .collect();
     for item in &new.evidence {
         if evidence.len() < LIST_MAX_ITEMS && !evidence.contains(item) {
             evidence.push(item.clone());
@@ -1605,23 +1688,37 @@ async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<
     .execute(&mut *tx)
     .await?;
     // Evidence a merge adds must be findable by file and command recall, like a new row's.
-    let have: i64 = sqlx::query_scalar("SELECT count(*) FROM entities WHERE memory_id = $1")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-    let room = ENTITY_CAP.saturating_sub(usize::try_from(have).unwrap_or(ENTITY_CAP));
-    let (kinds, names): (Vec<&str>, Vec<&str>) = new
-        .entities
-        .iter()
-        .take(room)
-        .map(|entity| (entity.kind.as_str(), entity.name.as_str()))
-        .unzip();
-    sqlx::query("INSERT INTO entities (memory_id, kind, name) SELECT $1, k, n FROM unnest($2::text[], $3::text[]) AS t(k, n) ON CONFLICT DO NOTHING")
-        .bind(id)
-        .bind(&kinds)
-        .bind(&names)
-        .execute(&mut *tx)
-        .await?;
+    if !added.is_empty() {
+        let have: Vec<(String, String)> =
+            sqlx::query_as("SELECT kind, name FROM entities WHERE memory_id = $1")
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?;
+        let room = ENTITY_CAP.saturating_sub(have.len());
+        let (kinds, names): (Vec<&str>, Vec<String>) =
+            cairn_core::process::entities::derive_with_evidence(
+                &[],
+                &added,
+                &WorkContext::default(),
+            )
+            .into_iter()
+            .filter(|entity| {
+                !have
+                    .iter()
+                    .any(|(kind, name)| kind == entity.kind.as_str() && name == &entity.name)
+            })
+            .take(room)
+            .map(|entity| (entity.kind.as_str(), entity.name))
+            .unzip();
+        if !kinds.is_empty() {
+            sqlx::query("INSERT INTO entities (memory_id, kind, name) SELECT $1, k, n FROM unnest($2::text[], $3::text[]) AS t(k, n) ON CONFLICT DO NOTHING")
+                .bind(id)
+                .bind(&kinds)
+                .bind(&names)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
     enqueue_tx(tx, JobKind::Link, id).await?;
     Ok(Some(Saved {
         id: id.to_owned(),
@@ -1774,27 +1871,10 @@ pub(crate) async fn insert_memory(
         let existing_id: String = existing.try_get("memory_id")?;
         let coached = parse::<Origin>(&existing, "origin")? == Origin::Agent
             && parse::<Rank>(&existing, "rank")? == Rank::Candidate;
-        if let Some(target) = new.supersedes.as_deref()
-            && target != existing_id.as_str()
-        {
-            let target_status: Option<String> =
-                sqlx::query_scalar("SELECT status FROM memories WHERE memory_id = $1")
-                    .bind(target)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            if target_status.as_deref() == Some(Status::Superseded.as_str()) {
-                let head: Option<String> = sqlx::query_scalar(
-                    "SELECT source_id FROM links WHERE target_id = $1 AND relation = 'supersedes' ORDER BY created_at DESC LIMIT 1",
-                )
-                .bind(target)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if let Some(head) = head {
-                    return Err(StoreError::Conflict(format!(
-                        "{target} was already replaced by {head}; save again with supersedes={head}."
-                    )));
-                }
-            }
+        if status == Status::Superseded && new.supersedes.is_some() {
+            return Err(StoreError::Validation(format!(
+                "This text matches {existing_id}, an older version that was already replaced; change the text to save a new version."
+            )));
         }
         let self_correction = new.supersedes.as_deref() == Some(existing_id.as_str());
         // Reason and detail are not identity. A supersede that changes either is a new version.
@@ -1889,19 +1969,6 @@ pub(crate) async fn insert_memory(
                 suggest: None,
             });
         }
-    }
-    // A reason-only correction by another member keeps the stored detail too.
-    if let Some(target) = new.supersedes.as_deref()
-        && new.detail.is_none()
-    {
-        sqlx::query(
-            "UPDATE memories m SET detail = t.detail FROM memories t WHERE m.memory_id = $1 AND t.memory_id = $2 AND t.identity_hash = $3 AND m.detail = ''",
-        )
-        .bind(&id)
-        .bind(target)
-        .bind(&new.identity_hash)
-        .execute(&mut *tx)
-        .await?;
     }
     let (kinds, names): (Vec<&str>, Vec<&str>) = new
         .entities

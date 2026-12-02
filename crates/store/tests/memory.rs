@@ -1,5 +1,6 @@
 use cairn_core::capture::WorkContext;
 use cairn_core::memory::{Kind, Relation, Scope, Status};
+use cairn_core::process::entities::ENTITY_CAP;
 use cairn_store::memory::{ListFilter, Vote};
 use cairn_store::testing::{TestDb, rule, save_input};
 use cairn_store::{Store, StoreError};
@@ -789,10 +790,14 @@ async fn a_correction_of_a_replaced_version_is_refused() {
     let StoreError::Conflict(message) = err else {
         panic!("expected a conflict, got {err}");
     };
-    assert!(
-        message.contains(&format!("was already replaced by {}", saved.id)),
-        "{message}"
+    assert_eq!(
+        message,
+        format!(
+            "{} is no longer the current version; get its current version and save again with supersedes set to it.",
+            old.id
+        )
     );
+    assert!(!message.contains(&saved.id), "{message}");
     let head = db.store.get(&me, &saved.id).await.unwrap();
     assert_eq!(head.status, Status::Active);
     assert_eq!(head.reason, "the first reason was wrong");
@@ -930,7 +935,10 @@ async fn a_supersedes_cycle_is_refused() {
     let StoreError::Validation(message) = err else {
         panic!("expected validation, got {err}");
     };
-    assert!(message.contains("already replaces"), "{message}");
+    assert!(
+        message.contains("older version that was already replaced"),
+        "{message}"
+    );
     assert_eq!(
         db.store.get(&me, &second.id).await.unwrap().status,
         Status::Active
@@ -938,6 +946,183 @@ async fn a_supersedes_cycle_is_refused() {
     assert_eq!(
         db.store.get(&me, &first.id).await.unwrap().status,
         Status::Superseded
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_widening_correction_does_not_carry_private_detail() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let mut first = save_input(serde_json::json!({
+        "kind": "fact",
+        "title": "Payroll stays in the private note",
+        "summary": "The short claim is safe to share and names no file.",
+        "reason": "The guard checks this text before a global save is stored.",
+        "detail": "Payroll evidence: src/private/payroll.rs:12"
+    }));
+    let old = db.store.save(&me, first.clone(), &work).await.unwrap();
+    first.detail = None;
+    first.scope = Some(Scope::Global);
+    first.supersedes = Some(old.id);
+    let saved = db.store.save(&me, first, &work).await.unwrap();
+    let global = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(global.scope, Scope::Global);
+    assert_eq!(global.detail, "");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn another_accounts_replaced_memory_is_not_found() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let account_x = db.person("account-x").await;
+    let account_y = db.person("account-y").await;
+    let work = WorkContext::default();
+    let old = db
+        .store
+        .save(&account_x, rule("account x rule"), &work)
+        .await
+        .unwrap();
+    let mut successor = rule("account x successor");
+    successor.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&account_x, successor, &work).await.unwrap();
+    let mut foreign = rule("account y attempt");
+    foreign.supersedes = Some(old.id.clone());
+    let err = db.store.save(&account_y, foreign, &work).await.unwrap_err();
+    let StoreError::NotFound(message) = err else {
+        panic!("expected not found, got {err}");
+    };
+    assert_eq!(message, format!("memory {}", old.id));
+    assert!(!message.contains(&saved.id), "{message}");
+    let owned: i64 = sqlx::query_scalar("SELECT count(*) FROM memories WHERE owner_id = $1")
+        .bind(&account_y)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(owned, 0);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn returning_to_a_replaced_text_is_refused() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = db
+        .store
+        .save(&me, rule("rule a text"), &work)
+        .await
+        .unwrap();
+    let mut next = rule("rule b text");
+    next.supersedes = Some(first.id.clone());
+    let second = db.store.save(&me, next, &work).await.unwrap();
+    let mut third = rule("rule c text");
+    third.supersedes = Some(second.id.clone());
+    let current = db.store.save(&me, third, &work).await.unwrap();
+    let mut back = rule("rule a text");
+    back.supersedes = Some(current.id.clone());
+    let err = db.store.save(&me, back, &work).await.unwrap_err();
+    let StoreError::Validation(message) = err else {
+        panic!("expected validation, got {err}");
+    };
+    assert!(
+        message.contains("older version that was already replaced"),
+        "{message}"
+    );
+    assert_eq!(
+        db.store.get(&me, &current.id).await.unwrap().status,
+        Status::Active
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_new_text_cannot_supersede_a_replaced_version() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let old = db
+        .store
+        .save(&me, rule("original rule"), &work)
+        .await
+        .unwrap();
+    let mut successor = rule("replacement rule");
+    successor.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&me, successor, &work).await.unwrap();
+    let mut third = rule("a third title");
+    third.supersedes = Some(old.id.clone());
+    let err = db.store.save(&me, third, &work).await.unwrap_err();
+    let StoreError::Conflict(message) = err else {
+        panic!("expected a conflict, got {err}");
+    };
+    assert_eq!(
+        message,
+        format!(
+            "{} is no longer the current version; get its current version and save again with supersedes set to it.",
+            old.id
+        )
+    );
+    assert!(!message.contains(&saved.id), "{message}");
+    assert_eq!(rows(&db.store).await, 2);
+    assert_eq!(
+        db.store.get(&me, &saved.id).await.unwrap().status,
+        Status::Active
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_teammate_cannot_supersede_a_replaced_version() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let member_a = db.person("alice").await;
+    let member_b = db.person("bob").await;
+    let (project, _) = db
+        .store
+        .init_project(&member_a, "github.com/acme/cairn", None)
+        .await
+        .unwrap();
+    db.store
+        .join_project(&member_b, &project.project_id, None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let old = db
+        .store
+        .save(&member_a, rule("shared rule title"), &work)
+        .await
+        .unwrap();
+    let mut successor = rule("shared rule successor");
+    successor.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&member_a, successor, &work).await.unwrap();
+    let mut same = rule("shared rule title");
+    same.supersedes = Some(old.id.clone());
+    let err = db.store.save(&member_b, same, &work).await.unwrap_err();
+    let StoreError::Conflict(message) = err else {
+        panic!("expected a conflict, got {err}");
+    };
+    assert_eq!(
+        message,
+        format!(
+            "{} is no longer the current version; get its current version and save again with supersedes set to it.",
+            old.id
+        )
+    );
+    assert!(!message.contains(&saved.id), "{message}");
+    assert_eq!(rows(&db.store).await, 2);
+    assert_eq!(
+        db.store.get(&member_a, &saved.id).await.unwrap().status,
+        Status::Active
     );
     db.finish().await;
 }
@@ -1269,6 +1454,69 @@ async fn a_merge_indexes_the_new_evidence() {
         note(
             "Ship releases off main",
             "Deploys are cut from the main branch once checks pass.",
+            "src/new_queue.rs:12",
+        ),
+        &work,
+        Some(near(0.90)),
+    )
+    .await;
+    assert_eq!(again.id, first.id);
+    assert!(again.deduplicated);
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM entities WHERE memory_id = $1 AND kind = 'file'")
+            .bind(&first.id)
+            .fetch_all(db.store.pool())
+            .await
+            .unwrap();
+    assert!(
+        names.iter().any(|name| name == "src/new_queue.rs"),
+        "{names:?}"
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_merge_near_the_entity_cap_indexes_its_new_evidence() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let have: i64 = sqlx::query_scalar("SELECT count(*) FROM entities WHERE memory_id = $1")
+        .bind(&first.id)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    let need = i64::try_from(ENTITY_CAP).unwrap() - 1 - have;
+    assert!(need > 0, "the merge target already has {have} entities");
+    sqlx::query(
+        "INSERT INTO entities (memory_id, kind, name)
+         SELECT $1, 'term', 'cap-term-' || g::text FROM generate_series(1::bigint, $2::bigint) AS g",
+    )
+    .bind(&first.id)
+    .bind(need)
+    .execute(db.store.pool())
+    .await
+    .unwrap();
+    let again = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off main",
+            "Every deploy is cut from main after the checks pass.",
             "src/new_queue.rs:12",
         ),
         &work,
