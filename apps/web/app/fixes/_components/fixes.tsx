@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { toast } from "sonner";
 import { DataTable } from "@/components/data-table";
+import { RowLink } from "@/components/row-link";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -82,7 +83,7 @@ export function Fixes() {
     finally { setBusy(false); }
   }
   const columns: ColumnDef<Fix>[] = [
-    { id: "issue", header: "Issue", accessorFn: (fix) => issueTitle(fix.detector), cell: ({ row }) => <Button variant="link" className="h-auto whitespace-normal p-0 text-left" onClick={() => setSelected(row.original)}>{issueTitle(row.original.detector)}</Button> },
+    { id: "issue", header: "Issue", accessorFn: (fix) => issueTitle(fix.detector), cell: ({ row }) => <RowLink onClick={() => setSelected(row.original)}>{issueTitle(row.original.detector)}</RowLink> },
     { id: "subject", header: "Affected", accessorFn: (fix) => fix.project_name ?? fix.device_name ?? fix.subject_id ?? "Server", cell: ({ row }) => row.original.project_name ?? row.original.device_name ?? row.original.subject_id ?? "Server" },
     { accessorKey: "status", header: "Status" },
   ];

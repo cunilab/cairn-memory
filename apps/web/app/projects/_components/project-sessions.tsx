@@ -1,9 +1,9 @@
 "use client";
 
 import { useMemo } from "react";
-import Link from "next/link";
 import type { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "@/components/data-table";
+import { RowLink } from "@/components/row-link";
 import { Time } from "@/components/time";
 import { Badge } from "@/components/ui/badge";
 import { useAccount } from "@/hooks/use-account";
@@ -114,9 +114,9 @@ export function ProjectSessions({ sessions, initialFilter = "" }: { sessions: Se
           }
           const query = new URLSearchParams({ person: session.person_id, session: session.session_id });
           return (
-            <Link className="text-sm underline-offset-4 hover:underline" href={`/session?${query}`}>
+            <RowLink href={`/session?${query}`}>
               {sessionTitle(session.branch)}
-            </Link>
+            </RowLink>
           );
         },
       },

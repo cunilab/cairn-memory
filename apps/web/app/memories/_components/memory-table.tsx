@@ -6,6 +6,7 @@ import { Pin, BrainIcon, FilterIcon, SearchIcon, XIcon } from "lucide-react";
 import { KindBadge, StatusBadge } from "@/components/badges";
 import { FilterSelect, type FilterOption } from "@/components/filter-select";
 import { PageNav } from "@/components/page-nav";
+import { RowLink } from "@/components/row-link";
 import { PinSummaryBar } from "@/components/pin-summary";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
 import { Time } from "@/components/time";
@@ -400,13 +401,12 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
                       <span className="w-11 shrink-0" />
                     )}
                     <div className="min-w-0 flex-1 py-1">
-                      <button
-                        type="button"
-                        className="rounded-sm text-left text-sm font-medium break-words underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                      <RowLink
+                        className="text-sm"
                         onClick={() => set({ memory: memory.id, field: memory.matched?.field ?? null }, "push")}
                       >
                         {memory.title}
-                      </button>
+                      </RowLink>
                       {memory.matched ? <MatchExcerpt match={memory.matched} /> : <p className="line-clamp-2 text-sm text-muted-foreground">{memory.summary}</p>}
                       <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                         <KindBadge kind={memory.kind} />

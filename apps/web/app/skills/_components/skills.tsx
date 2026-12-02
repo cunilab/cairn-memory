@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "@/components/data-table";
+import { RowLink } from "@/components/row-link";
 import { LoadingBlock } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -71,9 +72,9 @@ export function Skills() {
       accessorKey: "title",
       header: "Skill",
       cell: ({ row }) => (
-        <Button variant="link" className="h-auto whitespace-normal p-0 text-left" onClick={() => { setSelected(row.original.id); setParams({ skill: row.original.id }, "push"); }}>
+        <RowLink onClick={() => { setSelected(row.original.id); setParams({ skill: row.original.id }, "push"); }}>
           {row.original.title}
-        </Button>
+        </RowLink>
       ),
     },
     { accessorKey: "description", header: "Description" },
