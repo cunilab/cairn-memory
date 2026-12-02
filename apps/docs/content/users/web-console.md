@@ -32,7 +32,7 @@ The memories "where" label is the project name, Global, Personal, or `Personal Â
 
 A memory sheet with no detail says "No detail". The summary stays short. Extra context goes in detail. Administrators add or edit that text from **Rewrite memory** (up to 8,000 characters). Saving a rewrite, including a detail-only edit, stores a new version. An empty detail clears it on that version. The previous version keeps the detail it had.
 
-The owner uses **Edit about** on the project page. `about` is one line, at most 240 bytes, and Cairn redacts it. A name that starts with `E2E ` is a test project. Test projects are hidden from dashboard stats, the memories list unless one is selected, and the project list until you use the Show toggle. Archiving a test project says that its handoffs are forgotten.
+The owner uses **Edit about** on the project page. `about` is one line, at most 240 bytes, and Cairn redacts it. A name that starts with `E2E ` marks a test project. It shows like any other project until you archive it. Archiving a test project says that its handoffs are forgotten.
 
 Skill history says "by you" or "by another person".
 

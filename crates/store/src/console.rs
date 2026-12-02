@@ -4,8 +4,8 @@
 //! a few thousand memories and this query shows up in the slow log.
 
 use crate::memory::{
-    MEMORY_SELECT_WITH_DETAIL, active_project_memory, collection_memory, not_test_project_memory,
-    owned, search_matches, visible_with_archive,
+    MEMORY_SELECT_WITH_DETAIL, active_project_memory, collection_memory, owned, search_matches,
+    visible_with_archive,
 };
 use crate::view::PinQuota;
 use crate::{Result, Store, StoreError};
@@ -94,7 +94,6 @@ fn where_sql(filter: &ConsoleFilter) -> String {
     };
     format!(
         "{scope} AND ($2::text IS NULL OR m.project_id = $2)
-           AND ($2::text IS NOT NULL OR {not_test})
            AND ($3::text IS NULL OR m.scope = $3) AND ($4::text IS NULL OR m.kind = $4)
            AND (cardinality($5::text[]) = 0 OR m.status = ANY($5))
            AND ($6::text IS NULL OR m.repo_branch = $6)
@@ -102,7 +101,6 @@ fn where_sql(filter: &ConsoleFilter) -> String {
            AND ($8::text IS NULL OR ({TRUST}) = $8)
            AND (NOT $9 OR m.pinned_at IS NOT NULL)",
         scope = scope_sql(filter),
-        not_test = not_test_project_memory("m"),
     )
 }
 

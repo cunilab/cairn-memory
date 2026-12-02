@@ -1,7 +1,7 @@
 //! `GET /stats`: every number the dashboard shows, current values only. Counts use the same
 //! visibility rule as every other read; nothing here compares with an older version.
 
-use crate::memory::{not_test_project_memory, visible, visible_even_if_expired};
+use crate::memory::{visible, visible_even_if_expired};
 use crate::{Result, Store};
 use cairn_core::account::{DeviceHealth, DeviceStatus, device_health};
 use cairn_core::id::now_seconds;
@@ -294,11 +294,7 @@ impl Store {
 
     pub async fn stats(&self, input: &StatsInput<'_>) -> Result<Stats> {
         let me = input.person_id;
-        let vis = format!(
-            "{} AND {}",
-            visible("m", "$1"),
-            not_test_project_memory("m")
-        );
+        let vis = visible("m", "$1");
 
         let mut counts = Counts {
             total: 0,
