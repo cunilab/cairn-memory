@@ -1475,7 +1475,14 @@ pub(crate) async fn save_in_tx(
         project_id
     };
     if new.kind == Kind::Status {
-        lock_status_place(tx, person_id, &new, effective_project).await?;
+        lock_status_place(
+            tx,
+            new.scope,
+            effective_project,
+            new.chat_id_hash.as_ref().map(|hash| hash.as_str()),
+            person_id,
+        )
+        .await?;
     }
     if let Some(target) = correction_target(tx, person_id, &new, effective_project).await? {
         // A reason-only correction keeps the detail, but never carries it into a wider scope.
@@ -1815,20 +1822,17 @@ async fn related_lines(
 /// The key is scope, effective project, chat hash, and the owner for non-project scopes.
 async fn lock_status_place(
     tx: &mut PgConnection,
-    person_id: &str,
-    new: &NewMemory,
+    scope: Scope,
     project_id: Option<&str>,
+    chat_hash: Option<&str>,
+    owner: &str,
 ) -> Result<()> {
-    let owner = if new.scope == Scope::Project {
-        ""
-    } else {
-        person_id
-    };
+    let owner = if scope == Scope::Project { "" } else { owner };
     let place = format!(
         "status:{}:{}:{}:{}",
-        new.scope.as_str(),
+        scope.as_str(),
         project_id.unwrap_or(""),
-        new.chat_id_hash.as_ref().map_or("", |hash| hash.as_str()),
+        chat_hash.unwrap_or(""),
         owner
     );
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -1859,7 +1863,14 @@ pub(crate) async fn insert_memory(
         project_id
     };
     if new.kind == Kind::Status {
-        lock_status_place(tx, person_id, new, project_id).await?;
+        lock_status_place(
+            tx,
+            new.scope,
+            project_id,
+            new.chat_id_hash.as_ref().map(|hash| hash.as_str()),
+            person_id,
+        )
+        .await?;
     }
     if let Some(vector) = embedding
         && let Some(existing) = nearest_merge(tx, person_id, project_id, new, vector).await?
@@ -2223,6 +2234,36 @@ impl Store {
             detail,
         } = text;
         let mut tx = self.pool.begin().await?;
+        let discovered = sqlx::query(
+            "SELECT kind, scope, project_id, chat_id_hash, owner_id
+               FROM memories WHERE memory_id = $1",
+        )
+        .bind(requested)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(discovered) = discovered {
+            let kind: String = discovered.try_get("kind")?;
+            if kind == Kind::Status.as_str() {
+                let scope: Scope = parse(&discovered, "scope")?;
+                let project_id: Option<String> = discovered.try_get("project_id")?;
+                let chat_hash: Option<String> = discovered.try_get("chat_id_hash")?;
+                let owner: String = discovered.try_get("owner_id")?;
+                let effective_project = if scope == Scope::Global || chat_hash.is_some() {
+                    None
+                } else {
+                    project_id.as_deref()
+                };
+                // Lock order: status place, projects, then memory rows, the same as a save.
+                lock_status_place(
+                    &mut tx,
+                    scope,
+                    effective_project,
+                    chat_hash.as_deref(),
+                    &owner,
+                )
+                .await?;
+            }
+        }
         let row = sqlx::query(&format!(
             "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id=$1 FOR UPDATE OF m"
         ))

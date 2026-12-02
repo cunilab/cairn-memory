@@ -1,7 +1,7 @@
 use cairn_core::capture::WorkContext;
 use cairn_core::memory::{Kind, Relation, Scope, Status};
 use cairn_core::process::entities::ENTITY_CAP;
-use cairn_store::memory::{ListFilter, Vote};
+use cairn_store::memory::{ListFilter, RewriteText, Vote};
 use cairn_store::testing::{TestDb, rule, save_input};
 use cairn_store::{Store, StoreError};
 
@@ -2644,10 +2644,11 @@ async fn two_concurrent_first_statuses_leave_one_active() {
     db.finish().await;
 }
 
-fn assert_not_database<T: std::fmt::Debug>(result: &Result<T, StoreError>, what: &str) {
-    if let Err(StoreError::Database(error)) = result {
-        panic!("{what} database error: {error}");
-    }
+fn is_stale_version(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Conflict(message) if message.contains("no longer the current version")
+    )
 }
 
 #[tokio::test]
@@ -2656,6 +2657,8 @@ async fn a_status_correction_and_a_status_save_do_not_deadlock() {
         return;
     };
     let me = db.person("me").await;
+    let mut both = 0;
+    let mut save_only = 0;
     for n in 0..20 {
         let (project, _) = db
             .store
@@ -2694,8 +2697,12 @@ async fn a_status_correction_and_a_status_save_do_not_deadlock() {
             ),
             db.store.save(&me, correction, &work),
         );
-        assert_not_database(&plain, "status save");
-        assert_not_database(&corrected, "status correction");
+        assert!(plain.is_ok(), "status save must succeed: {plain:?}");
+        match &corrected {
+            Ok(_) => both += 1,
+            Err(error) if is_stale_version(error) => save_only += 1,
+            Err(error) => panic!("status correction: {error}"),
+        }
         let active: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM memories
               WHERE project_id = $1 AND kind = 'status' AND status = 'active'",
@@ -2706,6 +2713,80 @@ async fn a_status_correction_and_a_status_save_do_not_deadlock() {
         .unwrap();
         assert_eq!(active, 1, "iteration {n}");
     }
+    eprintln!("n1 winners over 20 runs: both={both} save_only={save_only}");
+    assert_eq!(both + save_only, 20);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn an_admin_rewrite_and_a_status_correction_do_not_deadlock() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let mut both = 0;
+    let mut rewrite_only = 0;
+    let mut correction_only = 0;
+    for n in 0..20 {
+        let (project, _) = db
+            .store
+            .init_project(&me, &format!("github.com/acme/status-n4-{n}"), None)
+            .await
+            .unwrap();
+        let work = in_project(&project.project_id);
+        let older = db
+            .store
+            .save(
+                &me,
+                status(
+                    "Alpha plan for this project",
+                    "The alpha plan is the current project status.",
+                    "project",
+                ),
+                &work,
+            )
+            .await
+            .unwrap();
+        let mut correction = status(
+            "Gamma plan for this project",
+            "The gamma plan replaced the alpha project status.",
+            "project",
+        );
+        correction.supersedes = Some(older.id.clone());
+        let (rewritten, corrected) = tokio::join!(
+            db.store.rewrite_memory(
+                &me,
+                &older.id,
+                RewriteText {
+                    title: "Beta plan rewritten by an admin".into(),
+                    summary: "The admin rewrite replaced the alpha project status.".into(),
+                    reason: "The plan changed after the design review this morning.".into(),
+                    fields: None,
+                    detail: None,
+                },
+            ),
+            db.store.save(&me, correction, &work),
+        );
+        match (&rewritten, &corrected) {
+            (Ok(_), Ok(_)) => both += 1,
+            (Ok(_), Err(error)) if is_stale_version(error) => rewrite_only += 1,
+            (Err(error), Ok(_)) if is_stale_version(error) => correction_only += 1,
+            _ => panic!("iteration {n}: rewrite={rewritten:?} correction={corrected:?}"),
+        }
+        let active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memories
+              WHERE project_id = $1 AND kind = 'status' AND status = 'active'",
+        )
+        .bind(&project.project_id)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(active, 1, "iteration {n}");
+    }
+    eprintln!(
+        "n4 winners over 20 runs: both={both} rewrite_only={rewrite_only} correction_only={correction_only}"
+    );
+    assert_eq!(both + rewrite_only + correction_only, 20);
     db.finish().await;
 }
 
@@ -2715,10 +2796,11 @@ async fn a_cross_scope_correction_and_an_archive_do_not_deadlock() {
         return;
     };
     let me = db.person("me").await;
-    let mut both = 0;
-    let mut archive_only = 0;
-    let mut save_only = 0;
-    let mut neither = 0;
+    let mut saved_ok = 0;
+    let mut archived_conflict = 0;
+    let mut not_found = 0;
+    let mut handoff_forgotten = 0;
+    let mut handoff_superseded = 0;
     for n in 0..20 {
         let name = format!("E2E Cross scope {n}");
         let (project, _) = db
@@ -2752,25 +2834,42 @@ async fn a_cross_scope_correction_and_an_archive_do_not_deadlock() {
             "summary": "The owner kept the handoff text as a personal fact.",
             "reason": "The project is about to be archived after this session.",
         }));
-        personal.supersedes = Some(handoff.id);
+        personal.supersedes = Some(handoff.id.clone());
         let (saved, archived) = tokio::join!(
             db.store.save(&me, personal, &work),
             db.store
                 .set_project_archived(&me, false, &project.project_id, true),
         );
-        assert_not_database(&saved, "personal correction");
-        assert_not_database(&archived, "archive");
-        match (saved.is_ok(), archived.is_ok()) {
-            (true, true) => both += 1,
-            (false, true) => archive_only += 1,
-            (true, false) => save_only += 1,
-            (false, false) => neither += 1,
+        assert!(archived.is_ok(), "archive must succeed: {archived:?}");
+        match &saved {
+            Ok(_) => saved_ok += 1,
+            Err(StoreError::Conflict(message)) if message.contains("is archived") => {
+                archived_conflict += 1;
+            }
+            Err(StoreError::NotFound(message)) if message == &format!("memory {}", handoff.id) => {
+                not_found += 1;
+            }
+            Err(error) => panic!("personal correction: {error}"),
+        }
+        let project_archived: bool = sqlx::query_scalar(
+            "SELECT archived_at IS NOT NULL FROM projects WHERE project_id = $1",
+        )
+        .bind(&project.project_id)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+        assert!(project_archived, "iteration {n}");
+        match memory_status(&db.store, &handoff.id).await.as_str() {
+            "forgotten" => handoff_forgotten += 1,
+            "superseded" => handoff_superseded += 1,
+            other => panic!("iteration {n}: handoff status {other}"),
         }
     }
     eprintln!(
-        "n2 winners over 20 runs: both={both} archive_only={archive_only} save_only={save_only} neither={neither}"
+        "n2 winners over 20 runs: saved_ok={saved_ok} archived_conflict={archived_conflict} not_found={not_found} handoff_forgotten={handoff_forgotten} handoff_superseded={handoff_superseded}"
     );
-    assert_eq!(both + archive_only + save_only + neither, 20);
+    assert_eq!(saved_ok + archived_conflict + not_found, 20);
+    assert_eq!(handoff_forgotten + handoff_superseded, 20);
     db.finish().await;
 }
 
