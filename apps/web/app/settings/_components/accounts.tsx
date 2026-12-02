@@ -27,10 +27,10 @@ import {
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Time } from "@/components/time";
 import { useAccount } from "@/hooks/use-account";
 import { useResetOnHide } from "@/hooks/use-reset-on-hide";
 import { cairn } from "@/lib/cairn";
-import { formatTime } from "@/lib/report";
 import { loginHref, SessionRequiredError } from "@/lib/session";
 import type { Account } from "@/lib/generated/Account";
 
@@ -133,9 +133,7 @@ export function Accounts() {
         header: "Created",
         accessorFn: (row) => Number(row.created_at),
         cell: ({ row }) => (
-          <span className="text-xs whitespace-nowrap text-muted-foreground">
-            {formatTime(row.original.created_at)}
-          </span>
+          <Time value={row.original.created_at} className="text-xs whitespace-nowrap text-muted-foreground" />
         ),
         meta: { className: "hidden sm:table-cell" },
       },

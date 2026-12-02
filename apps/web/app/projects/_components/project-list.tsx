@@ -173,12 +173,6 @@ export function ProjectList() {
         <TabsTrigger value="active">Active</TabsTrigger>
         <TabsTrigger value="archived">Archived</TabsTrigger>
       </TabsList>
-      <details className="text-sm">
-        <summary className="cursor-pointer font-medium">Connect a repository</summary>
-        <p className="mt-2 max-w-md text-muted-foreground">
-          Run <code className="font-mono">cairn init</code> in the repository. The project id in <code className="font-mono">.cairn/project.json</code> is what joins it.
-        </p>
-      </details>
       </div>
       <TabsContent value={tab}>
         <DataTable

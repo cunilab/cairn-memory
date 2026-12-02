@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { ConsoleShell } from "@/components/console-shell";
 import { PageHeader } from "@/components/page-header";
 import { LoadingBlock } from "@/components/states";
+import { ConnectRepository } from "./_components/connect-repository";
 import { ProjectList } from "./_components/project-list";
 
 export default function ProjectsPage() {
@@ -11,6 +12,7 @@ export default function ProjectsPage() {
       <PageHeader
         title="Projects"
         description="Repositories you work on with Cairn. Every member can read the project's memories."
+        actions={<ConnectRepository />}
       />
       <Suspense fallback={<LoadingBlock label="Loading projects…" rows={4} />}>
         <ProjectList />
