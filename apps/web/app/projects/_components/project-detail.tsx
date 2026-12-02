@@ -342,7 +342,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 empty={<p className="p-6 text-sm text-muted-foreground">Nothing is stale in this project.</p>}
               />
             ) : null}
-            {sessionsError ? <ErrorAlert message="Sessions could not be loaded." /> : data.sessions ? <ProjectSessions sessions={data.sessions} initialFilter={branchFilter} /> : <LoadingBlock label="Loading sessions…" />}
+            {sessionsError ? <ErrorAlert message="Sessions could not be loaded." /> : data.sessions ? <ProjectSessions sessions={data.sessions} initialFilter={branchFilter} recent /> : <LoadingBlock label="Loading sessions…" />}
           </TabsContent>
           <TabsContent value="memories">
             <MemoryTable projectId={projectId} />
@@ -375,6 +375,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
             <AlertDialogDescription>
               Cairn will hide {archiveCount.toLocaleString()} {archiveCount === 1 ? "memory" : "memories"} from agents.
               The memories stay readable here. Restore the project to make them available to agents again.
+              {data?.project.is_test ? " Its handoffs are forgotten and do not come back on restore." : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

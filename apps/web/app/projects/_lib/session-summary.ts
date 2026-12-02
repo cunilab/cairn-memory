@@ -1,6 +1,6 @@
-/** Summary line above the sessions table: "N sessions, M with saves" */
-export function summaryLine(total: number, withSaves: number): string {
-  return `${total} sessions, ${withSaves} with saves`;
+/** Summary line above the sessions table: "N sessions, M with a handoff, K with saves" */
+export function summaryLine(total: number, withHandoff: number, withSaves: number): string {
+  return `${total} sessions, ${withHandoff} with a handoff, ${withSaves} with saves`;
 }
 
 /** Whether the session has saves (notes created during distill or saves during the session). */
@@ -8,20 +8,20 @@ export function hasSaves(session: { notes_written?: number | null; agent_saves?:
   return (session.notes_written ?? 0) > 0 || (session.agent_saves ?? 0) > 0;
 }
 
-/**
- * Returns "before 0.1.9" when distilled_at is null,
- * "open" when distilled_at is set but ended_at is null,
- * or null when the session ended normally.
- */
+export function hasHandoff(session: { handoff_outcome?: string | null }): boolean {
+  return session.handoff_outcome === "written";
+}
+
+/** "open" while the session runs; "not processed" when it ended but was never distilled (sessions from before 0.1.9). */
 export function renderOutcomeStatus(session: {
   distilled_at?: number | null;
   ended_at?: number | null;
-}): "before 0.1.9" | "open" | null {
-  if (session.distilled_at === null || session.distilled_at === undefined) {
-    return "before 0.1.9";
-  }
+}): "open" | "not processed" | null {
   if (session.ended_at === null || session.ended_at === undefined) {
     return "open";
+  }
+  if (session.distilled_at === null || session.distilled_at === undefined) {
+    return "not processed";
   }
   return null;
 }
