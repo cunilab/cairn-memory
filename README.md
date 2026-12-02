@@ -12,9 +12,9 @@
 
 Coding agents forget decisions and gotchas between sessions, machines and teammates. Cairn captures useful work and brings it back when an agent needs it, while a web console lets people inspect, correct and share knowledge. It is self-hosted for individuals and small teams, uses PostgreSQL as its authoritative store, and runs without a server LLM. Cairn preserves memories across upgrades and keeps agent context compact; token costs depend on the work and results shown.
 
-- Capture prompts, edits and commands; distill decisions, gotchas and session handoffs.
-- Search across personal, project and global scopes with full-text, entities, links and local embeddings.
-- Inspect memories, relationships, sessions and actionable Fixes in the web console.
+- Capture prompts, edits and commands; distill candidate notes and session handoffs.
+- Search across personal, project and global scopes with full-text, entities, links and local embeddings. Rules keep all-caps acronyms of 3 to 12 characters, such as E2E and MCP, as terms that queries look up.
+- Inspect memories, relationships, sessions and actionable Fixes in the web console, including a lesson agents keep re-learning.
 - Bring existing Claude Code memories into Cairn and keep the original files on disk.
 
 ```text
@@ -138,7 +138,7 @@ cairn setup http://localhost:3111 --agent claude
 cairn doctor
 ```
 
-Use `codex`, `opencode`, `grok`, `antigravity` or `hermes` for those agents. Codex and OpenCode setup need their native CLIs on `PATH`. Hermes must be v2026.4.23 or newer; setup warns about an older or unknown version. Codex also requires trusting the installed hooks. Once the device is configured, `cairn setup <agent>` uses the saved device configuration. Setup manages the hooks, MCP entries (a memory provider for Hermes) and a block in the agent's global instructions. See [hook setup](apps/docs/content/technical/hooks/index.md#setup).
+Use `codex`, `opencode`, `grok`, `antigravity` or `hermes` for those agents. Codex and OpenCode setup need their native CLIs on `PATH`. Hermes must be v2026.4.23 or newer; setup warns about an older or unknown version. Codex also requires trusting the installed hooks. Once the device is configured, `cairn setup <agent>` uses the saved device configuration. Setup manages the hooks, MCP entries (a memory provider for Hermes) and a one-line pointer in the agent's global instructions (`CLAUDE.md`, `AGENTS.md` or `SOUL.md`). The hook delivers the full session instruction, which you edit in the web console. See [hook setup](apps/docs/content/technical/hooks/index.md#setup).
 
 In an existing Claude Code project, run `cairn import claude-memory` to preview and confirm an import. Cairn backs up `MEMORY.md` before replacing it with a pointer. Claude setup also blocks writes to its native memory directory. Add `--keep-native-memory` to the Claude setup command to omit the write guard. See [Claude memory import](apps/docs/content/users/agents/claude-code.md#import-claude-code-memory).
 
@@ -146,15 +146,17 @@ In an existing Claude Code project, run `cairn import claude-memory` to preview 
 
 Create a separate device token in the web for each machine, install the CLI there, and run `cairn setup <server-url> --agent <agent>` with that token on stdin. Run setup for each agent you use on that machine. A teammate signs into their own account, creates their own device token and configures their agent the same way.
 
-In the project folder on the first device run `cairn init "Project name"` and commit `.cairn/project.json`. Teammates with an account on the same server get that file in their checkout and run `cairn init` to join. **Anyone with a server account and the project ID can join and read project memories and member emails**; protect the file accordingly. Project memories are shared with members, personal memories remain private to their owner, and global memories are visible to authenticated server users. See [projects and scopes](apps/docs/content/users/memory/scopes.md).
+In the project folder on the first device run `cairn init "Project name"` and commit `.cairn/project.json`. Teammates with an account on the same server get that file in their checkout and run `cairn init` to join. **Anyone with a server account and the project ID can join and read project memories and member emails**; protect the file accordingly. Project memories are shared with members, personal memories remain private to their owner, and global memories are visible to authenticated server users. A personal memory saved inside a project or chat applies only there, except rules and preferences, which apply everywhere. Search and pins still show all of your own memories. An agent save to the Library (global scope) must not name a memory or project id, a repo file, or a distinctive project or org/repo, or the server rejects it. New Library entries start as candidates, and the Library is not part of the session brief.
+
+Any member can set a one-line about of at most 240 bytes with `cairn init --about "..."`, and the last write wins. Cairn redacts that line. The project owner can edit about on the project page. A name that starts with `E2E ` is a test project: it stays out of dashboard stats, the memories list and the project list until you show test projects, and archiving it forgets its handoffs. See [projects and scopes](apps/docs/content/users/memory/scopes.md).
 
 ### 4. Update
 
-Back up PostgreSQL and upgrade the server and clients together. Migrations run at server startup. Run `cairn update --check` to check for an update or `cairn update` to install it and refresh configured integrations. Run `cairn setup <agent>` to refresh one integration using the saved device configuration. Run `cairn doctor` and consult the [release notes](apps/docs/content/users/releases/index.md) before upgrading. There is no database downgrade path.
+Back up PostgreSQL, then upgrade the server first, the web console next and clients last. Migrations run at server startup, and a newer client can offer options an older server rejects. Run `cairn update --check` to check for an update or `cairn update` to install it and refresh configured integrations. Run `cairn setup <agent>` to refresh one integration using the saved device configuration. Run `cairn doctor` and consult the [release notes](apps/docs/content/users/releases/index.md) before upgrading. There is no database downgrade path.
 
 ## Use Cairn
 
-At session start the hook requests a brief and an instruction. During work it captures prompts, edits and non-read-only commands; a worked session can produce reusable notes and a handoff. In an eligible project session, the Stop hook may ask the agent to save useful notes. Agents can search as needed or fetch a full memory. If a project owner renames a project in the web, teammates see a session-start notice; run `cairn init` to update the local name and commit the file.
+At session start the hook requests a brief and an instruction. The brief leads with pins, then the checkout handoff, then one-line titles for the current status, rules, preferences and memories saved at least three times. During work it captures prompts, edits and non-read-only commands; a worked session can produce reusable notes and a handoff. In an eligible project session, the Stop hook may ask the agent to save useful notes. Agents can search as needed or fetch a full memory. If a project owner renames a project in the web, teammates see a session-start notice; run `cairn init` to update the local name and commit the file.
 
 | MCP tool | Purpose |
 | --- | --- |
@@ -175,10 +177,10 @@ In the web console:
 - **Dashboard** shows activity and health.
 - **Memories** lists and inspects records.
 - **Skills** lists shared instructions and their version history, and suggests procedures to publish as skills.
-- **Projects** shows members, branches and session reports.
+- **Projects** shows members, branches, the about line and session reports.
 - **Graph** shows memory relationships.
 - **Activity** shows sessions, jobs and audit events.
-- **Fixes** offers evidence and actions for detected issues.
+- **Fixes** offers evidence and actions for detected issues, including a copy-prompt card titled "Review a lesson agents keep re-learning" when a memory has been saved three or more times.
 - **Settings** manages the account, devices and agent instructions.
 
 ### Privacy and configuration
