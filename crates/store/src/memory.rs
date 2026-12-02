@@ -1584,13 +1584,17 @@ async fn nearest_merge(
 }
 
 /// Proof + 1 and the new evidence unioned onto `id`. Text stays as stored.
-async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<Saved> {
-    let row = sqlx::query(
-        "SELECT evidence, evidence_count FROM memories WHERE memory_id = $1 FOR UPDATE",
+/// None when the target stopped being active before the lock; the caller then inserts normally.
+async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<Option<Saved>> {
+    let Some(row) = sqlx::query(
+        "SELECT evidence, evidence_count FROM memories WHERE memory_id = $1 AND status = 'active' FOR UPDATE",
     )
     .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(None);
+    };
     let mut evidence: Vec<String> = row.try_get("evidence")?;
     let count: i32 = row.try_get("evidence_count")?;
     for item in &new.evidence {
@@ -1609,7 +1613,7 @@ async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<
     .bind(evidence_hash(&evidence))
     .execute(&mut *tx)
     .await?;
-    Ok(Saved {
+    Ok(Some(Saved {
         id: id.to_owned(),
         status: Status::Active,
         deduplicated: true,
@@ -1619,7 +1623,7 @@ async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<
         )],
         related: Vec::new(),
         suggest: None,
-    })
+    }))
 }
 
 /// Up to two active rules or decisions in this save's personal (not chat) or project cohort, closest first. Chat saves get none.
@@ -1682,10 +1686,30 @@ pub(crate) async fn insert_memory(
     } else {
         project_id
     };
+    if new.kind == Kind::Status {
+        // Serializes status saves of one place, so two first statuses cannot both stay active.
+        let owner = if new.scope == Scope::Project {
+            ""
+        } else {
+            person_id
+        };
+        let place = format!(
+            "status:{}:{}:{}:{}",
+            new.scope.as_str(),
+            project_id.unwrap_or(""),
+            new.chat_id_hash.as_ref().map_or("", |hash| hash.as_str()),
+            owner
+        );
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(&place)
+            .execute(&mut *tx)
+            .await?;
+    }
     if let Some(vector) = embedding
         && let Some(existing) = nearest_merge(tx, person_id, project_id, new, vector).await?
+        && let Some(saved) = merge_save(tx, &existing, new).await?
     {
-        return merge_save(tx, &existing, new).await;
+        return Ok(saved);
     }
     let id = fixed_id.map_or_else(|| new_id("mem"), str::to_owned);
     let mut hints = if coach && new.kind != Kind::Handoff {
@@ -1759,16 +1783,31 @@ pub(crate) async fn insert_memory(
                 )
                 .await?
             {
-                inserted = insert_memory_row(
-                    tx,
-                    &id,
-                    person_id,
-                    project_id,
-                    new,
-                    device_id,
-                    rank.as_str(),
-                )
-                .await?;
+                inserted = if new.detail.is_none() {
+                    let mut successor = new.clone();
+                    successor.detail = Some(old_detail.clone());
+                    insert_memory_row(
+                        tx,
+                        &id,
+                        person_id,
+                        project_id,
+                        &successor,
+                        device_id,
+                        rank.as_str(),
+                    )
+                    .await?
+                } else {
+                    insert_memory_row(
+                        tx,
+                        &id,
+                        person_id,
+                        project_id,
+                        new,
+                        device_id,
+                        rank.as_str(),
+                    )
+                    .await?
+                };
             }
         }
         if inserted.is_none() {

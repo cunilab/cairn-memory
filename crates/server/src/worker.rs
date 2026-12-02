@@ -84,6 +84,30 @@ impl LocalEmbeddings {
         }
     }
 
+    /// One query vector if the model is free within `wait`; `None` when it stays busy, so a save
+    /// proceeds without merge or related hints instead of queueing behind an embedding batch.
+    pub async fn query_within(&self, query: &str, wait: Duration) -> Option<Vec<f32>> {
+        let model = self.0.clone();
+        let query = query.chars().take(8192).collect::<String>();
+        tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + wait;
+            loop {
+                match model.try_lock() {
+                    Ok(mut model) => return model.embed(vec![query], Some(1)).ok()?.pop(),
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        if std::time::Instant::now() >= deadline {
+                            return None;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(std::sync::TryLockError::Poisoned(_)) => return None,
+                }
+            }
+        })
+        .await
+        .unwrap_or_default()
+    }
+
     async fn embed(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, String> {
         let model = self.0.clone();
         tokio::task::spawn_blocking(move || {
@@ -356,5 +380,35 @@ mod tests {
             job_error(&StoreError::NotFound("memory".into())),
             StoreError::NotFound("memory".into()).to_string()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_busy_model_returns_none_quickly() {
+        let Some(dir) = std::env::var_os("CAIRN_TEST_EMBEDDING_MODEL_DIR") else {
+            return;
+        };
+        let embeddings = LocalEmbeddings::load(Path::new(&dir)).expect("load embedding model");
+        let guard = embeddings.0.lock().unwrap();
+        let started = std::time::Instant::now();
+        let probe = embeddings.clone();
+        let missed = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("runtime")
+                        .block_on(probe.query_within("x", Duration::from_millis(50)))
+                })
+                .join()
+                .unwrap()
+        });
+        assert!(missed.is_none());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        drop(guard);
+        let hit = embeddings
+            .query_within("x", Duration::from_millis(50))
+            .await;
+        assert!(hit.is_some());
     }
 }

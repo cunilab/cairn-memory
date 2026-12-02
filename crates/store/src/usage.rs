@@ -82,7 +82,7 @@ fn should_mute(kind: &str, pushed: i32, used: i32, revived: bool) -> bool {
 mod tests;
 
 pub(crate) fn unmuted(memory: &str, person: &str) -> String {
-    format!("({memory}.pinned_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM push_usage pu
+    format!("({memory}.pinned_at IS NOT NULL OR {memory}.kind IN ('rule','preference') OR NOT EXISTS (SELECT 1 FROM push_usage pu
                           WHERE pu.person_id = {person} AND pu.memory_id = {memory}.memory_id AND pu.muted))")
 }
 

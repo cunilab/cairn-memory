@@ -17,6 +17,7 @@ use cairn_store::view::{MemoryView, PinSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 #[derive(Serialize)]
 pub struct Receipt {
@@ -91,14 +92,19 @@ fn save_embedding_text(input: &SaveInput, context: &WorkContext) -> Option<Strin
 }
 
 /// One vector from the model already loaded on the server. `None` when there is no model, the
-/// text cannot be built, or inference fails: the save then inserts as it does today.
+/// text cannot be built, or inference fails, or when the model stays busy for 250 ms: the save
+/// then inserts as it does today.
 async fn save_vector(
     state: &AppState,
     input: &SaveInput,
     context: &WorkContext,
 ) -> Option<Vec<f32>> {
     let text = save_embedding_text(input, context)?;
-    state.embeddings.as_ref()?.query(&text).await
+    state
+        .embeddings
+        .as_ref()?
+        .query_within(&text, Duration::from_millis(250))
+        .await
 }
 
 /// An id, under any of the names the console, the CLI and the hook use.

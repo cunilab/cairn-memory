@@ -198,7 +198,7 @@ fn l1_labels_personal_rule_distinct_from_project_rule() {
     );
     assert_eq!(
         rule_line_ids(&decode_brief(&with_pref.text)),
-        ["jrule", "pref", "prule"],
+        ["jrule", "prule", "pref"],
         "{}",
         with_pref.text
     );
@@ -494,11 +494,6 @@ fn brief_lists_each_rule_once_and_counts_the_rest() {
             assert!(l1[0].get("summary").is_some());
         }
         let shown = rule_line_ids(&data);
-        assert!(
-            shown.contains(&"pref".to_string()),
-            "the preference is a one-liner: {shown:?} {}",
-            brief.text
-        );
         let mut unique = shown.clone();
         unique.sort();
         unique.dedup();
@@ -517,11 +512,19 @@ fn brief_lists_each_rule_once_and_counts_the_rest() {
             "a preference is not a full card: {l1:?}"
         );
         assert_eq!(shown[0], "rule03", "proven before newer normal rules");
-        let pref_at = shown.iter().position(|id| id == "pref").unwrap();
-        assert!(
-            shown[pref_at + 1..].iter().all(|id| id.starts_with("rule")),
-            "unproven rules follow the proven preference: {shown:?}"
-        );
+        if shown.iter().any(|id| id == "pref") {
+            let pref_at = shown.iter().position(|id| id == "pref").unwrap();
+            assert!(
+                shown[..pref_at].iter().all(|id| id.starts_with("rule")),
+                "{shown:?}"
+            );
+            assert!(
+                shown[pref_at + 1..]
+                    .iter()
+                    .all(|id| !id.starts_with("rule")),
+                "{shown:?}"
+            );
+        }
         if max == SESSION_BRIEF_MAX_BYTES {
             let essential = brief.text.split("\"L1 Essential\"").nth(1).unwrap();
             assert!(
@@ -543,6 +546,33 @@ fn brief_lists_each_rule_once_and_counts_the_rest() {
         &[handoff],
         BriefBudget::Legacy,
         LEGACY_SESSION_BRIEF_MAX_BYTES,
+    );
+}
+
+#[test]
+fn a_preference_follows_the_rules_when_both_fit() {
+    let mut proven_rule = memory("rule-proven", Kind::Rule, Scope::Personal);
+    proven_rule.title = "Proven rule".into();
+    proven_rule.proof_count = 3;
+    let mut plain_rule = memory("rule-plain", Kind::Rule, Scope::Project);
+    plain_rule.title = "Plain rule".into();
+    plain_rule.updated_at = 10;
+    let mut preference = memory("pref", Kind::Preference, Scope::Personal);
+    preference.title = "Proven preference".into();
+    preference.proof_count = 3;
+    preference.updated_at = 20;
+    let brief = session_brief(
+        &[],
+        &[preference, plain_rule, proven_rule],
+        0,
+        usize::MAX,
+        BriefBudget::Extended,
+    );
+    assert_eq!(
+        rule_line_ids(&decode_brief(&brief.text)),
+        ["rule-proven", "rule-plain", "pref"],
+        "{}",
+        brief.text
     );
 }
 
@@ -575,7 +605,7 @@ fn pinned_rule_shown_in_l0_is_left_out_of_the_rule_list() {
     assert!(l0.contains(&"pinned-rule"), "{l0:?}");
     assert!(l0.contains(&"pinned-pref"), "{l0:?}");
     let lines = rule_line_ids(&data);
-    assert_eq!(lines, ["listed-pref", "other-rule"], "{}", brief.text);
+    assert_eq!(lines, ["other-rule", "listed-pref"], "{}", brief.text);
     assert_eq!(rules_not_shown(&data), 0);
     assert!(data.get("rules_not_shown").is_none(), "{}", brief.text);
 }
@@ -602,7 +632,7 @@ fn proven_preference_ranks_before_newer_unproven_rules() {
     );
     assert_eq!(
         rule_line_ids(&decode_brief(&brief.text)),
-        ["old-rule", "pref", "new-rule"],
+        ["old-rule", "new-rule", "pref"],
         "{}",
         brief.text
     );

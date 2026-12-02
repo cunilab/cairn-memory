@@ -771,6 +771,27 @@ async fn a_correction_that_only_changes_the_reason_creates_a_new_version() {
 }
 
 #[tokio::test]
+async fn a_reason_only_correction_keeps_the_detail() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let mut first = rule("same rule");
+    first.detail = Some("the stored longer note".into());
+    let old = db.store.save(&me, first, &work).await.unwrap();
+    let mut again = rule("same rule");
+    again.reason = "the first reason was wrong".into();
+    again.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&me, again, &work).await.unwrap();
+    assert!(!saved.deduplicated);
+    assert_ne!(saved.id, old.id);
+    let successor = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(successor.detail, "the stored longer note");
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn a_correction_that_only_changes_the_detail_creates_a_new_version() {
     let Some(db) = TestDb::new().await else {
         return;
@@ -1970,6 +1991,58 @@ async fn a_newer_project_status_supersedes_the_older_one() {
     assert_eq!(
         supersedes_link(&db.store, &newer.id, &older.id).await,
         ("supersedes".to_owned(), "system".to_owned())
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn two_concurrent_first_statuses_leave_one_active() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/status", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let (first, second) = tokio::join!(
+        db.store.save(
+            &me,
+            status(
+                "Alpha plan for this project",
+                "The alpha plan is the current project status.",
+                "project",
+            ),
+            &work,
+        ),
+        db.store.save(
+            &me,
+            status(
+                "Beta plan for this project",
+                "The beta plan replaced the alpha project status.",
+                "project",
+            ),
+            &work,
+        ),
+    );
+    let first = first.unwrap();
+    let second = second.unwrap();
+    let statuses = [
+        memory_status(&db.store, &first.id).await,
+        memory_status(&db.store, &second.id).await,
+    ];
+    assert_eq!(
+        statuses.iter().filter(|status| *status == "active").count(),
+        1
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| *status == "superseded")
+            .count(),
+        1
     );
     db.finish().await;
 }

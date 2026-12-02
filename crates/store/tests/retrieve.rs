@@ -3710,6 +3710,58 @@ async fn gotcha_three_unused_pushes_is_muted() {
 }
 
 #[tokio::test]
+async fn a_rule_muted_before_the_upgrade_is_shown() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("mute-rule").await;
+    let (project, _) = store
+        .init_project(&me, "local:mute-rule", Some("Mute rule"))
+        .await
+        .unwrap();
+    let context = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let id = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule",
+                "scope": "project",
+                "title": "Amber latch project rule",
+                "summary": "The amber latch rule stays visible after an old mute.",
+                "reason": "A rule muted before the upgrade must still be shown."
+            })),
+            &context,
+        )
+        .await
+        .unwrap()
+        .id;
+    sqlx::query(
+        "INSERT INTO push_usage (person_id, memory_id, pushed, muted)
+         VALUES ($1, $2, 3, true)
+         ON CONFLICT (person_id, memory_id) DO UPDATE SET muted = true",
+    )
+    .bind(&me)
+    .bind(&id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let brief = store
+        .brief(&me, &context, Some("r1"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(
+        brief.memory_ids.contains(&id),
+        "a rule muted before the upgrade was hidden: {}",
+        brief.text
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn brief_lists_a_relearned_personal_gotcha_as_a_one_liner() {
     let Some(db) = TestDb::new().await else {
         return;

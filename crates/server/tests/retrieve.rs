@@ -1654,8 +1654,8 @@ async fn pins_are_web_only_and_both_brief_layers_deduplicate_automatic_recall() 
         )
         .await;
     assert!(
-        !unpinned["brief"].as_str().unwrap().contains(&pin),
-        "{unpinned}"
+        unpinned["brief"].as_str().unwrap().contains(&pin),
+        "a muted rule stays in the brief after unpin: {unpinned}"
     );
     app.finish().await;
 }

@@ -218,6 +218,7 @@ pub fn session_brief(
     rules.sort_by(|left, right| {
         (right.kind == Kind::Status)
             .cmp(&(left.kind == Kind::Status))
+            .then(kind_rank(left).cmp(&kind_rank(right)))
             .then(proven(right).cmp(&proven(left)))
             .then(right.updated_at.cmp(&left.updated_at))
             .then(left.id.cmp(&right.id))
@@ -256,6 +257,14 @@ pub fn session_brief(
         memory_ids,
         pins_not_shown,
         rules_not_shown,
+    }
+}
+
+fn kind_rank(memory: &Memory) -> u8 {
+    match memory.kind {
+        Kind::Rule => 0,
+        Kind::Preference => 1,
+        _ => 2,
     }
 }
 
