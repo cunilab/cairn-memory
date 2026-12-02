@@ -37,6 +37,7 @@ pub fn memory(id: &str, kind: Kind, scope: Scope) -> Memory {
         evidence_hash: String::new(),
         identity_hash: String::new(),
         chat_id_hash: None,
+        applies_here: false,
         usage: Usage::default(),
     }
 }

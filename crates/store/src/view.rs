@@ -57,6 +57,8 @@ pub struct MemoryView {
     pub memory: Memory,
     pub origin: Origin,
     pub project_name: Option<String>,
+    /// A personal memory that applies only in the project or chat where it was saved.
+    pub applies_here: bool,
     pub owner_is_me: bool,
     /// The device that saved it; only its owner sees the name.
     pub device_name: Option<String>,
@@ -369,6 +371,7 @@ impl Store {
                     origin: memory.origin,
                     owner_is_me,
                     project_name,
+                    applies_here: memory.applies_here,
                     project_archived,
                     pinned_at: memory.pinned_at,
                     pin_position: memory.pin_position,

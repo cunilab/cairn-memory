@@ -509,6 +509,50 @@ async fn test_project_memory_is_hidden_until_that_project_is_chosen() {
     app.finish().await;
 }
 
+#[tokio::test]
+async fn personal_view_reports_where_it_applies() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let project = app.project(&device, "github.com/acme/widgets").await;
+    let context =
+        json!({"project_id": project, "repository": "github.com/acme/widgets", "branch": "main"});
+    let decision = app
+        .save(
+            &device,
+            json!({
+                "kind": "decision",
+                "scope": "personal",
+                "title": "Personal decision saved in a project",
+                "summary": "This decision applies only in the project where it was saved.",
+                "reason": "the test needs a reason that is long enough",
+                "fields": {"context": "Saved while the project was initialized."},
+                "context": context
+            }),
+        )
+        .await;
+    let rule = app
+        .save(
+            &device,
+            json!({
+                "kind": "rule",
+                "scope": "personal",
+                "title": "Personal rule saved in a project",
+                "summary": "A personal rule saved in a project still applies everywhere.",
+                "reason": "the test needs a reason that is long enough",
+                "context": context
+            }),
+        )
+        .await;
+    let decision_view = app.get(&format!("memories/{decision}"), &admin).await;
+    let rule_view = app.get(&format!("memories/{rule}"), &admin).await;
+    assert_eq!(decision_view["scope"], "personal", "{decision_view}");
+    assert_eq!(decision_view["applies_here"], true, "{decision_view}");
+    assert_eq!(rule_view["scope"], "personal", "{rule_view}");
+    assert_eq!(rule_view["applies_here"], false, "{rule_view}");
+    app.finish().await;
+}
+
 fn urlencoding(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {

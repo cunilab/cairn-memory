@@ -110,7 +110,7 @@ macro_rules! memory_columns {
         concat!(
             "SELECT m.memory_id, m.owner_id, m.project_id, m.scope, m.kind,
     m.title, m.summary, m.reason, ", $detail, " AS detail, m.fields, m.evidence, m.evidence_count, m.evidence_hash,
-    m.identity_hash, m.chat_id_hash, m.repo, m.repo_branch, m.repo_worktree, m.repo_commit, m.status, m.rank,
+    m.identity_hash, m.chat_id_hash, m.applies_here, m.repo, m.repo_branch, m.repo_worktree, m.repo_commit, m.status, m.rank,
     m.proof_count, EXTRACT(EPOCH FROM m.faded_at)::bigint AS faded_at, (m.edited_by IS NOT NULL) AS edited_by,
     m.origin, m.stale_cause,
     EXTRACT(EPOCH FROM m.pinned_at)::bigint AS pinned_at, m.pin_position,
@@ -222,6 +222,7 @@ pub(crate) fn memory_from_row(row: &PgRow) -> Result<Memory> {
             .map(cairn_core::capture::ChatHash::try_from)
             .transpose()
             .map_err(|error| StoreError::Validation(error.into()))?,
+        applies_here: row.try_get("applies_here")?,
         usage: Usage {
             fetched: row.try_get::<i32, _>("fetched")?.max(0) as u32,
             shown: row.try_get::<i32, _>("shown")?.max(0) as u32,

@@ -2,7 +2,7 @@
 
 import { Fragment, Suspense, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { PinIcon, SearchIcon } from "lucide-react";
+import { CommandIcon, PinIcon, SearchIcon } from "lucide-react";
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
 import { MemorySheet } from "@/components/memory-sheet";
@@ -114,7 +114,7 @@ export function ConsoleShell({
             aria-label="Jump to a page or project"
             onClick={() => setPaletteOpen(true)}
           >
-            <SearchIcon />
+            <CommandIcon />
           </Button>
         </header>
         <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
