@@ -1028,6 +1028,38 @@ impl Store {
         Ok(FixHistory { rows: mapped, next })
     }
 
+    /// One numbered page of terminal fixes, newest first, and how many match.
+    pub async fn list_fix_history_page(
+        &self,
+        admin: &str,
+        detector: Option<&str>,
+        status: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<(Vec<serde_json::Value>, i64)> {
+        let rows = sqlx::query(&format!(
+            "{FIX_DETAIL_SELECT} WHERE f.status NOT IN ('pending','queued','waiting') AND ($1::text IS NULL OR f.detector=$1) AND ($2::text IS NULL OR f.status=$2) ORDER BY f.last_seen_at DESC, f.fix_id LIMIT $3 OFFSET $4"
+        ))
+        .bind(detector)
+        .bind(status)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await?;
+        let mapped = rows
+            .iter()
+            .map(|row| fix_detail_row(admin, row))
+            .collect::<Result<Vec<_>>>()?;
+        let total: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM fixes f WHERE f.status NOT IN ('pending','queued','waiting') AND ($1::text IS NULL OR f.detector=$1) AND ($2::text IS NULL OR f.status=$2)",
+        )
+        .bind(detector)
+        .bind(status)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((mapped, total))
+    }
+
     pub async fn pending_fix_count(&self) -> Result<i64> {
         Ok(
             sqlx::query_scalar("SELECT count(*) FROM fixes WHERE status='pending'")

@@ -1089,6 +1089,61 @@ async fn fix_history_cursor_pages_terminal_rows_without_repetition() {
 }
 
 #[tokio::test]
+async fn fix_history_numbered_pages_report_the_total() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("fix-history-pages").await;
+    sqlx::query("INSERT INTO fixes (fix_id,detector,fingerprint,subject_kind,fix_type,status,first_seen_at,last_seen_at,evidence)
+        SELECT 'fy_'||lpad(i::text,3,'0'),'F8',i::text,'server','report',CASE WHEN i=31 THEN 'pending' ELSE 'resolved' END,now(),now(),'{}' FROM generate_series(1,31) AS i")
+        .execute(app.db.store.pool()).await.unwrap();
+    let path = "admin/fixes?group=history&detector=F8";
+    let (status, headers, first) = app
+        .send_raw(
+            "GET",
+            &format!("{path}&offset=0&limit=25"),
+            json!(null),
+            Some(&admin),
+            &[],
+        )
+        .await;
+    assert_eq!(status, 200);
+    let first: Vec<serde_json::Value> = serde_json::from_slice(&first).unwrap();
+    assert_eq!(first.len(), 25);
+    assert_eq!(headers["x-total-count"].to_str().unwrap(), "30");
+    let (status, headers, second) = app
+        .send_raw(
+            "GET",
+            &format!("{path}&offset=25&limit=25"),
+            json!(null),
+            Some(&admin),
+            &[],
+        )
+        .await;
+    assert_eq!(status, 200);
+    let second: Vec<serde_json::Value> = serde_json::from_slice(&second).unwrap();
+    assert_eq!(second.len(), 5);
+    assert_eq!(headers["x-total-count"].to_str().unwrap(), "30");
+    let first_ids: Vec<_> = first
+        .iter()
+        .map(|row| row["fix_id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    for row in &second {
+        let id = row["fix_id"].as_str().unwrap();
+        assert!(!first_ids.contains(&id), "{id}");
+    }
+    let (status, _, _) = app
+        .send_raw(
+            "GET",
+            &format!("{path}&offset=-1"),
+            json!(null),
+            Some(&admin),
+            &[],
+        )
+        .await;
+    assert_eq!(status, 400);
+    app.finish().await;
+}
+
+#[tokio::test]
 async fn f10_and_f12_apply_once_and_do_not_reappear() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;

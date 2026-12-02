@@ -17,6 +17,10 @@ pub struct Filter {
     detector: Option<String>,
     group: Option<String>,
     cursor: Option<String>,
+    /// Rows to skip; numbered pages use this instead of cursor.
+    offset: Option<i64>,
+    /// Page size for numbered pages, 1-100 (default 25).
+    limit: Option<i64>,
 }
 #[derive(Deserialize)]
 pub struct Apply {
@@ -41,6 +45,25 @@ pub async fn list(
     let status = blank(filter.status);
     match filter.group.as_deref() {
         Some("history") => {
+            if let Some(offset) = filter.offset {
+                if offset < 0 {
+                    return Err(ApiError::invalid("offset must be 0 or more"));
+                }
+                let limit = filter.limit.unwrap_or(25).clamp(1, 100);
+                let (rows, total) = state
+                    .store
+                    .list_fix_history_page(
+                        &admin.person_id,
+                        detector.as_deref(),
+                        status.as_deref(),
+                        offset,
+                        limit,
+                    )
+                    .await?;
+                let mut headers = HeaderMap::new();
+                headers.insert("x-total-count", HeaderValue::from(total));
+                return Ok((headers, Json(rows)).into_response());
+            }
             let cursor = blank(filter.cursor);
             if cursor.as_ref().is_some_and(|cursor| {
                 !cursor
