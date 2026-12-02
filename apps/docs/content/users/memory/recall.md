@@ -29,6 +29,6 @@ When automatic context is insufficient, instruct your agent to call `memory_sear
 ## When a record does not appear
 
 1. **Verify scope & membership**: Ensure your account belongs to the project where the memory was saved.
-2. **Check project status**: Confirm the project is active (archived projects are excluded from agent retrieval). A test project, whose name starts with `E2E `, is hidden from the project list until you turn on Show, and from the memories list unless you select it. Archiving a test project forgets its handoffs.
+2. **Check project status**: Confirm the project is active (archived projects are excluded from agent retrieval). A name that starts with `E2E ` marks a test project. It shows like any other project until you archive it. Archiving one also forgets its handoffs.
 3. **Test lexical match**: Query with an exact title word to verify whether the semantic relevance gate dropped a paraphrase.
 4. **Inspect muting**: A memory pushed three times with zero uses is muted from automatic recall. Rules and preferences are never muted. A search hit does not bring it back. Fetch the record with `cairn get <id>` or vote helpful ([Troubleshooting](../help/troubleshooting.md)).

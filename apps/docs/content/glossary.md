@@ -109,7 +109,7 @@ A one-line description of a project, at most 240 bytes. Cairn redacts it. Any me
 
 ### Test project
 
-A project whose name starts with `E2E `. Test projects are hidden from dashboard stats, the memories list unless one is selected, and the project list until you use the Show toggle. Archiving a test project forgets its handoffs.
+A project whose name starts with `E2E `. It shows like any other project until you archive it. Archiving one also forgets its handoffs.
 
 ### Checkout
 

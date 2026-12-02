@@ -467,7 +467,7 @@ async fn pinned_tab_reports_quotas_without_changing_filters() {
 }
 
 #[tokio::test]
-async fn test_project_memory_is_hidden_until_that_project_is_chosen() {
+async fn test_project_memory_is_listed_with_other_memories() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;
     let device = app.device(&admin, "laptop").await;
@@ -481,14 +481,14 @@ async fn test_project_memory_is_hidden_until_that_project_is_chosen() {
         .as_str()
         .unwrap()
         .to_owned();
-    let hidden = app
+    let listed = app
         .save(
             &device,
             json!({
                 "kind": "rule",
-                "title": "Hidden test memory",
+                "title": "Listed test memory",
                 "summary": "This memory lives in a test project.",
-                "reason": "the console hides it until the project is chosen",
+                "reason": "the console lists it with every other memory",
                 "context": {"project_id": project, "repository": "github.com/acme/e2e-list", "branch": "main"}
             }),
         )
@@ -496,8 +496,8 @@ async fn test_project_memory_is_hidden_until_that_project_is_chosen() {
 
     let open = ids(&app.get("console/memories?pageSize=100", &admin).await);
     assert!(
-        !open.contains(&hidden),
-        "a test-project memory stays off the unfiltered list: {open:?}"
+        open.contains(&listed),
+        "a test-project memory is on the unfiltered list: {open:?}"
     );
     let chosen = ids(&app
         .get(
@@ -505,7 +505,7 @@ async fn test_project_memory_is_hidden_until_that_project_is_chosen() {
             &admin,
         )
         .await);
-    assert_eq!(chosen, vec![hidden]);
+    assert_eq!(chosen, vec![listed]);
     app.finish().await;
 }
 

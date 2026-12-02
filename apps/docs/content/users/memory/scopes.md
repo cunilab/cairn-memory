@@ -30,7 +30,7 @@ cairn init --about "One-line description"
 
 - **Project ID is authority**: Anyone possessing the committed project ID can join and access project memories. A Git remote alone does not grant membership.
 - **About**: [`about`](../../glossary.md#about-line) is one line, at most 240 bytes, and Cairn redacts it. Any member can set it with `cairn init --about "..."`, and the last write wins. The owner can use Edit about on the project page.
-- **Test projects**: A name that starts with `E2E ` is a [test project](../../glossary.md#test-project). Test projects are hidden from dashboard stats, the memories list unless one is selected, and the project list until you use the Show toggle. Archiving a test project forgets its handoffs.
+- **Test projects**: A name that starts with `E2E ` marks a [test project](../../glossary.md#test-project). It shows like any other project until you archive it. Archiving one also forgets its handoffs.
 - **Single-remote attachment**: A checkout lacking a `.cairn/project.json` file automatically attaches if its Git remote matches exactly one existing project membership for that user. Zero or multiple matching memberships default to personal scope.
 - **Renaming**: Project owners rename projects in the web console. Teammates update their local file by re-running `cairn init`.
 - **Ownership transfer**: Owners can transfer project ownership to any active member via the web console.

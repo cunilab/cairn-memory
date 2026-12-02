@@ -441,7 +441,7 @@ async fn get_increments_fetched() {
 }
 
 #[tokio::test]
-async fn stats_skip_memories_in_a_test_project() {
+async fn stats_count_memories_in_a_test_project() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;
     let device = app.device(&admin, "laptop").await;
@@ -465,8 +465,11 @@ async fn stats_skip_memories_in_a_test_project() {
         .as_str()
         .unwrap()
         .to_owned();
-    app.save(&device, in_project(rule("Hidden test rule"), &test_project))
-        .await;
+    app.save(
+        &device,
+        in_project(rule("Counted test rule"), &test_project),
+    )
+    .await;
     app.save(
         &device,
         in_project(rule("Counted work rule"), &real_project),
@@ -474,7 +477,7 @@ async fn stats_skip_memories_in_a_test_project() {
     .await;
 
     let stats = app.get("stats", &admin).await;
-    assert_eq!(stats["memories"]["total"], 1, "{stats}");
-    assert_eq!(stats["memories"]["by_scope"], json!({"project": 1}));
+    assert_eq!(stats["memories"]["total"], 2, "{stats}");
+    assert_eq!(stats["memories"]["by_scope"], json!({"project": 2}));
     app.finish().await;
 }
