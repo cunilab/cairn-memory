@@ -67,11 +67,11 @@ A typed edge between memories. Cairn uses relations such as `relates`, `causes`,
 
 ### Related
 
-An optional line on a save reply. It names up to two rules or decisions at a cosine similarity of at least 0.60 and asks you to check that the new memory still agrees. The line is `Related <kind> <id> '<title>': check it still agrees.` Those records come from your non-chat personal memories and the current project. A chat save gets none. Related does not affect rank.
+An optional line on a save reply. It names up to two rules or decisions at a cosine similarity of at least 0.60 and asks you to check that the new memory still agrees. The line is `Related <kind> <id> '<title>': check it still agrees.` A save made from a chat gets none, including one shared into a project. Personal memories that apply only in another project are not related. Other lines come from your non-chat personal memories and the current project. Related does not affect rank.
 
 ### Suggest
 
-An optional line on a save reply that offers to share a memory to the Library or to a project. It does not affect rank.
+An optional line on a save reply that offers a personal (not chat) gotcha, fact, or procedure to the Library. It does not affect rank.
 
 ## Visibility and access
 
@@ -81,7 +81,7 @@ The visibility boundary on a memory: personal, project, or global (the Library).
 
 ### Personal scope
 
-Visible to the owning account. A personal memory saved inside a project or chat applies only there, except a rule or a preference, which applies everywhere. Search and pins still show all of your own memories. A personal memory tagged to a Hermes chat also has a [chat boundary](#chat-tag).
+Visible to the owning account. A personal memory saved inside a project applies only there, except a rule or a preference, which applies everywhere. A personal memory saved in a chat stays in that chat, whatever its kind. Search and pins still show all of your own memories. A personal memory tagged to a Hermes chat also has a [chat boundary](#chat-tag).
 
 ### Applies here
 

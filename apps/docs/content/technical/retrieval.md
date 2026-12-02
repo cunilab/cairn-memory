@@ -30,7 +30,7 @@ Search applies visibility filters before querying candidate channels:
 - **Relevance gate**: Requires:
   1. An exact entity hit, OR
   2. Cosine similarity ≥ 0.43, OR
-  3. Lexical coverage ≥ 50% with cosine similarity ≥ 0.35.
+  3. Lexical coverage ≥ 50% with cosine similarity ≥ 0.35, or lexical coverage ≥ 50% when no cosine is available.
 
 ## Session brief
 
@@ -40,7 +40,7 @@ L0 Identity is pins. L1 Essential starts with the checkout handoff, then one-lin
 
 | Trigger | Search criteria | Priority & limits |
 | --- | --- | --- |
-| **File topics** | Matches edited or read file paths, module names, or symbols. Excludes `status`. | Rules & Gotchas > Decisions > Facts & Procedures. Up to 4 cards of 300 bytes. |
+| **File topics** | Matches edited or read file paths, module names, or symbols. Excludes `status`. | Rules & Gotchas > Decisions > Facts & Procedures. At most 2 cards of 300 bytes. |
 | **Command warnings** | Exact normalized command entity (first 3 words before `\|`, `&&`, `;`) | Up to 2 gotchas or procedures once per command per session. |
 | **Failed command** | Error line in last 2 KiB output + the command entity, or a file entity equal to a file the command names (`python3 src/a.py` matches `src/a.py`, not `a.py`) | Gotchas precede procedures. Matches error signature with ≥ 3 lexemes. |
 | **Prompt recall** | Hybrid search for prompts ≥ 4 words (relevance ≥ 0.60) | Up to 2 memory cards and 1 skill card within 300 bytes total. |
@@ -48,6 +48,6 @@ L0 Identity is pins. L1 Essential starts with the checkout handoff, then one-lin
 
 File topics, command recall and prompt recall skip personal applies-here memories of other projects.
 
-Entities come from the title, summary, reason and fields, then from `evidence`. An evidence item that is a file (`queue.py`, `src/a.rs:12`) or a command starting with a known program (`python3 violet_latch.py`) adds that file or command entity, so a memory whose command or file appears only in its evidence still gets file topics, command warnings and failed-command recall. The failed-command error line may also match the evidence text of a memory the command or its file already matched. Evidence is not part of the full-text search vector. Memories saved before 0.1.12 get their evidence entities from a one-time backfill that the server runs in batches of 200 after startup. The backfill only inserts entities, skips memories that are not active, and records its progress and completion under `backfill_evidence_entities` in `server_state`.
+Entities come from the title, summary, reason and fields, then from `evidence`. An evidence item that is a file (`queue.py`, `src/a.rs:12`) or a command starting with a known program (`python3 violet_latch.py`) adds that file or command entity, so a memory whose command or file appears only in its evidence still gets file topics, command warnings and failed-command recall. Evidence added by a merge is indexed the same way. The failed-command error line may also match the evidence text of a memory the command or its file already matched. Evidence is not part of the full-text search vector. Memories saved before 0.1.12 get their evidence entities from a one-time backfill that the server runs in batches of 200 after startup. The backfill only inserts entities, skips memories that are not active, and records its progress and completion under `backfill_evidence_entities` in `server_state`.
 
 See [Recall layers and packing limits](../users/memory/layers.md#automatic-recall) and [MCP result contracts](../users/reference/mcp.md#results).
