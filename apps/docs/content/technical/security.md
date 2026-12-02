@@ -24,7 +24,7 @@ description: "Account and device credentials, project visibility and data handli
 
 Administrative endpoints under `/cairn-memory/admin/` require an active administrator web session:
 
-- **`GET /fixes`**: Lists open and resolved system issues.
+- **`GET /fixes`**: Lists open and resolved system issues. F13, "Review a lesson agents keep re-learning", is a copy-prompt card for a memory saved 3 or more times.
 - **`POST /fixes/{id}/apply`**: Applies automated fixes (fingerprint validation protects against stale state).
 - **`GET /searches`**: Returns redacted recent query logs.
 - **`POST /memories/{id}/rewrite`**: Allows administrators to redact leaked secrets across a memory's revision chain.
@@ -34,5 +34,8 @@ Administrative endpoints under `/cairn-memory/admin/` require an active administ
 - **Secret redaction**: Pre-storage redaction automatically masks API keys, bearer tokens, private keys, and passwords.
 - **Audit trail**: Account creation, project joins, ownership transfers, and memory rewrites produce permanent audit events.
 - **Scope isolation**: Personal memories belong strictly to the owner; project memories require membership in `.cairn/project.json`.
+- **Applies here**: A personal memory saved in a project or chat applies only in that place, except a rule or a preference, which applies everywhere. Explicit search and pins still return all of that person's own memories.
+- **Library**: An agent save to global must pass the Library guard, checked against that caller's projects only. Otherwise the reply is 400 `Library entries must not name projects, repo files or memory ids (<reason>); save it with scope project instead.` Promotion checks the text it publishes. Short one-word project names are not checked. The Library is not in the brief.
+- **Related hints**: Related lines come from the caller's non-chat personal memories and the current project only. A chat save gets none.
 
 See [Project membership](../users/memory/scopes.md#init-and-membership) and [Deployment limits](deployment.md#limits).

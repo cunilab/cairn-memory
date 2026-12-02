@@ -10,9 +10,9 @@ description: "PreInvocation input, deferred context and the available lifecycle 
 Lifecycle hook integration and deferred context injection for Google's Antigravity CLI.
 
 - **`SessionStart`**: Evaluates workspace context and injects the opening brief.
-- **`PreInvocation`**: Extracts latest user prompt, deduplicates model invocations within a turn, and injects prompt recall via `injectSteps`.
+- **`PreInvocation`**: Extracts the latest user prompt, deduplicates model invocations within a turn, and injects prompt recall and name recall via `injectSteps`.
 - **`PreToolUse`**: For `run_command`, returns `allow` with a warning reason on matching commands.
-- **`PostToolUse`**: Captures tool results; queues failed-command cards for system injection in the subsequent `PreInvocation`.
+- **`PostToolUse`**: Captures tool results; adds name recall from a non-Cairn tool result; queues failed-command cards for system injection in the subsequent `PreInvocation`.
 - **`Stop`**: Checkpoints session work.
 - **Limits**: Compact and session-end events are not available in Antigravity.
 

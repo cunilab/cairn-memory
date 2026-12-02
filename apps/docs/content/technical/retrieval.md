@@ -25,21 +25,28 @@ Search applies visibility filters before querying candidate channels:
 - **Selectors**: Explicit search accepts `recorded_from`, `recorded_to`, `branch` and `version`. A bare date is that UTC day. Nothing in the query text is read as a date. Hooks do not send these selectors. Optional `projects` (at most five ids) also searches those projects when the caller is a member of each. The checkout's cards stay first. A project card includes `project`. Hooks and a search that omits `projects` stay on the current project.
 - **Lexical channel**: PostgreSQL full-text search using English stemming. Explicit search also ORs the parts of an unprotected snake_case, camelCase or path stem into the partial-match leg. Quoted text, versions and error lines stay whole. Hooks keep the original query. After the relevance gate, equal scores prefer an exact symbol, path or error, then a memory listed by more channels. Each memory is returned once.
 - **Vector channel**: 384-dimensional cosine similarity via pgvector and local `all-MiniLM-L6-v2`.
-- **Entity channel**: Exact matches on symbol names, file paths, and command signatures.
-- **Link channel**: Traversing `supersedes` and relationship edges.
+- **Entity channel**: Exact matches on symbol names, file paths, command signatures, and `term` entities. A rule stores each all-caps acronym of 3 to 12 characters, with at least one capital, as a lowercased `term`, and a query looks that term up.
+- **Link channel**: Traversing `supersedes` and relationship edges. A correction that keeps the title and summary and changes the reason or detail is a new id on this chain (`deduplicated: false`), and the superseded row keeps its old text. An exact duplicate returns `deduplicated: true`.
 - **Relevance gate**: Requires:
   1. An exact entity hit, OR
   2. Cosine similarity ≥ 0.43, OR
   3. Lexical coverage ≥ 50% with cosine similarity ≥ 0.35.
 
+## Session brief
+
+L0 Identity is pins. L1 Essential starts with the checkout handoff, then one-line `{id, title}` entries: the current status, then rules, then preferences, then re-learned memories (saved 3 or more times). Proven entries come first, then the newest. Many rules can crowd preferences into the overflow line, `N more rules and preferences (memory_search kind=rule or kind=preference)`. The ceilings are 1,800 bytes and 1,200 bytes. Text is cut at a word boundary with `...`. Plain project decisions and gotchas are not in the brief. A hidden `projects` list feeds name recall and is not injected. Project knowledge is included on any branch. Statuses keep the branch filter, and handoffs stay on the checkout. When a branch is merged, every member's memories except handoffs and statuses move to the default branch, and their dates stay as they were.
+
 ## Automatic recall evidence
 
 | Trigger | Search criteria | Priority & limits |
 | --- | --- | --- |
-| **File topics** | Matches edited or read file paths, module names, or symbols | Rules & Gotchas > Decisions > Facts & Procedures. Up to 4 cards of 300 bytes. |
+| **File topics** | Matches edited or read file paths, module names, or symbols. Excludes `status`. | Rules & Gotchas > Decisions > Facts & Procedures. Up to 4 cards of 300 bytes. |
 | **Command warnings** | Exact normalized command entity (first 3 words before `\|`, `&&`, `;`) | Up to 2 gotchas or procedures once per command per session. |
 | **Failed command** | Error line in last 2 KiB output + the command entity, or a file entity equal to a file the command names (`python3 src/a.py` matches `src/a.py`, not `a.py`) | Gotchas precede procedures. Matches error signature with ≥ 3 lexemes. |
 | **Prompt recall** | Hybrid search for prompts ≥ 4 words (relevance ≥ 0.60) | Up to 2 memory cards and 1 skill card within 300 bytes total. |
+| **Name recall** | A prompt, or a non-Cairn tool result, names another of your projects | One card starting with "Cairn project", once per project, at most 3 per session, never in a chat. This cap is outside the 8-card budget. |
+
+File topics, command recall and prompt recall skip personal applies-here memories of other projects.
 
 Entities come from the title, summary, reason and fields, then from `evidence`. An evidence item that is a file (`queue.py`, `src/a.rs:12`) or a command starting with a known program (`python3 violet_latch.py`) adds that file or command entity, so a memory whose command or file appears only in its evidence still gets file topics, command warnings and failed-command recall. The failed-command error line may also match the evidence text of a memory the command or its file already matched. Evidence is not part of the full-text search vector. Memories saved before 0.1.12 get their evidence entities from a one-time backfill that the server runs in batches of 200 after startup. The backfill only inserts entities, skips memories that are not active, and records its progress and completion under `backfill_evidence_entities` in `server_state`.
 

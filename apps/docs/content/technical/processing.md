@@ -9,7 +9,7 @@ description: "Follow typed captures through checkpoints, distillation, retrieval
 
 ## Session handoffs and distillation
 
-[Distillation](../glossary.md#distill) turns captured [observations](../glossary.md#observation) into candidate notes, digests, and [handoffs](../glossary.md#handoff).
+[Distillation](../glossary.md#distill) turns captured [observations](../glossary.md#observation) into candidate notes and [handoffs](../glossary.md#handoff). It keeps their uncut source in `detail`. `digest_written` stays false.
 
 - **Session boundaries**: Triggered at checkpoints (`Stop`, `PreCompact`) and session termination (`SessionEnd`).
 - **Scope resolution**: Sessions touching multiple projects distill each attachment independently; indeterminate cohorts stay personal.
@@ -22,10 +22,14 @@ Asynchronous background workers manage compute-intensive tasks via a PostgreSQL 
 
 | Job name | Responsibility | Trigger |
 | --- | --- | --- |
-| `distill` | Parses raw observations into candidate notes, handoffs, and project digests | Checkpoint or SessionEnd |
+| `distill` | Writes candidate notes and handoffs, and keeps their uncut source in `detail` | Checkpoint or SessionEnd |
 | `embed` | Computes 384-dimensional vector embeddings with local MiniLM | Memory save or update |
 | `link` | Traverses entity references to establish graph edges between memories | New or revised memory |
-| `consolidate` | Identifies near-duplicates, applies proof counts, and suggests merges | Nightly or batch sweep |
+| `consolidate` | Adds `relates` links at cosine 0.75 or higher. Cosine 0.92 promotes across projects when the published text passes the Library guard | Nightly or batch sweep |
+
+- **Save-time merge**: Cosine 0.85 or higher, with the same kind and scope, returns the existing id, increments `proof_count` and unions the evidence. The hint is `merged into <id>: a similar <kind> already exists`. A handoff, status, global save, system save or explicit `supersedes` does not merge. A save with `contradicts` does not merge. Personal kinds other than rule and preference merge only in the place they were saved. If that target was just forgotten or replaced, the save inserts a new row.
+- **Rule terms**: A rule save stores each all-caps acronym of 3 to 12 characters, with at least one capital, as a lowercased `term` entity. Queries look those terms up.
+- **Library check**: An agent's Library save is checked against that caller's own projects. Promotion checks the text it publishes.
 
 - **Leases & backoff**: Workers acquire jobs with time-bounded leases and retry with exponential backoff.
 - **Quarantine**: Jobs failing repeatedly are quarantined. Administrators can review or retry them in the console.

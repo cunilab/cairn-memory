@@ -12,8 +12,8 @@ OpenCode V2 server plugin hooks, execution interception, and deferred context de
 The native OpenCode V2 plugin integrates with server lifecycle hooks:
 
 - **`execute.before`**: Looks up command warnings prior to shell execution. Queues results because the hook return is void.
-- **`execute.after`**: Captures execution outcomes; queues related gotchas and error remedies when commands fail.
-- **Prompt hook**: Analyzes user prompts and queues matching preference or project cards.
+- **`execute.after`**: Captures execution outcomes; adds name recall from a non-Cairn tool result; queues related gotchas and error remedies when commands fail.
+- **Prompt hook**: Analyzes user prompts and queues matching preference or project cards, plus name recall when the prompt names another of your projects.
 - **`session.hook("context")`**: Injects queued warnings, prompt cards, and error context into the subsequent model context.
 - **`Stop`**: Checkpoints active work. OpenCode does not support continuing turns from a Stop reminder.
 

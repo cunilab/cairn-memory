@@ -15,10 +15,10 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 
 | Event | Execution action | Context injected |
 | --- | --- | --- |
-| `SessionStart` | Initializes session and repository context | Session brief (L0 pins + L1 essentials) up to 1,800 bytes |
-| `UserPromptSubmit` | Captures user prompt text | Relevant preferences, project rules, and matched skill card |
+| `SessionStart` | Initializes session and repository context | Session brief (L0 Identity pins + L1 Essential) up to 1,800 bytes |
+| `UserPromptSubmit` | Captures user prompt text | Relevant preferences, project rules, and a matched skill card, plus name recall when the prompt names another of your projects |
 | `PreToolUse` | Command warning lookup before execution | Up to 2 gotchas or procedures for matching commands |
-| `PostToolUse` | Captures file edits and shell commands | File topic notes (up to 4 cards); recognizes Cairn saves |
+| `PostToolUse` | Captures file edits and shell commands | File topic notes (up to 4 cards); name recall from a non-Cairn tool result; recognizes Cairn saves |
 | `PostToolUseFailure` | Intercepts failed tool results (Claude Code) | Related gotchas and procedures from error output |
 | `Stop` | Checkpoints session work | Evaluates Stop reminder to save reusable notes |
 | `PreCompact` | Checkpoints active session before context compaction | None |
@@ -29,15 +29,16 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 
 ## Reminders (agent nudges)
 
-- **Session start nudge**: Instructs agents to treat Cairn as their sole memory service.
+- **Session instruction**: The hook appends the web-editable session instruction, the one full copy (the default is 276 bytes). It tells the agent to use Cairn as its memory and to put extra context in `detail`. The managed block in CLAUDE.md, AGENTS.md and SOUL.md, and the MCP initialize text, are one 350-byte pointer, refreshed on update.
 - **Stop reminder**: Runs once per eligible session after file edits or corrections, asking to save up to 3 reusable notes and, if work is unfinished, to end with a `Next:` line. Suppressed if notes were already saved. Hermes coding sessions get it with the next prompt's recall instead of at Stop.
 - **Nudge overrides**: Project instructions override global instructions, which override default prompts. Set Stop text to `off` to disable. Set `nudge: false` in config or `CAIRN_NO_NUDGE=1` to disable all nudges.
 
 ## Injection budget
 
-- **Session brief**: Up to 1,800 bytes (900 B L0 + 900 B L1) for modern clients (`extended_brief: true`); capped at 1,200 bytes for legacy clients.
+- **Session brief**: Up to 1,800 bytes (900 B L0 Identity + 900 B L1 Essential) for modern clients (`extended_brief: true`); capped at 1,200 bytes for legacy clients. L0 Identity is pins. After the handoff, L1 Essential is one-line `{id, title}` entries: current status, then rules, then preferences, then re-learned memories. Proven entries come first, then the newest. Overflow is `N more rules and preferences (memory_search kind=rule or kind=preference)`. Text is cut at a word boundary with `...`.
 - **Session ledger**: Up to 8 L2 cards shared across file topics, command warnings, error recall, and prompts per session ID; session brief cards deduplicate without spending the L2 budget.
-- **File topics**: Evaluates up to 16 file topics; injects up to 4 topic cards of 300 bytes each.
+- **Name recall**: A prompt or a non-Cairn tool result that names another of your projects injects one card starting with `Cairn project`, once per project, at most 3 per session, never in a chat. This cap is outside the 8-card budget.
+- **File topics**: Evaluates up to 16 file topics; injects up to 4 topic cards of 300 bytes each. Topics exclude `status`. Command recall, topics and prompt recall skip personal applies-here memories of other projects.
 
 ## Redaction
 

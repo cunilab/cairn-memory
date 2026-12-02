@@ -15,10 +15,10 @@ Download the sample [claude-code-hooks.json](../../../public/examples/claude-cod
 
 | Claude event | Cairn hook action | Injected context |
 | --- | --- | --- |
-| `SessionStart` | Initial session brief | L0 pins + L1 essentials (up to 1,800 B) |
-| `UserPromptSubmit` | Prompt capture and lookup | Matching preferences, project rules, and skill cards |
+| `SessionStart` | Initial session brief | L0 Identity pins + L1 Essential (up to 1,800 B) |
+| `UserPromptSubmit` | Prompt capture and lookup | Matching preferences, project rules, and skill cards, plus name recall when the prompt names another of your projects |
 | `PreToolUse` | Native memory guard & command warnings | Denies writes to `projects/*/memory/`; warns on commands |
-| `PostToolUse` | File edit and command capture | File topic notes on first edit of a file path |
+| `PostToolUse` | File edit and command capture | File topic notes on first edit of a file path, and name recall from a non-Cairn tool result |
 | `PostToolUseFailure` | Terminal error interception | Related gotchas and remedies for failed commands |
 | `Stop`, `PreCompact` | Checkpoint session state | Prompts Stop reminder to save reusable notes |
 | `SessionEnd` | Finalize session | Enqueues background distillation |
