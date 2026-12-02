@@ -1358,9 +1358,15 @@ pub(crate) async fn save_in_tx(
         new.tag_chat(hash.clone(), true);
     }
     if new.scope == Scope::Global && new.origin == Origin::Agent {
-        let rows: Vec<(String, String)> = sqlx::query_as("SELECT name, repository FROM projects")
-            .fetch_all(&mut *tx)
-            .await?;
+        // Only the caller's projects: another team's name must not change what this save returns.
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT p.name, p.repository FROM projects p
+              JOIN project_members pm ON pm.project_id = p.project_id
+             WHERE pm.person_id = $1",
+        )
+        .bind(person_id)
+        .fetch_all(&mut *tx)
+        .await?;
         let mut names = Vec::new();
         for (name, repository) in rows {
             names.push(name);
@@ -1498,7 +1504,7 @@ const RELATED_AT: f32 = 0.60;
 
 /// The closest active neighbour at cosine >= `MERGE_AT` in this save's cohort, if the caller
 /// supplied a vector. Exact-identity rows are left for the conflict path. Global, system, handoff,
-/// status and `supersedes` saves do not merge.
+/// status, `supersedes` and `contradicts` saves do not merge.
 async fn nearest_merge(
     tx: &mut PgConnection,
     person_id: &str,
@@ -1510,6 +1516,7 @@ async fn nearest_merge(
         || new.kind == Kind::Handoff
         || new.kind == Kind::Status
         || new.supersedes.is_some()
+        || new.contradicts.is_some()
         || new.scope == Scope::Global
     {
         return Ok(None);
@@ -1524,6 +1531,8 @@ async fn nearest_merge(
                      WHERE m.embedding IS NOT NULL AND m.status = 'active'
                        AND m.kind = $4 AND m.scope = 'personal' AND m.owner_id = $2
                        AND m.chat_id_hash IS NOT DISTINCT FROM $7
+                       -- rules and preferences apply everywhere; other personal kinds merge only in the place they were saved
+                       AND (m.kind IN ('rule','preference') OR coalesce(m.project_id, '') = coalesce($3, ''))
                        AND NOT (m.identity_hash = $5 AND coalesce(m.project_id, '') = coalesce($3, ''))
                  )
                  SELECT memory_id FROM cohort
@@ -1613,7 +1622,7 @@ async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<
     })
 }
 
-/// Up to two active rules or decisions in this save's personal or project cohort, closest first.
+/// Up to two active rules or decisions in this save's personal (not chat) or project cohort, closest first. Chat saves get none.
 async fn related_lines(
     tx: &mut PgConnection,
     id: &str,
@@ -1627,7 +1636,7 @@ async fn related_lines(
            FROM memories m
           WHERE m.status = 'active' AND m.kind IN ('rule','decision') AND m.memory_id <> $1
             AND m.embedding IS NOT NULL
-            AND ((m.scope = 'personal' AND m.owner_id = $2)
+            AND ((m.scope = 'personal' AND m.owner_id = $2 AND m.chat_id_hash IS NULL)
                  OR (m.scope = 'project' AND m.project_id IS NOT DISTINCT FROM $3 AND $3 IS NOT NULL))
             AND 1 - (m.embedding <=> $4::vector) >= $5
           ORDER BY m.embedding <=> $4::vector
@@ -1862,7 +1871,11 @@ pub(crate) async fn insert_memory(
         }
     }
     let related = match embedding {
-        Some(vector) if new.origin == Origin::Agent && new.kind != Kind::Handoff => {
+        Some(vector)
+            if new.origin == Origin::Agent
+                && new.kind != Kind::Handoff
+                && new.chat_id_hash.is_none() =>
+        {
             related_lines(tx, &id, person_id, project_id, vector).await?
         }
         _ => Vec::new(),
@@ -1899,6 +1912,9 @@ async fn share_suggestion(
     id: &str,
     new: &NewMemory,
 ) -> Result<Option<String>> {
+    if new.chat_id_hash.is_some() {
+        return Ok(None);
+    }
     if new.origin != Origin::Agent {
         return Ok(None);
     }

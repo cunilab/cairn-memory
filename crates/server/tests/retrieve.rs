@@ -2009,7 +2009,7 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
 }
 
 #[tokio::test]
-async fn hermes_chat_save_suggests_a_named_member_project() {
+async fn hermes_chat_save_naming_a_member_project_gets_no_suggestion() {
     let Some(app) = App::new().await else { return };
     let owner = app.admin("chat-suggest").await;
     let token = app.device(&owner, "hermes-gateway").await;
@@ -2035,8 +2035,7 @@ async fn hermes_chat_save_suggests_a_named_member_project() {
             &token,
         )
         .await;
-    let suggest = named["suggest"].as_str().expect("suggest key");
-    assert!(suggest.starts_with("This names project"), "{named}");
+    assert!(named.get("suggest").is_none(), "{named}");
     let plain = app
         .post(
             "remember",

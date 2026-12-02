@@ -291,13 +291,14 @@ impl Store {
                 names.push(rest.to_owned());
             }
         }
+        let published = newer(&source, &twin);
         let text = format!(
             "{}\n{}\n{}\n{}\n{}",
-            source.title,
-            source.summary,
-            source.reason,
-            source.detail,
-            source.fields.text()
+            published.title,
+            published.summary,
+            published.reason,
+            published.detail,
+            published.fields.text()
         );
         if cairn_core::memory::kind::library_guard(&text, &names).is_err() {
             return Ok(None);
@@ -365,15 +366,19 @@ impl Store {
     }
 }
 
+fn newer<'a>(a: &'a Memory, b: &'a Memory) -> &'a Memory {
+    if (a.created_us, &a.id) >= (b.created_us, &b.id) {
+        a
+    } else {
+        b
+    }
+}
+
 /// The global copy: the newer source's text only. No evidence is copied (paths, commits and URLs
 /// belong to a project; the hidden links to the sources already record where it came from), and
 /// the redaction in `save_as` runs over the text again.
 fn global_copy(a: &Memory, b: &Memory) -> SaveInput {
-    let newer = if (a.created_us, &a.id) >= (b.created_us, &b.id) {
-        a
-    } else {
-        b
-    };
+    let newer = newer(a, b);
     SaveInput {
         kind: newer.kind,
         title: newer.title.clone(),

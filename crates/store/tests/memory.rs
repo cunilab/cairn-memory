@@ -1122,6 +1122,108 @@ async fn a_personal_paraphrase_merges_into_the_existing_memory() {
 }
 
 #[tokio::test]
+async fn a_personal_decision_in_another_project_does_not_merge() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project_a, _) = db
+        .store
+        .init_project(&me, "github.com/acme/decision-a", None)
+        .await
+        .unwrap();
+    let (project_b, _) = db
+        .store
+        .init_project(&me, "github.com/acme/decision-b", None)
+        .await
+        .unwrap();
+    let personal = |title: &str, summary: &str| {
+        let mut input = decision(title, summary);
+        input.scope = Some(Scope::Personal);
+        input
+    };
+    let first = save_near(
+        &db.store,
+        &me,
+        personal(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+        ),
+        &in_project(&project_a.project_id),
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let again = save_near(
+        &db.store,
+        &me,
+        personal(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+        ),
+        &in_project(&project_b.project_id),
+        Some(near(0.90)),
+    )
+    .await;
+    assert_ne!(again.id, first.id);
+    assert!(!again.deduplicated);
+    assert_eq!(rows(&db.store).await, 2);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_personal_rule_merges_across_projects() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project_a, _) = db
+        .store
+        .init_project(&me, "github.com/acme/rule-a", None)
+        .await
+        .unwrap();
+    let (project_b, _) = db
+        .store
+        .init_project(&me, "github.com/acme/rule-b", None)
+        .await
+        .unwrap();
+    let personal = |title: &str, summary: &str, evidence: &str| {
+        let mut input = note(title, summary, evidence);
+        input.scope = Some(Scope::Personal);
+        input
+    };
+    let first = save_near(
+        &db.store,
+        &me,
+        personal(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &in_project(&project_a.project_id),
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let again = save_near(
+        &db.store,
+        &me,
+        personal(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+            "docs/runbook.md",
+        ),
+        &in_project(&project_b.project_id),
+        Some(near(0.90)),
+    )
+    .await;
+    assert_eq!(again.id, first.id);
+    assert!(again.deduplicated);
+    assert_eq!(db.store.get(&me, &first.id).await.unwrap().proof_count, 2);
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn project_paraphrases_merge_across_members() {
     let Some(db) = TestDb::new().await else {
         return;
@@ -1314,6 +1416,48 @@ async fn a_save_with_supersedes_never_merges() {
     assert!(!saved.deduplicated);
     assert_ne!(saved.id, first.id);
     assert_eq!(rows(&db.store).await, 2);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_save_with_contradicts_never_merges() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let mut next = note(
+        "Ship releases off main",
+        "Deploys are cut from the main branch once checks pass.",
+        "docs/runbook.md",
+    );
+    next.contradicts = Some(first.id.clone());
+    let saved = save_near(&db.store, &me, next, &work, Some(near(0.90))).await;
+    assert!(!saved.deduplicated);
+    assert_ne!(saved.id, first.id);
+    assert_eq!(rows(&db.store).await, 2);
+    let links: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM links WHERE relation = 'contradicts' AND source_id = $1 AND target_id = $2",
+    )
+    .bind(&saved.id)
+    .bind(&first.id)
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(links, 1);
     db.finish().await;
 }
 
@@ -1525,6 +1669,100 @@ async fn related_lists_the_two_closest_rules_or_decisions() {
         "{:?}",
         saved.related
     );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_chat_save_lists_no_related() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let rule = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off the main branch",
+            "Deploys are cut from main once the checks have passed.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &rule.id, &near(0.90)).await;
+    let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
+        "platform": "telegram",
+        "kind": "dm",
+        "chat_id_hash": "b".repeat(64),
+    }))
+    .unwrap();
+    let saved = save_near(
+        &db.store,
+        &me,
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "title": "Name one owner for each release",
+            "summary": "Each release names one owner before the deploy starts.",
+            "reason": "Chosen in the release review after comparing the options.",
+            "fields": {"source": "the release notes"},
+        })),
+        &WorkContext {
+            chat: Some(chat),
+            ..WorkContext::default()
+        },
+        Some(basis()),
+    )
+    .await;
+    assert!(saved.related.is_empty(), "{:?}", saved.related);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_coding_save_never_lists_a_chat_rule() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
+        "platform": "telegram",
+        "kind": "dm",
+        "chat_id_hash": "b".repeat(64),
+    }))
+    .unwrap();
+    let rule = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off the main branch",
+            "Deploys are cut from main once the checks have passed.",
+            "docs/release.md",
+        ),
+        &WorkContext {
+            chat: Some(chat),
+            ..WorkContext::default()
+        },
+        None,
+    )
+    .await;
+    embed(&db.store, &rule.id, &near(0.90)).await;
+    let saved = save_near(
+        &db.store,
+        &me,
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "scope": "personal",
+            "title": "Name one owner for each release",
+            "summary": "Each release names one owner before the deploy starts.",
+            "reason": "Chosen in the release review after comparing the options.",
+            "fields": {"source": "the release notes"},
+        })),
+        &WorkContext::default(),
+        Some(basis()),
+    )
+    .await;
+    assert!(saved.related.is_empty(), "{:?}", saved.related);
     db.finish().await;
 }
 
@@ -2048,6 +2286,31 @@ async fn an_agent_global_save_cannot_name_a_path_or_a_project() {
     assert_eq!(memory.scope, Scope::Global);
     assert_eq!(memory.trust().0.as_str(), "new");
     assert_eq!(rank(&db.store, &saved.id).await, "candidate");
+
+    let other = db.person("other").await;
+    let (secret, _) = db
+        .store
+        .init_project(
+            &other,
+            "github.com/acme/secret",
+            Some("Secret Acquisition Plan"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(secret.name, "Secret Acquisition Plan");
+    let named_by_other = db
+        .store
+        .save(
+            &me,
+            library(
+                "Keep acquisition notes short",
+                "Secret Acquisition Plan is a phrase this caller may store.",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(!named_by_other.deduplicated);
     db.finish().await;
 }
 
@@ -2150,5 +2413,28 @@ async fn a_new_save_suggests_sharing_only_for_a_general_agent_fact() {
         .await
         .unwrap();
     assert!(system.suggest.is_none(), "{:?}", system.suggest);
+
+    let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
+        "platform": "telegram",
+        "kind": "dm",
+        "chat_id_hash": "c".repeat(64),
+    }))
+    .unwrap();
+    let chat_saved = db
+        .store
+        .save(
+            &me,
+            fact(
+                "Widget Bench claims jobs with SKIP LOCKED",
+                "Workers on Widget Bench claim queued jobs without waiting on a locked row.",
+            ),
+            &WorkContext {
+                chat: Some(chat),
+                ..WorkContext::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(chat_saved.suggest.is_none(), "{:?}", chat_saved.suggest);
     db.finish().await;
 }

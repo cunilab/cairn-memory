@@ -519,6 +519,85 @@ async fn promotion_skips_a_rule_that_names_a_project() {
 }
 
 #[tokio::test]
+async fn promotion_checks_the_newer_twins_text() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let (a, b) = (db.person("a").await, db.person("b").await);
+    let (pa, _) = store
+        .init_project(&a, "github.com/acme/north", Some("North Ledger"))
+        .await
+        .unwrap();
+    let (pb, _) = store
+        .init_project(&b, "github.com/acme/south", Some("South Ledger"))
+        .await
+        .unwrap();
+    let rule = |title: &str, detail: &str| {
+        save_input(serde_json::json!({
+            "kind": "rule",
+            "title": title,
+            "summary": "Workers claim a job with a non-blocking lock.",
+            "reason": "Waiting on a locked job wastes the worker.",
+            "detail": detail,
+        }))
+    };
+    let older = store
+        .save(
+            &a,
+            rule(
+                "Claim jobs without waiting",
+                "A non-blocking lock lets the worker take the next job.",
+            ),
+            &in_project(&pa.project_id, &[]),
+        )
+        .await
+        .unwrap()
+        .id;
+    let newer = store
+        .save(
+            &b,
+            rule(
+                "Take jobs without waiting",
+                "South Ledger keeps this queue on its own lock.",
+            ),
+            &in_project(&pb.project_id, &[]),
+        )
+        .await
+        .unwrap()
+        .id;
+    sqlx::query(
+        "UPDATE memories SET created_at = now() - interval '1 minute' WHERE memory_id = $1",
+    )
+    .bind(&older)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    store
+        .upsert_embedding(
+            &older,
+            &current_embedding_hash(store, &older).await,
+            &tilted(1.0, 1),
+        )
+        .await
+        .unwrap();
+    store
+        .upsert_embedding(
+            &newer,
+            &current_embedding_hash(store, &newer).await,
+            &tilted(0.97, 2),
+        )
+        .await
+        .unwrap();
+    assert!(store.promote_memory(&older).await.unwrap().is_none());
+    assert!(
+        globals(&db).await.is_empty(),
+        "the newer twin names a project"
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn promotion_creates_one_global_across_owners() {
     let Some(db) = TestDb::new().await else {
         return;
