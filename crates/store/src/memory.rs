@@ -470,6 +470,7 @@ impl Store {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)] // the save path threads its context through; a struct would only rename it
     pub(crate) async fn save_as(
         &self,
         person_id: &str,
@@ -1317,6 +1318,7 @@ pub(crate) async fn promote_candidates<'e>(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)] // the save path threads its context through; a struct would only rename it
 pub(crate) async fn save_in_tx(
     tx: &mut PgConnection,
     person_id: &str,
@@ -1654,6 +1656,7 @@ async fn related_lines(
 /// Inserts a derived memory with its entities, usage row, agent links and embed job. An identical
 /// memory (same owner, scope, project and identity hash) returns as a duplicate. A forgotten one
 /// is a 409. `fixed_id` is for a caller that already chose the id.
+#[allow(clippy::too_many_arguments)] // the save path threads its context through; a struct would only rename it
 pub(crate) async fn insert_memory(
     tx: &mut PgConnection,
     person_id: &str,

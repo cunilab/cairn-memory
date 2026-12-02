@@ -449,7 +449,7 @@ async fn save_reply_includes_related_only_when_it_is_non_empty() {
     let hash = app
         .db
         .store
-        .embed_items(&[rule_id.clone()])
+        .embed_items(std::slice::from_ref(&rule_id))
         .await
         .unwrap()
         .into_iter()

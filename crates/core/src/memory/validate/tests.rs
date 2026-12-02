@@ -101,7 +101,9 @@ fn card_text_cuts_a_long_title_at_a_space_and_a_spaceless_title_on_a_char() {
     assert!(spaced.chars().count() > 80, "{}", spaced.chars().count());
     let cut = card_text(&spaced, 80);
     assert!(cut.chars().count() <= 80, "{} {cut}", cut.chars().count());
-    let stem = cut.strip_suffix('\u{2026}').expect(&cut.to_string());
+    let stem = cut
+        .strip_suffix('\u{2026}')
+        .unwrap_or_else(|| panic!("{cut}"));
     assert!(spaced.starts_with(stem), "{cut}");
     assert!(
         spaced[stem.len()..].starts_with(|c: char| c.is_whitespace()),
