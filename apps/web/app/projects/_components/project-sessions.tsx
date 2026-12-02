@@ -76,7 +76,7 @@ export function ProjectSessions({
         accessorFn: (s) => s.branch ?? "",
         cell: ({ row }) => (
           <div className="flex items-center gap-1.5">
-            <code className="font-mono text-xs break-all">
+            <code className="font-mono text-xs break-words">
               {row.original.branch ?? "—"}
             </code>
             {row.original.automated ? (

@@ -198,7 +198,7 @@ function Body({
         </details>
       ) : (
         <p className="text-sm text-muted-foreground">
-          No detail
+          No extra detail
           {canEdit ? (
             <>
               {" · "}

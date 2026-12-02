@@ -130,8 +130,8 @@ export function Jobs() {
         empty={
           <Empty className="border-0">
             <EmptyHeader>
-              <EmptyTitle>No jobs waiting</EmptyTitle>
-              <EmptyDescription>Everything is processed.</EmptyDescription>
+              <EmptyTitle>No stopped jobs</EmptyTitle>
+              <EmptyDescription>Jobs that keep failing show here. Pending jobs are still being processed.</EmptyDescription>
             </EmptyHeader>
           </Empty>
         }
