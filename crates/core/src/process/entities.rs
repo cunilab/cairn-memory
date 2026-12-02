@@ -152,14 +152,8 @@ fn push_code(out: &mut Vec<Entity>, code: &str, worktree: Option<&str>) {
     }
 }
 
-/// One evidence item, read as a reference: a file (`queue.py`, `src/a.rs:12`) or a command that
-/// starts with a known program. Anything else (URLs, commit ids, prose) adds nothing.
-fn push_evidence(out: &mut Vec<Entity>, item: &str, worktree: Option<&str>) {
-    let item = item.trim();
-    if item.contains("://") {
-        return;
-    }
-    // `path:line` and `path:line:column` name the file.
+/// `path`, `path:line` or `path:line:column`. A suffix that is not all digits stays.
+pub(crate) fn path_before_line(item: &str) -> &str {
     let mut file = item;
     while let Some((head, tail)) = file.rsplit_once(':') {
         if tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()) {
@@ -167,6 +161,17 @@ fn push_evidence(out: &mut Vec<Entity>, item: &str, worktree: Option<&str>) {
         }
         file = head;
     }
+    file
+}
+
+/// One evidence item, read as a reference: a file (`queue.py`, `src/a.rs:12`) or a command that
+/// starts with a known program. Anything else (URLs, commit ids, prose) adds nothing.
+fn push_evidence(out: &mut Vec<Entity>, item: &str, worktree: Option<&str>) {
+    let item = item.trim();
+    if item.contains("://") {
+        return;
+    }
+    let file = path_before_line(item);
     if looks_like_path(file) || is_bare_file(file) {
         push_file(out, &normalize_path(file, worktree));
         return;

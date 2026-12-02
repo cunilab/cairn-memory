@@ -746,13 +746,22 @@ async fn visibility_matrix_for_all_four_channels() {
         (&outsider, vec![&global]),
     ] {
         let projects = store.member_projects(person).await.unwrap();
-        // The seed is global, so every channel also finds it; only the neighbour channel skips it.
+        // The seed is global, so lexical and vector also find it; the neighbour channel skips it.
         let neighbours_want = sorted(visible.iter().map(|id| (*id).clone()).collect());
         let channel_want = sorted(
             visible
                 .iter()
                 .map(|id| (*id).clone())
                 .chain([seed.clone()])
+                .collect(),
+        );
+        // Library entries carry no checkout and name no repo files, so the file entity
+        // channel never finds them.
+        let entity_want = sorted(
+            visible
+                .iter()
+                .map(|id| (*id).clone())
+                .filter(|id| id != &global)
                 .collect(),
         );
         let lexical = ids(store
@@ -778,7 +787,7 @@ async fn visibility_matrix_for_all_four_channels() {
             .await
             .unwrap());
         assert_eq!(lexical, channel_want, "lexical for {person}");
-        assert_eq!(entity, channel_want, "entity for {person}");
+        assert_eq!(entity, entity_want, "entity for {person}");
         assert_eq!(vector, channel_want, "vector for {person}");
         assert_eq!(neighbours, neighbours_want, "neighbours for {person}");
     }

@@ -1360,7 +1360,7 @@ pub(crate) async fn save_in_tx(
     }
     if new.scope == Scope::Global
         && new.origin == Origin::Agent
-        && let Err(reason) = library_check(tx, person_id, &new).await?
+        && let Err(reason) = library_check(tx, person_id, &new, &aliases).await?
     {
         return Err(StoreError::Validation(format!(
             "Library entries must not name projects, repo files or memory ids ({reason}); save it with scope project instead."
@@ -1618,7 +1618,8 @@ async fn related_lines(
            FROM memories m
           WHERE m.status = 'active' AND m.kind IN ('rule','decision') AND m.memory_id <> $1
             AND m.embedding IS NOT NULL
-            AND ((m.scope = 'personal' AND m.owner_id = $2 AND m.chat_id_hash IS NULL)
+            AND ((m.scope = 'personal' AND m.owner_id = $2 AND m.chat_id_hash IS NULL
+                  AND (NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $3))
                  OR (m.scope = 'project' AND m.project_id IS NOT DISTINCT FROM $3 AND $3 IS NOT NULL))
             AND 1 - (m.embedding <=> $4::vector) >= $5
           ORDER BY m.embedding <=> $4::vector
@@ -1891,6 +1892,7 @@ pub(crate) async fn insert_memory(
         Some(vector)
             if new.origin == Origin::Agent
                 && new.kind != Kind::Handoff
+                && !new.from_chat
                 && new.chat_id_hash.is_none() =>
         {
             related_lines(tx, &id, person_id, project_id, vector).await?
@@ -1914,6 +1916,7 @@ async fn library_check(
     tx: &mut PgConnection,
     person_id: &str,
     new: &NewMemory,
+    aliases: &[String],
 ) -> Result<std::result::Result<(), String>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT p.name, p.repository FROM projects p
@@ -1931,12 +1934,14 @@ async fn library_check(
         }
     }
     let text = format!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
         new.title,
         new.summary,
         new.reason,
         new.detail.as_deref().unwrap_or(""),
-        new.fields.text()
+        new.fields.text(),
+        new.evidence.join("\n"),
+        aliases.join("\n")
     );
     Ok(cairn_core::memory::kind::library_guard(&text, &names))
 }
@@ -1956,7 +1961,7 @@ async fn share_suggestion(
     {
         return Ok(None);
     }
-    Ok(library_check(tx, person_id, new).await?.is_ok().then(|| {
+    Ok(library_check(tx, person_id, new, &[]).await?.is_ok().then(|| {
         format!(
             "This looks useful beyond you: to share it in the Library, save it again with scope global and supersedes={id}."
         )

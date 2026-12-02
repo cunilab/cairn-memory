@@ -1618,6 +1618,77 @@ async fn a_close_project_rule_is_related_and_a_distant_one_is_not() {
 }
 
 #[tokio::test]
+async fn a_personal_decision_from_another_project_is_not_related() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project_a, _) = db
+        .store
+        .init_project(&me, "github.com/acme/place-a", None)
+        .await
+        .unwrap();
+    let (project_b, _) = db
+        .store
+        .init_project(&me, "github.com/acme/place-b", None)
+        .await
+        .unwrap();
+    let mut personal = decision(
+        "Record the release owner in the runbook",
+        "The runbook names one owner for each release before it ships.",
+    );
+    personal.scope = Some(Scope::Personal);
+    let decision = save_near(
+        &db.store,
+        &me,
+        personal,
+        &in_project(&project_a.project_id),
+        None,
+    )
+    .await;
+    let applies: bool =
+        sqlx::query_scalar("SELECT applies_here FROM memories WHERE memory_id = $1")
+            .bind(&decision.id)
+            .fetch_one(db.store.pool())
+            .await
+            .unwrap();
+    assert!(applies, "the personal decision applies only in project A");
+    embed(&db.store, &decision.id, &near(0.90)).await;
+    let fact = |title: &str| {
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "title": title,
+            "summary": "Each release names one owner before the deploy starts.",
+            "reason": "Chosen in the release review after comparing the options.",
+            "fields": {"source": "the release notes"},
+        }))
+    };
+    let elsewhere = save_near(
+        &db.store,
+        &me,
+        fact("Name the release owner from project B"),
+        &in_project(&project_b.project_id),
+        Some(basis()),
+    )
+    .await;
+    assert!(elsewhere.related.is_empty(), "{:?}", elsewhere.related);
+    let here = save_near(
+        &db.store,
+        &me,
+        fact("Name the release owner from project A"),
+        &in_project(&project_a.project_id),
+        Some(basis()),
+    )
+    .await;
+    assert!(
+        here.related.iter().any(|line| line.contains(&decision.id)),
+        "{:?}",
+        here.related
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn related_lists_the_two_closest_rules_or_decisions() {
     let Some(db) = TestDb::new().await else {
         return;
@@ -1736,6 +1807,61 @@ async fn a_chat_save_lists_no_related() {
         Some(basis()),
     )
     .await;
+    assert!(saved.related.is_empty(), "{:?}", saved.related);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_chat_project_share_lists_no_related() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/chat-share", None)
+        .await
+        .unwrap();
+    let rule = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off the main branch",
+            "Deploys are cut from main once the checks have passed.",
+            "docs/release.md",
+        ),
+        &WorkContext::default(),
+        None,
+    )
+    .await;
+    embed(&db.store, &rule.id, &near(0.90)).await;
+    let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
+        "platform": "telegram",
+        "kind": "dm",
+        "chat_id_hash": "d".repeat(64),
+    }))
+    .unwrap();
+    let saved = save_near(
+        &db.store,
+        &me,
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "title": "Name one owner for each release",
+            "summary": "Each release names one owner before the deploy starts.",
+            "reason": "Chosen in the release review after comparing the options.",
+            "fields": {"source": "the release notes"},
+        })),
+        &WorkContext {
+            chat: Some(chat),
+            project_id: Some(project.project_id.clone()),
+            ..WorkContext::default()
+        },
+        Some(basis()),
+    )
+    .await;
+    let memory = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(memory.scope, Scope::Project);
+    assert!(memory.chat_id_hash.is_none());
     assert!(saved.related.is_empty(), "{:?}", saved.related);
     db.finish().await;
 }
@@ -2384,6 +2510,82 @@ async fn an_agent_global_save_cannot_name_a_path_or_a_project() {
         .await
         .unwrap();
     assert!(!named_by_other.deduplicated);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_library_save_rejects_a_repo_file_in_evidence() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("library-evidence").await;
+    let mut input = library(
+        "Prefer SKIP LOCKED for job queues",
+        "Workers claim queued jobs without waiting on a locked row.",
+    );
+    input.evidence = vec!["src/private/payroll.rs:12".into()];
+    let error = db
+        .store
+        .save(&me, input, &WorkContext::default())
+        .await
+        .unwrap_err();
+    let message = match error {
+        StoreError::Validation(message) => message,
+        other => panic!("expected validation, got {other}"),
+    };
+    assert!(
+        message.contains("Library entries must not name"),
+        "{message}"
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_library_save_drops_the_checkout() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("library-checkout").await;
+    let work = WorkContext {
+        repository: Some("github.com/acme/private-payroll".into()),
+        branch: Some("secret-comp".into()),
+        worktree: Some("/Users/me/src/private/payroll.rs".into()),
+        commit: Some("abc123dead".into()),
+        ..WorkContext::default()
+    };
+    let saved = db
+        .store
+        .save(
+            &me,
+            library(
+                "Prefer SKIP LOCKED for job queues",
+                "Workers claim queued jobs without waiting on a locked row.",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    let checkout: (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT repo, repo_branch, repo_worktree, repo_commit FROM memories WHERE memory_id = $1",
+    )
+    .bind(&saved.id)
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(checkout, (None, None, None, None));
+    let leaked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM entities WHERE memory_id = $1 AND kind IN ('file', 'repo')",
+    )
+    .bind(&saved.id)
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(leaked, 0);
     db.finish().await;
 }
 

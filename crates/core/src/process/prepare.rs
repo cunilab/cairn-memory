@@ -42,6 +42,8 @@ impl std::str::FromStr for Origin {
 pub struct NewMemory {
     pub chat_id_hash: Option<crate::capture::ChatHash>,
     pub chat_candidate: bool,
+    /// Saved from a chat, including a chat save shared into a project.
+    pub from_chat: bool,
     pub kind: Kind,
     pub scope: Scope,
     /// A personal memory that applies only in the project or chat it was saved in.
@@ -139,6 +141,13 @@ fn prepare(
         resolve_scope(input.kind, input.scope, has_project)?
     };
     let evidence = normalize_evidence(&input.evidence);
+    // A Library entry carries no checkout: repo, branch, worktree and commit belong to a project.
+    let library = WorkContext::default();
+    let checkout = if scope == Scope::Global {
+        &library
+    } else {
+        work
+    };
     let mut entities = entities::derive_with_evidence(
         &[
             input.title.as_str(),
@@ -147,7 +156,7 @@ fn prepare(
             fields.text().as_str(),
         ],
         &evidence,
-        work,
+        checkout,
     );
     // Rules carry their acronyms as key terms, so a query naming one finds the rule exactly.
     if input.kind == Kind::Rule {
@@ -169,6 +178,7 @@ fn prepare(
     let mut new = NewMemory {
         chat_id_hash: None,
         chat_candidate: false,
+        from_chat: work.chat.is_some(),
         kind: input.kind,
         scope,
         applies_here: scope == Scope::Personal
@@ -183,11 +193,15 @@ fn prepare(
         detail: input.detail,
         fields,
         evidence,
-        context: Context {
-            repo: work.repository.clone(),
-            branch: work.branch.clone(),
-            worktree: work.worktree.clone(),
-            commit: work.commit.clone(),
+        context: if scope == Scope::Global {
+            Context::default()
+        } else {
+            Context {
+                repo: work.repository.clone(),
+                branch: work.branch.clone(),
+                worktree: work.worktree.clone(),
+                commit: work.commit.clone(),
+            }
         },
         entities,
         expires_at: expires_at(input.kind, origin == Origin::System, scope, now),

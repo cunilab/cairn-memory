@@ -957,6 +957,69 @@ async fn merge_promotes_another_members_memory_and_keeps_its_date_handoff_and_st
     db.finish().await;
 }
 
+#[tokio::test]
+async fn merge_leaves_another_members_personal_memory_on_its_branch() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, a, b) = (&db.store, db.person("a").await, db.person("b").await);
+    let pid = project(&db, &a).await;
+    store.join_project(&b, &pid, None).await.unwrap();
+    let fact = |title: &str, personal: bool| {
+        let mut input = save_input(json!({
+            "kind": "fact",
+            "title": title,
+            "summary": format!("{title} is recorded for the branch promotion test."),
+            "reason": "because the test needs one",
+            "fields": {"source": "the branch promotion test"},
+        }));
+        if personal {
+            input.scope = Some(Scope::Personal);
+        }
+        input
+    };
+    let project_fact = store
+        .save(
+            &b,
+            fact("Billing rounds to cents on the shared branch", false),
+            &work(&pid, "dev", &[], &[]),
+        )
+        .await
+        .unwrap()
+        .id;
+    let personal = store
+        .save(
+            &b,
+            fact("Payroll notes stay with their author", true),
+            &work(&pid, "dev", &[], &[]),
+        )
+        .await
+        .unwrap()
+        .id;
+    let branch = |id: String| {
+        let store = store.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT repo_branch FROM memories WHERE memory_id = $1",
+            )
+            .bind(id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    };
+    let mut report = state(&pid, "main");
+    report.merged_branches = strings(&["dev"]);
+    let out = store.repo_state(&a, &report).await.unwrap();
+    assert_eq!(
+        out.promoted, 1,
+        "only the other member's project fact moves"
+    );
+    assert_eq!(branch(project_fact).await.as_deref(), Some("main"));
+    assert_eq!(branch(personal).await.as_deref(), Some("dev"));
+    db.finish().await;
+}
+
 async fn saved_on(db: &TestDb, who: &str, pid: &str, title: &str, branch: &str) -> String {
     db.store
         .save(who, rule(title), &work(pid, branch, &["src/x.rs"], &[]))
