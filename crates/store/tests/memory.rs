@@ -3131,8 +3131,8 @@ async fn another_teams_project_name_does_not_change_the_share_suggestion() {
             &me,
             save_input(serde_json::json!({
                 "kind": "fact",
-                "title": "Secret Acquisition Plan reviews run on Fridays",
-                "summary": "Reviews named Secret Acquisition Plan are held on Fridays.",
+                "title": "Secret Acquisition Plan meetings run on Fridays",
+                "summary": "Meetings named Secret Acquisition Plan are held on Fridays.",
                 "reason": "Another team's project name must not change this reply."
             })),
             &WorkContext::default(),
