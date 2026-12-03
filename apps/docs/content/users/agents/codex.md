@@ -25,6 +25,7 @@ Supply the device token on stdin. On an existing device, run `cairn setup codex`
 
 - **MCP server**: Adds `mcp_servers.cairn` with `default_tools_approval_mode = "approve"` (including for `codex exec`).
 - **Trust hooks**: Trust the installed Cairn hooks when prompted in Codex.
-- **Instructions**: Writes global instructions to `${CODEX_HOME:-~/.codex}/AGENTS.md`. A non-empty `AGENTS.override.md` takes precedence if present.
+- **Instructions**: Writes the 350-byte pointer line to `${CODEX_HOME:-~/.codex}/AGENTS.md`. The hook delivers the full session instruction. A non-empty `AGENTS.override.md` takes precedence if present.
+- **Recall**: Name recall can add one "Cairn project" card, once per project and at most 3 per session, outside the 8-card budget. A personal memory saved in the project applies only there, except a rule or a preference.
 
 See [Codex hook details](../../technical/hooks/codex.md).

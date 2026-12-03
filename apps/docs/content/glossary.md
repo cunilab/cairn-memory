@@ -41,9 +41,13 @@ A person's working convention, such as how they want an agent to handle a choice
 
 General context that does not require fields specific to another kind. A note can be saved without a reason.
 
+### Status (kind)
+
+A memory kind with no fields. It records the current state of one place: the project, or your own personal or chat place. A newer status supersedes the older ones of that place. In a repository it defaults to project scope. Two saves of one place at the same moment leave one active.
+
 ### Handoff
 
-A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps the uncut source in detail. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
 
 ### Evidence
 
@@ -51,7 +55,7 @@ File paths, URLs, or other references that help someone verify a record. The rea
 
 ### Detail
 
-Optional long-form content on a memory. Search returns compact results, and a caller can request the full detail by ID.
+Optional long-form content on a memory, up to 8,000 characters. The summary stays short, and extra context goes here. Search returns compact results. Read the full detail with `memory_get` and `detail: true`.
 
 ### Alias
 
@@ -59,17 +63,33 @@ An alternate question used to express how someone might look for a memory. Alias
 
 ### Link
 
-A typed edge between memories. Cairn uses relations such as `relates`, `causes`, `fixes`, `depends_on`, `supersedes`, and `contradicts` to connect records and preserve history.
+A typed edge between memories. Cairn uses relations such as `relates`, `causes`, `fixes`, `depends_on`, `supersedes`, and `contradicts` to connect records and preserve history. Consolidation adds a `relates` link when two memories are at least 0.75 similar. Cross-project promotion uses 0.92.
+
+### Related
+
+An optional line on a save reply. It names up to two rules or decisions at a cosine similarity of at least 0.60 and asks you to check that the new memory still agrees. The line is `Related <kind> <id> '<title>': check it still agrees.` A save made from a chat gets none, including one shared into a project. Personal memories that apply only in another project are not related. Other lines come from your non-chat personal memories and the current project. Related does not affect rank.
+
+### Similar memory hint
+
+An optional line on a save reply that names an active memory of the same kind and cohort at a cosine similarity of at least 0.85. The save keeps its own record. Only exact duplicates can raise the proof count. See [Trust and corrections](users/memory/trust.md#corrections-links-and-forgetting).
+
+### Suggest
+
+An optional line on a save reply that offers a personal (not chat) gotcha, fact, or procedure to the Library. It does not affect rank.
 
 ## Visibility and access
 
 ### Scope
 
-The visibility boundary on a memory. Scope answers who can access a record. [Projects and scopes](users/memory/scopes.md)
+The visibility boundary on a memory: personal, project, or global (the Library). Scope answers who can access a record. A personal memory can also apply only where it was saved. [Projects and scopes](users/memory/scopes.md)
 
 ### Personal scope
 
-Visible to the owning account. A personal memory tagged to a Hermes chat also has a [chat boundary](#chat-tag).
+Visible to the owning account. A personal memory saved inside a project applies only there, except a rule or a preference, which applies everywhere. A personal memory saved in a chat stays in that chat, whatever its kind. Search and pins still show all of your own memories. A personal memory tagged to a Hermes chat also has a [chat boundary](#chat-tag).
+
+### Applies here
+
+The flag on a personal memory saved inside a project or chat, so that memory applies only in that place. Rules and preferences do not carry it.
 
 ### Project scope
 
@@ -77,11 +97,23 @@ Visible to members of the associated project. Archived project records remain av
 
 ### Global scope
 
-Visible to authenticated accounts on the Cairn server. The skill library is also shared server-wide.
+Visible to authenticated accounts on the Cairn server. The Library holds memories an agent saves with global scope. Those saves must pass the [Library guard](#library-guard). New Library entries start as candidates, and the Library is not part of the session brief. The skill library is also shared server-wide.
+
+### Library guard
+
+The check on an agent's Library save, using only that caller's projects. The text must not name a memory or project id, a repo file path, or a distinctive project name or org/repo. Otherwise the server returns 400 `Library entries must not name projects, repo files or memory ids (<reason>); save it with scope project instead.` Promotion checks the text it publishes. Short one-word project names are not checked.
 
 ### Project
 
 A memory namespace shared by members on a Cairn server. An account with the project ID in `.cairn/project.json` can join. [Project membership](users/memory/scopes.md#init-and-membership)
+
+### About line
+
+A one-line description of a project, at most 240 bytes. Cairn redacts it. Any member can set it with `cairn init --about "..."`, and the last write wins. The project owner can edit it on the project page.
+
+### Test project
+
+A project whose name starts with `E2E `. It shows like any other project until you archive it. Archiving one also forgets its handoffs.
 
 ### Checkout
 
@@ -115,7 +147,7 @@ A confidence label derived from the record's rank, status, and feedback. [Trust 
 
 ### New
 
-A record with candidate rank, such as a distilled observation or an unverified group-chat save. Candidates stay out of the L1 brief.
+A record with candidate rank, such as a distilled candidate note or an unverified group-chat save. Candidates stay out of the session brief. New Library entries start as candidates.
 
 ### Candidate
 
@@ -127,7 +159,11 @@ The usual trust label for a verified record without enough helpful feedback or r
 
 ### Proven
 
-Trust earned through at least two helpful votes or at least three saves of the same knowledge. It can give a memory priority in L1.
+Trust earned through at least two helpful votes or a proof count of at least three from exact repeat saves. Proven records come first in the brief one-liners, ahead of newer ones.
+
+### Re-learned
+
+A memory saved at least three times. It is listed in the brief one-liners. Fixes can show a copy-prompt card, "Review a lesson agents keep re-learning", for that memory.
 
 ### Doubted
 
@@ -143,7 +179,7 @@ The record status for a memory that has not been marked stale, superseded, or fo
 
 ### Superseded
 
-A record replaced by a newer one through a `supersedes` link. Cairn retains the old record and its history.
+A record replaced by a newer version through a `supersedes` link. Cairn retains the old record and its old text. Saving the same title and summary with a changed reason or detail creates that new version. An exact duplicate does not. A newer status supersedes the older statuses of the same place. Omitting detail on a reason-only correction keeps the stored detail. An empty detail clears it.
 
 ### Contradiction
 
@@ -159,7 +195,11 @@ A helpful or wrong vote. Memory votes affect confidence, and skill votes apply t
 
 ### Muting
 
-The automatic suppression of a repeatedly shown memory that goes unused. An explicit search hit, a fetch, or a helpful vote can unmute it. [Delivery rules](users/memory/layers.md#delivery-rules-and-budgeting)
+The automatic suppression of a repeatedly shown memory that goes unused. Rules and preferences are never muted. A search hit does not count as a use and does not revive a muted card. A `memory_get`, a helpful vote, or an agent save that supersedes the record does. [Delivery rules](users/memory/layers.md#delivery-rules-and-budgeting)
+
+### Seen
+
+A count of search hits on a memory. It is separate from used (`fetched`), which counts `memory_get` or an agent save that supersedes the record, and from shown, which counts brief and topic pushes.
 
 ## Recall and context
 
@@ -169,15 +209,15 @@ Delivery of relevant stored knowledge to an agent. Recall can happen automatical
 
 ### Session brief
 
-Opening context supplied to a supported agent. Pins lead the brief, followed by applicable handoff and essential memories.
+Opening context supplied to a supported agent. Pins (L0) lead. After the checkout handoff, one-line `{id, title}` entries (L1) list the current status, then rules, preferences and re-learned memories. Proven records come first, then the newest. Ceilings are 1,800 bytes and 1,200 bytes. Text is cut at a word boundary with `...`. A hidden project list feeds name recall and is not injected.
 
 ### L0 Identity
 
-Personal and current-project pins, split evenly between both scopes with spillover and ordered oldest first within each, at the start of the brief.
+Personal and current-project pins, the first part of the brief. They are split evenly between both scopes with spillover and ordered oldest first within each.
 
 ### L1 Essential
 
-Checkout handoff, personal preferences and rules, and eligible project rules, decisions, and gotchas. Proven records have priority.
+The second part of the brief: the checkout handoff, then one-line titles for the current status, rules, preferences and re-learned memories (saved at least three times). Proven records come first, then the newest. Plain project decisions and gotchas are not in this list. Many rules can push preferences into the overflow line, `N more rules and preferences (memory_search kind=rule or kind=preference)`.
 
 ### L2 Contextual
 
@@ -193,7 +233,11 @@ An owned personal or project memory selected to lead eligible briefs in L0. [Pin
 
 ### Card
 
-A compact summary that a brief or tool reply can include. The memory ID lets an agent fetch the full record.
+A compact summary that a brief or tool reply can include, or a one-line `{id, title}` in the brief. The memory ID lets an agent fetch the full record.
+
+### Name recall
+
+A card injected when a prompt or a non-Cairn tool result names another of your projects. The card starts with "Cairn project". Each project is shown once, at most 3 times per session, and never in a chat. This cap is separate from the 8-card budget.
 
 ### Hybrid retrieval
 
@@ -217,7 +261,7 @@ A filter that requires strong enough entity, lexical, or vector evidence before 
 
 ### Token budget
 
-A limit on how much search output is sent back to an agent. Briefs and contextual cards have separate byte limits.
+A limit on how much text is sent back to an agent. Briefs are limited to 1,800 bytes or 1,200 bytes. Contextual cards have a separate session budget. Name recall has its own cap.
 
 ## Capture and processing
 
@@ -235,15 +279,11 @@ A redacted event stored for background processing. Observations have a retention
 
 ### Distill
 
-Process observations into candidate notes, handoffs, or project digests at a checkpoint or session end. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
+Process observations into candidate notes and handoffs at a checkpoint or session end. The uncut source stays in detail. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
 
 ### Checkpoint
 
 A lifecycle boundary, such as a stop event or pre-compaction, at which Cairn can queue distillation before the session ends.
-
-### Digest
-
-A summary of recent activity in an attached project, generated during background processing.
 
 ### Job
 

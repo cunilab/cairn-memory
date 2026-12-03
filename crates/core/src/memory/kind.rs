@@ -9,7 +9,12 @@ pub fn expires_at(_kind: Kind, _system: bool, _scope: Scope, _created_at: i64) -
 /// The scope a save gets when the agent names none.
 pub fn default_scope(kind: Kind, has_project: bool) -> Scope {
     match kind {
-        Kind::Decision | Kind::Rule | Kind::Gotcha | Kind::Procedure | Kind::Fact
+        Kind::Decision
+        | Kind::Rule
+        | Kind::Gotcha
+        | Kind::Procedure
+        | Kind::Fact
+        | Kind::Status
             if has_project =>
         {
             Scope::Project
@@ -36,50 +41,46 @@ pub fn resolve_scope(
     Ok(scope)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn defaults_follow_the_policy_table() {
-        for kind in [
-            Kind::Decision,
-            Kind::Rule,
-            Kind::Gotcha,
-            Kind::Procedure,
-            Kind::Fact,
-        ] {
-            assert_eq!(resolve_scope(kind, None, true), Ok(Scope::Project));
-            assert_eq!(resolve_scope(kind, None, false), Ok(Scope::Personal));
-        }
-        assert_eq!(resolve_scope(Kind::Note, None, true), Ok(Scope::Personal));
-        assert_eq!(
-            resolve_scope(Kind::Preference, None, true),
-            Ok(Scope::Personal)
-        );
-        assert!(resolve_scope(Kind::Preference, Some(Scope::Project), true).is_err());
-        assert!(resolve_scope(Kind::Preference, Some(Scope::Global), true).is_err());
-        assert!(resolve_scope(Kind::Rule, Some(Scope::Project), false).is_err());
-        assert_eq!(
-            resolve_scope(Kind::Rule, Some(Scope::Global), false),
-            Ok(Scope::Global)
-        );
+/// Why a text cannot be a Library (global) entry, if it names a memory or project id, a repo
+/// file path, or a distinctive project name or `org/repo` as a whole phrase (ASCII case ignored).
+pub fn library_guard(text: &str, project_names: &[String]) -> Result<(), String> {
+    if let Some(id) = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .find(|word| (word.starts_with("mem_") || word.starts_with("proj_")) && word.len() > 8)
+    {
+        return Err(format!("it names the id {id}"));
     }
-
-    #[test]
-    fn expiry_follows_kind_and_origin() {
-        let at = |kind, system, scope| expires_at(kind, system, scope, 10);
-        for kind in [
-            Kind::Note,
-            Kind::Handoff,
-            Kind::Decision,
-            Kind::Gotcha,
-            Kind::Fact,
-            Kind::Rule,
-        ] {
-            assert_eq!(at(kind, true, Scope::Personal), None);
-            assert_eq!(at(kind, false, Scope::Project), None);
-            assert_eq!(at(kind, true, Scope::Global), None);
+    // A trailing :line or :line:column is part of the file, in prose and in evidence.
+    let prose = text
+        .split_whitespace()
+        .map(crate::process::entities::path_before_line)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some(path) =
+        crate::process::entities::derive(&[&prose], &crate::capture::WorkContext::default())
+            .into_iter()
+            .find(|entity| entity.kind == super::model::EntityKind::File)
+    {
+        return Err(format!("it names the repo file {}", path.name));
+    }
+    let lower = text.to_ascii_lowercase();
+    // shortcut: short single-word names ("main", "matrix") are too common to check; a
+    // distinctive name has several parts or 7+ characters. Upgrade if one-word names leak.
+    let distinctive =
+        |name: &&String| name.contains([' ', '-', '_', '.', '/']) || name.chars().count() >= 7;
+    for name in project_names.iter().filter(distinctive) {
+        let needle = name.to_ascii_lowercase();
+        let named = lower.match_indices(&needle).any(|(at, _)| {
+            let before = lower[..at].chars().next_back();
+            let after = lower[at + needle.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        });
+        if named {
+            return Err(format!("it names the project {name}"));
         }
     }
+    Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -44,11 +44,11 @@ const PROMPT_RELEVANCE_MIN: f32 = 0.60;
 const PUSH_TRUST: &str =
     "m.status <> 'stale' AND m.rank <> 'candidate' AND coalesce(u.wrong, 0) = 0";
 
-/// L1 ranks the normal and proven cases of Memory::trust before applying the card limit.
+/// L1 order: kind (rule, then preference, then the rest), then proven, then newest.
 fn essential_order() -> String {
     format!(
-        "ORDER BY (m.proof_count >= {PROVEN_SAVES} OR coalesce(u.helpful, 0) >= {PROVEN_HELPFUL}) DESC,
-                  (coalesce(u.fetched, 0)::bigint + coalesce(u.helpful, 0)) DESC,
+        "ORDER BY CASE m.kind WHEN 'rule' THEN 0 WHEN 'preference' THEN 1 ELSE 2 END,
+                  (m.proof_count >= {PROVEN_SAVES} OR coalesce(u.helpful, 0) >= {PROVEN_HELPFUL}) DESC,
                   m.updated_at DESC, m.memory_id"
     )
 }
@@ -142,6 +142,7 @@ impl Narrow {
                        OR ({alias}.scope = 'project' AND {alias}.project_id = ${first}
                            AND {alias}.kind IN ('rule','decision','gotcha','procedure')))
                   AND {alias}.status = 'active' AND {alias}.rank <> 'candidate'
+                  AND ({alias}.scope <> 'personal' OR NOT {alias}.applies_here OR {alias}.project_id IS NOT DISTINCT FROM ${first})
                   AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.memory_id = {alias}.memory_id AND u.wrong > 0)
                   AND {}
                   AND NOT EXISTS (SELECT 1 FROM session_shown s
@@ -532,7 +533,7 @@ impl Store {
     /// the search rule (`searchable`), so no hit can come from another person's private memory;
     /// the vector channel applies it inside the index scan. Hits pass the relevance gate, are
     /// scored `relevance * (1 + adjust)` and packed under the diversity cap, `budget` tokens and `limit`.
-    /// An agent read counts as a fetch; nothing else does.
+    /// A search hit counts as seen. A get or a supersede counts as a fetch.
     pub async fn search(
         &self,
         person_id: &str,
@@ -552,8 +553,7 @@ impl Store {
         }
         let cards = pack(&hits, limit, budget);
         let ids: Vec<String> = cards.results.iter().map(|c| c.id.clone()).collect();
-        self.mark_fetched(&ids).await?;
-        self.record_push_use(person_id, None, &ids, true).await?;
+        self.mark_seen(&ids).await?;
         Ok(cards)
     }
 
@@ -995,7 +995,8 @@ impl Store {
         let visible = visible("m", "$1");
         let project = "(m.scope = 'project' AND m.project_id = $2 AND EXISTS (
             SELECT 1 FROM project_members pm WHERE pm.project_id = $2 AND pm.person_id = $1))";
-        let personal = "(m.scope = 'personal' AND m.owner_id = $1)";
+        let personal = "(m.scope = 'personal' AND m.owner_id = $1
+            AND (NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $2))";
         let pins = fetch_brief_pins(
             &mut *tx,
             person_id,
@@ -1034,16 +1035,20 @@ impl Store {
         } else {
             None
         };
+        // Every visible rule is loaded so the overflow count includes the ones past the byte cap.
         let essentials = sqlx::query(&format!(
             "{MEMORY_SELECT}
               WHERE {visible} AND {PUSH_TRUST} AND {unmuted} AND m.pinned_at IS NULL AND m.memory_id <> ALL($4)
                 {} AND (m.memory_id = $5 OR (m.status = 'active' AND (
                     ({personal} AND m.kind IN ('preference','rule'))
-                    OR ({project} AND m.kind IN ('rule','decision','gotcha')
+                    OR ({project} AND m.kind = 'rule')
+                    OR (({personal} OR {project}) AND m.kind IN ('decision','gotcha','fact','procedure')
+                        AND m.proof_count >= {PROVEN_SAVES})
+                    OR (({personal} OR {project}) AND m.kind = 'status'
                         AND (m.repo_branch IS NULL OR m.repo_branch = $3
                              OR coalesce(m.repo_branch = (SELECT default_branch FROM projects WHERE project_id = $2),
                                          m.repo_branch IN ('main','master')))))))
-              {} LIMIT 32",
+              {}",
             chat_visibility("m", 6), essential_order()
         ))
         .bind(person_id)
@@ -1230,6 +1235,7 @@ impl Store {
                FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
               WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND {unmuted}
                 AND (m.scope <> 'project' OR m.project_id = $2)
+                AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $2)
                 AND m.kind IN ('gotcha', 'procedure') AND m.memory_id <> ALL($4)
                 AND {candidates} {} {error_match}
               ORDER BY (m.kind = 'gotcha') DESC, coalesce(u.helpful, 0) DESC,
@@ -1316,9 +1322,10 @@ impl Store {
                FROM memories m
                JOIN entities e ON e.memory_id = m.memory_id
                LEFT JOIN usage u ON u.memory_id = m.memory_id
-              WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND {unmuted} AND m.kind <> 'handoff'
+              WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND {unmuted} AND m.kind NOT IN ('handoff','status')
                 AND m.memory_id <> ALL($6){}
                 AND ($8::text IS NULL OR m.scope <> 'project' OR m.project_id = $3)
+                AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $3)
                 AND ((e.kind = 'file' AND e.name = $2) OR (e.kind = 'module' AND e.name = $4)
                      OR (e.kind = 'symbol' AND e.name = ANY($5)
                          AND (m.scope <> 'project' OR m.project_id = $3)))
@@ -1671,6 +1678,9 @@ fn entity_names(texts: &[&str], work: &WorkContext) -> Vec<String> {
         .into_iter()
         .map(|e| e.name)
         .collect();
+    for text in texts {
+        names.extend(entities::acronym_terms(text));
+    }
     names.sort();
     names.dedup();
     names

@@ -15,7 +15,7 @@ use std::process;
 const USAGE: &str = "Usage:
   cairn setup <server-url> [--agent claude|codex|opencode|grok|antigravity|hermes] [--remove|--keep-native-memory|--gateway]
   cairn setup <agent> [--remove|--gateway]
-  cairn init [name] [--yes]     (create or join; write .cairn/project.json; --yes re-registers an id the server lost)
+  cairn init [name] [--yes] [--about <text>]  (create or join; write .cairn/project.json; --yes re-registers an id the server lost; --about sets the one-line project description)
   cairn import claude-memory [--yes]
   cairn fixes [apply [fx_id]]  (list or apply this device's fixes)
   cairn doctor                  (check config, server, device, project, agents)
@@ -73,6 +73,7 @@ fn check_arguments(args: &[String]) -> Result<bool, Error> {
                 && args[0] == "update"
                 && matches!(value.as_str(), "--check" | "--refresh"))
             || (args[0] == "init" && value == "--yes")
+            || (args[0] == "init" && value == "--about")
             || (args[0] == "get" && index + 1 == args.len() && value == "--detail")
             || (index == 2 && args[0] == "import" && value == "--yes")
             || (args[0] == "setup"
@@ -245,8 +246,20 @@ fn setup(args: &[String]) -> Result<(), Error> {
 /// folder and the repository is `local:<folder name>`. Without a remote or project file,
 /// creates a new project. This never stages or commits.
 fn init(args: &[String]) -> Result<(), Error> {
+    let mut args: Vec<String> = args.to_vec();
+    let about = match args.iter().position(|arg| arg == "--about") {
+        Some(index) => {
+            let text = args.get(index + 1).cloned();
+            let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+                return Err(Error::Input("--about needs a text".to_owned()));
+            };
+            args.drain(index..=index + 1);
+            Some(text)
+        }
+        None => None,
+    };
     let yes = args.iter().any(|arg| arg == "--yes");
-    let args: Vec<String> = args.iter().filter(|arg| *arg != "--yes").cloned().collect();
+    let args: Vec<String> = args.into_iter().filter(|arg| arg != "--yes").collect();
     let name = match args.as_slice() {
         [] => None,
         [name] => Some(name.trim()),
@@ -277,6 +290,9 @@ fn init(args: &[String]) -> Result<(), Error> {
     }
     if let Some(name) = name.or_else(|| existing.as_ref().and_then(|file| file.name.as_deref())) {
         body["name"] = json!(name);
+    }
+    if let Some(text) = &about {
+        body["about"] = json!(text);
     }
     let created = client.post("/cairn-memory/projects/init", &body)?;
     let project_id = created["project_id"]

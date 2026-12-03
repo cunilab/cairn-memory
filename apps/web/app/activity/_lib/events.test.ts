@@ -43,6 +43,7 @@ test("fix and project audit events have explicit labels", () => {
   assert.equal(auditLabel("fix_failed"), "Fix failed");
   assert.equal(auditLabel("fix_copied"), "Copied a fix prompt");
   assert.equal(auditLabel("project_auto_joined"), "Joined a project automatically");
+  assert.equal(auditLabel("project_about_changed"), "Changed project about");
   assert.equal(auditLabel("memory_rewritten_by_admin"), "Rewrote a memory as admin");
 });
 

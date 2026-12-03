@@ -75,7 +75,8 @@ fn search_when_needed_then_get() {
         "Workers never block each other and there is one datastore."
     );
     assert_eq!(record["fields"]["alternatives"], json!(["Redis"]));
-    assert_eq!(server.fetched(&team.owner_id, &id), 2);
+    // 0.1.16: the search hit is only seen; the get is the one use.
+    assert_eq!(server.fetched(&team.owner_id, &id), 1);
 }
 
 /// Scenario 2: a save needs a reason; the same body twice is deduplicated.
@@ -204,15 +205,18 @@ fn memory_save_coaches_retry_and_explicit_correction() {
         );
     }
 
-    // Reason is outside identity, so this explicit correction updates the same row.
+    // Reason is outside identity, but an explicit correction is a new version (0.1.16).
+    // The old row stays as superseded with its old reason.
     let mut better = decision();
     better["supersedes"] = json!(id);
     let corrected = mcp.ok("memory_save", better.clone());
+    let new_id = corrected["id"].as_str().unwrap().to_owned();
+    assert_ne!(new_id, id);
     assert_eq!(
         corrected,
-        json!({"id": id, "status": "active", "deduplicated": true})
+        json!({"id": new_id, "status": "active", "deduplicated": false})
     );
-    let read = mcp.ok("memory_get", json!({"ids": [id]}));
+    let read = mcp.ok("memory_get", json!({"ids": [new_id, id]}));
     assert!(
         read["memories"][0]["trust"]
             .as_str()
@@ -220,26 +224,28 @@ fn memory_save_coaches_retry_and_explicit_correction() {
             .starts_with("normal")
     );
     assert_eq!(read["memories"][0]["reason"], better["reason"]);
+    assert_eq!(read["memories"][1]["status"], "superseded");
+    assert_eq!(read["memories"][1]["reason"], "Checked.");
 
     better.as_object_mut().unwrap().remove("supersedes");
     better["summary"] =
         json!("The background jobs run from a Postgres table claimed with SKIP LOCKED.");
     let close = mcp.ok("memory_save", better);
     let close_id = close["id"].as_str().unwrap();
-    assert_ne!(close_id, id);
+    assert_ne!(close_id, new_id.as_str());
     let [hint] = close["hints"].as_array().unwrap().as_slice() else {
         panic!("{close}");
     };
     let hint = hint.as_str().unwrap();
-    assert!(hint.starts_with(&format!("Looks like {id} 'Use Postgres SKIP LOCKED")));
-    assert!(hint.ends_with(&format!("Use supersedes={id}.")));
+    assert!(hint.starts_with(&format!("Looks like {new_id} 'Use Postgres SKIP LOCKED")));
+    assert!(hint.ends_with(&format!("Use supersedes={new_id}.")));
     let read = mcp.ok("memory_get", json!({"ids": [close_id]}));
     assert_eq!(read["memories"][0]["trust"], "new · awaiting confirmation");
     mcp.ok(
         "memory_feedback",
         json!({"id": close_id, "vote": "helpful"}),
     );
-    let read = mcp.ok("memory_get", json!({"ids": [close_id, id]}));
+    let read = mcp.ok("memory_get", json!({"ids": [close_id, new_id]}));
     assert!(
         read["memories"][0]["trust"]
             .as_str()

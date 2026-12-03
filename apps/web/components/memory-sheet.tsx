@@ -38,6 +38,7 @@ import { useResetOnHide } from "@/hooks/use-reset-on-hide";
 import { forgetMemoryImpact } from "@/lib/action-copy";
 import { ApiError, cairn } from "@/lib/cairn";
 import { branchActivityHref, sessionHref, sessionTitle } from "@/lib/provenance";
+import { whereLabel } from "@/app/memories/_lib/where-label";
 import { announceMemoriesChanged } from "@/lib/memory-events";
 import { TEXT_SIZES, textSizeHint } from "@/lib/memory-text";
 import { loginHref, SessionRequiredError } from "@/lib/session";
@@ -197,7 +198,7 @@ function Body({
         </details>
       ) : (
         <p className="text-sm text-muted-foreground">
-          No detail
+          No extra detail
           {canEdit ? (
             <>
               {" · "}
@@ -272,7 +273,7 @@ function Body({
           <dd>{memory.trust}</dd>
           <dt className="text-muted-foreground">Usage</dt>
           <dd className="tabular-nums">
-            Fetched {memory.usage.fetched} · helpful {memory.usage.helpful} · wrong {memory.usage.wrong} · detail opened {memory.usage.detail_opened}
+            Fetched {memory.usage.fetched} · seen in search {memory.usage.seen} · helpful {memory.usage.helpful} · wrong {memory.usage.wrong} · detail opened {memory.usage.detail_opened}
           </dd>
           <dt className="text-muted-foreground">Automatic recall</dt>
           <dd className="tabular-nums">pushed {memory.usage.pushed ?? 0}× · used {memory.usage.push_used ?? 0}×</dd>
@@ -478,7 +479,7 @@ export function MemorySheet() {
                     );
                   })()}
                   <span className="text-xs text-muted-foreground">
-                    {memory.project_name ?? words(memory.scope)}
+                    {whereLabel(memory)}
                     {memory.context.branch ? ` · ${memory.context.branch}` : ""}
                   </span>
                 </>

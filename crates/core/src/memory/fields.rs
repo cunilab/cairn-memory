@@ -57,6 +57,117 @@ fields_struct!(Fact { source: String });
 fields_struct!(Preference { example: String });
 fields_struct!(Note {});
 fields_struct!(Handoff { next_steps: Vec<String>, open_questions: Vec<String>, files: Vec<String> });
+fields_struct!(StatusFields {});
+
+/// `(key, true when the value is a list of texts)`.
+const DECISION_FIELDS: &[(&str, bool)] = &[
+    ("context", false),
+    ("alternatives", true),
+    ("consequences", false),
+];
+const RULE_FIELDS: &[(&str, bool)] = &[("exceptions", false)];
+const GOTCHA_FIELDS: &[(&str, bool)] = &[("symptom", false), ("cause", false), ("fix", false)];
+const PROCEDURE_FIELDS: &[(&str, bool)] = &[("steps", true), ("when", false)];
+const FACT_FIELDS: &[(&str, bool)] = &[("source", false)];
+const PREFERENCE_FIELDS: &[(&str, bool)] = &[("example", false)];
+const NOTE_FIELDS: &[(&str, bool)] = &[];
+const HANDOFF_FIELDS: &[(&str, bool)] = &[
+    ("next_steps", true),
+    ("open_questions", true),
+    ("files", true),
+];
+const STATUS_FIELDS_SPEC: &[(&str, bool)] = &[];
+
+fn field_spec(kind: Kind) -> &'static [(&'static str, bool)] {
+    match kind {
+        Kind::Decision => DECISION_FIELDS,
+        Kind::Rule => RULE_FIELDS,
+        Kind::Gotcha => GOTCHA_FIELDS,
+        Kind::Procedure => PROCEDURE_FIELDS,
+        Kind::Fact => FACT_FIELDS,
+        Kind::Preference => PREFERENCE_FIELDS,
+        Kind::Note => NOTE_FIELDS,
+        Kind::Handoff => HANDOFF_FIELDS,
+        Kind::Status => STATUS_FIELDS_SPEC,
+    }
+}
+
+fn kind_title(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Decision => "Decision",
+        Kind::Rule => "Rule",
+        Kind::Gotcha => "Gotcha",
+        Kind::Procedure => "Procedure",
+        Kind::Fact => "Fact",
+        Kind::Preference => "Preference",
+        Kind::Note => "Note",
+        Kind::Handoff => "Handoff",
+        Kind::Status => "Status",
+    }
+}
+
+fn field_list(spec: &[(&str, bool)]) -> String {
+    if spec.is_empty() {
+        return "none".to_owned();
+    }
+    spec.iter()
+        .map(|(key, list)| {
+            if *list {
+                format!("{key} (list of texts)")
+            } else {
+                format!("{key} (text)")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn is_text_list(value: &Value) -> bool {
+    value
+        .as_array()
+        .is_some_and(|items| items.iter().all(Value::is_string))
+}
+
+fn check_field_shape(kind: Kind, value: &Value) -> Result<(), Error> {
+    let Some(object) = value.as_object() else {
+        return Ok(());
+    };
+    let spec = field_spec(kind);
+    for (key, item) in object {
+        let Some((_, list)) = spec.iter().find(|(name, _)| *name == key) else {
+            return Err(shape_error(
+                kind,
+                &format!("\"{key}\" is not a {} field", kind.as_str()),
+                true,
+            ));
+        };
+        if *list && !is_text_list(item) {
+            return Err(shape_error(
+                kind,
+                &format!("{key} must be a list of texts, like [\"first\", \"second\"]"),
+                false,
+            ));
+        }
+        if !*list && !item.is_string() {
+            return Err(shape_error(kind, &format!("{key} must be text"), false));
+        }
+    }
+    Ok(())
+}
+
+fn shape_error(kind: Kind, problem: &str, unknown: bool) -> Error {
+    let more = if unknown {
+        " Put anything else in detail."
+    } else {
+        ""
+    };
+    Error::validation(format!(
+        "fields for {}: {problem}. {} fields: {}.{more}",
+        kind.as_str(),
+        kind_title(kind),
+        field_list(field_spec(kind)),
+    ))
+}
 
 /// Serialize only; the kind travels in `Memory::kind`.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -71,6 +182,7 @@ pub enum Fields {
     Preference(Preference),
     Note(Note),
     Handoff(Handoff),
+    Status(StatusFields),
 }
 
 impl Fields {
@@ -81,6 +193,7 @@ impl Fields {
             Some(value @ Value::Object(_)) => value,
             Some(_) => return Err(Error::validation("fields must be an object")),
         };
+        check_field_shape(kind, &value)?;
         let wrong = |error: serde_json::Error| {
             Error::validation(format!("fields for {}: {error}", kind.as_str()))
         };
@@ -93,6 +206,7 @@ impl Fields {
             Kind::Preference => Self::Preference(serde_json::from_value(value).map_err(wrong)?),
             Kind::Note => Self::Note(serde_json::from_value(value).map_err(wrong)?),
             Kind::Handoff => Self::Handoff(serde_json::from_value(value).map_err(wrong)?),
+            Kind::Status => Self::Status(serde_json::from_value(value).map_err(wrong)?),
         })
     }
 
@@ -111,6 +225,7 @@ impl Fields {
             Self::Preference(_) => Kind::Preference,
             Self::Note(_) => Kind::Note,
             Self::Handoff(_) => Kind::Handoff,
+            Self::Status(_) => Kind::Status,
         }
     }
 
@@ -150,6 +265,7 @@ impl Fields {
             Self::Fact(value) => label(&mut out, "source", "Source", &value.source),
             Self::Preference(value) => label(&mut out, "example", "Example", &value.example),
             Self::Note(_) => {}
+            Self::Status(_) => {}
             Self::Handoff(value) => {
                 for item in &value.next_steps {
                     label(&mut out, "next_steps", "Next steps", item);
@@ -197,3 +313,6 @@ impl Fields {
         Self::parse(kind, Some(value)).unwrap_or(self)
     }
 }
+
+#[cfg(test)]
+mod tests;

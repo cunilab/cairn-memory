@@ -813,7 +813,7 @@ async fn project_archive_keeps_console_reads_and_hides_agent_memory_until_restor
     assert!(ids(&app.post("search", search_body.clone(), &device).await).contains(&memory));
     let before = app.post("get", get_body.clone(), &device).await;
     assert_eq!(before["memories"][0]["detail"], "Detailed blueprint.");
-    assert_eq!(before["memories"][0]["trust"], "normal · used 1×");
+    assert_eq!(before["memories"][0]["trust"], "normal");
     assert!(
         app.post("session/brief", brief_body.clone(), &device).await["brief"]
             .as_str()
@@ -906,7 +906,7 @@ async fn project_archive_keeps_console_reads_and_hides_agent_memory_until_restor
     // Admin can restore even without project membership.
     assert!(app.post(&restore, json!(null), &admin).await["archived_at"].is_null());
     let mut expected = before;
-    expected["memories"][0]["trust"] = json!("normal · used 2×");
+    expected["memories"][0]["trust"] = json!("normal · used 1×");
     assert_eq!(app.post("get", get_body, &device).await, expected);
     assert!(ids(&app.post("search", search_body, &device).await).contains(&memory));
     assert!(
@@ -924,5 +924,103 @@ async fn project_archive_keeps_console_reads_and_hides_agent_memory_until_restor
         "SELECT action FROM audit_events WHERE subject_id = $1 AND action IN ('project_archived', 'project_restored') ORDER BY created_at"
     ).bind(pid).fetch_all(app.db.store.pool()).await.unwrap();
     assert_eq!(events, ["project_archived", "project_restored"]);
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn owner_sets_project_about() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("owner").await;
+    let stranger = app.member(&owner, "stranger").await;
+    let device = app.device(&owner, "laptop").await;
+    let created = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/about", "name": "About"}),
+            &device,
+        )
+        .await;
+    let id = created["project_id"].as_str().unwrap();
+
+    let updated = app
+        .post(
+            &format!("projects/{id}/about"),
+            json!({"about": "One line about the project."}),
+            &owner,
+        )
+        .await;
+    assert_eq!(updated["project_id"], id);
+    assert_eq!(updated["about"], "One line about the project.");
+
+    let (status, _) = app
+        .send(
+            "POST",
+            &format!("projects/{id}/about"),
+            json!({"about": "x".repeat(241)}),
+            Some(&owner),
+        )
+        .await;
+    assert_eq!(status, 400);
+
+    let (missing, _) = app
+        .send(
+            "POST",
+            "projects/proj_missing/about",
+            json!({"about": "nope"}),
+            Some(&owner),
+        )
+        .await;
+    let (denied, _) = app
+        .send(
+            "POST",
+            &format!("projects/{id}/about"),
+            json!({"about": "nope"}),
+            Some(&stranger),
+        )
+        .await;
+    assert_eq!(denied, missing);
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn init_about_is_stored_and_a_long_line_is_refused() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let created = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/about", "name": "About", "about": "Line one"}),
+            &device,
+        )
+        .await;
+    let id = created["project_id"].as_str().unwrap();
+    let listed = app.get("projects", &device).await;
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["project_id"] == id)
+        .unwrap();
+    assert_eq!(row["about"], "Line one");
+
+    let long = "x".repeat(241);
+    let (status, body) = app
+        .send(
+            "POST",
+            "projects/init",
+            json!({"repository": "github.com/acme/long-about", "name": "Long", "about": long}),
+            Some(&device),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    let listed = app.get("projects", &device).await;
+    let long_row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Long")
+        .unwrap();
+    assert_eq!(long_row["about"], "");
     app.finish().await;
 }

@@ -1,7 +1,6 @@
 //! Step 6c: git staleness, merge promotion, distillation into the store, expiry, topic cards.
 
 use cairn_core::capture::{ObservationInput, WorkContext};
-use cairn_core::memory::model::Rank;
 use cairn_core::memory::{Kind, Scope, Status};
 use cairn_store::memory::ListFilter;
 use cairn_store::repo::RepoState;
@@ -19,24 +18,6 @@ fn work(project: &str, branch: &str, files: &[&str], symbols: &[&str]) -> WorkCo
         symbols: symbols.iter().map(|s| (*s).to_owned()).collect(),
         ..WorkContext::default()
     }
-}
-
-/// `Session YYYY-MM-DD on {branch}`.
-fn session_title(title: &str, branch: &str) -> bool {
-    let Some(rest) = title.strip_prefix("Session ") else {
-        return false;
-    };
-    let Some(date) = rest.strip_suffix(&format!(" on {branch}")) else {
-        return false;
-    };
-    let bytes = date.as_bytes();
-    bytes.len() == 10
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -289,29 +270,6 @@ async fn merge_promotes_branch_and_expires_handoff() {
         store.end_session(&a, session).await.unwrap();
         assert!(store.distill_session(&a, session).await.unwrap().handoff);
     }
-    let notes = store
-        .list(
-            &a,
-            &ListFilter {
-                kind: Some(Kind::Note),
-                ..ListFilter::default()
-            },
-        )
-        .await
-        .unwrap()
-        .memories;
-    let feat_digest = notes
-        .iter()
-        .find(|m| m.context.branch.as_deref() == Some("feat"))
-        .expect("feat digest")
-        .id
-        .clone();
-    let other_digest = notes
-        .iter()
-        .find(|m| m.context.branch.as_deref() == Some("other"))
-        .expect("other digest")
-        .id
-        .clone();
     let handoffs = |branch: &'static str| {
         let (store, a, pid) = (store, a.clone(), pid.clone());
         async move {
@@ -331,33 +289,13 @@ async fn merge_promotes_branch_and_expires_handoff() {
     // the current branch is never "merged" into itself
     report.merged_branches = strings(&["feat", "main"]);
     let out = store.repo_state(&a, &report).await.unwrap();
-    // The feature-branch rule and that session's digest. The other branch stays.
-    assert_eq!(out.promoted, 2);
+    // The feature-branch rule moves. The other branch stays.
+    assert_eq!(out.promoted, 1);
     let moved = store.get(&a, &on_feature).await.unwrap();
     assert_eq!(moved.context.branch.as_deref(), Some("main"));
     assert_eq!(
         store
-            .get(&a, &feat_digest)
-            .await
-            .unwrap()
-            .context
-            .branch
-            .as_deref(),
-        Some("main")
-    );
-    assert_eq!(
-        store
             .get(&a, &on_other)
-            .await
-            .unwrap()
-            .context
-            .branch
-            .as_deref(),
-        Some("other")
-    );
-    assert_eq!(
-        store
-            .get(&a, &other_digest)
             .await
             .unwrap()
             .context
@@ -415,26 +353,6 @@ async fn distill_writes_system_gotcha_fact_and_one_handoff_per_checkout() {
     store.end_session(&a, "s1").await.unwrap();
     let first = store.distill_session(&a, "s1").await.unwrap();
     assert_eq!((first.notes, first.handoff), (2, true), "gotcha + fact");
-    let written = store
-        .list(
-            &a,
-            &ListFilter {
-                kind: Some(Kind::Note),
-                ..ListFilter::default()
-            },
-        )
-        .await
-        .unwrap()
-        .memories;
-    assert_eq!(written.len(), 1, "one digest");
-    assert_eq!(written[0].kind, Kind::Note);
-    assert_eq!(written[0].rank, Rank::Candidate);
-    assert!(
-        session_title(&written[0].title, "feat"),
-        "{}",
-        written[0].title
-    );
-    let digest_id = written[0].id.clone();
     // another session of the same checkout: the same notes and the same handoff dedupe
     store.end_session(&a, "s2").await.unwrap();
     let second = store.distill_session(&a, "s2").await.unwrap();
@@ -451,21 +369,10 @@ async fn distill_writes_system_gotcha_fact_and_one_handoff_per_checkout() {
         "one handoff per repo+branch+worktree"
     );
     assert!(of(Kind::Handoff)[0].title.starts_with("Handoff: feat"));
-    let digests: Vec<_> = all
-        .iter()
-        .filter(|m| m.title.starts_with("Session "))
-        .collect();
-    assert_eq!(
-        digests.len(),
-        1,
-        "the twin session restates the same digest"
-    );
-    assert_eq!(digests[0].id, digest_id);
-    assert_eq!(digests[0].kind, Kind::Note);
     assert!(
-        session_title(&digests[0].title, "feat"),
-        "{}",
-        digests[0].title
+        all.iter()
+            .all(|memory| !memory.title.starts_with("Session ")),
+        "no session digest"
     );
     let gotcha = of(Kind::Gotcha);
     assert_eq!(gotcha.len(), 1);
@@ -915,7 +822,7 @@ async fn repo_state_marks_stale_only_when_sure_the_file_is_gone() {
 }
 
 #[tokio::test]
-async fn repo_state_never_rewrites_another_members_branches_or_handoffs() {
+async fn repo_state_promotes_every_members_memories_but_not_handoffs() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -936,33 +843,13 @@ async fn repo_state_never_rewrites_another_members_branches_or_handoffs() {
     assert!(store.distill_session(&a, "sa").await.unwrap().handoff);
     store.end_session(&b, "sb").await.unwrap();
     assert!(store.distill_session(&b, "sb").await.unwrap().handoff);
-    let notes = store
-        .list(
-            &a,
-            &ListFilter {
-                kind: Some(Kind::Note),
-                ..ListFilter::default()
-            },
-        )
-        .await
-        .unwrap()
-        .memories;
-    let mine_digest = notes
-        .iter()
-        .find(|m| m.owner == a)
-        .expect("caller digest")
-        .id
-        .clone();
-    let their_digest = notes
-        .iter()
-        .find(|m| m.owner == b)
-        .expect("other member digest")
-        .id
-        .clone();
     let mut report = state(&pid, "main");
     report.merged_branches = strings(&["dev"]);
     let out = store.repo_state(&a, &report).await.unwrap();
-    assert_eq!(out.promoted, 2, "only the reporter's own rows move");
+    assert_eq!(
+        out.promoted, 2,
+        "every member's rows on the merged branch move"
+    );
     let branch = |id: String| {
         let store = store.clone();
         async move {
@@ -976,9 +863,7 @@ async fn repo_state_never_rewrites_another_members_branches_or_handoffs() {
         }
     };
     assert_eq!(branch(mine).await.as_deref(), Some("main"));
-    assert_eq!(branch(mine_digest).await.as_deref(), Some("main"));
-    assert_eq!(branch(theirs).await.as_deref(), Some("dev"));
-    assert_eq!(branch(their_digest).await.as_deref(), Some("dev"));
+    assert_eq!(branch(theirs).await.as_deref(), Some("main"));
     let expired: Vec<(String, bool)> = sqlx::query(
         "SELECT owner_id, coalesce(expires_at <= now(), false) AS expired FROM memories WHERE kind = 'handoff'",
     )
@@ -992,6 +877,146 @@ async fn repo_state_never_rewrites_another_members_branches_or_handoffs() {
     for (owner, expired) in expired {
         assert!(!expired, "{owner} handoff stays");
     }
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn merge_promotes_another_members_memory_and_keeps_its_date_handoff_and_status() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, a, b) = (&db.store, db.person("a").await, db.person("b").await);
+    let pid = project(&db, &a).await;
+    store.join_project(&b, &pid, None).await.unwrap();
+    let theirs = saved_on(&db, &b, &pid, "Billing rounds to cents", "dev").await;
+    let status_id = store
+        .save(
+            &b,
+            save_input(json!({
+                "kind": "status",
+                "scope": "project",
+                "title": "Feature plan stays on its branch",
+                "summary": "The feature plan describes work that has not merged.",
+                "reason": "because the test needs one"
+            })),
+            &work(&pid, "dev", &[], &[]),
+        )
+        .await
+        .unwrap()
+        .id;
+    store
+        .capture(&b, edit_capture("e2", "sb", "dev", "src/b.rs", &pid))
+        .await
+        .unwrap();
+    store.end_session(&b, "sb").await.unwrap();
+    assert!(store.distill_session(&b, "sb").await.unwrap().handoff);
+    let stamp = |id: String| {
+        let store = store.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT updated_at::text FROM memories WHERE memory_id = $1",
+            )
+            .bind(id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    };
+    let branch = |id: String| {
+        let store = store.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT repo_branch FROM memories WHERE memory_id = $1",
+            )
+            .bind(id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    };
+    let before = stamp(theirs.clone()).await;
+    let mut report = state(&pid, "main");
+    report.merged_branches = strings(&["dev"]);
+    let out = store.repo_state(&a, &report).await.unwrap();
+    assert_eq!(out.promoted, 1, "the other member's memory moves");
+    assert_eq!(branch(theirs.clone()).await.as_deref(), Some("main"));
+    assert_eq!(
+        stamp(theirs).await,
+        before,
+        "promotion leaves updated_at alone"
+    );
+    assert_eq!(branch(status_id).await.as_deref(), Some("dev"));
+    let handoff_branch: Option<String> = sqlx::query_scalar(
+        "SELECT repo_branch FROM memories WHERE kind = 'handoff' AND project_id = $1",
+    )
+    .bind(&pid)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(handoff_branch.as_deref(), Some("dev"));
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn merge_leaves_another_members_personal_memory_on_its_branch() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, a, b) = (&db.store, db.person("a").await, db.person("b").await);
+    let pid = project(&db, &a).await;
+    store.join_project(&b, &pid, None).await.unwrap();
+    let fact = |title: &str, personal: bool| {
+        let mut input = save_input(json!({
+            "kind": "fact",
+            "title": title,
+            "summary": format!("{title} is recorded for the branch promotion test."),
+            "reason": "because the test needs one",
+            "fields": {"source": "the branch promotion test"},
+        }));
+        if personal {
+            input.scope = Some(Scope::Personal);
+        }
+        input
+    };
+    let project_fact = store
+        .save(
+            &b,
+            fact("Billing rounds to cents on the shared branch", false),
+            &work(&pid, "dev", &[], &[]),
+        )
+        .await
+        .unwrap()
+        .id;
+    let personal = store
+        .save(
+            &b,
+            fact("Payroll notes stay with their author", true),
+            &work(&pid, "dev", &[], &[]),
+        )
+        .await
+        .unwrap()
+        .id;
+    let branch = |id: String| {
+        let store = store.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT repo_branch FROM memories WHERE memory_id = $1",
+            )
+            .bind(id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    };
+    let mut report = state(&pid, "main");
+    report.merged_branches = strings(&["dev"]);
+    let out = store.repo_state(&a, &report).await.unwrap();
+    assert_eq!(
+        out.promoted, 1,
+        "only the other member's project fact moves"
+    );
+    assert_eq!(branch(project_fact).await.as_deref(), Some("main"));
+    assert_eq!(branch(personal).await.as_deref(), Some("dev"));
     db.finish().await;
 }
 

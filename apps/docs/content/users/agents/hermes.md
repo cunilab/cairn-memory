@@ -17,9 +17,9 @@ flowchart TD
   Plugin[Hooks] -->|Tool events| Server
 ```
 
-The provider prefetches at turn start and supplies native tools. Hermes cannot extend a finished turn, so after a turn that edited files, Cairn's one save reminder arrives with your next prompt, also when you resume that session later. The plugin captures tool activity and returns failed-command warnings. A coding checkout uses project and personal memory. A [gateway profile](hermes-gateway.md) can also keep chat-tagged personal memories.
+The provider prefetches at turn start and supplies native tools. Hermes cannot extend a finished turn, so after a turn that edited files, Cairn's one save reminder arrives with your next prompt, also when you resume that session later. The plugin captures tool activity and returns failed-command warnings. A coding checkout uses project and personal memory. A personal memory saved inside the project applies only there, except a rule or a preference. Name recall can add one "Cairn project" card, at most 3 per session, outside the 8-card budget. A [gateway profile](hermes-gateway.md) can also keep chat-tagged personal memories.
 
-Starting with Cairn 0.1.14, Hermes's system prompt carries the global session instruction or the current checkout's project override if you're a member. Start a new conversation after editing the instruction. Resuming a conversation can reuse its previous system prompt.
+Hermes's system prompt carries the session instruction, or the current checkout's project override if you are a member. The default is 276 bytes. The summary stays short, and the instruction tells the agent to put extra context in `detail`. Start a new conversation after editing the instruction. Resuming a conversation can reuse its previous system prompt.
 
 ## Check the Hermes version
 
@@ -50,7 +50,7 @@ hermes plugins list
 
 - **Memory provider**: Updates `config.yaml` to set `memory.provider: cairn-memory`.
 - **Plugin enabled**: Enables `plugins/cairn-memory/` in `plugins.enabled`.
-- **Instruction**: Adds a managed instruction block to `SOUL.md`.
+- **Instruction**: Adds the 350-byte pointer line to `SOUL.md`. The hook delivers the full session instruction. Update the Cairn plugin and restart Hermes so the tools pick up field shapes. `alternatives` and `steps` are lists of texts. Send only the kind’s keys, and put anything else in `detail`.
 - **Native tools**: The provider supplies memory and skill tools directly without separate MCP configuration ([Hermes provider tools](../reference/mcp.md#hermes-provider-tools)).
 - **Removal**: Run `cairn setup hermes --remove` to restore the previous memory provider.
 

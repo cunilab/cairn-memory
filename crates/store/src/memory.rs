@@ -9,6 +9,7 @@ use cairn_core::memory::{
     Context, Entity, EntityKind, Fields, Kind, Link, Memory, Relation, SaveInput, Scope, Status,
     TrustLevel, Usage,
 };
+use cairn_core::process::consolidate::SIMILAR_AT;
 use cairn_core::process::jobs::JobKind;
 use cairn_core::process::prepare::prepare_coached_save;
 use cairn_core::process::{NewMemory, Origin, prepare_save};
@@ -100,7 +101,7 @@ macro_rules! memory_columns {
         concat!(
             "SELECT m.memory_id, m.owner_id, m.project_id, m.scope, m.kind,
     m.title, m.summary, m.reason, ", $detail, " AS detail, m.fields, m.evidence, m.evidence_count, m.evidence_hash,
-    m.identity_hash, m.chat_id_hash, m.repo, m.repo_branch, m.repo_worktree, m.repo_commit, m.status, m.rank,
+    m.identity_hash, m.chat_id_hash, m.applies_here, m.repo, m.repo_branch, m.repo_worktree, m.repo_commit, m.status, m.rank,
     m.proof_count, EXTRACT(EPOCH FROM m.faded_at)::bigint AS faded_at, (m.edited_by IS NOT NULL) AS edited_by,
     m.origin, m.stale_cause,
     EXTRACT(EPOCH FROM m.pinned_at)::bigint AS pinned_at, m.pin_position,
@@ -212,6 +213,7 @@ pub(crate) fn memory_from_row(row: &PgRow) -> Result<Memory> {
             .map(cairn_core::capture::ChatHash::try_from)
             .transpose()
             .map_err(|error| StoreError::Validation(error.into()))?,
+        applies_here: row.try_get("applies_here")?,
         usage: Usage {
             fetched: row.try_get::<i32, _>("fetched")?.max(0) as u32,
             shown: row.try_get::<i32, _>("shown")?.max(0) as u32,
@@ -260,6 +262,10 @@ pub struct Saved {
     /// True when an identical memory already existed; nothing new was written.
     pub deduplicated: bool,
     pub hints: Vec<String>,
+    /// Up to two existing rules or decisions close to a new save, to check for conflicts.
+    pub related: Vec<String>,
+    /// One optional hint to share a new memory more widely; never affects rank.
+    pub suggest: Option<String>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -359,8 +365,16 @@ impl Store {
         input: SaveInput,
         work: &WorkContext,
     ) -> Result<Saved> {
-        self.save_as(person_id, input, work, SaveSource::StrictAgent, None, None)
-            .await
+        self.save_as(
+            person_id,
+            input,
+            work,
+            SaveSource::StrictAgent,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     /// Explicit agent save with advisory coaching and optional device provenance.
@@ -371,8 +385,16 @@ impl Store {
         work: &WorkContext,
         device_id: Option<&str>,
     ) -> Result<Saved> {
-        self.save_as(person_id, input, work, SaveSource::Agent, device_id, None)
-            .await
+        self.save_as(
+            person_id,
+            input,
+            work,
+            SaveSource::Agent,
+            device_id,
+            None,
+            None,
+        )
+        .await
     }
 
     /// An agent save that records provenance when `session_id` is an existing session.
@@ -392,10 +414,55 @@ impl Store {
             SaveSource::Agent,
             device_id,
             session_id,
+            None,
         )
         .await
     }
 
+    /// `save_from_session`, plus the caller's embedding of this save. `None` inserts as today.
+    pub async fn save_from_session_with_embedding(
+        &self,
+        person_id: &str,
+        input: SaveInput,
+        work: &WorkContext,
+        device_id: Option<&str>,
+        session_id: Option<&str>,
+        embedding: Option<Vec<f32>>,
+    ) -> Result<Saved> {
+        self.save_as(
+            person_id,
+            input,
+            work,
+            SaveSource::Agent,
+            device_id,
+            session_id,
+            embedding,
+        )
+        .await
+    }
+
+    /// A system save with an optional vector. Tests use it for the related list.
+    #[cfg(feature = "testing")]
+    pub async fn save_system_with_embedding(
+        &self,
+        person_id: &str,
+        input: SaveInput,
+        work: &WorkContext,
+        embedding: Option<Vec<f32>>,
+    ) -> Result<Saved> {
+        self.save_as(
+            person_id,
+            input,
+            work,
+            SaveSource::System,
+            None,
+            None,
+            embedding,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // the save path threads its context through; a struct would only rename it
     pub(crate) async fn save_as(
         &self,
         person_id: &str,
@@ -404,6 +471,7 @@ impl Store {
         source: SaveSource,
         device_id: Option<&str>,
         session_id: Option<&str>,
+        embedding: Option<Vec<f32>>,
     ) -> Result<Saved> {
         let mut project_id = if work.chat.is_none() {
             self.context_project(person_id, work, device_id).await?
@@ -415,6 +483,8 @@ impl Store {
             project_id =
                 resolve_chat_project(&mut *tx, person_id, work.project_id.as_deref()).await?;
         }
+        let count_supersede = matches!(source, SaveSource::Agent | SaveSource::StrictAgent);
+        let superseded = input.supersedes.clone();
         let saved = save_in_tx(
             &mut tx,
             person_id,
@@ -423,6 +493,7 @@ impl Store {
             source,
             device_id,
             project_id.as_deref(),
+            embedding.as_deref(),
         )
         .await?;
         if !saved.deduplicated
@@ -432,6 +503,11 @@ impl Store {
                 .await?;
         }
         tx.commit().await?;
+        if count_supersede && let Some(target) = superseded.filter(|target| target != &saved.id) {
+            self.mark_fetched(std::slice::from_ref(&target)).await?;
+            self.record_push_use(person_id, session_id, std::slice::from_ref(&target), true)
+                .await?;
+        }
         Ok(saved)
     }
 
@@ -541,9 +617,32 @@ impl Store {
         Ok(memories.remove(0))
     }
 
-    /// Counts an explicit fetch by an agent (`get` or search).
+    /// Counts an explicit use (`get`, or an agent save that supersedes this memory).
     pub async fn mark_fetched(&self, memory_ids: &[String]) -> Result<()> {
         self.mark_agent_read(memory_ids, false).await
+    }
+
+    /// Counts a search hit. A hit is seen, not used.
+    pub async fn mark_seen(&self, memory_ids: &[String]) -> Result<()> {
+        if memory_ids.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        let ids: Vec<&str> = memory_ids.iter().map(String::as_str).collect();
+        match crate::project::lock_memory_projects(&mut tx, &ids).await {
+            Err(StoreError::Conflict(_)) => return Ok(()),
+            result => result?,
+        }
+        sqlx::query(
+            "INSERT INTO usage (memory_id, seen)
+             SELECT memory_id, 1 FROM memories WHERE memory_id = ANY($1) ORDER BY memory_id
+             ON CONFLICT (memory_id) DO UPDATE SET seen = usage.seen + 1",
+        )
+        .bind(memory_ids)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// A full-detail get is also a fetch. Count both in the same transaction.
@@ -1172,6 +1271,18 @@ pub(crate) async fn link_tx(
                 "cannot supersede another person's memory".into(),
             ));
         }
+        let reverse: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM links WHERE source_id = $1 AND target_id = $2 AND relation = 'supersedes')",
+        )
+        .bind(target)
+        .bind(source)
+        .fetch_one(&mut *tx)
+        .await?;
+        if reverse {
+            return Err(StoreError::Validation(format!(
+                "{target} already replaces {source}; change the text to save it as a new version."
+            )));
+        }
     }
     sqlx::query(
         "INSERT INTO links (source_id, target_id, relation, origin) VALUES ($1, $2, $3, 'agent')
@@ -1189,6 +1300,104 @@ pub(crate) async fn link_tx(
             .await?;
     }
     Ok(())
+}
+
+struct Target {
+    scope: Scope,
+    project_id: Option<String>,
+    status: Status,
+    identity_hash: String,
+    detail: String,
+}
+
+/// One correction-target read. `for_update` holds the row until the transaction ends.
+async fn correction_row(
+    tx: &mut PgConnection,
+    person_id: &str,
+    target: &str,
+    chat_hash: Option<&str>,
+    for_update: bool,
+) -> Result<Option<PgRow>> {
+    let lock = if for_update { " FOR UPDATE" } else { "" };
+    Ok(sqlx::query(&format!(
+        "SELECT m.owner_id, m.scope, m.project_id, m.status, m.identity_hash, m.detail
+           FROM memories m WHERE m.memory_id = $2 AND {}
+            AND m.chat_id_hash IS NOT DISTINCT FROM $3{lock}",
+        visible("m", "$1")
+    ))
+    .bind(person_id)
+    .bind(target)
+    .bind(chat_hash)
+    .fetch_optional(&mut *tx)
+    .await?)
+}
+
+/// Authorizes a correction target, then locks it. Missing and hidden targets share one
+/// not-found error, so the caller learns nothing about a row they cannot see.
+async fn correction_target(
+    tx: &mut PgConnection,
+    person_id: &str,
+    new: &NewMemory,
+    project_id: Option<&str>,
+) -> Result<Option<Target>> {
+    let Some(target) = new.supersedes.as_deref() else {
+        return Ok(None);
+    };
+    // The project being written is refused before a hidden target looks missing.
+    // No row lock here: project locks are taken below, in id order, after this read.
+    if new.scope == Scope::Project
+        && let Some(id) = project_id
+    {
+        crate::project::reject_archived_project(tx, id).await?;
+    }
+    let chat_hash = new.chat_id_hash.as_ref().map(|hash| hash.as_str());
+    let row = correction_row(tx, person_id, target, chat_hash, false)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(format!("memory {target}")))?;
+    let owner: String = row.try_get("owner_id")?;
+    let scope: Scope = parse(&row, "scope")?;
+    let target_project: Option<String> = row.try_get("project_id")?;
+    let same_project = scope == Scope::Project
+        && new.scope == Scope::Project
+        && target_project.as_deref() == project_id;
+    if owner != person_id && !same_project {
+        return Err(StoreError::Forbidden(
+            "cannot supersede another person's memory".into(),
+        ));
+    }
+    // Lock order: status place, projects, then memory rows, the same order archive uses.
+    let mut project_ids: Vec<&str> = Vec::new();
+    if new.scope == Scope::Project
+        && let Some(id) = project_id
+    {
+        project_ids.push(id);
+    }
+    if scope == Scope::Project
+        && let Some(id) = target_project.as_deref()
+        && !project_ids.contains(&id)
+    {
+        project_ids.push(id);
+    }
+    project_ids.sort_unstable();
+    for id in project_ids {
+        lock_project_memory(tx, Scope::Project, Some(id)).await?;
+    }
+    let row = correction_row(tx, person_id, target, chat_hash, true)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(format!("memory {target}")))?;
+    let status: Status = parse(&row, "status")?;
+    if status != Status::Active && status != Status::Stale {
+        return Err(StoreError::Conflict(format!(
+            "{target} is no longer the current version; get its current version and save again with supersedes set to it."
+        )));
+    }
+    Ok(Some(Target {
+        scope: parse(&row, "scope")?,
+        project_id: row.try_get("project_id")?,
+        status,
+        identity_hash: row.try_get("identity_hash")?,
+        detail: row.try_get("detail")?,
+    }))
 }
 
 /// A read confirms system candidates. Agent candidates need a correction or a helpful vote.
@@ -1211,6 +1420,7 @@ pub(crate) async fn promote_candidates<'e>(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)] // the save path threads its context through; a struct would only rename it
 pub(crate) async fn save_in_tx(
     tx: &mut PgConnection,
     person_id: &str,
@@ -1219,6 +1429,7 @@ pub(crate) async fn save_in_tx(
     source: SaveSource,
     device_id: Option<&str>,
     project_id: Option<&str>,
+    embedding: Option<&[f32]>,
 ) -> Result<Saved> {
     let aliases: Vec<String> = input
         .aliases
@@ -1248,6 +1459,41 @@ pub(crate) async fn save_in_tx(
     if let SaveSource::ImportedChat(hash) = &source {
         new.tag_chat(hash.clone(), true);
     }
+    let effective_project = if new.scope == Scope::Global || new.chat_id_hash.is_some() {
+        None
+    } else {
+        project_id
+    };
+    if new.kind == Kind::Status {
+        lock_status_place(
+            tx,
+            new.scope,
+            effective_project,
+            new.chat_id_hash.as_ref().map(|hash| hash.as_str()),
+            person_id,
+        )
+        .await?;
+    }
+    if let Some(target) = correction_target(tx, person_id, &new, effective_project).await? {
+        // A reason-only correction keeps the detail, but never carries it into a wider scope.
+        if new.detail.is_none()
+            && matches!(target.status, Status::Active | Status::Stale)
+            && target.identity_hash == new.identity_hash
+            && target.scope == new.scope
+            && target.project_id.as_deref() == effective_project
+            && !target.detail.is_empty()
+        {
+            new.detail = Some(target.detail);
+        }
+    }
+    if new.scope == Scope::Global
+        && new.origin == Origin::Agent
+        && let Err(reason) = library_check(tx, person_id, &new, &aliases).await?
+    {
+        return Err(StoreError::Validation(format!(
+            "Library entries must not name projects, repo files or memory ids ({reason}); save it with scope project instead."
+        )));
+    }
     let saved = insert_memory(
         tx,
         person_id,
@@ -1256,6 +1502,7 @@ pub(crate) async fn save_in_tx(
         None,
         device_id,
         matches!(source, SaveSource::Agent),
+        embedding,
     )
     .await?;
     if !saved.deduplicated {
@@ -1277,56 +1524,60 @@ async fn lock_project_memory(
     Ok(())
 }
 
-/// Inserts a derived memory with its entities, usage row, agent links and embed job. An identical
-/// memory (same owner, scope, project and identity hash) returns as a duplicate. A forgotten one
-/// is a 409. `fixed_id` is for a caller that already chose the id.
-pub(crate) async fn insert_memory(
+/// Frees the identity slot so a successor with the same kind, title, summary and fields can
+/// insert. Retires this version, or a superseded row still holding the hash. Returns whether a
+/// row was retired.
+async fn retire_identity_holder(
     tx: &mut PgConnection,
+    owner_id: &str,
+    scope: &str,
+    project_id: Option<&str>,
+    identity_hash: &str,
+    version_id: &str,
+) -> Result<bool> {
+    let holder: Option<(String, String)> = sqlx::query_as(
+        "SELECT memory_id, status FROM memories
+          WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '')
+            AND identity_hash = $4 FOR UPDATE",
+    )
+    .bind(owner_id)
+    .bind(scope)
+    .bind(project_id)
+    .bind(identity_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((holder, status)) = holder
+        && (holder == version_id || status == Status::Superseded.as_str())
+    {
+        let retired = cairn_core::id::sha256_hex(&["superseded", &holder, identity_hash]);
+        sqlx::query("UPDATE memories SET identity_hash=$2 WHERE memory_id=$1")
+            .bind(&holder)
+            .bind(retired)
+            .execute(&mut *tx)
+            .await?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn insert_memory_row(
+    tx: &mut PgConnection,
+    id: &str,
     person_id: &str,
     project_id: Option<&str>,
     new: &NewMemory,
-    fixed_id: Option<&str>,
     device_id: Option<&str>,
-    coach: bool,
-) -> Result<Saved> {
-    lock_project_memory(tx, new.scope, project_id).await?;
-    let project_id = if new.scope == Scope::Global || new.chat_id_hash.is_some() {
-        None
-    } else {
-        project_id
-    };
-    let id = fixed_id.map_or_else(|| new_id("mem"), str::to_owned);
-    let mut hints = if coach && new.kind != Kind::Handoff {
-        let duplicate = crate::consolidate::save_duplicate(tx, person_id, project_id, new).await?;
-        save_hints(
-            &new.title,
-            &new.summary,
-            &new.reason,
-            &new.fields,
-            duplicate
-                .as_ref()
-                .map(|(id, title)| (id.as_str(), title.as_str())),
-        )
-    } else {
-        Vec::new()
-    };
-    let rank = if new.chat_candidate
-        || !hints.is_empty()
-        || (new.origin == Origin::System && new.kind != Kind::Handoff && new.scope != Scope::Global)
-    {
-        Rank::Candidate
-    } else {
-        Rank::Normal
-    };
-    let inserted: Option<String> = sqlx::query_scalar(
+    rank: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
         "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary, reason, fields,
                                evidence, evidence_count, evidence_hash, identity_hash,
-                               repo, repo_branch, repo_worktree, repo_commit, expires_at, origin, device_id, rank, detail, chat_id_hash)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, to_timestamp($18), $19, $20, $21, $22, $23)
+                               repo, repo_branch, repo_worktree, repo_commit, expires_at, origin, device_id, rank, detail, chat_id_hash, applies_here)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, to_timestamp($18), $19, $20, $21, $22, $23, $24)
          ON CONFLICT (owner_id, scope, (coalesce(project_id, '')), identity_hash) DO NOTHING
          RETURNING memory_id",
     )
-    .bind(&id)
+    .bind(id)
     .bind(person_id)
     .bind(project_id)
     .bind(new.scope.as_str())
@@ -1346,14 +1597,240 @@ pub(crate) async fn insert_memory(
     .bind(new.expires_at.map(|t| t as f64))
     .bind(new.origin.as_str())
     .bind(device_id)
-    .bind(rank.as_str())
+    .bind(rank)
     .bind(new.detail.as_deref().unwrap_or_default())
     .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
+    .bind(new.applies_here)
     .fetch_optional(&mut *tx)
+    .await?)
+}
+
+/// A new save lists existing rules and decisions at least this close as related.
+const RELATED_AT: f32 = 0.60;
+
+/// The closest active neighbour at cosine >= `SIMILAR_AT` in this save's cohort, if the caller
+/// supplied a vector. Exact-identity rows are left for the conflict path. Global, system, handoff,
+/// status, `supersedes` and `contradicts` saves get no similar hint.
+async fn nearest_similar(
+    tx: &mut PgConnection,
+    person_id: &str,
+    project_id: Option<&str>,
+    new: &NewMemory,
+    vector: &[f32],
+) -> Result<Option<(String, String)>> {
+    if new.origin != Origin::Agent
+        || new.kind == Kind::Handoff
+        || new.kind == Kind::Status
+        || new.supersedes.is_some()
+        || new.contradicts.is_some()
+        || new.scope == Scope::Global
+    {
+        return Ok(None);
+    }
+    let vector = crate::embed::vector_text(vector);
+    let threshold = f64::from(SIMILAR_AT);
+    let similar = match new.scope {
+        Scope::Personal => {
+            sqlx::query_as(
+                "WITH cohort AS MATERIALIZED (
+                    SELECT m.memory_id, m.title, m.embedding FROM memories m
+                     WHERE m.embedding IS NOT NULL AND m.status = 'active'
+                       AND m.kind = $4 AND m.scope = 'personal' AND m.owner_id = $2
+                       AND m.chat_id_hash IS NOT DISTINCT FROM $7
+                       -- rules and preferences apply everywhere; other personal kinds stay in the place they were saved
+                       AND (m.kind IN ('rule','preference') OR coalesce(m.project_id, '') = coalesce($3, ''))
+                       AND NOT (m.identity_hash = $5 AND coalesce(m.project_id, '') = coalesce($3, ''))
+                 )
+                 SELECT memory_id, title FROM cohort
+                  WHERE 1 - (embedding <=> $1::vector) >= $6
+                  ORDER BY embedding <=> $1::vector, memory_id
+                  LIMIT 1",
+            )
+            .bind(&vector)
+            .bind(person_id)
+            .bind(project_id)
+            .bind(new.kind.as_str())
+            .bind(&new.identity_hash)
+            .bind(threshold)
+            .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
+            .fetch_optional(&mut *tx)
+            .await?
+        }
+        Scope::Project => {
+            let Some(project_id) = project_id else {
+                return Ok(None);
+            };
+            sqlx::query_as(
+                "WITH cohort AS MATERIALIZED (
+                    SELECT m.memory_id, m.title, m.embedding FROM memories m
+                     WHERE m.embedding IS NOT NULL AND m.status = 'active'
+                       AND m.kind = $4 AND m.scope = 'project' AND m.project_id = $3
+                       AND EXISTS (SELECT 1 FROM project_members pm
+                                    WHERE pm.project_id = m.project_id AND pm.person_id = m.owner_id)
+                       AND NOT (m.owner_id = $2 AND m.identity_hash = $5
+                                AND coalesce(m.project_id, '') = coalesce($3, ''))
+                 )
+                 SELECT memory_id, title FROM cohort
+                  WHERE 1 - (embedding <=> $1::vector) >= $6
+                  ORDER BY embedding <=> $1::vector, memory_id
+                  LIMIT 1",
+            )
+            .bind(&vector)
+            .bind(person_id)
+            .bind(project_id)
+            .bind(new.kind.as_str())
+            .bind(&new.identity_hash)
+            .bind(threshold)
+            .fetch_optional(&mut *tx)
+            .await?
+        }
+        Scope::Global => None,
+    };
+    Ok(similar)
+}
+
+/// Up to two active rules or decisions in this save's personal (not chat) or project cohort, closest first. Chat saves get none.
+async fn related_lines(
+    tx: &mut PgConnection,
+    id: &str,
+    person_id: &str,
+    project_id: Option<&str>,
+    vector: &[f32],
+) -> Result<Vec<String>> {
+    let vector = crate::embed::vector_text(vector);
+    let rows = sqlx::query(
+        "SELECT m.memory_id, m.kind, m.title
+           FROM memories m
+          WHERE m.status = 'active' AND m.kind IN ('rule','decision') AND m.memory_id <> $1
+            AND m.embedding IS NOT NULL
+            AND ((m.scope = 'personal' AND m.owner_id = $2 AND m.chat_id_hash IS NULL
+                  AND (NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $3))
+                 OR (m.scope = 'project' AND m.project_id IS NOT DISTINCT FROM $3 AND $3 IS NOT NULL))
+            AND 1 - (m.embedding <=> $4::vector) >= $5
+          ORDER BY m.embedding <=> $4::vector
+          LIMIT 2",
+    )
+    .bind(id)
+    .bind(person_id)
+    .bind(project_id)
+    .bind(&vector)
+    .bind(f64::from(RELATED_AT))
+    .fetch_all(&mut *tx)
     .await?;
-    let Some(id) = inserted else {
+    let mut lines = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: String = row.try_get("memory_id")?;
+        let kind: String = row.try_get("kind")?;
+        let title: String = row.try_get("title")?;
+        let title: String = title.chars().take(60).collect();
+        lines.push(format!(
+            "Related {kind} {id} '{title}': check it still agrees."
+        ));
+    }
+    Ok(lines)
+}
+
+/// The advisory-lock key for one status place.
+/// Scope, effective project, chat hash, and the owner for non-project scopes.
+fn status_place_key(
+    scope: Scope,
+    project_id: Option<&str>,
+    chat_hash: Option<&str>,
+    owner: &str,
+) -> String {
+    let owner = if scope == Scope::Project { "" } else { owner };
+    format!(
+        "status:{}:{}:{}:{}",
+        scope.as_str(),
+        project_id.unwrap_or(""),
+        chat_hash.unwrap_or(""),
+        owner
+    )
+}
+
+/// Serializes status saves of one place, so two first statuses cannot both stay active.
+async fn lock_status_place(
+    tx: &mut PgConnection,
+    scope: Scope,
+    project_id: Option<&str>,
+    chat_hash: Option<&str>,
+    owner: &str,
+) -> Result<()> {
+    let place = status_place_key(scope, project_id, chat_hash, owner);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(&place)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
+/// Inserts a derived memory with its entities, usage row, agent links and embed job. An identical
+/// memory (same owner, scope, project and identity hash) returns as a duplicate. A forgotten one
+/// is a 409. `fixed_id` is for a caller that already chose the id.
+#[allow(clippy::too_many_arguments)] // the save path threads its context through; a struct would only rename it
+pub(crate) async fn insert_memory(
+    tx: &mut PgConnection,
+    person_id: &str,
+    project_id: Option<&str>,
+    new: &NewMemory,
+    fixed_id: Option<&str>,
+    device_id: Option<&str>,
+    coach: bool,
+    embedding: Option<&[f32]>,
+) -> Result<Saved> {
+    lock_project_memory(tx, new.scope, project_id).await?;
+    let project_id = if new.scope == Scope::Global || new.chat_id_hash.is_some() {
+        None
+    } else {
+        project_id
+    };
+    if new.kind == Kind::Status {
+        lock_status_place(
+            tx,
+            new.scope,
+            project_id,
+            new.chat_id_hash.as_ref().map(|hash| hash.as_str()),
+            person_id,
+        )
+        .await?;
+    }
+    let id = fixed_id.map_or_else(|| new_id("mem"), str::to_owned);
+    let mut hints = if coach && new.kind != Kind::Handoff {
+        let duplicate = crate::consolidate::save_duplicate(tx, person_id, project_id, new).await?;
+        save_hints(
+            &new.title,
+            &new.summary,
+            &new.reason,
+            &new.fields,
+            duplicate
+                .as_ref()
+                .map(|(id, title)| (id.as_str(), title.as_str())),
+        )
+    } else {
+        Vec::new()
+    };
+    let rank = if new.chat_candidate
+        || !hints.is_empty()
+        || (new.origin == Origin::System && new.kind != Kind::Handoff && new.scope != Scope::Global)
+        || (new.scope == Scope::Global && new.origin == Origin::Agent)
+    {
+        Rank::Candidate
+    } else {
+        Rank::Normal
+    };
+    let mut inserted = insert_memory_row(
+        tx,
+        &id,
+        person_id,
+        project_id,
+        new,
+        device_id,
+        rank.as_str(),
+    )
+    .await?;
+    if inserted.is_none() {
         let existing = sqlx::query(
-            "SELECT memory_id, status, origin, rank FROM memories
+            "SELECT memory_id, status, origin, rank, reason, detail FROM memories
               WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '') AND identity_hash = $4",
         )
         .bind(person_id)
@@ -1366,46 +1843,108 @@ pub(crate) async fn insert_memory(
         if status == Status::Forgotten {
             return Err(StoreError::Conflict("forgotten".into()));
         }
-        let id: String = existing.try_get("memory_id")?;
+        let existing_id: String = existing.try_get("memory_id")?;
         let coached = parse::<Origin>(&existing, "origin")? == Origin::Agent
             && parse::<Rank>(&existing, "rank")? == Rank::Candidate;
-        let self_correction = new.supersedes.as_deref() == Some(id.as_str());
-        if !new.chat_candidate
-            && new.origin != Origin::System
-            && (!coached || (self_correction && coach && hints.is_empty()))
-        {
-            promote_candidates(&mut *tx, std::slice::from_ref(&id), true).await?;
-            sqlx::query("UPDATE memories SET proof_count = proof_count + 1 WHERE memory_id = $1")
-                .bind(&id)
-                .execute(&mut *tx)
-                .await?;
+        if status == Status::Superseded && new.supersedes.is_some() {
+            return Err(StoreError::Validation(format!(
+                "This text matches {existing_id}, an older version that was already replaced; change the text to save a new version."
+            )));
         }
-        // A correction to non-identifying text dedupes onto its own target.
+        let self_correction = new.supersedes.as_deref() == Some(existing_id.as_str());
+        // Reason and detail are not identity. A supersede that changes either is a new version.
         if self_correction {
-            sqlx::query("UPDATE memories SET reason = $2, detail = coalesce($3, detail), updated_at = now() WHERE memory_id = $1")
-                .bind(&id)
-                .bind(&new.reason)
-                .bind(&new.detail)
+            let old_reason: String = existing.try_get("reason")?;
+            let old_detail: String = existing.try_get("detail")?;
+            let detail_changed = new
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail != old_detail);
+            if new.reason != old_reason || detail_changed {
+                if retire_identity_holder(
+                    tx,
+                    person_id,
+                    new.scope.as_str(),
+                    project_id,
+                    &new.identity_hash,
+                    &existing_id,
+                )
+                .await?
+                {
+                    inserted = if new.detail.is_none() {
+                        let mut successor = new.clone();
+                        successor.detail = Some(old_detail.clone());
+                        insert_memory_row(
+                            tx,
+                            &id,
+                            person_id,
+                            project_id,
+                            &successor,
+                            device_id,
+                            rank.as_str(),
+                        )
+                        .await?
+                    } else {
+                        insert_memory_row(
+                            tx,
+                            &id,
+                            person_id,
+                            project_id,
+                            new,
+                            device_id,
+                            rank.as_str(),
+                        )
+                        .await?
+                    };
+                } else {
+                    return Err(StoreError::Conflict(format!(
+                        "{existing_id} was changed at the same time; get its current version and save again."
+                    )));
+                }
+            }
+        }
+        if inserted.is_none() {
+            if !new.chat_candidate
+                && new.origin != Origin::System
+                && (!coached || (self_correction && coach && hints.is_empty()))
+            {
+                promote_candidates(&mut *tx, std::slice::from_ref(&existing_id), true).await?;
+                sqlx::query(
+                    "UPDATE memories SET proof_count = proof_count + 1 WHERE memory_id = $1",
+                )
+                .bind(&existing_id)
                 .execute(&mut *tx)
                 .await?;
-        } else if let Some(detail) = new.detail.as_deref().filter(|detail| !detail.is_empty()) {
-            sqlx::query("UPDATE memories SET detail = $2 WHERE memory_id = $1 AND detail = ''")
-                .bind(&id)
-                .bind(detail)
-                .execute(&mut *tx)
-                .await?;
+            }
+            // Same reason and detail: the named row already is this save.
+            if self_correction {
+                sqlx::query("UPDATE memories SET reason = $2, detail = coalesce($3, detail), updated_at = now() WHERE memory_id = $1")
+                    .bind(&existing_id)
+                    .bind(&new.reason)
+                    .bind(&new.detail)
+                    .execute(&mut *tx)
+                    .await?;
+            } else if let Some(detail) = new.detail.as_deref().filter(|detail| !detail.is_empty()) {
+                sqlx::query("UPDATE memories SET detail = $2 WHERE memory_id = $1 AND detail = ''")
+                    .bind(&existing_id)
+                    .bind(detail)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            if !coached {
+                hints.clear();
+            }
+            save_links(tx, person_id, &existing_id, project_id, new).await?;
+            return Ok(Saved {
+                id: existing_id,
+                status,
+                deduplicated: true,
+                hints,
+                related: Vec::new(),
+                suggest: None,
+            });
         }
-        if !coached {
-            hints.clear();
-        }
-        save_links(tx, person_id, &id, project_id, new).await?;
-        return Ok(Saved {
-            id,
-            status,
-            deduplicated: true,
-            hints,
-        });
-    };
+    }
     let (kinds, names): (Vec<&str>, Vec<&str>) = new
         .entities
         .iter()
@@ -1426,12 +1965,131 @@ pub(crate) async fn insert_memory(
     if new.kind != Kind::Handoff {
         enqueue_tx(tx, JobKind::Link, &id).await?;
     }
+    if new.kind == Kind::Status {
+        // The newest status of a place replaces the older ones.
+        let older: Vec<String> = sqlx::query_scalar(
+            "SELECT memory_id FROM memories
+              WHERE kind = 'status' AND memory_id <> $1 AND status IN ('active','stale')
+                AND scope = $2 AND project_id IS NOT DISTINCT FROM $3
+                AND chat_id_hash IS NOT DISTINCT FROM $4
+                AND ($2 = 'project' OR owner_id = $5)
+              FOR UPDATE",
+        )
+        .bind(&id)
+        .bind(new.scope.as_str())
+        .bind(project_id)
+        .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
+        .bind(person_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        for old in older {
+            sqlx::query(
+                "INSERT INTO links (source_id, target_id, relation, origin)
+                 VALUES ($1, $2, 'supersedes', 'system')
+                 ON CONFLICT (source_id, target_id, relation) DO NOTHING",
+            )
+            .bind(&id)
+            .bind(&old)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE memories SET status = 'superseded', stale_cause = NULL,
+                        status_changed_at = now(), updated_at = now()
+                  WHERE memory_id = $1 AND status IN ('active','stale')",
+            )
+            .bind(&old)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    if let Some(vector) = embedding
+        && let Some((similar_id, title)) =
+            nearest_similar(tx, person_id, project_id, new, vector).await?
+        && similar_id != id
+    {
+        let title: String = title.chars().take(60).collect();
+        hints.push(format!(
+            "Similar to {similar_id} '{title}': if this is the same lesson, save again with supersedes={similar_id}; otherwise keep both."
+        ));
+    }
+    let related = match embedding {
+        Some(vector)
+            if new.origin == Origin::Agent
+                && new.kind != Kind::Handoff
+                && !new.from_chat
+                && new.chat_id_hash.is_none() =>
+        {
+            related_lines(tx, &id, person_id, project_id, vector).await?
+        }
+        _ => Vec::new(),
+    };
+    let suggest = share_suggestion(tx, person_id, &id, new).await?;
     Ok(Saved {
         id,
         status: Status::Active,
         deduplicated: false,
         hints,
+        related,
+        suggest,
     })
+}
+
+/// The Library guard over a new memory's text, checked against the caller's own projects only:
+/// another team's project name must not change what a save returns.
+async fn library_check(
+    tx: &mut PgConnection,
+    person_id: &str,
+    new: &NewMemory,
+    aliases: &[String],
+) -> Result<std::result::Result<(), String>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT p.name, p.repository FROM projects p
+          JOIN project_members pm ON pm.project_id = p.project_id
+         WHERE pm.person_id = $1",
+    )
+    .bind(person_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut names = Vec::new();
+    for (name, repository) in rows {
+        names.push(name);
+        if let Some((_, rest)) = repository.split_once('/') {
+            names.push(rest.to_owned());
+        }
+    }
+    let text = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        new.title,
+        new.summary,
+        new.reason,
+        new.detail.as_deref().unwrap_or(""),
+        new.fields.text(),
+        new.evidence.join("\n"),
+        aliases.join("\n")
+    );
+    Ok(cairn_core::memory::kind::library_guard(&text, &names))
+}
+
+/// At most one share hint for a new agent row: a personal (not chat) gotcha, fact or procedure
+/// that the Library would accept offers a global save. Anything else offers nothing.
+async fn share_suggestion(
+    tx: &mut PgConnection,
+    person_id: &str,
+    id: &str,
+    new: &NewMemory,
+) -> Result<Option<String>> {
+    if new.origin != Origin::Agent
+        || new.scope != Scope::Personal
+        || new.chat_id_hash.is_some()
+        || !matches!(new.kind, Kind::Gotcha | Kind::Fact | Kind::Procedure)
+    {
+        return Ok(None);
+    }
+    Ok(library_check(tx, person_id, new, &[]).await?.is_ok().then(|| {
+        format!(
+            "This looks useful beyond you: to share it in the Library, save it again with scope global and supersedes={id}."
+        )
+    }))
 }
 
 /// Agent aliases for a new memory, ords 0..4. A duplicate save leaves the stored rows as they are.
@@ -1473,6 +2131,23 @@ async fn save_links(
     Ok(())
 }
 
+/// The active or stale memory at the end of a supersedes chain, if one remains.
+async fn current_head(tx: &mut PgConnection, id: &str) -> Result<Option<String>> {
+    let head: Option<String> = sqlx::query_scalar(
+        "WITH RECURSIVE chain(id) AS (
+             SELECT $1::text
+             UNION SELECT l.source_id FROM links l JOIN chain c ON l.target_id = c.id
+               JOIN memories s ON s.memory_id = l.source_id
+              WHERE l.relation = 'supersedes' AND s.status <> 'forgotten')
+         SELECT m.memory_id FROM chain JOIN memories m ON m.memory_id = chain.id
+          WHERE m.status IN ('active','stale') ORDER BY m.created_at DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(head)
+}
+
 /// Text submitted with an administrator rewrite.
 /// `detail: None` keeps the stored detail. An empty string clears it.
 pub struct RewriteText {
@@ -1502,6 +2177,57 @@ impl Store {
             detail,
         } = text;
         let mut tx = self.pool.begin().await?;
+        let requested_status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM memories WHERE memory_id = $1")
+                .bind(requested)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let discovered_id = match requested_status.as_deref() {
+            Some(status) if status == Status::Superseded.as_str() => {
+                current_head(&mut tx, requested).await?
+            }
+            Some(_) => Some(requested.to_owned()),
+            None => None,
+        };
+        let mut locked_place: Option<String> = None;
+        if let Some(discovered_id) = discovered_id.as_deref() {
+            let discovered = sqlx::query(
+                "SELECT kind, scope, project_id, chat_id_hash, owner_id
+                   FROM memories WHERE memory_id = $1",
+            )
+            .bind(discovered_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(discovered) = discovered {
+                let kind: String = discovered.try_get("kind")?;
+                if kind == Kind::Status.as_str() {
+                    let scope: Scope = parse(&discovered, "scope")?;
+                    let project_id: Option<String> = discovered.try_get("project_id")?;
+                    let chat_hash: Option<String> = discovered.try_get("chat_id_hash")?;
+                    let owner: String = discovered.try_get("owner_id")?;
+                    let effective_project = if scope == Scope::Global || chat_hash.is_some() {
+                        None
+                    } else {
+                        project_id.as_deref()
+                    };
+                    // Lock order: the status place of the version being rewritten, then memory rows, the same as a save.
+                    locked_place = Some(status_place_key(
+                        scope,
+                        effective_project,
+                        chat_hash.as_deref(),
+                        &owner,
+                    ));
+                    lock_status_place(
+                        &mut tx,
+                        scope,
+                        effective_project,
+                        chat_hash.as_deref(),
+                        &owner,
+                    )
+                    .await?;
+                }
+            }
+        }
         let row = sqlx::query(&format!(
             "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id=$1 FOR UPDATE OF m"
         ))
@@ -1516,19 +2242,9 @@ impl Store {
             ));
         }
         if old.status == Status::Superseded {
-            let head: String = sqlx::query_scalar(
-                "WITH RECURSIVE chain(id) AS (
-                     SELECT $1::text
-                     UNION SELECT l.source_id FROM links l JOIN chain c ON l.target_id = c.id
-                       JOIN memories s ON s.memory_id = l.source_id
-                      WHERE l.relation = 'supersedes' AND s.status <> 'forgotten')
-                 SELECT m.memory_id FROM chain JOIN memories m ON m.memory_id = chain.id
-                  WHERE m.status IN ('active','stale') ORDER BY m.created_at DESC LIMIT 1",
-            )
-            .bind(requested)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| StoreError::Conflict("rewrite the current version".into()))?;
+            let head = current_head(&mut tx, requested)
+                .await?
+                .ok_or_else(|| StoreError::Conflict("rewrite the current version".into()))?;
             let row = sqlx::query(&format!(
                 "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id=$1 FOR UPDATE OF m"
             ))
@@ -1538,6 +2254,21 @@ impl Store {
             old = memory_from_row(&row)?;
             if !matches!(old.status, Status::Active | Status::Stale) {
                 return Err(StoreError::Conflict("rewrite the current version".into()));
+            }
+        }
+        if old.kind == Kind::Status {
+            let head_chat = old.chat_id_hash.as_ref().map(|hash| hash.as_str());
+            let head_project = if old.scope == Scope::Global || head_chat.is_some() {
+                None
+            } else {
+                old.project_id.as_deref()
+            };
+            let head_place = status_place_key(old.scope, head_project, head_chat, &old.owner);
+            // A different place, or no place locked yet, would take another lock after the rows.
+            if locked_place.as_deref() != Some(head_place.as_str()) {
+                return Err(StoreError::Conflict(
+                    "this memory changed at the same time; rewrite it again".into(),
+                ));
             }
         }
         let id = old.id.clone();
@@ -1582,28 +2313,15 @@ impl Store {
         }
         // Detail is not part of identity, and a rewrite may return to an older version's text.
         // Free the slot held by this version or a superseded one so the successor can take it.
-        let holder: Option<(String, String)> = sqlx::query_as(
-            "SELECT memory_id, status FROM memories
-              WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '')
-                AND identity_hash = $4 FOR UPDATE",
+        retire_identity_holder(
+            &mut tx,
+            &old.owner,
+            old.scope.as_str(),
+            old.project_id.as_deref(),
+            &prepared.identity_hash,
+            id,
         )
-        .bind(&old.owner)
-        .bind(old.scope.as_str())
-        .bind(old.project_id.as_deref())
-        .bind(&prepared.identity_hash)
-        .fetch_optional(&mut *tx)
         .await?;
-        if let Some((holder, status)) = holder
-            && (holder == id || status == Status::Superseded.as_str())
-        {
-            let retired =
-                cairn_core::id::sha256_hex(&["superseded", &holder, &prepared.identity_hash]);
-            sqlx::query("UPDATE memories SET identity_hash=$2 WHERE memory_id=$1")
-                .bind(&holder)
-                .bind(retired)
-                .execute(&mut *tx)
-                .await?;
-        }
         let saved = insert_memory(
             &mut tx,
             &old.owner,
@@ -1612,6 +2330,7 @@ impl Store {
             None,
             None,
             false,
+            None,
         )
         .await?;
         if saved.deduplicated {

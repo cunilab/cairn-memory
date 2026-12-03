@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(init["result"]["serverInfo"]["title"], "Cairn");
         let instructions = init["result"]["instructions"].as_str().unwrap();
         assert_eq!(instructions, tools::instructions());
-        assert!(instructions.starts_with(cairn_core::instructions::DEFAULT_SESSION_INSTRUCTION));
+        assert!(instructions.starts_with("Cairn is your memory:"));
         assert!(instructions.len() <= 700);
         assert!(
             server
@@ -549,8 +549,9 @@ mod tests {
             schema.contains("\"maxItems\":3"),
             "items schema missing: {schema}"
         );
-        // Item 03 used at most 450 bytes. Item 09 adds at most 200 for aliases.
-        assert!(grown <= 650, "schema grew by {grown}: {schema}");
+        // Item 03 used at most 450 bytes. Item 09 adds at most 200 for aliases. 0.1.16 adds 9
+        // for the status kind.
+        assert!(grown <= 659, "schema grew by {grown}: {schema}");
         assert!(
             save["description"]
                 .as_str()

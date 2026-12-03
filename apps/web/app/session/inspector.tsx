@@ -2,11 +2,14 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { PageHeader } from "@/components/page-header";
+import { RowLink } from "@/components/row-link";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
 import { Time } from "@/components/time";
 import { Button } from "@/components/ui/button";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useOpenMemory, useQueryParams } from "@/hooks/use-query-params";
+import { useOpenMemory, useQueryParams, useTabParam } from "@/hooks/use-query-params";
 import { cairn } from "@/lib/cairn";
 import type { SessionInspection } from "@/lib/generated/SessionInspection";
 import type { SessionOutput } from "@/lib/generated/SessionOutput";
@@ -15,6 +18,7 @@ import { sessionTitle } from "@/lib/provenance";
 export function SessionInspector() {
   const [params] = useQueryParams();
   const openMemory = useOpenMemory();
+  const [tab, setTab] = useTabParam(["overview", "outputs", "fixes"] as const);
   const person = params.get("person") ?? "";
   const session = params.get("session") ?? "";
   const [report, setReport] = useState<SessionInspection | null>(null);
@@ -41,7 +45,17 @@ export function SessionInspector() {
   }, [person, session, attempt]);
 
   if (!person || !session) {
-    return <p className="text-sm text-muted-foreground">This page needs a session link.</p>;
+    return (
+      <Empty className="border">
+        <EmptyHeader>
+          <EmptyTitle>No session selected</EmptyTitle>
+          <EmptyDescription>Open a session from a project&apos;s Sessions tab.</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button nativeButton={false} variant="outline" render={<Link href="/projects" />}>Projects</Button>
+        </EmptyContent>
+      </Empty>
+    );
   }
   if (error) return <ErrorAlert message={error} onRetry={() => { setError(null); setAttempt((n) => n + 1); }} />;
   if (!report) return <LoadingBlock label="Loading session…" rows={6} />;
@@ -49,8 +63,8 @@ export function SessionInspector() {
   const title = sessionTitle(report.session.branch);
   return (
     <div className="flex flex-col gap-4">
-      <h1 className="text-2xl font-semibold">{title}</h1>
-      <Tabs defaultValue="overview">
+      <PageHeader title={title} />
+      <Tabs value={tab} onValueChange={(value) => setTab(value as "overview" | "outputs" | "fixes")}>
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="outputs">Outputs {report.outputs.length}</TabsTrigger>
@@ -61,7 +75,6 @@ export function SessionInspector() {
           <p>Ended <Time value={report.session.ended_at} /></p>
           <p>Branch {report.session.branch ?? "—"}</p>
           <p>Notes {report.session.notes_written ?? "—"}</p>
-          <p>Digest {report.session.digest_written == null ? "—" : report.session.digest_written ? "written" : "not written"}</p>
           <p>Handoff {report.session.handoff_outcome ?? "—"}</p>
           <p>Files {report.session.files_changed ?? "—"}</p>
           <p>New records in this time window {report.session.agent_saves}</p>
@@ -88,9 +101,7 @@ function OutputList({ rows, onOpen, empty }: { rows: SessionOutput[]; onOpen: (i
     <ul className="divide-y rounded-lg border">
       {rows.map((row) => (
         <li key={row.id} className="flex flex-wrap items-baseline justify-between gap-2 px-3 py-2">
-          <button type="button" className="text-left text-sm font-medium underline-offset-4 hover:underline" onClick={() => onOpen(row.id)}>
-            {row.title}
-          </button>
+          <RowLink className="text-sm" onClick={() => onOpen(row.id)}>{row.title}</RowLink>
           <span className="text-xs text-muted-foreground">{row.kind} · {row.role}</span>
         </li>
       ))}

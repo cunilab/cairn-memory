@@ -6,10 +6,12 @@ import { Pin, BrainIcon, FilterIcon, SearchIcon, XIcon } from "lucide-react";
 import { KindBadge, StatusBadge } from "@/components/badges";
 import { FilterSelect, type FilterOption } from "@/components/filter-select";
 import { PageNav } from "@/components/page-nav";
+import { RowLink } from "@/components/row-link";
 import { PinSummaryBar } from "@/components/pin-summary";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
 import { Time } from "@/components/time";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -26,8 +28,9 @@ import type { BranchSummary } from "@/lib/generated/BranchSummary";
 import type { ProjectView } from "@/lib/generated/ProjectView";
 import type { TrustLevel } from "@/lib/generated/TrustLevel";
 import { cn } from "@/lib/utils";
+import { whereLabel } from "../_lib/where-label";
 
-const KINDS = ["decision", "rule", "gotcha", "procedure", "fact", "preference", "note", "handoff"];
+const KINDS = ["decision", "rule", "gotcha", "procedure", "fact", "preference", "note", "handoff", "status"];
 const STATUSES: FilterOption[] = [
   { value: "active", label: "Active" },
   { value: "stale", label: "Stale" },
@@ -37,6 +40,10 @@ const KIND_OPTIONS: FilterOption[] = KINDS.map((kind) => ({
   value: kind,
   label: kind.charAt(0).toUpperCase() + kind.slice(1),
 }));
+const MATCH_ITEMS = [
+  { value: "exact", label: "Exact" },
+  { value: "related", label: "Related" },
+];
 const TRUST_LABELS = { proven: "Proven", normal: "Normal", new: "New", doubted: "Doubted" } satisfies Record<TrustLevel, string>;
 const TRUST_OPTIONS: FilterOption[] = Object.entries(TRUST_LABELS).map(([value, label]) => ({ value, label }));
 const PAGE_SIZES = new Set(["25", "50", "100"]);
@@ -262,6 +269,12 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
+      <Tabs value={view} onValueChange={(value) => resetPage({ view: value === "all" ? null : value })}>
+        <TabsList>
+          <TabsTrigger value="all">All</TabsTrigger>
+          <TabsTrigger value="pinned">Pinned</TabsTrigger>
+        </TabsList>
+      </Tabs>
       <div className="flex flex-wrap items-center gap-2">
         <InputGroup className="min-w-0 flex-1 sm:max-w-sm">
           <InputGroupAddon>
@@ -276,18 +289,25 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
             onChange={(event) => setSearch(event.target.value)}
           />
         </InputGroup>
-        <label className="flex items-center gap-2 text-sm">
-          <span className="sr-only">Match</span>
-          <select
-            className="h-11 rounded-md border bg-background px-2"
-            aria-label="Match"
-            value={match}
-            onChange={(event) => resetPage({ match: event.target.value === "exact" ? null : event.target.value })}
-          >
-            <option value="exact">Exact</option>
-            <option value="related">Related</option>
-          </select>
-        </label>
+        <Select
+          items={MATCH_ITEMS}
+          value={match}
+          onValueChange={(next) => {
+            if (next == null) return;
+            resetPage({ match: next === "exact" ? null : next });
+          }}
+        >
+          <SelectTrigger aria-label="Match" className="w-32">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {MATCH_ITEMS.map((item) => (
+              <SelectItem key={item.value} value={item.value}>
+                {item.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         {mobile ? (
           <Button type="button" variant="outline" className="min-h-11" onClick={() => setFiltersOpen(true)}>
             <FilterIcon />
@@ -295,12 +315,6 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
           </Button>
         ) : null}
       </div>
-      <Tabs value={view} onValueChange={(value) => resetPage({ view: value === "all" ? null : value })}>
-        <TabsList>
-          <TabsTrigger value="all">All</TabsTrigger>
-          <TabsTrigger value="pinned">Pinned</TabsTrigger>
-        </TabsList>
-      </Tabs>
       {mobile ? (
         <Sheet open={filtersOpen} onOpenChange={setFiltersOpen}>
           <SheetContent side="bottom">
@@ -400,20 +414,18 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
                       <span className="w-11 shrink-0" />
                     )}
                     <div className="min-w-0 flex-1 py-1">
-                      <button
-                        type="button"
-                        className="rounded-sm text-left text-sm font-medium break-words underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                      <RowLink
+                        className="text-sm"
                         onClick={() => set({ memory: memory.id, field: memory.matched?.field ?? null }, "push")}
                       >
                         {memory.title}
-                      </button>
+                      </RowLink>
                       {memory.matched ? <MatchExcerpt match={memory.matched} /> : <p className="line-clamp-2 text-sm text-muted-foreground">{memory.summary}</p>}
                       <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                         <KindBadge kind={memory.kind} />
-                        <span>{memory.project_name ?? (memory.scope === "global" ? "Global" : "Personal")}</span>
+                        <span>{whereLabel(memory)}</span>
                         {memory.context.branch ? <span className="font-mono">{memory.context.branch}</span> : null}
                         <StatusBadge status={memory.status} cause={memory.stale_cause} />
-                        {memory.status === "superseded" ? <span>Superseded</span> : null}
                         <Time value={view === "pinned" ? memory.pinned_at : memory.updated_at} />
                       </p>
                       {full && quota ? (

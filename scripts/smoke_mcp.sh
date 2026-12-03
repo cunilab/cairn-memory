@@ -76,7 +76,8 @@ try:
     assert names == ["memory_search", "memory_get", "memory_save", "memory_feedback", "memory_forget",
                      "skill_search", "skill_get", "skill_save", "skill_feedback"], names
     memory_tools = {"tools": tools["result"]["tools"][:5]}
-    assert len(json.dumps(memory_tools, separators=(",", ":"))) <= 3500
+    # 0.1.16 adds the field-shape note to memory_save.
+    assert len(json.dumps(memory_tools, separators=(",", ":"))) <= 3528
     schema = next(t["inputSchema"] for t in tools["result"]["tools"] if t["name"] == "memory_save")
     assert "required" not in schema
     assert schema["properties"]["items"]["items"]["required"] == ["kind", "title", "summary"]
@@ -115,7 +116,9 @@ try:
     rows = result_json(searched)["results"]
     assert [m["id"] for m in rows] == [saved["id"]]
     assert set(rows[0]) == {"id", "kind", "title", "summary", "score", "trust", "why"}
-    assert loaded["trust"] == "normal" and rows[0]["trust"] == "normal · used 1×"
+    # A new Library entry starts as a candidate; an agent candidate needs a correction or a helpful vote, not a read.
+    assert loaded["trust"] == "new · awaiting confirmation", loaded["trust"]
+    assert rows[0]["trust"] == "new · awaiting confirmation", rows[0]["trust"]
     assert "\n" not in searched["result"]["content"][0]["text"]
     by_kind = result_json(call(16, "tools/call", {"name": "memory_search", "arguments": {"query": "scoped record typed RPC", "kind": "rule"}}))
     assert by_kind["results"] == []

@@ -562,7 +562,7 @@ import json, sys
 normal, doubted = [json.load(open(path)) for path in sys.argv[1:3]]
 assert [row["id"] for row in normal] == [sys.argv[3]], normal
 assert normal[0]["trust"] == normal[0]["trust_level"] == "normal"
-assert normal[0]["usage"] == dict(fetched=0, shown=0, pushed=0, push_used=0,
+assert normal[0]["usage"] == dict(fetched=0, seen=0, shown=0, pushed=0, push_used=0,
                                   helpful=0, wrong=0, detail_opened=0,
                                   last_used_at=None, last_shown_at=None)
 assert doubted == [], doubted
@@ -619,7 +619,7 @@ const session = { session_id: "s1", started_at: 1720000000, ended_at: null, bran
   distilled_at: null, notes_written: null, digest_written: null, handoff_outcome: null, why_none: null,
   files_changed: null, captures: 1, agent_saves: 2 };
 const html = renderToStaticMarkup(React.createElement(ProjectSessions, { sessions: [session] }));
-for (const expected of ["project sessions", "1 sessions, 1 with saves", "main", "before 0.1.9"]) {
+for (const expected of ["project sessions", "1 sessions, 0 with a handoff, 1 with saves", "main", "open"]) {
   if (!html.includes(expected)) throw new Error(`project sessions table missing ${expected}`);
 }
 if (!fs.readFileSync("app/projects/_components/project-detail.tsx", "utf8").includes("<ProjectSessions sessions={data.sessions}")) {

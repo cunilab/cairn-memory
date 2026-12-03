@@ -169,7 +169,7 @@ export function SkillSheet({ id, onClose, onChange }: {
                       Version {item.version}
                     </Button>
                     <p>{item.change_note}</p>
-                    <p className="break-all text-xs text-muted-foreground"><Time value={item.created_at} /> · {item.author_id}</p>
+                    <p className="break-all text-xs text-muted-foreground"><Time value={item.created_at} /> · {item.author_id === account?.person_id ? "by you" : "by another person"}</p>
                   </li>
                 ))}
               </ul>

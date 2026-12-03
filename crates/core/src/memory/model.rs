@@ -33,6 +33,7 @@ macro_rules! text_enum {
 text_enum!(Kind {
     Decision => "decision", Rule => "rule", Gotcha => "gotcha", Procedure => "procedure",
     Fact => "fact", Preference => "preference", Note => "note", Handoff => "handoff",
+    Status => "status",
 });
 text_enum!(Scope { Personal => "personal", Project => "project", Global => "global" });
 text_enum!(Status {
@@ -157,6 +158,8 @@ pub struct Memory {
     pub identity_hash: String,
     #[serde(skip)]
     pub chat_id_hash: Option<crate::capture::ChatHash>,
+    #[serde(skip)]
+    pub applies_here: bool,
     /// Internal only; never shown to agents.
     #[serde(skip)]
     pub usage: Usage,

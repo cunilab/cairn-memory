@@ -9,7 +9,7 @@ use std::collections::HashMap;
 const PROJECT_COLUMNS: &str = "project_id, owner_id, repository, name, default_branch,
     EXTRACT(EPOCH FROM created_at)::bigint AS created_at,
     EXTRACT(EPOCH FROM updated_at)::bigint AS updated_at,
-    EXTRACT(EPOCH FROM archived_at)::bigint AS archived_at";
+    EXTRACT(EPOCH FROM archived_at)::bigint AS archived_at, about, is_test";
 
 fn project_from_row(row: &PgRow) -> Result<Project> {
     Ok(Project {
@@ -21,6 +21,8 @@ fn project_from_row(row: &PgRow) -> Result<Project> {
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
         archived_at: row.try_get("archived_at")?,
+        about: row.try_get("about")?,
+        is_test: row.try_get("is_test")?,
     })
 }
 
@@ -45,6 +47,20 @@ pub(crate) async fn lock_active_project(tx: &mut PgConnection, project_id: &str)
     .bind(project_id)
     .fetch_optional(tx)
     .await?;
+    if let Some((name, true)) = state {
+        return Err(archived_error(&name));
+    }
+    Ok(())
+}
+
+/// The same archive refusal as [`lock_active_project`], without a row lock.
+/// A correction checks the project it is about to write before it reads the target.
+pub(crate) async fn reject_archived_project(tx: &mut PgConnection, project_id: &str) -> Result<()> {
+    let state: Option<(String, bool)> =
+        sqlx::query_as("SELECT name, archived_at IS NOT NULL FROM projects WHERE project_id = $1")
+            .bind(project_id)
+            .fetch_optional(tx)
+            .await?;
     if let Some((name, true)) = state {
         return Err(archived_error(&name));
     }
@@ -402,7 +418,32 @@ impl Store {
         }
     }
 
+    /// Sets a project's one-line about text. Any member may set it; the last write wins.
+    pub async fn set_project_about(
+        &self,
+        person_id: &str,
+        project_id: &str,
+        about: &str,
+    ) -> Result<Project> {
+        let row = sqlx::query(&format!(
+            "UPDATE projects p SET about = $3, updated_at = now()
+              WHERE p.project_id = $2
+                AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.project_id AND pm.person_id = $1)
+             RETURNING {PROJECT_COLUMNS}"
+        ))
+        .bind(person_id)
+        .bind(project_id)
+        .bind(about)
+        .fetch_optional(&self.pool)
+        .await?;
+        match row {
+            Some(row) => project_from_row(&row),
+            None => Err(StoreError::NotFound("project".into())),
+        }
+    }
+
     /// Archive and restore are idempotent. The project transition and audit record commit together.
+    /// Archiving a test project ("E2E ..." name) also forgets its handoffs.
     pub async fn set_project_archived(
         &self,
         actor_id: &str,
@@ -434,6 +475,17 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
             project = project_from_row(&row)?;
+            // A test project's handoffs are leftovers of the test run: archiving forgets them.
+            if archived && project.is_test {
+                sqlx::query(
+                    "UPDATE memories SET status = 'forgotten', pinned_at = NULL, pin_position = NULL,
+                                         status_changed_at = now(), updated_at = now()
+                      WHERE project_id = $1 AND kind = 'handoff' AND status <> 'forgotten'",
+                )
+                .bind(project_id)
+                .execute(&mut *tx)
+                .await?;
+            }
             crate::account::audit_tx(
                 &mut tx,
                 actor_id,

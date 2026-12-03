@@ -94,6 +94,10 @@ pub fn router() -> Router<AppState> {
             post(project::rename),
         )
         .route(
+            "/cairn-memory/projects/{project_id}/about",
+            post(project::set_about),
+        )
+        .route(
             "/cairn-memory/projects/{project_id}/ownership",
             post(project::transfer),
         )

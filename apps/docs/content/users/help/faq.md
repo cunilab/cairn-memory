@@ -19,7 +19,7 @@ Frequently asked questions regarding memory visibility, model requirements, upgr
 
 ## Does Cairn need a server LLM?
 
-No. Cairn's background distillation and quality checks are rule-based and run locally. When configured, an embedded local MiniLM model computes 384-dimensional vectors for semantic search. If disabled, lexical BM25, entity matching, and link graph traversal operate without external LLM dependencies. See [Hybrid recall](../../technical/retrieval.md#hybrid-recall).
+No. Cairn's background distillation and quality checks are rule-based and run locally. Distillation writes handoffs and candidate notes and keeps the uncut source in `detail`. When configured, an embedded local MiniLM model computes 384-dimensional vectors for semantic search. If disabled, lexical BM25, entity matching, and link graph traversal operate without external LLM dependencies. Rules keep all-caps acronyms of 3 to 12 characters, such as E2E and MCP, as terms that queries look up. See [Hybrid recall](../../technical/retrieval.md#hybrid-recall).
 
 ## What survives upgrades?
 
@@ -33,4 +33,4 @@ All durable state lives in PostgreSQL (accounts, credentials, projects, memories
 
 ## Can I use Cairn without Git?
 
-Yes. Run `cairn init` in any directory to generate `.cairn/project.json`. The CLI and MCP tools resolve project context from the nearest parent directory containing that file. See [Membership](../memory/scopes.md#init-and-membership).
+Yes. Run `cairn init` in any directory to generate `.cairn/project.json`. Any member can set the one-line about with `cairn init --about "..."`. A name that starts with `E2E ` is a test project. The CLI and MCP tools resolve project context from the nearest parent directory containing that file. See [Membership](../memory/scopes.md#init-and-membership).

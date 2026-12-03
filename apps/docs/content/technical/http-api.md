@@ -29,7 +29,7 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 {"error": "Description of error", "code": "error_code"}
 ```
 
-- `400`: `validation` (invalid parameters) or `quality` (insufficient title/reason length)
+- `400`: `validation` (invalid parameters) or `quality` (insufficient title/reason length). A wrong `fields` shape is `validation`, and the `error` text names the kind and the allowed keys. Examples: `fields for decision: alternatives must be a list of texts, like ["first", "second"]. Decision fields: context (text), alternatives (list of texts), consequences (text).` and `fields for fact: "analyst" is not a fact field. Fact fields: source (text). Put anything else in detail.` A global save that fails the Library guard is `validation` with `error` `Library entries must not name projects, repo files or memory ids (<reason>); save it with scope project instead.`
 - `401`: `unauthorized` (device token invalid) or `session_required` (missing web cookie)
 - `403`: `forbidden` (permission or membership denied)
 - `404`: `not_found` (record does not exist or inaccessible)
@@ -57,8 +57,8 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 | Endpoint | Method | Auth | Parameters | Description |
 | --- | --- | --- | --- | --- |
 | `/search` | POST | Device | `query`, `kind?`, `limit?` | Hybrid search across accessible memories |
-| `/get` | POST | Device | `ids`, `detail?` | Fetch full memory records and detail |
-| `/remember` | POST | Device | `kind`, `title`, `summary`, `reason`, `fields?`, `evidence?` | Save or update memory record |
+| `/get` | POST | Device | `ids`, `detail?` | Fetch records. `detail: true` returns `detail` for one id (up to 8,000 characters). The summary stays short; extra context is in `detail` |
+| `/remember` | POST | Device | `kind`, `title`, `summary`, `reason`, `detail?`, `fields?`, `evidence?` | Save or update a memory. Extra context goes in `detail` (up to 8,000 characters). Global scope must pass the Library guard |
 | `/feedback` | POST | Device | `id`, `vote` (`helpful` \| `wrong`) | Adjust confidence rating |
 | `/forget` | POST | Device | `id` | Hide owned memory from recall |
 
@@ -76,9 +76,16 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 | Endpoint | Method | Auth | Parameters | Description |
 | --- | --- | --- | --- | --- |
 | `/projects` | GET | Web | None | List accessible projects |
-| `/projects` | POST | Device | `name`, `project_id?` | Initialize or register project |
-| `/projects/{id}` | GET | Web | None | Fetch project details, members, sessions |
-| `/projects/{id}/archive` | POST | Web | None | Archive project (pauses agent recall) |
+| `/projects/init` | POST | Device | `name`, `project_id?`, `about?` | Initialize or register a project. `about` is `cairn init --about`: any member, last write wins, at most 240 bytes, redacted |
+| `/projects/{id}` | GET | Web | None | Fetch project details, members and sessions, including `about` and `is_test` |
+| `/projects/{id}/about` | POST | Web | `about` | Set the one-line about text. A project member's write is stored and the last write wins. The project page shows Edit about to the owner |
+| `/projects/{id}/archive` | POST | Web | None | Archive project (pauses agent recall). Archiving a test project forgets its handoffs |
 | `/projects/{id}/restore` | POST | Web | None | Restore archived project |
+
+## Administration
+
+| Endpoint | Method | Auth | Parameters | Description |
+| --- | --- | --- | --- | --- |
+| `/admin/fixes` | GET | Admin | `group?`, `status?`, `detector?`, `offset?`, `limit?` | Fix list. `group=history` with `offset` pages the history. `limit` is 1–100 and defaults to 25. The response sets `x-total-count`. F13 is "Review a lesson agents keep re-learning", a copy-prompt card for a memory saved 3 or more times. |
 
 See [Deployment layout](deployment.md) and [Authentication](security.md).

@@ -819,7 +819,7 @@ async fn search_budget_caps_bytes_and_kind_filters() {
 }
 
 #[tokio::test]
-async fn hook_replies_count_shown_and_agent_search_and_get_count_used() {
+async fn hook_replies_count_shown_search_seen_and_get_used() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;
     let device = app.device(&admin, "laptop").await;
@@ -863,17 +863,18 @@ async fn hook_replies_count_shown_and_agent_search_and_get_count_used() {
     assert_eq!(search["results"][0]["trust"], "normal");
     let after_search = usage().await;
     assert_eq!(after_search["shown"], 2);
-    assert_eq!(after_search["fetched"], 1);
+    assert_eq!(after_search["fetched"], 0);
+    assert_eq!(after_search["seen"], 1);
     let get = app.post("get", json!({"ids": [&id]}), &device).await;
-    assert_eq!(get["memories"][0]["trust"], "normal · used 1×");
+    assert_eq!(get["memories"][0]["trust"], "normal");
     let after_get = usage().await;
-    assert_eq!(after_get["fetched"], 2);
+    assert_eq!(after_get["fetched"], 1);
     assert_eq!(after_get["detail_opened"], 0);
     app.post("get", json!({"ids": [&id], "detail": true}), &device)
         .await;
     let after_detail = usage().await;
     assert_eq!(after_detail["shown"], 2);
-    assert_eq!(after_detail["fetched"], 3);
+    assert_eq!(after_detail["fetched"], 2);
     assert_eq!(after_detail["detail_opened"], 1);
     assert!(after_detail["last_used_at"].is_number());
     app.finish().await;
@@ -922,8 +923,11 @@ async fn brief_and_concurrent_topics_share_a_trusted_eight_card_budget() {
     let brief_body = json!({"session_id": "shared", "context": {"project_id": project_id}});
     let brief = app.post("session/brief", brief_body.clone(), &device).await;
     let text = brief["brief"].as_str().unwrap();
+    // 0.1.16: rules are {id, title} one-liners.
     assert!(
-        text.contains(&shared) && text.contains(r#""why":"project rule""#),
+        text.contains(&format!(
+            r#"{{"id":"{shared}","title":"Shared lookup rule"}}"#
+        )),
         "{brief}"
     );
     for label in ["Candidate rule", "Doubted rule"] {
@@ -1080,7 +1084,8 @@ async fn brief_ranks_proven_ahead_of_recency_and_recent_file_matches() {
     };
     for (session, file) in [("queues", "src/jobs/worker.rs"), ("docs", "docs/build.md")] {
         let text = brief(session, json!([file])).await;
-        assert!(position(&text, "Queue lock order") < position(&text, "Docs build flag"));
+        let _proven = position(&text, "Queue lock order");
+        assert!(text.find("Docs build flag").is_none(), "{text}");
     }
     app.finish().await;
 }
@@ -1203,13 +1208,15 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
         .await["project_id"]
         .clone();
     let context = json!({"project_id": project, "files": ["src/push.rs"]});
+    // A project decision: preferences are never muted (0.1.16), decisions still are.
     let id = save(
         &app,
         &device,
         json!({
-            "kind": "preference", "scope": "personal", "title": "Sol means Codex on high effort",
+            "kind": "decision", "scope": "project", "title": "Sol means Codex on high effort",
             "summary": "Launch the worker on high effort when asked to work with Sol.",
             "reason": "The coordinator specifies this worker by its short name.",
+            "fields": {"context": "The coordinator names workers by short labels."},
             "context": context
         }),
     )
@@ -1236,7 +1243,8 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
             "session_id": session, "prompt": text, "context": {"project_id": project}
         })
     };
-    let query = "Can we proceed with sol?";
+    // A decision has no named-preference boost, so the prompt must match its words.
+    let query = "Should we launch Sol on high effort?";
     let run = |session, text| app.post("session/prompt-recall", prompt(session, text), &device);
     for skip in [
         "with sol",
@@ -1253,7 +1261,7 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
         let reply = run(session, query).await;
         let text = reply["text"].as_str().unwrap();
         assert!(
-            text.contains(r#"why: matches "sol" in your prompt"#),
+            text.contains(r#"why: matches "effort" in your prompt"#),
             "{reply}"
         );
         assert!(text.len() <= 300);
@@ -1302,19 +1310,21 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
         )
         .await;
     assert_eq!(ids(&search), std::slice::from_ref(&id));
-    assert!(
-        run("revived", query).await["text"]
-            .as_str()
-            .unwrap()
-            .contains("Sol means")
-    );
+    // 0.1.16: a search hit is only seen, so the card stays muted.
+    assert_eq!(run("revived", query).await["text"], "");
     let get = json!({"ids":[id], "session_id":"revived"});
     for _ in 0..2 {
         app.post("get", get.clone(), &device).await;
     }
+    // Gets in a session that never showed the card each credit one use and unmute it.
+    assert!(
+        run("revived-again", query).await["text"]
+            .as_str()
+            .unwrap()
+            .contains("Sol means")
+    );
     let view = app.get(&format!("memories/{id}"), &admin).await;
     assert_eq!(view["usage"]["pushed"], 4);
-    // One credit for the search hit and one for the session's gets (repeats count once).
     assert_eq!(view["usage"]["push_used"], 2);
     assert_eq!(view["trust_level"], before["trust_level"]);
 
@@ -1340,14 +1350,17 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
     let shared = format!("memories/{project_rule}");
     assert_eq!(app.get(&shared, &admin).await["usage"]["push_used"], 1);
     assert_eq!(app.get(&shared, &member).await["usage"]["push_used"], 0);
-    assert_eq!(
+    // Muting is per person: the member still gets the project decision.
+    assert!(
         app.post(
             "session/prompt-recall",
             prompt("other-person", query),
             &other
         )
-        .await["text"],
-        ""
+        .await["text"]
+            .as_str()
+            .unwrap()
+            .contains("Sol means")
     );
     assert!(
         !app.post(
@@ -1497,7 +1510,7 @@ async fn pins_are_web_only_and_both_brief_layers_deduplicate_automatic_recall() 
     let essential = save_rule("Startup policy").await;
     let superseded = save_rule("Previous policy").await;
     let forgotten = save_rule("Retired policy").await;
-    save(
+    let feature = save(
         &app,
         &device,
         json!({
@@ -1567,17 +1580,26 @@ async fn pins_are_web_only_and_both_brief_layers_deduplicate_automatic_recall() 
     .unwrap();
     assert_eq!(data["L0 Identity"][0]["id"], pin);
     assert_eq!(data["L0 Identity"][0]["age"], "3d");
-    assert_eq!(data["L1 Essential"][0]["id"], essential);
     assert_eq!(data["L0 Identity"].as_array().unwrap().len(), 1, "{text}");
-    assert_eq!(data["L1 Essential"].as_array().unwrap().len(), 1, "{text}");
+    let essential_ids: Vec<&str> = data["L1 Essential"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(essential_ids.len(), 2, "{text}");
+    assert!(
+        essential_ids.contains(&essential.as_str()) && essential_ids.contains(&feature.as_str()),
+        "{text}"
+    );
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT memory_id FROM session_shown WHERE session_id = 'layers' AND source = 'brief'",
     )
     .fetch_all(app.db.store.pool())
     .await
     .unwrap();
-    assert_eq!(ids.len(), 2);
-    assert!(ids.contains(&pin) && ids.contains(&essential));
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&pin) && ids.contains(&essential) && ids.contains(&feature));
     let topic = |session| {
         app.post(
             "session/topic",
@@ -1632,8 +1654,8 @@ async fn pins_are_web_only_and_both_brief_layers_deduplicate_automatic_recall() 
         )
         .await;
     assert!(
-        !unpinned["brief"].as_str().unwrap().contains(&pin),
-        "{unpinned}"
+        unpinned["brief"].as_str().unwrap().contains(&pin),
+        "a muted rule stays in the brief after unpin: {unpinned}"
     );
     app.finish().await;
 }
@@ -1651,10 +1673,12 @@ async fn legacy_brief_keeps_identity_and_packs_essentials_within_1200_bytes() {
         )
         .await;
     let project_id = project["project_id"].as_str().unwrap();
+    // Pinned rules fill L0; unpinned rules are long one-liners so the extended brief still
+    // exceeds 1,200 bytes (decisions left the brief in 0.1.16).
     sqlx::query(
         "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary,
                                evidence_hash, identity_hash, pinned_at)
-         SELECT 'brief_' || n, p.owner_id, p.project_id, 'project', 'rule', 'Brief card ' || n,
+         SELECT 'brief_' || n, p.owner_id, p.project_id, 'project', 'rule', 'Brief card ' || n || ' ' || repeat('long title ', 6),
                 repeat('é', 120), 'e', 'brief_' || n, CASE WHEN n <= 2 THEN now() END
            FROM projects p CROSS JOIN generate_series(1, 8) n WHERE p.project_id = $1",
     )
@@ -1985,6 +2009,51 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
 }
 
 #[tokio::test]
+async fn hermes_chat_save_naming_a_member_project_gets_no_suggestion() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("chat-suggest").await;
+    let token = app.device(&owner, "hermes-gateway").await;
+    app.post(
+        "projects/init",
+        json!({"repository": "local:arcane-warren", "name": "Arcane Warren"}),
+        &token,
+    )
+    .await;
+    let chat = json!({
+        "platform": "matrix", "kind": "dm", "chat_id_hash": "a".repeat(64),
+    });
+    let named = app
+        .post(
+            "remember",
+            json!({
+                "kind": "fact",
+                "title": "Arcane Warren keeps claims short",
+                "summary": "A short claim is enough for this chat to share.",
+                "reason": "The title names a project the account belongs to.",
+                "context": {"chat": chat}
+            }),
+            &token,
+        )
+        .await;
+    assert!(named.get("suggest").is_none(), "{named}");
+    let plain = app
+        .post(
+            "remember",
+            json!({
+                "kind": "fact",
+                "title": "Prefer SKIP LOCKED for job queues",
+                "summary": "Workers claim queued jobs without waiting on a locked row.",
+                "reason": "This chat save names no project at all.",
+                "context": {"chat": chat}
+            }),
+            &token,
+        )
+        .await;
+    assert!(plain.get("suggest").is_none(), "{plain}");
+    app.finish().await;
+}
+
+#[tokio::test]
 async fn web_pin_summary_reports_quotas_and_overflow_matching_brief() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("pin-web-owner").await;
@@ -2122,9 +2191,12 @@ async fn web_pin_summary_reports_quotas_and_overflow_matching_brief() {
     assert!(text.contains(&format!(
         "\"L0_not_shown\":\"{not_shown} more pinned not shown\""
     )));
-    // Unpinned personal rule reaches L1 with "personal rule" why-label.
+    // Unpinned personal rule reaches L1 as a one-liner (0.1.16).
     assert!(
-        text.contains(&per_ids[3]) && text.contains(r#""why":"personal rule""#),
+        text.contains(&format!(
+            r#"{{"id":"{}","title":"Personal rule number 3"}}"#,
+            per_ids[3]
+        )),
         "{text}"
     );
     app.finish().await;
@@ -2455,5 +2527,97 @@ async fn search_projects_require_membership_and_keep_the_current_project_first()
         )
         .await;
     assert_eq!(status, 400);
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn brief_lists_other_projects_for_name_recall_and_omits_them_in_chat() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("name-recall").await;
+    let device = app.device(&admin, "name-recall").await;
+    let init = |repository: &str, name: &str, about: Option<&str>| {
+        let mut body = json!({"repository": repository, "name": name});
+        if let Some(about) = about {
+            body["about"] = json!(about);
+        }
+        body
+    };
+    let alpha = app
+        .post(
+            "projects/init",
+            init("github.com/acme/alpha", "Project A", None),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.post(
+        "projects/init",
+        init("github.com/acme/other", "Other Project", Some("Second one")),
+        &device,
+    )
+    .await;
+    let archived = app
+        .post(
+            "projects/init",
+            init("github.com/acme/archived", "Archived Work", None),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.post(&format!("projects/{archived}/archive"), json!(null), &admin)
+        .await;
+    app.post(
+        "projects/init",
+        init("github.com/acme/probe", "E2E Probe", None),
+        &device,
+    )
+    .await;
+
+    let reply = app
+        .post(
+            "session/brief",
+            json!({"session_id": "name-recall", "context": {"project_id": alpha}}),
+            &device,
+        )
+        .await;
+    assert!(reply["projects"].is_array(), "{reply}");
+    let mut got = reply["projects"].as_array().unwrap().clone();
+    got.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+    assert_eq!(
+        got,
+        vec![
+            json!({"name": "E2E Probe", "about": "Test project; its data is not real work."}),
+            json!({"name": "Other Project", "about": "Second one"}),
+        ],
+        "{reply}"
+    );
+    let listed = reply["projects"].to_string();
+    assert!(
+        !listed.contains("Project A") && !listed.contains("Archived Work"),
+        "{reply}"
+    );
+
+    let chat = app
+        .post(
+            "session/brief",
+            json!({
+                "session_id": format!("hchat_{}", "a".repeat(32)),
+                "context": {
+                    "project_id": alpha,
+                    "chat": {
+                        "platform": "slack",
+                        "kind": "group",
+                        "chat_id_hash": "b".repeat(64)
+                    }
+                }
+            }),
+            &device,
+        )
+        .await;
+    assert!(chat.get("projects").is_none(), "{chat}");
     app.finish().await;
 }

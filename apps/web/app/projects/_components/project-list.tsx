@@ -7,6 +7,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { toast } from "sonner";
 import { FolderGitIcon } from "lucide-react";
 import { RoleBadge } from "@/components/badges";
+import { RowLink } from "@/components/row-link";
 import { CopyButton } from "@/components/copy-button";
 import { DataTable } from "@/components/data-table";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
@@ -87,12 +88,9 @@ export function ProjectList() {
         header: "Name",
         cell: ({ row }) => (
           <div className="flex min-w-0 flex-col gap-0.5">
-            <Link
-              href={`/projects/${encodeURIComponent(row.original.project_id)}`}
-              className="w-fit rounded-sm font-medium break-words underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
-            >
+            <RowLink href={`/projects/${encodeURIComponent(row.original.project_id)}`}>
               {row.original.name}
-            </Link>
+            </RowLink>
             <span className="text-xs text-muted-foreground md:hidden">
               {row.original.role} ·{" "}
               <Link href={`/projects/${encodeURIComponent(row.original.project_id)}?tab=memories`} className="underline-offset-4 hover:underline">
@@ -159,6 +157,8 @@ export function ProjectList() {
     return cols;
   }, [account?.is_admin, restore, restoring, tab]);
 
+  const inTab = (projects ?? []).filter((project) => (project.archived_at != null) === (tab === "archived"));
+
   if (error) {
     return <ErrorAlert message={error} onRetry={() => { setError(null); setProjects(null); setAttempt((n) => n + 1); }} />;
   }
@@ -170,17 +170,11 @@ export function ProjectList() {
         <TabsTrigger value="active">Active</TabsTrigger>
         <TabsTrigger value="archived">Archived</TabsTrigger>
       </TabsList>
-      <details className="text-sm">
-        <summary className="cursor-pointer font-medium">Connect a repository</summary>
-        <p className="mt-2 max-w-md text-muted-foreground">
-          Run <code className="font-mono">cairn init</code> in the repository. The project id in <code className="font-mono">.cairn/project.json</code> is what joins it.
-        </p>
-      </details>
       </div>
       <TabsContent value={tab}>
         <DataTable
           label="projects"
-          data={projects.filter((project) => (project.archived_at != null) === (tab === "archived"))}
+          data={inTab}
           columns={columns}
           getRowId={(project) => project.project_id}
           filterPlaceholder="Filter projects"

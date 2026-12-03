@@ -445,6 +445,16 @@ class Gateway(Hermes):
         provider.handle_tool_call("memory_save", {"kind": "note", "title": "t", "summary": "s", "sender": "raw"})
         self.assertEqual(self.requests[-1][0], "ChatSave")
         self.assertEqual(self.requests[-1][1]["arguments"], {"kind": "note", "title": "t", "summary": "s"})
+        save = next(schema for schema in schemas if schema["name"] == "memory_save")
+        self.assertIn("Extra context goes in detail.", save["description"])
+        detail = save["parameters"]["properties"]["detail"]
+        self.assertEqual(detail["type"], "string")
+        self.assertEqual(detail["maxLength"], 8000)
+        self.assertNotIn("detail", save["parameters"]["required"])
+        provider.handle_tool_call("memory_save", {
+            "kind": "note", "title": "t", "summary": "s", "detail": "extra context", "sender": "raw"})
+        self.assertEqual(self.requests[-1][1]["arguments"], {
+            "kind": "note", "title": "t", "summary": "s", "detail": "extra context"})
         transport = json.dumps(self.requests)
         for value in ["chat-transport-id", "user-owner", "sender-id", "sender_id_hash", "project_id"]:
             self.assertNotIn(value, transport)

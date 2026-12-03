@@ -4,27 +4,62 @@ import { useMemo } from "react";
 import Link from "next/link";
 import type { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "@/components/data-table";
+import { RowLink } from "@/components/row-link";
 import { Time } from "@/components/time";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { useAccount } from "@/hooks/use-account";
 import type { SessionReport } from "@/lib/generated/SessionReport";
 import { sessionTitle } from "@/lib/provenance";
 import {
   formatWhyNone,
+  hasHandoff,
   hasSaves,
   renderOutcomeStatus,
   summaryLine,
 } from "../_lib/session-summary";
 
-export function ProjectSessions({ sessions, initialFilter = "" }: { sessions: SessionReport[]; initialFilter?: string }) {
+export function ProjectSessions({
+  sessions,
+  initialFilter = "",
+  recent = false,
+}: {
+  sessions: SessionReport[];
+  initialFilter?: string;
+  recent?: boolean;
+}) {
   const account = useAccount();
   const withSaves = useMemo(
     () => sessions.filter(hasSaves).length,
     [sessions],
   );
+  const withHandoff = useMemo(
+    () => sessions.filter(hasHandoff).length,
+    [sessions],
+  );
+  const rows = useMemo(
+    () => (recent ? [...sessions].sort((a, b) => b.started_at - a.started_at).slice(0, 5) : sessions),
+    [recent, sessions],
+  );
 
   const columns = useMemo<ColumnDef<SessionReport>[]>(
     () => [
+      {
+        id: "open",
+        header: "Session",
+        cell: ({ row }) => {
+          const session = row.original;
+          if (session.chat && session.person_id !== account?.person_id) {
+            return <span className="text-muted-foreground">—</span>;
+          }
+          const query = new URLSearchParams({ person: session.person_id, session: session.session_id });
+          return (
+            <RowLink href={`/session?${query}`}>
+              {sessionTitle(session.branch)}
+            </RowLink>
+          );
+        },
+      },
       {
         accessorKey: "started_at",
         header: "Started",
@@ -41,7 +76,7 @@ export function ProjectSessions({ sessions, initialFilter = "" }: { sessions: Se
         accessorFn: (s) => s.branch ?? "",
         cell: ({ row }) => (
           <div className="flex items-center gap-1.5">
-            <code className="font-mono text-xs break-all">
+            <code className="font-mono text-xs break-words">
               {row.original.branch ?? "—"}
             </code>
             {row.original.automated ? (
@@ -53,6 +88,7 @@ export function ProjectSessions({ sessions, initialFilter = "" }: { sessions: Se
       {
         accessorKey: "files_changed",
         header: "Files",
+        meta: { className: "hidden md:table-cell" },
         cell: ({ row }) => (
           <span className="tabular-nums">
             {row.original.files_changed !== null ? row.original.files_changed : "—"}
@@ -62,23 +98,12 @@ export function ProjectSessions({ sessions, initialFilter = "" }: { sessions: Se
       {
         accessorKey: "notes_written",
         header: "Notes",
+        meta: { className: "hidden md:table-cell" },
         cell: ({ row }) => (
           <span className="tabular-nums">
             {row.original.notes_written !== null ? row.original.notes_written : "—"}
           </span>
         ),
-      },
-      {
-        id: "digest",
-        header: "Digest",
-        cell: ({ row }) => {
-          const status = renderOutcomeStatus(row.original);
-          if (status) return <Badge variant="outline">{status}</Badge>;
-          if (row.original.digest_written) {
-            return <Badge variant="brand">written</Badge>;
-          }
-          return <span className="text-muted-foreground">—</span>;
-        },
       },
       {
         id: "handoff",
@@ -100,35 +125,21 @@ export function ProjectSessions({ sessions, initialFilter = "" }: { sessions: Se
       {
         accessorKey: "agent_saves",
         header: "New records in this time window",
+        meta: { className: "hidden md:table-cell" },
         cell: ({ row }) => (
           <span className="tabular-nums">{row.original.agent_saves}</span>
         ),
       },
       {
-        id: "open",
-        header: "Inspector",
-        cell: ({ row }) => {
-          const session = row.original;
-          if (session.chat && session.person_id !== account?.person_id) {
-            return <span className="text-muted-foreground">—</span>;
-          }
-          const query = new URLSearchParams({ person: session.person_id, session: session.session_id });
-          return (
-            <Link className="text-sm underline-offset-4 hover:underline" href={`/session?${query}`}>
-              {sessionTitle(session.branch)}
-            </Link>
-          );
-        },
-      },
-      {
         id: "why_nothing",
         header: "Why nothing",
+        meta: { className: "hidden md:table-cell" },
         cell: ({ row }) => {
-          const status = renderOutcomeStatus(row.original);
-          if (status) return <Badge variant="outline">{status}</Badge>;
-          if (hasSaves(row.original)) {
+          if (hasSaves(row.original) || hasHandoff(row.original)) {
             return <span className="text-muted-foreground">—</span>;
           }
+          const status = renderOutcomeStatus(row.original);
+          if (status) return <Badge variant="outline">{status}</Badge>;
           return (
             <span className="text-xs text-muted-foreground">
               {formatWhyNone(row.original.why_none)}
@@ -143,15 +154,16 @@ export function ProjectSessions({ sessions, initialFilter = "" }: { sessions: Se
   return (
     <div className="flex flex-col gap-3">
       <div className="text-sm text-muted-foreground">
-        <p className="font-medium">{summaryLine(sessions.length, withSaves)}</p>
+        <p className="font-medium">{summaryLine(sessions.length, withHandoff, withSaves)}</p>
         <p>Counts are new records during each session&apos;s time window.</p>
       </div>
       <DataTable
         label="project sessions"
-        data={sessions}
+        data={rows}
         columns={columns}
         getRowId={(s) => s.session_id}
-        initialFilter={initialFilter}
+        initialFilter={recent ? "" : initialFilter}
+        searchable={!recent}
         filterPlaceholder="Filter sessions"
         empty={
           <p className="p-6 text-sm text-muted-foreground">
@@ -159,6 +171,11 @@ export function ProjectSessions({ sessions, initialFilter = "" }: { sessions: Se
           </p>
         }
       />
+      {recent && sessions.length > 5 ? (
+        <Button nativeButton={false} variant="outline" size="sm" render={<Link href="?tab=sessions" />}>
+          All {sessions.length} sessions
+        </Button>
+      ) : null}
     </div>
   );
 }

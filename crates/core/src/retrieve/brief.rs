@@ -1,7 +1,7 @@
 //! Bounded session-start layers and file, command and prompt recall cards.
 
 use crate::memory::validate::{SUMMARY_SUGGESTED, TITLE_SUGGESTED, card_text};
-use crate::memory::{Fields, Kind, Memory, Scope, Status};
+use crate::memory::{Fields, Kind, Memory, PROVEN_HELPFUL, PROVEN_SAVES, Scope, Status};
 use serde_json::json;
 
 /// UTF-8 bytes, including section labels and the data fence.
@@ -64,8 +64,24 @@ fn omitted_notice(count: usize) -> String {
     format!("\"L0_not_shown\":\"{count} more pinned not shown\",\n")
 }
 
-fn bounded(text: &str, bytes: usize) -> &str {
-    &text[..text.floor_char_boundary(bytes)]
+fn bounded(text: &str, bytes: usize) -> std::borrow::Cow<'_, str> {
+    if text.len() <= bytes {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    const ELLIPSIS: &str = "\u{2026}";
+    // "…" is 3 bytes and cannot fit in a smaller budget.
+    if bytes < ELLIPSIS.len() {
+        let end = text.floor_char_boundary(bytes);
+        return std::borrow::Cow::Borrowed(&text[..end]);
+    }
+    let end = text.floor_char_boundary(bytes - ELLIPSIS.len());
+    let head = &text[..end];
+    let cut = match head.rfind(|c: char| c.is_whitespace()) {
+        Some(at) if at > 0 => head[..at].trim_end(),
+        _ => head,
+    };
+    let cut = if cut.is_empty() { head } else { cut };
+    std::borrow::Cow::Owned(format!("{cut}{ELLIPSIS}"))
 }
 
 /// Compact age from the original save time. Round down and clamp future timestamps.
@@ -102,7 +118,7 @@ pub fn topic_card(path: &str, count: usize, first: &[(Kind, &str, &str, &str)]) 
         if room < 12 {
             break;
         }
-        text.push_str(bounded(&item, room));
+        text.push_str(&bounded(&item, room));
         text.push_str(&suffix);
         shown += 1;
     }
@@ -139,7 +155,7 @@ pub fn topic_notes(path: &str, notes: &[(&str, &str, &str, &str)]) -> (String, u
         let room = TOPIC_MAX_BYTES - text.len() - suffix.len();
         if !summary.is_empty() && room > 2 {
             text.push_str(": ");
-            text.push_str(bounded(&summary, room - 2));
+            text.push_str(&bounded(&summary, room - 2));
         }
         text.push_str(&suffix);
     }
@@ -164,6 +180,7 @@ pub struct SessionBrief {
     pub text: String,
     pub memory_ids: Vec<String>,
     pub pins_not_shown: usize,
+    pub rules_not_shown: usize,
 }
 
 /// Evaluates how many personal and project pins fit in L0 for the given budget.
@@ -180,32 +197,115 @@ pub fn session_brief(
     budget: BriefBudget,
 ) -> SessionBrief {
     let (l0_text, fit) = render_l0(pins, now, limit, budget.identity_max_bytes());
-    let mut memory_ids = fit.shown_ids;
+    let memory_ids = fit.shown_ids;
     let pins_not_shown = fit.omitted_ids.len();
 
-    let mut text = l0_text;
-    let ceiling = (text.len() + budget.essential_max_bytes()).min(budget.max_bytes());
-    text.push_str(ESSENTIAL_OPEN);
-    // The handoff is this checkout's own state: it takes L1 room before the ranked notes.
-    let mut essentials: Vec<_> = essentials.iter().collect();
-    essentials.sort_by_key(|memory| memory.kind != Kind::Handoff);
-    render_layer(
-        &mut text,
-        &essentials,
-        now,
-        limit,
-        ceiling - ESSENTIAL_CLOSE.len(),
-        &mut memory_ids,
-    );
-    text.push_str(ESSENTIAL_CLOSE);
-    if memory_ids.is_empty() && (pins_not_shown == 0 || limit == 0) {
+    let mut handoffs = Vec::new();
+    let mut rules = Vec::new();
+    let mut rest = Vec::new();
+    for memory in essentials {
+        if memory.kind == Kind::Handoff {
+            handoffs.push(memory);
+        } else if (matches!(memory.kind, Kind::Rule | Kind::Preference | Kind::Status)
+            || (memory.proof_count >= PROVEN_SAVES && memory.kind != Kind::Handoff))
+            && !memory_ids.iter().any(|id| id == &memory.id)
+        {
+            rules.push(memory);
+        } else if !matches!(memory.kind, Kind::Rule | Kind::Preference) {
+            rest.push(memory);
+        }
+    }
+    rules.sort_by(|left, right| {
+        (right.kind == Kind::Status)
+            .cmp(&(left.kind == Kind::Status))
+            .then(kind_rank(left).cmp(&kind_rank(right)))
+            .then(proven(right).cmp(&proven(left)))
+            .then(right.updated_at.cmp(&left.updated_at))
+            .then(left.id.cmp(&right.id))
+    });
+
+    let l0_len = l0_text.len();
+    let ceiling = (l0_len + budget.essential_max_bytes()).min(budget.max_bytes());
+    let pin_ids = memory_ids;
+    // A second pass reserves the overflow field the way L0 reserves its not-shown line.
+    let lay = |reserve: usize| {
+        let mut text = l0_text.clone();
+        let mut ids = pin_ids.clone();
+        let stop = ceiling.saturating_sub(ESSENTIAL_CLOSE.len() + reserve);
+        text.push_str(ESSENTIAL_OPEN);
+        render_layer(&mut text, &handoffs, now, limit, stop, &mut ids);
+        let shown = append_rules(&mut text, &rules, limit, stop, &mut ids);
+        render_layer(&mut text, &rest, now, limit, stop, &mut ids);
+        (text, ids, rules.len() - shown)
+    };
+    let (mut text, mut memory_ids, mut rules_not_shown) = lay(0);
+    if rules_not_shown > 0 {
+        (text, memory_ids, rules_not_shown) = lay(rules_field(rules.len()).len());
+    }
+    if rules_not_shown > 0 {
+        text.push(']');
+        text.push_str(&rules_field(rules_not_shown));
+        text.push_str("\n}\n```");
+    } else {
+        text.push_str(ESSENTIAL_CLOSE);
+    }
+    if memory_ids.is_empty() && (pins_not_shown == 0 && rules_not_shown == 0 || limit == 0) {
         text.clear();
     }
     SessionBrief {
         text,
         memory_ids,
         pins_not_shown,
+        rules_not_shown,
     }
+}
+
+fn kind_rank(memory: &Memory) -> u8 {
+    match memory.kind {
+        Kind::Rule => 0,
+        Kind::Preference => 1,
+        _ => 2,
+    }
+}
+
+fn proven(memory: &Memory) -> bool {
+    memory.proof_count >= PROVEN_SAVES || memory.usage.helpful >= PROVEN_HELPFUL
+}
+
+fn rules_field(count: usize) -> String {
+    format!(",\n\"rules_not_shown\":{count}")
+}
+
+fn rule_json(memory: &Memory) -> String {
+    let title = card_text(&memory.title, TITLE_SUGGESTED);
+    json!({"id": memory.id, "title": title}).to_string()
+}
+
+fn append_rules(
+    text: &mut String,
+    rules: &[&Memory],
+    limit: usize,
+    stop: usize,
+    ids: &mut Vec<String>,
+) -> usize {
+    let mut shown = 0;
+    for memory in rules {
+        if ids.len() >= limit {
+            break;
+        }
+        let item = rule_json(memory);
+        let comma = usize::from(!text.ends_with('['));
+        if text.len() + comma + item.len() > stop {
+            break;
+        }
+        if comma != 0 {
+            text.push(',');
+        }
+        text.push_str(&item);
+        ids.push(memory.id.clone());
+        shown += 1;
+    }
+    shown
 }
 
 type PackedCards<'a> = Vec<(&'a Memory, String)>;
@@ -378,12 +478,11 @@ fn render_layer(
     ceiling: usize,
     ids: &mut Vec<String>,
 ) {
-    for (index, memory) in memories
-        .iter()
-        .take(limit.saturating_sub(ids.len()))
-        .enumerate()
-    {
-        let comma = usize::from(index > 0);
+    for memory in memories {
+        if ids.len() >= limit {
+            break;
+        }
+        let comma = usize::from(!text.ends_with('['));
         // A handoff (rendered first) fits its task, tail and one next step and still leaves a note's room.
         let cap = if memory.kind == Kind::Handoff {
             520
@@ -437,7 +536,7 @@ fn brief_card(memory: &Memory, now: i64, room: usize) -> Option<String> {
             card["summary"] = json!(if memory.kind == Kind::Handoff {
                 handoff_summary(&memory.summary, summary)
             } else {
-                bounded(&full_summary, summary).to_owned()
+                bounded(&full_summary, summary).into_owned()
             });
         }
         if items > 0
@@ -446,7 +545,7 @@ fn brief_card(memory: &Memory, now: i64, room: usize) -> Option<String> {
             let take = |list: &[String]| {
                 list.iter()
                     .take(items)
-                    .map(|s| bounded(s, 120).to_owned())
+                    .map(|s| bounded(s, 120).into_owned())
                     .collect::<Vec<_>>()
             };
             card["next_steps"] = json!(take(&handoff.next_steps));
@@ -475,10 +574,10 @@ fn handoff_summary(summary: &str, bytes: usize) -> String {
             if room >= 12 {
                 format!("Task: {}. {tail}", bounded(task, room))
             } else {
-                bounded(tail, bytes).to_owned()
+                bounded(tail, bytes).into_owned()
             }
         }
-        _ => bounded(summary, bytes).to_owned(),
+        _ => bounded(summary, bytes).into_owned(),
     }
 }
 

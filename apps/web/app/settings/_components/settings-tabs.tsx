@@ -3,6 +3,15 @@
 import { useAccount } from "@/hooks/use-account";
 import { useTabParam } from "@/hooks/use-query-params";
 import { AgentInstructionsEditor } from "@/components/agent-instructions-editor";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Accounts } from "./accounts";
 import { DataTab } from "./data";
 import { Devices } from "./devices";
@@ -23,20 +32,40 @@ export function SettingsTabs() {
   const account = useAccount();
   const [tab, setTab] = useTabParam(TABS);
   const admin = account?.is_admin === true;
-  const sections = admin ? [...ACCOUNT, ...ADMIN] : [...ACCOUNT, ["instructions", "Agent instructions"] as const];
+  const administration = admin ? ADMIN : [["instructions", "Agent instructions"] as const];
+  const sections = [...ACCOUNT, ...administration];
+  const sectionValue = sections.some((item) => item[0] === tab) ? tab : "devices";
   return (
     <div className="grid gap-4 md:grid-cols-[13rem_minmax(0,1fr)]">
       <nav aria-label="Settings sections" className="flex flex-col gap-3">
         <label className="grid gap-1 text-sm md:hidden">
           Section
-          <select className="h-11 rounded-md border bg-background px-2" value={sections.some((item) => item[0] === tab) ? tab : "devices"} onChange={(event) => setTab(event.target.value as (typeof TABS)[number])}>
-            <optgroup label="Your account">
-              {ACCOUNT.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </optgroup>
-            <optgroup label="Administration">
-              {(admin ? ADMIN : [["instructions", "Agent instructions"] as const]).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </optgroup>
-          </select>
+          <Select
+            items={sections.map(([value, label]) => ({ value, label }))}
+            value={sectionValue}
+            onValueChange={(next) => {
+              if (next == null) return;
+              setTab(next as (typeof TABS)[number]);
+            }}
+          >
+            <SelectTrigger aria-label="Section" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectLabel>Your account</SelectLabel>
+                {ACCOUNT.map(([value, label]) => (
+                  <SelectItem key={value} value={value}>{label}</SelectItem>
+                ))}
+              </SelectGroup>
+              <SelectGroup>
+                <SelectLabel>Administration</SelectLabel>
+                {administration.map(([value, label]) => (
+                  <SelectItem key={value} value={value}>{label}</SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
         </label>
         <div className="hidden flex-col gap-3 md:flex">
           <p className="text-xs font-medium text-muted-foreground">Your account</p>
@@ -46,7 +75,7 @@ export function SettingsTabs() {
             </button>
           ))}
           <p className="text-xs font-medium text-muted-foreground">Administration</p>
-          {(admin ? ADMIN : [["instructions", "Agent instructions"] as const]).map(([value, label]) => (
+          {administration.map(([value, label]) => (
             <button key={value} type="button" aria-current={tab === value ? "page" : undefined} className="rounded-md px-2 py-1.5 text-left text-sm aria-[current=page]:bg-muted" onClick={() => setTab(value)}>
               {label}
             </button>

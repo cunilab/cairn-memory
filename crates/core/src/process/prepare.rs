@@ -4,7 +4,7 @@ use crate::error::Error;
 use crate::memory::identity::{evidence_hash, identity_hash, normalize_evidence};
 use crate::memory::kind::{expires_at, resolve_scope};
 use crate::memory::validate::{validate_quality, validate_save};
-use crate::memory::{Context, Entity, Fields, Kind, SaveInput, Scope};
+use crate::memory::{Context, Entity, EntityKind, Fields, Kind, SaveInput, Scope};
 
 /// Who is saving. Only the system path may write a handoff.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -42,8 +42,12 @@ impl std::str::FromStr for Origin {
 pub struct NewMemory {
     pub chat_id_hash: Option<crate::capture::ChatHash>,
     pub chat_candidate: bool,
+    /// Saved from a chat, including a chat save shared into a project.
+    pub from_chat: bool,
     pub kind: Kind,
     pub scope: Scope,
+    /// A personal memory that applies only in the project or chat it was saved in.
+    pub applies_here: bool,
     pub origin: Origin,
     pub title: String,
     pub summary: String,
@@ -137,7 +141,14 @@ fn prepare(
         resolve_scope(input.kind, input.scope, has_project)?
     };
     let evidence = normalize_evidence(&input.evidence);
-    let entities = entities::derive_with_evidence(
+    // A Library entry carries no checkout: repo, branch, worktree and commit belong to a project.
+    let library = WorkContext::default();
+    let checkout = if scope == Scope::Global {
+        &library
+    } else {
+        work
+    };
+    let mut entities = entities::derive_with_evidence(
         &[
             input.title.as_str(),
             input.summary.as_str(),
@@ -145,13 +156,34 @@ fn prepare(
             fields.text().as_str(),
         ],
         &evidence,
-        work,
+        checkout,
     );
+    // Rules carry their acronyms as key terms, so a query naming one finds the rule exactly.
+    if input.kind == Kind::Rule {
+        for term in entities::acronym_terms(&format!("{} {}", input.title, input.summary)) {
+            if entities.len() >= entities::ENTITY_CAP {
+                break;
+            }
+            if !entities
+                .iter()
+                .any(|entity| entity.kind == EntityKind::Term && entity.name == term)
+            {
+                entities.push(Entity {
+                    kind: EntityKind::Term,
+                    name: term,
+                });
+            }
+        }
+    }
     let mut new = NewMemory {
         chat_id_hash: None,
         chat_candidate: false,
+        from_chat: work.chat.is_some(),
         kind: input.kind,
         scope,
+        applies_here: scope == Scope::Personal
+            && (has_project || work.chat.is_some())
+            && !matches!(input.kind, Kind::Rule | Kind::Preference),
         origin,
         identity_hash: identity_hash(input.kind, &input.title, &input.summary, &fields.to_json()),
         evidence_hash: evidence_hash(&evidence),
@@ -161,11 +193,15 @@ fn prepare(
         detail: input.detail,
         fields,
         evidence,
-        context: Context {
-            repo: work.repository.clone(),
-            branch: work.branch.clone(),
-            worktree: work.worktree.clone(),
-            commit: work.commit.clone(),
+        context: if scope == Scope::Global {
+            Context::default()
+        } else {
+            Context {
+                repo: work.repository.clone(),
+                branch: work.branch.clone(),
+                worktree: work.worktree.clone(),
+                commit: work.commit.clone(),
+            }
         },
         entities,
         expires_at: expires_at(input.kind, origin == Origin::System, scope, now),

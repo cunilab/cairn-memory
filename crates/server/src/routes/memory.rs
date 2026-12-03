@@ -17,6 +17,7 @@ use cairn_store::view::{MemoryView, PinSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 #[derive(Serialize)]
 pub struct Receipt {
@@ -25,6 +26,10 @@ pub struct Receipt {
     deduplicated: bool,
     #[serde(flatten)]
     coaching: Option<Coaching>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    related: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suggest: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -35,15 +40,70 @@ struct Coaching {
 }
 
 impl Coaching {
-    /// The store's coaching hints (they made the save a candidate) plus size notes, which change
-    /// nothing about the save and ask for no second one.
+    /// The store's coaching and similarity hints, plus size notes.
     fn from_saved(saved: &mut Saved, title: &str, summary: &str) -> Option<Self> {
-        let improve = (!saved.hints.is_empty())
-            .then(|| format!("Improve it: save again with supersedes={}.", saved.id));
         let mut hints = std::mem::take(&mut saved.hints);
+        // A similar-memory hint asks the agent to choose, not to improve this save.
+        let coaching = hints.iter().any(|hint| !hint.starts_with("Similar to "));
+        let improve =
+            coaching.then(|| format!("Improve it: save again with supersedes={}.", saved.id));
         hints.extend(length_hints(title, summary));
         (!hints.is_empty()).then_some(Self { hints, improve })
     }
+}
+
+/// Embedding text for this save, using the same redaction and entity derivation as the embed job.
+/// Global, handoff and `supersedes` saves get no similar hint and skip this embedding.
+fn save_embedding_text(input: &SaveInput, context: &WorkContext) -> Option<String> {
+    if input.supersedes.is_some()
+        || input.kind == Kind::Handoff
+        || input.scope == Some(Scope::Global)
+    {
+        return None;
+    }
+    let redact = cairn_core::capture::redact_sensitive_content;
+    let fields = cairn_core::memory::Fields::parse(input.kind, input.fields.clone())
+        .ok()?
+        .map_text(redact);
+    let title = redact(input.title.trim());
+    let summary = redact(input.summary.trim());
+    let reason = redact(input.reason.trim());
+    let evidence = cairn_core::memory::identity::normalize_evidence(
+        &input
+            .evidence
+            .iter()
+            .map(|item| redact(item.trim()))
+            .collect::<Vec<_>>(),
+    );
+    let entities = cairn_core::process::entities::derive_with_evidence(
+        &[
+            title.as_str(),
+            summary.as_str(),
+            reason.as_str(),
+            fields.text().as_str(),
+        ],
+        &evidence,
+        context,
+    );
+    Some(cairn_core::process::embed::embedding_text_parts(
+        &title, &summary, &reason, &fields, &entities,
+    ))
+}
+
+/// One vector from the model already loaded on the server. `None` when there is no model, the
+/// text cannot be built, or inference fails, or when the model stays busy for 250 ms: the save
+/// then inserts as it does today.
+async fn save_vector(
+    state: &AppState,
+    input: &SaveInput,
+    context: &WorkContext,
+) -> Option<Vec<f32>> {
+    let text = save_embedding_text(input, context)?;
+    state
+        .embeddings
+        .as_ref()?
+        .query_within(&text, Duration::from_millis(250))
+        .await
 }
 
 /// An id, under any of the names the console, the CLI and the hook use.
@@ -121,6 +181,10 @@ struct ItemResult {
     error: Option<String>,
     #[serde(flatten)]
     coaching: Option<Coaching>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    related: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suggest: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -171,14 +235,16 @@ pub async fn remember(
     let input: SaveInput =
         serde_json::from_value(body).map_err(|e| ApiError::invalid(e.to_string()))?;
     let (title, summary) = (input.title.clone(), input.summary.clone());
+    let embedding = save_vector(&state, &input, &context).await;
     let mut saved = state
         .store
-        .save_from_session(
+        .save_from_session_with_embedding(
             &account.person_id,
             input,
             &context,
             caller.device_id.as_deref(),
             session_id.as_deref(),
+            embedding,
         )
         .await?;
     Ok(Json(Receipt {
@@ -186,6 +252,8 @@ pub async fn remember(
         id: saved.id,
         status: saved.status,
         deduplicated: saved.deduplicated,
+        related: saved.related,
+        suggest: saved.suggest,
     })
     .into_response())
 }
@@ -243,13 +311,18 @@ async fn save_item(
                 status: "error",
                 error: Some(error.to_string()),
                 coaching: None,
+                related: Vec::new(),
+                suggest: None,
             };
         }
     };
     let (title, summary) = (input.title.clone(), input.summary.clone());
+    let embedding = save_vector(state, &input, context).await;
     match state
         .store
-        .save_from_session(person_id, input, context, device_id, session_id)
+        .save_from_session_with_embedding(
+            person_id, input, context, device_id, session_id, embedding,
+        )
         .await
     {
         Ok(mut saved) => ItemResult {
@@ -261,12 +334,16 @@ async fn save_item(
                 "saved"
             },
             error: None,
+            related: saved.related,
+            suggest: saved.suggest,
         },
         Err(error) => ItemResult {
             id: None,
             status: "error",
             error: Some(error.to_string()),
             coaching: None,
+            related: Vec::new(),
+            suggest: None,
         },
     }
 }

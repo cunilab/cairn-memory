@@ -12,7 +12,11 @@ import type { Status } from "./Status";
 import type { TrustLevel } from "./TrustLevel";
 import type { UsageView } from "./UsageView";
 
-export type MemoryView = { origin: Origin, project_name: string | null, owner_is_me: boolean, 
+export type MemoryView = { origin: Origin, project_name: string | null, 
+/**
+ * A personal memory that applies only in the project or chat where it was saved.
+ */
+applies_here: boolean, owner_is_me: boolean, 
 /**
  * The device that saved it; only its owner sees the name.
  */

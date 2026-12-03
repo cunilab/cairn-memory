@@ -1,8 +1,23 @@
 "use client";
 
+import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+
 export const PAGE_SIZES = [25, 50, 100] as const;
 
-/** Numbered pager. `page` is 1-based and already clamped by the server. */
+const PAGE_SIZE_ITEMS = PAGE_SIZES.map((size) => ({
+  value: String(size),
+  label: `${size} per page`,
+}));
+
+/** Numbered pager for every list. `page` is 1-based and already clamped by the server. Controls appear past one page of the smallest size; phones show "2 / 5" instead of numbers. */
 export function PageNav({
   page,
   pageSize,
@@ -25,46 +40,59 @@ export function PageNav({
       <p className="tabular-nums text-muted-foreground">
         {start}–{end} of {total}
       </p>
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-2 text-muted-foreground">
-          <span className="sr-only">Page size</span>
-          <select
-            className="h-11 rounded-md border bg-background px-2"
-            value={pageSize}
-            onChange={(event) => onPageSize(Number(event.target.value))}
-          >
-            {PAGE_SIZES.map((size) => (
-              <option key={size} value={size}>
-                {size} per page
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="button" className="min-h-11 min-w-11 rounded-md border px-2 disabled:opacity-40" aria-label="Previous page" disabled={page <= 1} onClick={() => onPage(page - 1)}>
-          ‹
-        </button>
-        {numbers.map((number, index) =>
-          number === null ? (
-            <span key={`gap-${index}`} className="px-1 text-muted-foreground" aria-hidden>
-              …
-            </span>
-          ) : (
-            <button
-              key={number}
-              type="button"
-              className="min-h-11 min-w-11 rounded-md border px-2 tabular-nums aria-[current=page]:bg-primary aria-[current=page]:text-primary-foreground"
-              aria-label={`Page ${number}`}
-              aria-current={number === page ? "page" : undefined}
-              onClick={() => onPage(number)}
+      {total > PAGE_SIZES[0] ? (
+        <div className="flex items-center gap-2">
+          <div className="hidden sm:flex">
+            <Select
+              items={PAGE_SIZE_ITEMS}
+              value={String(pageSize)}
+              onValueChange={(next) => {
+                if (next == null) return;
+                onPageSize(Number(next));
+              }}
             >
-              {number}
-            </button>
-          ),
-        )}
-        <button type="button" className="min-h-11 min-w-11 rounded-md border px-2 disabled:opacity-40" aria-label="Next page" disabled={page >= pages} onClick={() => onPage(page + 1)}>
-          ›
-        </button>
-      </div>
+              <SelectTrigger className="w-32" aria-label="Page size">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PAGE_SIZE_ITEMS.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button type="button" variant="outline" size="icon" aria-label="Previous page" disabled={page <= 1} onClick={() => onPage(page - 1)}>
+            <ChevronLeftIcon aria-hidden />
+          </Button>
+          <div className="hidden items-center gap-2 sm:flex">
+            {numbers.map((number, index) =>
+              number === null ? (
+                <span key={`gap-${index}`} className="px-1 text-muted-foreground" aria-hidden>
+                  …
+                </span>
+              ) : (
+                <Button
+                  key={number}
+                  type="button"
+                  size="icon"
+                  variant={number === page ? "default" : "outline"}
+                  aria-label={`Page ${number}`}
+                  aria-current={number === page ? "page" : undefined}
+                  onClick={() => onPage(number)}
+                >
+                  {number}
+                </Button>
+              ),
+            )}
+          </div>
+          <span className="tabular-nums text-muted-foreground sm:hidden">{page} / {pages}</span>
+          <Button type="button" variant="outline" size="icon" aria-label="Next page" disabled={page >= pages} onClick={() => onPage(page + 1)}>
+            <ChevronRightIcon aria-hidden />
+          </Button>
+        </div>
+      ) : null}
     </nav>
   );
 }

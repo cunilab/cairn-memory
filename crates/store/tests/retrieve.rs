@@ -1,5 +1,5 @@
 use cairn_core::capture::WorkContext;
-use cairn_core::memory::{Scope, Status};
+use cairn_core::memory::{EntityKind, Scope, Status};
 use cairn_core::process::jobs::JobKind;
 use cairn_core::retrieve::brief::BriefBudget;
 use cairn_core::retrieve::hybrid::fuse;
@@ -746,13 +746,22 @@ async fn visibility_matrix_for_all_four_channels() {
         (&outsider, vec![&global]),
     ] {
         let projects = store.member_projects(person).await.unwrap();
-        // The seed is global, so every channel also finds it; only the neighbour channel skips it.
+        // The seed is global, so lexical and vector also find it; the neighbour channel skips it.
         let neighbours_want = sorted(visible.iter().map(|id| (*id).clone()).collect());
         let channel_want = sorted(
             visible
                 .iter()
                 .map(|id| (*id).clone())
                 .chain([seed.clone()])
+                .collect(),
+        );
+        // Library entries carry no checkout and name no repo files, so the file entity
+        // channel never finds them.
+        let entity_want = sorted(
+            visible
+                .iter()
+                .map(|id| (*id).clone())
+                .filter(|id| id != &global)
                 .collect(),
         );
         let lexical = ids(store
@@ -778,7 +787,7 @@ async fn visibility_matrix_for_all_four_channels() {
             .await
             .unwrap());
         assert_eq!(lexical, channel_want, "lexical for {person}");
-        assert_eq!(entity, channel_want, "entity for {person}");
+        assert_eq!(entity, entity_want, "entity for {person}");
         assert_eq!(vector, channel_want, "vector for {person}");
         assert_eq!(neighbours, neighbours_want, "neighbours for {person}");
     }
@@ -786,7 +795,7 @@ async fn visibility_matrix_for_all_four_channels() {
 }
 
 #[tokio::test]
-async fn hook_context_counts_shown_and_search_counts_fetched() {
+async fn hook_context_counts_shown_and_search_counts_seen() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -818,7 +827,9 @@ async fn hook_context_counts_shown_and_search_counts_fetched() {
         .unwrap();
     assert_eq!(brief.memory_ids, std::slice::from_ref(&id));
     assert!(
-        brief.text.contains(r#""why":"personal preference""#),
+        brief
+            .text
+            .contains(&format!(r#"{{"id":"{id}","title":"Usage probe words"}}"#)),
         "{}",
         brief.text
     );
@@ -859,7 +870,13 @@ async fn hook_context_counts_shown_and_search_counts_fetched() {
         .await
         .unwrap();
     assert_eq!(cards.results.first().map(|c| &c.id), Some(&id));
-    assert_eq!(usage().await, (2, 1, true, true));
+    assert_eq!(usage().await, (2, 0, true, false));
+    let seen: i32 = sqlx::query_scalar("SELECT seen FROM usage WHERE memory_id = $1")
+        .bind(&id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(seen, 1);
     sqlx::query(
         "UPDATE session_shown SET shown_at = now() - interval '8 days' WHERE session_id = 's1'",
     )
@@ -874,7 +891,7 @@ async fn hook_context_counts_shown_and_search_counts_fetched() {
             .await
             .unwrap();
     assert_eq!(retained, ["s2"]);
-    assert_eq!(usage().await, (2, 1, true, true));
+    assert_eq!(usage().await, (2, 0, true, false));
     db.finish().await;
 }
 
@@ -986,15 +1003,16 @@ async fn consolidate_supersedes_in_cohort_and_relates_in_band() {
             .unwrap();
     }
 
-    // beta is newer than alpha, so beta supersedes alpha and takes its evidence.
+    // beta is newer and close, so it relates to alpha. Save-time merge, not consolidate, absorbs it.
     let outcome = store.consolidate_memory(&beta).await.unwrap();
-    assert_eq!(outcome.superseded, std::slice::from_ref(&alpha));
+    assert!(outcome.superseded.is_empty(), "{outcome:?}");
+    assert!(outcome.related.contains(&alpha), "{outcome:?}");
     let alpha_memory = store.get(&me, &alpha).await.unwrap();
-    assert_eq!(alpha_memory.status, Status::Superseded, "stays in history");
+    assert_eq!(alpha_memory.status, Status::Active);
     let beta_memory = store.get(&me, &beta).await.unwrap();
     assert_eq!(beta_memory.status, Status::Active);
-    assert_eq!(beta_memory.evidence, ["evidence-beta", "evidence-alpha"]);
-    assert_eq!(beta_memory.evidence_count, 2);
+    assert_eq!(beta_memory.evidence, ["evidence-beta"]);
+    assert_eq!(beta_memory.evidence_count, 1);
     assert!(
         beta_memory
             .links
@@ -1014,8 +1032,7 @@ async fn consolidate_supersedes_in_cohort_and_relates_in_band() {
         Status::Active
     );
 
-    // gamma (0.80 to alpha) relates; alpha is superseded and no longer a candidate, so its
-    // neighbours among live memories are beta (cos 0.80*0.95+...), which is below the band here.
+    // gamma (0.80 to alpha) relates. Both alpha and beta are still active.
     let gamma_outcome = store.consolidate_memory(&gamma).await.unwrap();
     assert!(gamma_outcome.superseded.is_empty());
     let delta_outcome = store.consolidate_memory(&delta).await.unwrap();
@@ -1200,7 +1217,8 @@ async fn consolidate_finds_a_duplicate_among_many_other_peoples_vectors() {
         .await
         .unwrap();
     let outcome = indexed.consolidate_memory(&b).await.unwrap();
-    assert_eq!(outcome.superseded, std::slice::from_ref(&a), "{outcome:?}");
+    assert!(outcome.superseded.is_empty(), "{outcome:?}");
+    assert_eq!(outcome.related, std::slice::from_ref(&a), "{outcome:?}");
     indexed.pool().close().await;
     db.finish().await;
 }
@@ -1256,9 +1274,10 @@ async fn consolidate_does_not_merge_across_projects() {
         "{outcome:?}"
     );
     assert_eq!(store.get(&me, &a).await.unwrap().status, Status::Active);
-    // Within one project the same pair does merge.
+    // Within one project the same pair relates, and is not superseded.
     let outcome = store.consolidate_memory(&c).await.unwrap();
-    assert_eq!(outcome.superseded, std::slice::from_ref(&a), "{outcome:?}");
+    assert!(outcome.superseded.is_empty(), "{outcome:?}");
+    assert_eq!(outcome.related, std::slice::from_ref(&a), "{outcome:?}");
     db.finish().await;
 }
 
@@ -1690,136 +1709,6 @@ async fn brief_skips_candidates() {
         .text;
     assert!(brief.contains("Keep this rule visible"), "{brief}");
     assert!(!brief.contains("Candidate gotcha stays out"), "{brief}");
-    db.finish().await;
-}
-
-#[tokio::test]
-async fn digest_searchable_not_in_brief() {
-    use cairn_core::memory::Kind;
-    use cairn_core::retrieve::filter::Filter;
-
-    let Some(db) = TestDb::new().await else {
-        return;
-    };
-    let store = &db.store;
-    let person = db.person("a").await;
-    let (project, _) = store
-        .init_project(&person, "github.com/acme/one", None)
-        .await
-        .unwrap();
-    let pid = project.project_id.clone();
-    let take = |event: &str, kind: &str, content: &str, ok: Option<bool>, file: Option<&str>| {
-        let mut context = serde_json::json!({
-            "repository": "github.com/acme/one",
-            "branch": "feat",
-            "worktree": "wt-1",
-            "project_id": pid,
-        });
-        if kind == "command" {
-            context["commands"] = serde_json::json!([content.lines().next().unwrap_or("")]);
-        }
-        if let Some(file) = file {
-            context["files"] = serde_json::json!([file]);
-        }
-        serde_json::from_value(serde_json::json!({
-            "event_id": event,
-            "session_id": "digest",
-            "kind": kind,
-            "ok": ok,
-            "content": content,
-            "context": context,
-        }))
-        .unwrap()
-    };
-    store
-        .capture(
-            &person,
-            take(
-                "p1",
-                "prompt",
-                "zephyr-quilt: do not copy this prompt into the digest",
-                None,
-                None,
-            ),
-        )
-        .await
-        .unwrap();
-    store
-        .capture(
-            &person,
-            take(
-                "c1",
-                "command",
-                "cargo test\nexit 101: error[E0308]: mismatched types",
-                Some(false),
-                None,
-            ),
-        )
-        .await
-        .unwrap();
-    // Plain names: the english parser keeps `src/LedControls.tsx` as one lexeme, so
-    // `LedControls removed` would not match a path. These files are the words themselves.
-    for (event, file) in [("e1", "LedControls"), ("e2", "removed")] {
-        store
-            .capture(
-                &person,
-                take(event, "edit", &format!("Edit {file}\nx"), None, Some(file)),
-            )
-            .await
-            .unwrap();
-    }
-    store
-        .capture(
-            &person,
-            take("c2", "command", "cargo test", Some(true), None),
-        )
-        .await
-        .unwrap();
-    store.end_session(&person, "digest").await.unwrap();
-    store.distill_session(&person, "digest").await.unwrap();
-    let work = WorkContext {
-        project_id: Some(pid),
-        repository: Some("github.com/acme/one".into()),
-        branch: Some("feat".into()),
-        worktree: Some("wt-1".into()),
-        ..WorkContext::default()
-    };
-    let brief = store
-        .brief(&person, &work, None, BriefBudget::Extended)
-        .await
-        .unwrap()
-        .text;
-    // The digest stays out of the brief; the personal handoff may name the edited files.
-    assert!(!brief.contains("Changed LedControls"), "{brief}");
-    assert!(!brief.contains("cargo test pass"), "{brief}");
-    let cards = store
-        .search(
-            &person,
-            "LedControls removed",
-            None,
-            5,
-            1200,
-            &Filter::default(),
-        )
-        .await
-        .unwrap();
-    let digest = cards
-        .results
-        .iter()
-        .find(|card| card.kind == Kind::Note)
-        .expect("search finds the digest");
-    assert!(digest.summary.contains("LedControls"), "{}", digest.summary);
-    assert!(digest.summary.contains("removed"), "{}", digest.summary);
-    assert!(
-        digest.summary.contains("cargo test pass"),
-        "{}",
-        digest.summary
-    );
-    assert!(
-        !digest.summary.contains("zephyr-quilt"),
-        "{}",
-        digest.summary
-    );
     db.finish().await;
 }
 
@@ -2897,7 +2786,7 @@ async fn explicit_use_before_muting_counts_without_a_session() {
         .await
         .unwrap();
     let mut ids = Vec::new();
-    for (kind, word) in [("search", "alpha"), ("get", "bravo"), ("helpful", "carol")] {
+    for (kind, word) in [("get", "bravo"), ("helpful", "carol")] {
         let command = format!("make {word}");
         let failure = format!("Error: {word} cache poisoned");
         let context = WorkContext {
@@ -2928,27 +2817,12 @@ async fn explicit_use_before_muting_counts_without_a_session() {
         };
         assert!(!push("s1").await.unwrap().is_empty());
         let one = std::slice::from_ref(&memory.id);
-        if kind == "search" {
-            let hits = store
-                .search(
-                    &person,
-                    word,
-                    None,
-                    5,
-                    1200,
-                    &cairn_core::retrieve::filter::Filter::default(),
-                )
-                .await
-                .unwrap();
-            assert!(hits.results.iter().any(|c| c.id == memory.id), "{word}");
-        } else {
-            // Get and helpful votes may carry no session id (a session the ledger never saw too).
-            let session = (kind == "get").then_some("elsewhere");
-            store
-                .record_push_use(&person, session, one, true)
-                .await
-                .unwrap();
-        }
+        // Get and helpful votes may carry no session id (a session the ledger never saw too).
+        let session = (kind == "get").then_some("elsewhere");
+        store
+            .record_push_use(&person, session, one, true)
+            .await
+            .unwrap();
         assert!(!push("s2").await.unwrap().is_empty());
         assert!(!push("s3").await.unwrap().is_empty(), "{kind} was muted");
         ids.push(memory.id);
@@ -2960,7 +2834,7 @@ async fn explicit_use_before_muting_counts_without_a_session() {
     .fetch_all(store.pool())
     .await
     .unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 2);
     assert!(
         rows.iter().all(|&(used, muted)| used == 1 && !muted),
         "{rows:?}"
@@ -3165,7 +3039,9 @@ async fn brief_includes_personal_rules_in_l1_cross_project_and_respects_chat_sco
             .unwrap();
         assert!(brief.memory_ids.contains(&rule_id), "{}", brief.text);
         assert!(
-            brief.text.contains(r#""why":"personal rule""#),
+            brief.text.contains(&format!(
+                r#"{{"id":"{rule_id}","title":"Priority rules first"}}"#
+            )),
             "{}",
             brief.text
         );
@@ -3578,4 +3454,944 @@ async fn a_failed_command_recalls_a_gotcha_by_the_file_it_runs_and_the_error_lin
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn search_hit_increments_seen_and_not_fetched() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("seen").await;
+    let id = store
+        .save(&me, rule("Ledger audit trail"), &WorkContext::default())
+        .await
+        .unwrap()
+        .id;
+    let cards = store
+        .search(
+            &me,
+            "ledger audit",
+            None,
+            5,
+            1200,
+            &cairn_core::retrieve::filter::Filter::default(),
+        )
+        .await
+        .unwrap();
+    assert!(cards.results.iter().any(|card| card.id == id));
+    let fetched: i32 = sqlx::query_scalar("SELECT fetched FROM usage WHERE memory_id = $1")
+        .bind(&id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(fetched, 0, "a search hit is seen, not used");
+    let seen: i32 = sqlx::query_scalar("SELECT seen FROM usage WHERE memory_id = $1")
+        .bind(&id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(seen, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn agent_save_supersede_increments_fetched() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("supersede-use").await;
+    let work = WorkContext::default();
+    let old = store
+        .save(&me, rule("Old supersede target"), &work)
+        .await
+        .unwrap()
+        .id;
+    let mut newer = rule("New supersede version");
+    newer.supersedes = Some(old.clone());
+    store.save(&me, newer, &work).await.unwrap();
+    let fetched: i32 = sqlx::query_scalar("SELECT fetched FROM usage WHERE memory_id = $1")
+        .bind(&old)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(fetched, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn search_hit_does_not_use_a_push() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("search-push").await;
+    let (project, _) = store
+        .init_project(&me, "local:search-push", Some("Search push"))
+        .await
+        .unwrap();
+    let context = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let id = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha",
+                "title": "Zebraquorum latch gotcha",
+                "summary": "The zebraquorum latch sticks when the cache is warm.",
+                "reason": "The test needs a pushed gotcha that search can find.",
+                "fields": {"fix": "Reset the zebraquorum latch."}
+            })),
+            &context,
+        )
+        .await
+        .unwrap()
+        .id;
+    // Re-learned, so it stays in the brief (0.1.16 keeps plain gotchas out).
+    sqlx::query("UPDATE memories SET proof_count = 3 WHERE memory_id = $1")
+        .bind(&id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    for session in ["d1", "d2", "d3"] {
+        let brief = store
+            .brief(&me, &context, Some(session), BriefBudget::Extended)
+            .await
+            .unwrap();
+        assert!(
+            brief.memory_ids.contains(&id),
+            "{session} lost the gotcha before muting: {}",
+            brief.text
+        );
+    }
+    let hits = store
+        .search(
+            &me,
+            "zebraquorum",
+            None,
+            5,
+            1200,
+            &cairn_core::retrieve::filter::Filter::default(),
+        )
+        .await
+        .unwrap();
+    assert!(hits.results.iter().any(|card| card.id == id));
+    let row: (i32, bool) =
+        sqlx::query_as("SELECT used, muted FROM push_usage WHERE memory_id = $1")
+            .bind(&id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(row, (0, true), "a search hit does not use or unmute a push");
+    let later = store
+        .brief(&me, &context, Some("d4"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(
+        !later.memory_ids.contains(&id),
+        "the gotcha stayed unmuted: {}",
+        later.text
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn rule_and_preference_are_never_muted() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("never-mute").await;
+    let work = WorkContext::default();
+    let rule_id = store
+        .save(&me, rule("Personal quiet hours rule"), &work)
+        .await
+        .unwrap()
+        .id;
+    let preference_id = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "preference",
+                "scope": "personal",
+                "title": "Personal quiet hours preference",
+                "summary": "Quiet hours stay on the calendar even after several unread briefs.",
+                "reason": "A preference the person asked to keep showing."
+            })),
+            &work,
+        )
+        .await
+        .unwrap()
+        .id;
+    for session in ["e1", "e2", "e3", "e4"] {
+        let brief = store
+            .brief(&me, &work, Some(session), BriefBudget::Extended)
+            .await
+            .unwrap();
+        assert!(
+            brief.memory_ids.contains(&rule_id),
+            "{session} dropped the rule: {}",
+            brief.text
+        );
+        assert!(
+            brief.memory_ids.contains(&preference_id),
+            "{session} dropped the preference: {}",
+            brief.text
+        );
+    }
+    let muted: Vec<bool> = sqlx::query_scalar(
+        "SELECT muted FROM push_usage WHERE memory_id = ANY($1) ORDER BY memory_id",
+    )
+    .bind(vec![rule_id, preference_id])
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(muted, [false, false]);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn gotcha_three_unused_pushes_is_muted() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("mute-gotcha").await;
+    let (project, _) = store
+        .init_project(&me, "local:mute-gotcha", Some("Mute gotcha"))
+        .await
+        .unwrap();
+    let context = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let id = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha",
+                "title": "Amber latch gotcha",
+                "summary": "The amber latch sticks when the build cache is warm.",
+                "reason": "The test needs a gotcha that mutes after three pushes.",
+                "fields": {"fix": "Reset the amber latch and retry the build."}
+            })),
+            &context,
+        )
+        .await
+        .unwrap()
+        .id;
+    // Re-learned, so it stays in the brief (0.1.16 keeps plain gotchas out).
+    sqlx::query("UPDATE memories SET proof_count = 3 WHERE memory_id = $1")
+        .bind(&id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    for session in ["f1", "f2", "f3"] {
+        let brief = store
+            .brief(&me, &context, Some(session), BriefBudget::Extended)
+            .await
+            .unwrap();
+        assert!(
+            brief.memory_ids.contains(&id),
+            "{session} lost the gotcha: {}",
+            brief.text
+        );
+    }
+    let muted: bool = sqlx::query_scalar("SELECT muted FROM push_usage WHERE memory_id = $1")
+        .bind(&id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert!(muted);
+    let later = store
+        .brief(&me, &context, Some("f4"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(
+        !later.memory_ids.contains(&id),
+        "a gotcha with three unused pushes stayed in the brief: {}",
+        later.text
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_rule_muted_before_the_upgrade_is_shown() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("mute-rule").await;
+    let (project, _) = store
+        .init_project(&me, "local:mute-rule", Some("Mute rule"))
+        .await
+        .unwrap();
+    let context = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let id = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule",
+                "scope": "project",
+                "title": "Amber latch project rule",
+                "summary": "The amber latch rule stays visible after an old mute.",
+                "reason": "A rule muted before the upgrade must still be shown."
+            })),
+            &context,
+        )
+        .await
+        .unwrap()
+        .id;
+    sqlx::query(
+        "INSERT INTO push_usage (person_id, memory_id, pushed, muted)
+         VALUES ($1, $2, 3, true)
+         ON CONFLICT (person_id, memory_id) DO UPDATE SET muted = true",
+    )
+    .bind(&me)
+    .bind(&id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let brief = store
+        .brief(&me, &context, Some("r1"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(
+        brief.memory_ids.contains(&id),
+        "a rule muted before the upgrade was hidden: {}",
+        brief.text
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn brief_lists_a_relearned_personal_gotcha_as_a_one_liner() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("relearn").await;
+    let proven = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha",
+                "scope": "personal",
+                "title": "Relearned personal gotcha",
+                "summary": "Agents keep rediscovering this latch.",
+                "reason": "Saved again across sessions.",
+                "fields": {"symptom": "repeated save", "cause": "missed", "fix": "read it"}
+            })),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap()
+        .id;
+    sqlx::query("UPDATE memories SET proof_count = 3 WHERE memory_id = $1")
+        .bind(&proven)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let once = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha",
+                "scope": "personal",
+                "title": "Once personal gotcha",
+                "summary": "Seen a single time and not proven.",
+                "reason": "One save is not enough.",
+                "fields": {"symptom": "single save", "cause": "new", "fix": "leave it"}
+            })),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap()
+        .id;
+    let brief = store
+        .brief(&me, &WorkContext::default(), None, BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(
+        brief.text.contains(&format!(
+            r#"{{"id":"{proven}","title":"Relearned personal gotcha"}}"#
+        )),
+        "{}",
+        brief.text
+    );
+    assert!(
+        !brief.text.contains("Once personal gotcha"),
+        "{}",
+        brief.text
+    );
+    assert!(!brief.memory_ids.contains(&once));
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn rule_acronym_is_a_key_term_a_query_finds() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("me").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/cairn", None)
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let rule_id = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule",
+                "scope": "project",
+                "title": "Test memories stay in an E2E project",
+                "summary": "Every memory made while testing goes into a dedicated E2E project.",
+                "reason": "because the test needs one"
+            })),
+            &work,
+        )
+        .await
+        .unwrap()
+        .id;
+    let decision_id = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "decision",
+                "scope": "project",
+                "title": "E2E runs use a disposable server",
+                "summary": "Runs use a disposable server and database.",
+                "reason": "because the test needs one"
+            })),
+            &work,
+        )
+        .await
+        .unwrap()
+        .id;
+    let rule = store.get(&me, &rule_id).await.unwrap();
+    assert!(
+        rule.entities
+            .iter()
+            .any(|entity| entity.kind == EntityKind::Term && entity.name == "e2e"),
+        "{:?}",
+        rule.entities
+    );
+    let decision = store.get(&me, &decision_id).await.unwrap();
+    assert!(
+        !decision
+            .entities
+            .iter()
+            .any(|entity| entity.kind == EntityKind::Term && entity.name == "e2e"),
+        "{:?}",
+        decision.entities
+    );
+    let found = store
+        .search(
+            &me,
+            "E2E Grok real usage",
+            None,
+            5,
+            1200,
+            &cairn_core::retrieve::filter::Filter {
+                context: Some(work),
+                ..cairn_core::retrieve::filter::Filter::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        found.results.iter().any(|card| card.id == rule_id),
+        "{:?}",
+        found
+            .results
+            .iter()
+            .map(|card| &card.id)
+            .collect::<Vec<_>>()
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn brief_lists_the_active_status_first_and_topic_skips_status() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("status-brief").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/status-brief", None)
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        repository: Some("github.com/acme/status-brief".into()),
+        branch: Some("main".into()),
+        worktree: Some("wt".into()),
+        ..WorkContext::default()
+    };
+    let with_file = WorkContext {
+        files: vec!["src/plan.rs".into()],
+        ..work.clone()
+    };
+    let note = |title: &str, kind: &str| {
+        save_input(serde_json::json!({
+            "kind": kind,
+            "scope": "project",
+            "title": title,
+            "summary": format!("{title} is written down for this project."),
+            "reason": "because the test needs one"
+        }))
+    };
+    let older = store
+        .save(&me, note("Older plan for the release", "status"), &work)
+        .await
+        .unwrap()
+        .id;
+    let active = store
+        .save(
+            &me,
+            note("Current plan for the release", "status"),
+            &with_file,
+        )
+        .await
+        .unwrap()
+        .id;
+    let rules = [
+        store
+            .save(&me, note("Ship from the main branch", "rule"), &with_file)
+            .await
+            .unwrap()
+            .id,
+        store
+            .save(&me, note("Name one release owner", "rule"), &work)
+            .await
+            .unwrap()
+            .id,
+        store
+            .save(&me, note("Page after two failures", "rule"), &work)
+            .await
+            .unwrap()
+            .id,
+    ];
+    sqlx::query(
+        r#"INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary,
+                                 evidence_hash, identity_hash, fields, repo, repo_branch, repo_worktree)
+           VALUES ('status_brief_handoff', $1, $2, 'personal', 'handoff', 'Handoff for the plan',
+                   'The checkout handoff names the current plan.',
+                   'e_status_handoff', 'id_status_handoff', '{"files":["src/plan.rs"]}'::jsonb,
+                   $3, 'main', 'wt')"#,
+    )
+    .bind(&me)
+    .bind(&project.project_id)
+    .bind("github.com/acme/status-brief")
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let brief = store
+        .brief(&me, &work, None, BriefBudget::Extended)
+        .await
+        .unwrap()
+        .text;
+    let status_line = format!(r#"{{"id":"{active}","title":"Current plan for the release"}}"#);
+    let status_at = brief
+        .find(&status_line)
+        .unwrap_or_else(|| panic!("status one-liner missing: {brief}"));
+    let handoff_at = brief
+        .find("status_brief_handoff")
+        .unwrap_or_else(|| panic!("handoff missing: {brief}"));
+    assert!(handoff_at < status_at, "{brief}");
+    for (id, title) in [
+        (&rules[0], "Ship from the main branch"),
+        (&rules[1], "Name one release owner"),
+        (&rules[2], "Page after two failures"),
+    ] {
+        let line = format!(r#"{{"id":"{id}","title":"{title}"}}"#);
+        let at = brief
+            .find(&line)
+            .unwrap_or_else(|| panic!("rule one-liner missing: {brief}"));
+        assert!(status_at < at, "{brief}");
+    }
+    assert!(!brief.contains(&older), "{brief}");
+    assert!(!brief.contains("Older plan for the release"), "{brief}");
+    let topic = store
+        .topic(&me, "src/plan.rs", &with_file, None)
+        .await
+        .unwrap();
+    assert!(
+        topic.notes.iter().all(|note| note.id != active) && !topic.memory_ids.contains(&active),
+        "status returned by topic: {topic:?}"
+    );
+    assert!(
+        topic
+            .card
+            .as_ref()
+            .is_none_or(|card| !card.contains(&active)),
+        "{topic:?}"
+    );
+    assert!(
+        topic.memory_ids.contains(&rules[0]) || topic.notes.iter().any(|note| note.id == rules[0]),
+        "the file rule should still match: {topic:?}"
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn brief_shows_a_project_rule_from_another_branch_and_hides_that_branch_status() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("branch-brief").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/branch-brief", None)
+        .await
+        .unwrap();
+    let on = |branch: &str| WorkContext {
+        project_id: Some(project.project_id.clone()),
+        repository: Some("github.com/acme/branch-brief".into()),
+        branch: Some(branch.into()),
+        ..WorkContext::default()
+    };
+    let decision = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule",
+                "scope": "project",
+                "title": "Ship the queue on every branch",
+                "summary": "The queue decision applies on every project branch.",
+                "reason": "because the test needs one"
+            })),
+            &on("feature-x"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let status = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "status",
+                "scope": "project",
+                "title": "Feature checkout plan for the release",
+                "summary": "The feature checkout plan covers work still on that branch.",
+                "reason": "because the test needs one"
+            })),
+            &on("feature-x"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let brief = store
+        .brief(&me, &on("main"), None, BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(
+        brief.memory_ids.contains(&decision),
+        "feature-x decision missing from the main brief: {}",
+        brief.text
+    );
+    assert!(
+        !brief.memory_ids.contains(&status) && !brief.text.contains(&status),
+        "feature-x status leaked into the main brief: {}",
+        brief.text
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn brief_keeps_a_project_rule_and_relearned_decision_and_prompt_recall_returns_the_plain_one()
+{
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("brief-lanes").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/brief-lanes", None)
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let save = |kind: &str, title: &str, fields: serde_json::Value| {
+        let (kind, title) = (kind.to_owned(), title.to_owned());
+        let work = work.clone();
+        let me = me.clone();
+        async move {
+            store
+                .save(
+                    &me,
+                    save_input(serde_json::json!({
+                        "kind": kind,
+                        "scope": "project",
+                        "title": title,
+                        "summary": format!("{title} is recorded for this project."),
+                        "reason": "because the test needs one",
+                        "fields": fields
+                    })),
+                    &work,
+                )
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let rule = save(
+        "rule",
+        "Keep the amber queue isolated",
+        serde_json::json!({}),
+    )
+    .await;
+    let plain_decision = save(
+        "decision",
+        "Choose the violet scheduler",
+        serde_json::json!({"context": "The project picks one scheduler."}),
+    )
+    .await;
+    let plain_gotcha = save(
+        "gotcha",
+        "Amber latch sticks closed",
+        serde_json::json!({"symptom": "the latch sticks", "cause": "warm cache", "fix": "reset the latch"}),
+    )
+    .await;
+    let relearned = save(
+        "decision",
+        "Pin the cobalt release owner",
+        serde_json::json!({"context": "One person owns the release."}),
+    )
+    .await;
+    sqlx::query("UPDATE memories SET proof_count = 3 WHERE memory_id = $1")
+        .bind(&relearned)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let brief = store
+        .brief(&me, &work, None, BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(brief.memory_ids.contains(&rule), "{}", brief.text);
+    assert!(brief.memory_ids.contains(&relearned), "{}", brief.text);
+    assert!(
+        !brief.memory_ids.contains(&plain_decision),
+        "{}",
+        brief.text
+    );
+    assert!(!brief.memory_ids.contains(&plain_gotcha), "{}", brief.text);
+    let (text, spent) = store
+        .prompt_recall(
+            &me,
+            "plain-decision",
+            work,
+            "Choose the violet scheduler",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!spent, "{text}");
+    assert!(text.contains("Choose the violet scheduler"), "{text}");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn personal_status_stays_in_its_project_brief_and_a_personal_rule_travels() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("applies-brief").await;
+    let (project_a, _) = store
+        .init_project(&me, "local:applies-a", Some("Project A"))
+        .await
+        .unwrap();
+    let (project_b, _) = store
+        .init_project(&me, "local:applies-b", Some("Project B"))
+        .await
+        .unwrap();
+    let in_a = WorkContext {
+        project_id: Some(project_a.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let status = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "status",
+                "scope": "personal",
+                "title": "Personal checkout plan for project A",
+                "summary": "This personal status applies only inside the project where it was saved.",
+                "reason": "because the test needs one"
+            })),
+            &in_a,
+        )
+        .await
+        .unwrap()
+        .id;
+    let rule = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule",
+                "scope": "personal",
+                "title": "Personal rule saved inside project A",
+                "summary": "A personal rule saved in one project still applies in every project.",
+                "reason": "because the test needs one"
+            })),
+            &in_a,
+        )
+        .await
+        .unwrap()
+        .id;
+    let brief_a = store
+        .brief(
+            &me,
+            &WorkContext {
+                project_id: Some(project_a.project_id.clone()),
+                ..WorkContext::default()
+            },
+            None,
+            BriefBudget::Extended,
+        )
+        .await
+        .unwrap();
+    let brief_b = store
+        .brief(
+            &me,
+            &WorkContext {
+                project_id: Some(project_b.project_id.clone()),
+                ..WorkContext::default()
+            },
+            None,
+            BriefBudget::Extended,
+        )
+        .await
+        .unwrap();
+    assert!(
+        brief_a.memory_ids.contains(&status),
+        "personal status missing from its project brief: {}",
+        brief_a.text
+    );
+    assert!(
+        !brief_b.memory_ids.contains(&status) && !brief_b.text.contains(&status),
+        "personal status leaked into the other project brief: {}",
+        brief_b.text
+    );
+    assert!(
+        brief_b.memory_ids.contains(&rule),
+        "personal rule missing from the other project brief: {}",
+        brief_b.text
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn personal_gotcha_stays_in_its_project_topic_and_search_still_finds_it() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("applies-topic").await;
+    let (project_a, _) = store
+        .init_project(&me, "local:applies-topic-a", Some("Project A"))
+        .await
+        .unwrap();
+    let (project_b, _) = store
+        .init_project(&me, "local:applies-topic-b", Some("Project B"))
+        .await
+        .unwrap();
+    let gotcha = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha",
+                "scope": "personal",
+                "title": "Zetafile checkout gotcha",
+                "summary": "Opening src/a.rs from the wrong project hits this personal gotcha.",
+                "reason": "because the test needs one",
+                "fields": {
+                    "symptom": "the file note appears in the wrong project",
+                    "cause": "the gotcha was saved inside project A",
+                    "fix": "Keep the personal gotcha in the project where it was saved."
+                }
+            })),
+            &WorkContext {
+                project_id: Some(project_a.project_id.clone()),
+                files: vec!["src/a.rs".into()],
+                ..WorkContext::default()
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let topic_a = store
+        .topic(
+            &me,
+            "src/a.rs",
+            &WorkContext {
+                project_id: Some(project_a.project_id.clone()),
+                ..WorkContext::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let topic_b = store
+        .topic(
+            &me,
+            "src/a.rs",
+            &WorkContext {
+                project_id: Some(project_b.project_id.clone()),
+                ..WorkContext::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        topic_a.memory_ids.contains(&gotcha),
+        "personal gotcha missing from its project topic: {topic_a:?}"
+    );
+    assert!(
+        !topic_b.memory_ids.contains(&gotcha)
+            && topic_b.notes.iter().all(|note| note.id != gotcha)
+            && topic_b
+                .card
+                .as_ref()
+                .is_none_or(|card| !card.contains(&gotcha)),
+        "personal gotcha leaked into the other project topic: {topic_b:?}"
+    );
+    let found = store
+        .search(
+            &me,
+            "zetafile checkout gotcha",
+            None,
+            5,
+            1200,
+            &cairn_core::retrieve::filter::Filter {
+                context: Some(WorkContext {
+                    project_id: Some(project_b.project_id.clone()),
+                    ..WorkContext::default()
+                }),
+                ..cairn_core::retrieve::filter::Filter::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        found.results.iter().any(|card| card.id == gotcha),
+        "search from the other project missed the personal gotcha: {found:?}"
+    );
+    db.finish().await;
 }

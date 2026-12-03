@@ -30,7 +30,7 @@ Cairn stores client configuration and device tokens locally with restricted perm
 # Setup & Maintenance
 cairn setup <url> [--agent claude|codex|opencode|grok|antigravity|hermes] [--remove|--keep-native-memory|--gateway]
 cairn setup <agent> [--remove|--gateway]
-cairn init [name] [--yes]
+cairn init [name] [--yes] [--about <text>]
 cairn doctor
 cairn fixes [apply [id]]
 cairn update [--check]
@@ -53,6 +53,8 @@ cairn --version
 
 - **`doctor`**: Runs health checks on configuration, network, semantic search, project attachment, and agent integrations. Prints `ok|warn|fail` lines and exits `1` on any failure.
 - **`hook`**: Low-level capture and injection runner executed by host agents ([Agent hooks](../../technical/hooks/index.md)).
-- **`fixes`**: Lists and applies automated remediations recommended by the server.
+- **`init --about`**: Sets the one-line project description (`about`), at most 240 bytes. Cairn redacts it. Any member can set it, and the last write wins. A name that starts with `E2E ` is a test project.
+- **`get --detail`**: Reads extra context in `detail`. The summary stays short.
+- **`fixes`**: Lists and applies automated remediations recommended by the server. F13 is "Review a lesson agents keep re-learning", a copy-prompt card for a memory saved 3 or more times.
 
 [Input and response shapes](mcp.md#tools) · [Doctor](../help/doctor.md) · [Upgrade](../upgrade.md) · [Claude Code import](../agents/claude-code.md#import-claude-code-memory)

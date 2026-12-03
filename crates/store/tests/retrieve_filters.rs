@@ -263,15 +263,30 @@ async fn brief_keeps_proven_essentials_ahead_of_hundreds_of_newer_rules() {
         .await
         .unwrap()
         .text;
-    for (what, id) in [
-        ("handoff", &handoff),
-        ("preference", &preference),
-        ("file rule", &file_rule),
-    ] {
+    for (what, id) in [("handoff", &handoff), ("file rule", &file_rule)] {
         assert!(
             brief.contains(id.as_str()),
             "{what} is missing from the brief: {brief}"
         );
     }
+    assert!(
+        !brief.contains(preference.as_str()),
+        "rules fill the one-liner budget before a preference: {brief}"
+    );
+    let file_rule_line = format!(r#"{{"id":"{file_rule}","title":"Queue retries are capped"}}"#);
+    let newer = brief
+        .find(r#""id":"n350""#)
+        .expect("a newer unproven rule is in the list");
+    let file_rule_at = brief
+        .find(&file_rule_line)
+        .expect("the proven file rule is a one-liner");
+    assert!(
+        file_rule_at < newer,
+        "the proven rule leads newer unproven rules: {brief}"
+    );
+    assert!(
+        brief.find(&handoff).unwrap() < file_rule_at,
+        "the handoff stays ahead of the list: {brief}"
+    );
     db.finish().await;
 }

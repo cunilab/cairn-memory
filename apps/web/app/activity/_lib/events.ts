@@ -26,6 +26,7 @@ const AUDIT_LABEL: Record<string, string> = {
   device_revoked: "Revoked a device token",
   project_initialized: "Registered a project",
   project_renamed: "Renamed a project",
+  project_about_changed: "Changed project about",
   project_transferred: "Transferred a project",
   project_archived: "Archived a project",
   project_restored: "Restored a project",

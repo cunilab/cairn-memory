@@ -3,7 +3,9 @@
 import { useEffect, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "@/components/data-table";
-import { LoadingBlock } from "@/components/states";
+import { PageHeader } from "@/components/page-header";
+import { RowLink } from "@/components/row-link";
+import { ErrorAlert, LoadingBlock } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePageParams, useQueryParams, useQueryText, useTabParam } from "@/hooks/use-query-params";
@@ -71,18 +73,19 @@ export function Skills() {
       accessorKey: "title",
       header: "Skill",
       cell: ({ row }) => (
-        <Button variant="link" className="h-auto whitespace-normal p-0 text-left" onClick={() => { setSelected(row.original.id); setParams({ skill: row.original.id }, "push"); }}>
+        <RowLink onClick={() => { setSelected(row.original.id); setParams({ skill: row.original.id }, "push"); }}>
           {row.original.title}
-        </Button>
+        </RowLink>
       ),
     },
     { accessorKey: "description", header: "Description" },
     { accessorKey: "version", header: "Version" },
-    { id: "votes", header: "Votes", cell: ({ row }) => <>{row.original.votes.helpful} helpful · {row.original.votes.wrong} wrong</> },
+    { id: "votes", header: "Votes", cell: ({ row }) => <span className="whitespace-nowrap">{row.original.votes.helpful} helpful · {row.original.votes.wrong} wrong</span> },
   ];
 
   return (
     <div className="space-y-4">
+      <PageHeader title="Skills" description="Procedures agents can reuse." actions={<Button type="button" onClick={() => setSelected("new")}>New skill</Button>} />
       <Tabs value={tab} onValueChange={(value) => setTab(value as "library" | "suggestions" | "archived")}>
         <TabsList>
           <TabsTrigger value="library">Library</TabsTrigger>
@@ -90,7 +93,7 @@ export function Skills() {
           <TabsTrigger value="archived">Archived</TabsTrigger>
         </TabsList>
       </Tabs>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {error ? <ErrorAlert message={error} /> : null}
       {tab === "suggestions" ? (
         suggestions.length > 0 ? (
         <ul className="divide-y rounded-lg border bg-card">
@@ -112,7 +115,6 @@ export function Skills() {
         <>
           <DataTable label="skills" filterPlaceholder="Search skills" columns={columns} data={data.results}
             getRowId={(row) => row.id} server={{ total: data.total, search: { text, onChange: setText } }}
-            toolbar={<Button type="button" onClick={() => setSelected("new")}>New skill</Button>}
             empty={<p className="p-6 text-sm text-muted-foreground">{query ? "No skills match." : archived ? "No archived skills." : "No skills yet."}</p>} />
         </>
       ) : !error && <LoadingBlock label="Loading skills…" rows={4} />}

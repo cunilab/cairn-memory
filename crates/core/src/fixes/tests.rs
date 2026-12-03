@@ -121,3 +121,14 @@ fn f12_threshold() {
     assert!(f12("memory", 91, 90, 19, true).is_none());
     assert!(f12("memory", 91, 90, 20, false).is_none());
 }
+
+#[test]
+fn f13_threshold() {
+    assert!(f13("m", 2).is_none());
+    let found = f13("m", 3).unwrap();
+    assert_eq!(found.2, serde_json::json!({"saved": 3}));
+    assert_eq!(
+        found.3,
+        serde_json::json!({"type": "agent_prompt", "memory_id": "m"})
+    );
+}

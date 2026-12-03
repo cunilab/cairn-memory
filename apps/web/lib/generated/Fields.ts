@@ -7,8 +7,9 @@ import type { Note } from "./Note";
 import type { Preference } from "./Preference";
 import type { Procedure } from "./Procedure";
 import type { Rule } from "./Rule";
+import type { StatusFields } from "./StatusFields";
 
 /**
  * Serialize only; the kind travels in `Memory::kind`.
  */
-export type Fields = Decision | Rule | Gotcha | Procedure | Fact | Preference | Note | Handoff;
+export type Fields = Decision | Rule | Gotcha | Procedure | Fact | Preference | Note | Handoff | StatusFields;

@@ -22,7 +22,7 @@ function Handoff({ handoff }: { handoff: BranchHandoff }) {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex items-start gap-1">
-        <span className="min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">{handoff.summary}</span>
+        <span className="min-w-0 flex-1 text-sm break-words">{handoff.summary}</span>
         {fields.length > 0 ? (
           <Button
             type="button"
@@ -58,7 +58,7 @@ export function ProjectBranches({ branches }: { branches: BranchSummary[] }) {
       {
         accessorKey: "branch",
         header: "Branch",
-        cell: ({ row }) => <code className="font-mono text-xs break-all">{row.original.branch}</code>,
+        cell: ({ row }) => <code className="font-mono text-xs break-words whitespace-nowrap">{row.original.branch}</code>,
       },
       {
         accessorKey: "memories",

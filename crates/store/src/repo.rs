@@ -281,10 +281,13 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
         }
-        // Handoffs stay; they are not promoted onto the default branch.
+        // Handoffs and statuses describe the branch's own work and stay on it. Every member's
+        // project memories move, a personal memory moves only for the person reporting the merge,
+        // and dates do not change.
         let promoted: Vec<String> = sqlx::query_scalar(
-            "UPDATE memories SET repo_branch = $3, updated_at = now()
-              WHERE project_id = $1 AND kind <> 'handoff' AND repo_branch = ANY($2) AND owner_id = $4
+            "UPDATE memories SET repo_branch = $3
+              WHERE project_id = $1 AND kind NOT IN ('handoff','status') AND repo_branch = ANY($2)
+                AND (scope = 'project' OR owner_id = $4)
               RETURNING memory_id",
         )
         .bind(&state.project_id)

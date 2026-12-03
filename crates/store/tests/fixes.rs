@@ -890,3 +890,48 @@ async fn f7_finds_historical_auto_merge_with_rare_token_mismatch() {
     assert_eq!(action["target_id"], old);
     db.finish().await;
 }
+
+#[tokio::test]
+async fn f13_flags_a_relearned_personal_memory() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let person = db.person("owner").await;
+    let context = WorkContext::default();
+    let personal = db.store.save(&person, save_input(serde_json::json!({"kind":"fact","scope":"personal","title":"Relearned personal lesson","summary":"Agents keep saving this lesson again","reason":"Saved many times"})), &context).await.unwrap().id;
+    let twice = db.store.save(&person, save_input(serde_json::json!({"kind":"fact","scope":"personal","title":"Saved only twice","summary":"This lesson was saved twice","reason":"Below the proven line"})), &context).await.unwrap().id;
+    let global = db.store.save(&person, save_input(serde_json::json!({"kind":"fact","scope":"personal","title":"Global relearned lesson","summary":"A global lesson saved many times","reason":"Scope excludes it"})), &context).await.unwrap().id;
+    let system = db.store.save(&person, save_input(serde_json::json!({"kind":"fact","scope":"personal","title":"System relearned lesson","summary":"A system lesson saved many times","reason":"Origin excludes it"})), &context).await.unwrap().id;
+    sqlx::query("UPDATE memories SET proof_count = 3 WHERE memory_id = $1")
+        .bind(&personal)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE memories SET proof_count = 2 WHERE memory_id = $1")
+        .bind(&twice)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE memories SET proof_count = 3, scope = 'global' WHERE memory_id = $1")
+        .bind(&global)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE memories SET proof_count = 3, origin = 'system' WHERE memory_id = $1")
+        .bind(&system)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    db.store.fixes_nightly(true, "0.1.9").await.unwrap();
+    let rows = db
+        .store
+        .list_fixes(&person, None, Some("F13"))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["fix_type"].as_str(), Some("agent"));
+    assert_eq!(rows[0]["subject_id"].as_str(), Some(personal.as_str()));
+    let prompt = rows[0]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("keeps being saved again"), "{prompt}");
+    db.finish().await;
+}

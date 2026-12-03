@@ -3,9 +3,10 @@
 import { useMemo } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "@/components/data-table";
+import { RowLink } from "@/components/row-link";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
 import { Time } from "@/components/time";
-import { usePageParams, useQueryText } from "@/hooks/use-query-params";
+import { useOpenMemory, usePageParams, useQueryText } from "@/hooks/use-query-params";
 import type { AuditEvent } from "@/lib/generated/AuditEvent";
 import { auditLabel } from "../_lib/events";
 import { useAuditPage } from "../_lib/use-audit";
@@ -14,6 +15,7 @@ export function AuditTable() {
   const { page, pageSize } = usePageParams();
   const { text, setText, value: filter } = useQueryText();
   const { events, total, error, retry } = useAuditPage("person", page, pageSize, filter);
+  const openMemory = useOpenMemory();
 
   const columns = useMemo<ColumnDef<AuditEvent>[]>(
     () => [
@@ -27,12 +29,26 @@ export function AuditTable() {
         id: "subject",
         header: "Subject",
         accessorFn: (e) => e.subject_id ?? "",
-        cell: ({ row }) =>
-          row.original.subject_id ? (
-            <code className="font-mono text-xs break-all text-muted-foreground">{row.original.subject_id}</code>
-          ) : (
-            <span className="text-muted-foreground">—</span>
-          ),
+        cell: ({ row }) => {
+          const subject_id = row.original.subject_id;
+          const title = subject_id ? row.original.titles?.[subject_id] : undefined;
+          if (!subject_id) return <span className="text-muted-foreground">—</span>;
+          if (typeof title === "string") {
+            return (
+              <RowLink className="text-sm" onClick={() => openMemory(subject_id)}>
+                {title}
+              </RowLink>
+            );
+          }
+          if (subject_id.startsWith("proj_")) {
+            return (
+              <RowLink className="font-mono text-xs" href={`/projects/${encodeURIComponent(subject_id)}`}>
+                {subject_id}
+              </RowLink>
+            );
+          }
+          return <code className="font-mono text-xs break-all text-muted-foreground">{subject_id}</code>;
+        },
         meta: { className: "hidden md:table-cell" },
       },
       {
@@ -43,7 +59,7 @@ export function AuditTable() {
         meta: { className: "hidden md:table-cell" },
       },
     ],
-    [],
+    [openMemory],
   );
 
   if (error) return <ErrorAlert message={error} onRetry={retry} />;

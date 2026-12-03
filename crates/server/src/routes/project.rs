@@ -61,6 +61,9 @@ pub struct Init {
     /// accepts becoming its owner. Without it an unknown id is refused.
     #[serde(default)]
     confirm_register: bool,
+    /// One line on what the project is (`cairn init --about`).
+    #[serde(default)]
+    about: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -74,6 +77,11 @@ pub struct Initialized {
 #[derive(Deserialize)]
 pub struct Rename {
     name: String,
+}
+
+#[derive(Deserialize)]
+pub struct About {
+    about: String,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +169,13 @@ pub async fn init(
                 .await?
         }
     };
+    if let Some(about) = body.about.as_deref() {
+        let about = cairn_core::project::model::validate_about(about).map_err(ApiError::invalid)?;
+        state
+            .store
+            .set_project_about(&account.person_id, &project.project_id, &about)
+            .await?;
+    }
     if created {
         state
             .store
@@ -199,6 +214,32 @@ pub async fn rename(
             "project_renamed",
             Some(&project_id),
             serde_json::json!({"name": project.name}),
+        )
+        .await?;
+    Ok(Json(project))
+}
+
+/// The web console sets a project's one-line about text.
+pub async fn set_about(
+    State(state): State<AppState>,
+    Web(account): Web,
+    Path(project_id): Path<String>,
+    Json(body): Json<About>,
+) -> ApiResult<Project> {
+    let about =
+        cairn_core::project::model::validate_about(&body.about).map_err(ApiError::invalid)?;
+    let project = state
+        .store
+        .set_project_about(&account.person_id, &project_id, &about)
+        .await?;
+    state
+        .store
+        .record_audit(
+            &account.person_id,
+            None,
+            "project_about_changed",
+            Some(&project_id),
+            serde_json::json!({"about": project.about}),
         )
         .await?;
     Ok(Json(project))

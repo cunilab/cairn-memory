@@ -12,7 +12,7 @@ import {
   type SortingState,
 } from "@tanstack/react-table";
 import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon, SearchIcon } from "lucide-react";
-import { PAGE_SIZES, PageNav } from "@/components/page-nav";
+import { PageNav } from "@/components/page-nav";
 import { usePageParams } from "@/hooks/use-query-params";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import {
@@ -238,7 +238,7 @@ function DataTableReady<T>({
           </TableBody>
         </Table>
       </div>
-      {total > PAGE_SIZES[0] ? (
+      {total > 0 ? (
         <PageNav page={shown} pageSize={pageSize} total={total} onPage={setPage} onPageSize={setPageSize} />
       ) : null}
     </div>

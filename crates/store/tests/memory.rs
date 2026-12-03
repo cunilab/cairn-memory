@@ -1,6 +1,6 @@
 use cairn_core::capture::WorkContext;
 use cairn_core::memory::{Kind, Relation, Scope, Status};
-use cairn_store::memory::{ListFilter, Vote};
+use cairn_store::memory::{ListFilter, RewriteText, Vote};
 use cairn_store::testing::{TestDb, rule, save_input};
 use cairn_store::{Store, StoreError};
 
@@ -747,7 +747,7 @@ async fn a_duplicate_save_still_adds_its_links() {
 }
 
 #[tokio::test]
-async fn a_correction_that_only_changes_the_reason_keeps_the_reason() {
+async fn a_correction_that_only_changes_the_reason_creates_a_new_version() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -758,13 +758,383 @@ async fn a_correction_that_only_changes_the_reason_keeps_the_reason() {
     again.reason = "the first reason was wrong".into();
     again.supersedes = Some(old.id.clone());
     let saved = db.store.save(&me, again, &work).await.unwrap();
+    assert!(!saved.deduplicated);
+    assert_ne!(saved.id, old.id);
+    let successor = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(successor.status, Status::Active);
+    assert_eq!(successor.reason, "the first reason was wrong");
+    let old_memory = db.store.get(&me, &old.id).await.unwrap();
+    assert_eq!(old_memory.status, Status::Superseded);
+    assert_eq!(old_memory.reason, "because the test needs one");
+    assert_eq!(supersedes_links(&db, &saved.id, &old.id).await, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_correction_of_a_replaced_version_is_refused() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let old = db.store.save(&me, rule("same rule"), &work).await.unwrap();
+    let mut again = rule("same rule");
+    again.reason = "the first reason was wrong".into();
+    again.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&me, again, &work).await.unwrap();
+    let mut third = rule("same rule");
+    third.reason = "a later reason that must not replace it".into();
+    third.supersedes = Some(old.id.clone());
+    let err = db.store.save(&me, third, &work).await.unwrap_err();
+    let StoreError::Conflict(message) = err else {
+        panic!("expected a conflict, got {err}");
+    };
+    assert_eq!(
+        message,
+        format!(
+            "{} is no longer the current version; get its current version and save again with supersedes set to it.",
+            old.id
+        )
+    );
+    assert!(!message.contains(&saved.id), "{message}");
+    let head = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(head.status, Status::Active);
+    assert_eq!(head.reason, "the first reason was wrong");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_reason_only_correction_keeps_the_detail() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let mut first = rule("same rule");
+    first.detail = Some("the stored longer note".into());
+    let old = db.store.save(&me, first, &work).await.unwrap();
+    let mut again = rule("same rule");
+    again.reason = "the first reason was wrong".into();
+    again.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&me, again, &work).await.unwrap();
+    assert!(!saved.deduplicated);
+    assert_ne!(saved.id, old.id);
+    let successor = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(successor.detail, "the stored longer note");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_teammates_reason_only_correction_keeps_the_detail() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let member_a = db.person("alice").await;
+    let member_b = db.person("bob").await;
+    let (project, _) = db
+        .store
+        .init_project(&member_a, "github.com/acme/cairn", None)
+        .await
+        .unwrap();
+    db.store
+        .join_project(&member_b, &project.project_id, None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let mut first = decision(
+        "Keep the stored detail",
+        "A reason-only correction keeps the longer note.",
+    );
+    first.scope = Some(Scope::Project);
+    first.detail = Some("the stored longer note".into());
+    let old = db.store.save(&member_a, first, &work).await.unwrap();
+    let mut again = decision(
+        "Keep the stored detail",
+        "A reason-only correction keeps the longer note.",
+    );
+    again.scope = Some(Scope::Project);
+    again.reason = "the first reason was wrong".into();
+    again.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&member_b, again, &work).await.unwrap();
+    assert!(!saved.deduplicated);
+    assert_ne!(saved.id, old.id);
+    let successor = db.store.get(&member_b, &saved.id).await.unwrap();
+    assert_eq!(successor.detail, "the stored longer note");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_correction_that_only_changes_the_detail_creates_a_new_version() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let old = db.store.save(&me, rule("same rule"), &work).await.unwrap();
+    let mut again = rule("same rule");
+    again.detail = Some("the longer note is new".into());
+    again.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&me, again, &work).await.unwrap();
+    assert!(!saved.deduplicated);
+    assert_ne!(saved.id, old.id);
+    let successor = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(successor.status, Status::Active);
+    assert_eq!(successor.detail, "the longer note is new");
+    assert_eq!(successor.reason, "because the test needs one");
+    let old_memory = db.store.get(&me, &old.id).await.unwrap();
+    assert_eq!(old_memory.status, Status::Superseded);
+    assert_eq!(old_memory.detail, "");
+    assert_eq!(old_memory.reason, "because the test needs one");
+    assert_eq!(supersedes_links(&db, &saved.id, &old.id).await, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_supersede_with_unchanged_reason_and_detail_stays_one_row() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let old = db.store.save(&me, rule("same rule"), &work).await.unwrap();
+    let mut again = rule("same rule");
+    again.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&me, again, &work).await.unwrap();
     assert!(saved.deduplicated);
     assert_eq!(saved.id, old.id);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM memories")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
     let memory = db.store.get(&me, &old.id).await.unwrap();
-    assert_eq!(memory.reason, "the first reason was wrong");
     assert_eq!(memory.status, Status::Active);
     assert!(memory.links.is_empty());
     db.finish().await;
+}
+
+#[tokio::test]
+async fn a_supersedes_cycle_is_refused() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = db
+        .store
+        .save(&me, rule("rule a text"), &work)
+        .await
+        .unwrap();
+    let mut next = rule("rule b text");
+    next.supersedes = Some(first.id.clone());
+    let second = db.store.save(&me, next, &work).await.unwrap();
+    let mut again = rule("rule a text");
+    again.supersedes = Some(second.id.clone());
+    let err = db.store.save(&me, again, &work).await.unwrap_err();
+    let StoreError::Validation(message) = err else {
+        panic!("expected validation, got {err}");
+    };
+    assert!(
+        message.contains("older version that was already replaced"),
+        "{message}"
+    );
+    assert_eq!(
+        db.store.get(&me, &second.id).await.unwrap().status,
+        Status::Active
+    );
+    assert_eq!(
+        db.store.get(&me, &first.id).await.unwrap().status,
+        Status::Superseded
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_widening_correction_does_not_carry_private_detail() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let mut first = save_input(serde_json::json!({
+        "kind": "fact",
+        "title": "Payroll stays in the private note",
+        "summary": "The short claim is safe to share and names no file.",
+        "reason": "The guard checks this text before a global save is stored.",
+        "detail": "Payroll evidence: src/private/payroll.rs:12"
+    }));
+    let old = db.store.save(&me, first.clone(), &work).await.unwrap();
+    first.detail = None;
+    first.scope = Some(Scope::Global);
+    first.supersedes = Some(old.id);
+    let saved = db.store.save(&me, first, &work).await.unwrap();
+    let global = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(global.scope, Scope::Global);
+    assert_eq!(global.detail, "");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn another_accounts_replaced_memory_is_not_found() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let account_x = db.person("account-x").await;
+    let account_y = db.person("account-y").await;
+    let work = WorkContext::default();
+    let old = db
+        .store
+        .save(&account_x, rule("account x rule"), &work)
+        .await
+        .unwrap();
+    let mut successor = rule("account x successor");
+    successor.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&account_x, successor, &work).await.unwrap();
+    let mut foreign = rule("account y attempt");
+    foreign.supersedes = Some(old.id.clone());
+    let err = db.store.save(&account_y, foreign, &work).await.unwrap_err();
+    let StoreError::NotFound(message) = err else {
+        panic!("expected not found, got {err}");
+    };
+    assert_eq!(message, format!("memory {}", old.id));
+    assert!(!message.contains(&saved.id), "{message}");
+    let owned: i64 = sqlx::query_scalar("SELECT count(*) FROM memories WHERE owner_id = $1")
+        .bind(&account_y)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(owned, 0);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn returning_to_a_replaced_text_is_refused() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = db
+        .store
+        .save(&me, rule("rule a text"), &work)
+        .await
+        .unwrap();
+    let mut next = rule("rule b text");
+    next.supersedes = Some(first.id.clone());
+    let second = db.store.save(&me, next, &work).await.unwrap();
+    let mut third = rule("rule c text");
+    third.supersedes = Some(second.id.clone());
+    let current = db.store.save(&me, third, &work).await.unwrap();
+    let mut back = rule("rule a text");
+    back.supersedes = Some(current.id.clone());
+    let err = db.store.save(&me, back, &work).await.unwrap_err();
+    let StoreError::Validation(message) = err else {
+        panic!("expected validation, got {err}");
+    };
+    assert!(
+        message.contains("older version that was already replaced"),
+        "{message}"
+    );
+    assert_eq!(
+        db.store.get(&me, &current.id).await.unwrap().status,
+        Status::Active
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_new_text_cannot_supersede_a_replaced_version() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let old = db
+        .store
+        .save(&me, rule("original rule"), &work)
+        .await
+        .unwrap();
+    let mut successor = rule("replacement rule");
+    successor.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&me, successor, &work).await.unwrap();
+    let mut third = rule("a third title");
+    third.supersedes = Some(old.id.clone());
+    let err = db.store.save(&me, third, &work).await.unwrap_err();
+    let StoreError::Conflict(message) = err else {
+        panic!("expected a conflict, got {err}");
+    };
+    assert_eq!(
+        message,
+        format!(
+            "{} is no longer the current version; get its current version and save again with supersedes set to it.",
+            old.id
+        )
+    );
+    assert!(!message.contains(&saved.id), "{message}");
+    assert_eq!(rows(&db.store).await, 2);
+    assert_eq!(
+        db.store.get(&me, &saved.id).await.unwrap().status,
+        Status::Active
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_teammate_cannot_supersede_a_replaced_version() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let member_a = db.person("alice").await;
+    let member_b = db.person("bob").await;
+    let (project, _) = db
+        .store
+        .init_project(&member_a, "github.com/acme/cairn", None)
+        .await
+        .unwrap();
+    db.store
+        .join_project(&member_b, &project.project_id, None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let old = db
+        .store
+        .save(&member_a, rule("shared rule title"), &work)
+        .await
+        .unwrap();
+    let mut successor = rule("shared rule successor");
+    successor.supersedes = Some(old.id.clone());
+    let saved = db.store.save(&member_a, successor, &work).await.unwrap();
+    let mut same = rule("shared rule title");
+    same.supersedes = Some(old.id.clone());
+    let err = db.store.save(&member_b, same, &work).await.unwrap_err();
+    let StoreError::Conflict(message) = err else {
+        panic!("expected a conflict, got {err}");
+    };
+    assert_eq!(
+        message,
+        format!(
+            "{} is no longer the current version; get its current version and save again with supersedes set to it.",
+            old.id
+        )
+    );
+    assert!(!message.contains(&saved.id), "{message}");
+    assert_eq!(rows(&db.store).await, 2);
+    assert_eq!(
+        db.store.get(&member_a, &saved.id).await.unwrap().status,
+        Status::Active
+    );
+    db.finish().await;
+}
+
+async fn supersedes_links(db: &TestDb, source: &str, target: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM links WHERE relation = 'supersedes' AND source_id = $1 AND target_id = $2",
+    )
+    .bind(source)
+    .bind(target)
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -940,5 +1310,2093 @@ async fn alias_limits() {
         .await
         .unwrap();
     assert_eq!(kept, 5);
+    db.finish().await;
+}
+
+fn basis() -> Vec<f32> {
+    let mut vector = vec![0.0; 384];
+    vector[0] = 1.0;
+    vector
+}
+
+/// Unit vector whose cosine with `basis()` is `cosine`.
+fn near(cosine: f32) -> Vec<f32> {
+    let mut vector = vec![0.0; 384];
+    vector[0] = cosine;
+    vector[1] = (1.0 - cosine * cosine).sqrt();
+    vector
+}
+
+fn note(title: &str, summary: &str, evidence: &str) -> cairn_core::memory::SaveInput {
+    save_input(serde_json::json!({
+        "kind": "rule",
+        "title": title,
+        "summary": summary,
+        "reason": "Agreed in the release review and written down here.",
+        "evidence": [evidence],
+    }))
+}
+
+async fn save_near(
+    store: &Store,
+    person: &str,
+    input: cairn_core::memory::SaveInput,
+    work: &WorkContext,
+    vector: Option<Vec<f32>>,
+) -> cairn_store::memory::Saved {
+    store
+        .save_from_session_with_embedding(person, input, work, None, None, vector)
+        .await
+        .unwrap()
+}
+
+async fn embed(store: &Store, id: &str, vector: &[f32]) {
+    store
+        .upsert_embedding(id, &current_embedding_hash(store, id).await, vector)
+        .await
+        .unwrap();
+}
+
+async fn rows(store: &Store) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM memories")
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_personal_paraphrase_inserts_with_a_similar_hint() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let again = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+            "docs/runbook.md",
+        ),
+        &work,
+        Some(near(0.90)),
+    )
+    .await;
+    assert_ne!(again.id, first.id);
+    assert!(!again.deduplicated);
+    let id = &first.id;
+    assert_eq!(
+        again.hints,
+        [format!(
+            "Similar to {id} 'Deploy from the main branch': if this is the same lesson, save again with supersedes={id}; otherwise keep both."
+        )]
+    );
+    assert_eq!(rows(&db.store).await, 2);
+    let got = db.store.get(&me, id).await.unwrap();
+    assert_eq!(got.proof_count, 1);
+    assert_eq!(got.evidence, ["docs/release.md"]);
+    assert_eq!(rank(&db.store, &again.id).await, "normal");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_personal_decision_in_another_project_gets_no_similar_hint() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project_a, _) = db
+        .store
+        .init_project(&me, "github.com/acme/decision-a", None)
+        .await
+        .unwrap();
+    let (project_b, _) = db
+        .store
+        .init_project(&me, "github.com/acme/decision-b", None)
+        .await
+        .unwrap();
+    let personal = |title: &str, summary: &str| {
+        let mut input = decision(title, summary);
+        input.scope = Some(Scope::Personal);
+        input
+    };
+    let first = save_near(
+        &db.store,
+        &me,
+        personal(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+        ),
+        &in_project(&project_a.project_id),
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let again = save_near(
+        &db.store,
+        &me,
+        personal(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+        ),
+        &in_project(&project_b.project_id),
+        Some(near(0.90)),
+    )
+    .await;
+    assert_ne!(again.id, first.id);
+    assert!(!again.deduplicated);
+    assert!(
+        again
+            .hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
+    assert_eq!(rows(&db.store).await, 2);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_personal_rule_gets_a_similar_hint_across_projects() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project_a, _) = db
+        .store
+        .init_project(&me, "github.com/acme/rule-a", None)
+        .await
+        .unwrap();
+    let (project_b, _) = db
+        .store
+        .init_project(&me, "github.com/acme/rule-b", None)
+        .await
+        .unwrap();
+    let personal = |title: &str, summary: &str, evidence: &str| {
+        let mut input = note(title, summary, evidence);
+        input.scope = Some(Scope::Personal);
+        input
+    };
+    let first = save_near(
+        &db.store,
+        &me,
+        personal(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &in_project(&project_a.project_id),
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let again = save_near(
+        &db.store,
+        &me,
+        personal(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+            "docs/runbook.md",
+        ),
+        &in_project(&project_b.project_id),
+        Some(near(0.90)),
+    )
+    .await;
+    assert_ne!(again.id, first.id);
+    assert!(!again.deduplicated);
+    assert!(
+        again
+            .hints
+            .iter()
+            .any(|hint| hint.starts_with(&format!("Similar to {} ", first.id)))
+    );
+    assert_eq!(db.store.get(&me, &first.id).await.unwrap().proof_count, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_project_paraphrase_gets_a_similar_hint_across_members() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let owner = db.person("owner").await;
+    let member = db.person("member").await;
+    let (project, _) = db
+        .store
+        .init_project(&owner, "github.com/acme/similar", None)
+        .await
+        .unwrap();
+    db.store
+        .join_project(&member, &project.project_id, None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let first = save_near(
+        &db.store,
+        &owner,
+        note(
+            "Queue claims use leases",
+            "A worker holds a claim only until the lease expires.",
+            "src/jobs/queue.rs",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let again = save_near(
+        &db.store,
+        &member,
+        note(
+            "Workers lease queue claims",
+            "Claims last only as long as the worker's lease.",
+            "docs/queue.md",
+        ),
+        &work,
+        Some(near(0.90)),
+    )
+    .await;
+    assert_ne!(again.id, first.id);
+    assert!(!again.deduplicated);
+    assert!(
+        again
+            .hints
+            .iter()
+            .any(|hint| hint.starts_with(&format!("Similar to {} ", first.id)))
+    );
+    assert_eq!(rows(&db.store).await, 2);
+    let got = db.store.get(&owner, &first.id).await.unwrap();
+    assert_eq!(got.proof_count, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_different_kind_gets_no_similar_hint() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let fact = save_near(
+        &db.store,
+        &me,
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "title": "Ship releases off main",
+            "summary": "Deploys are cut from the main branch once checks pass.",
+            "reason": "Agreed in the release review and written down here.",
+            "fields": {"source": "the release notes"},
+        })),
+        &work,
+        Some(near(0.99)),
+    )
+    .await;
+    assert!(!fact.deduplicated);
+    assert!(
+        fact.hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
+    assert_ne!(fact.id, first.id);
+    assert_eq!(rows(&db.store).await, 2);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn personal_gets_no_similar_hint_from_a_project_or_another_chat() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/scopes", None)
+        .await
+        .unwrap();
+    let personal = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &WorkContext::default(),
+        None,
+    )
+    .await;
+    embed(&db.store, &personal.id, &basis()).await;
+    let project_save = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+            "docs/runbook.md",
+        ),
+        &in_project(&project.project_id),
+        Some(near(0.90)),
+    )
+    .await;
+    assert!(!project_save.deduplicated);
+    assert!(
+        project_save
+            .hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
+    assert_ne!(project_save.id, personal.id);
+    let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
+        "platform": "telegram",
+        "kind": "dm",
+        "chat_id_hash": "b".repeat(64),
+    }))
+    .unwrap();
+    let tagged = save_near(
+        &db.store,
+        &me,
+        note(
+            "Chat releases stay on main",
+            "This chat cuts deploys from main after the checks pass.",
+            "docs/chat.md",
+        ),
+        &WorkContext {
+            chat: Some(chat),
+            ..WorkContext::default()
+        },
+        Some(near(0.90)),
+    )
+    .await;
+    assert!(!tagged.deduplicated);
+    assert!(
+        tagged
+            .hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
+    assert_ne!(tagged.id, personal.id);
+    assert_eq!(rows(&db.store).await, 3);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_save_with_supersedes_gets_no_similar_hint() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let mut next = note(
+        "Ship releases off main",
+        "Deploys are cut from the main branch once checks pass.",
+        "docs/runbook.md",
+    );
+    next.supersedes = Some(first.id.clone());
+    let saved = save_near(&db.store, &me, next, &work, Some(near(0.90))).await;
+    assert!(!saved.deduplicated);
+    assert!(
+        saved
+            .hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
+    assert_ne!(saved.id, first.id);
+    assert_eq!(rows(&db.store).await, 2);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_save_with_contradicts_gets_no_similar_hint() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let mut next = note(
+        "Ship releases off main",
+        "Deploys are cut from the main branch once checks pass.",
+        "docs/runbook.md",
+    );
+    next.contradicts = Some(first.id.clone());
+    let saved = save_near(&db.store, &me, next, &work, Some(near(0.90))).await;
+    assert!(!saved.deduplicated);
+    assert!(
+        saved
+            .hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
+    assert_ne!(saved.id, first.id);
+    assert_eq!(rows(&db.store).await, 2);
+    let links: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM links WHERE relation = 'contradicts' AND source_id = $1 AND target_id = $2",
+    )
+    .bind(&saved.id)
+    .bind(&first.id)
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(links, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_distant_memory_inserts_a_new_row() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let other = save_near(
+        &db.store,
+        &me,
+        note(
+            "Backup the database nightly",
+            "A fresh dump is taken every night and kept for a week.",
+            "docs/backup.md",
+        ),
+        &work,
+        Some(near(0.80)),
+    )
+    .await;
+    assert!(!other.deduplicated);
+    assert!(
+        other
+            .hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
+    assert_ne!(other.id, first.id);
+    assert_eq!(rows(&db.store).await, 2);
+    assert_eq!(db.store.get(&me, &first.id).await.unwrap().proof_count, 1);
+    db.finish().await;
+}
+
+fn decision(title: &str, summary: &str) -> cairn_core::memory::SaveInput {
+    save_input(serde_json::json!({
+        "kind": "decision",
+        "title": title,
+        "summary": summary,
+        "reason": "Chosen in the release review after comparing the options.",
+        "fields": {"context": "The release review compared the two options."},
+    }))
+}
+
+async fn rank(store: &Store, id: &str) -> String {
+    sqlx::query_scalar("SELECT rank FROM memories WHERE memory_id = $1")
+        .bind(id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_close_project_rule_is_related_and_a_distant_one_is_not() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/related", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let title = "Renew queue claim leases before they expire during the nightly deploy window";
+    assert!(title.chars().count() > 60);
+    let close = save_near(
+        &db.store,
+        &me,
+        note(
+            title,
+            "A worker renews its queue claim before the lease runs out.",
+            "src/jobs/queue.rs",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &close.id, &near(0.70)).await;
+    let far = save_near(
+        &db.store,
+        &me,
+        note(
+            "Keep local notes out of the shared project",
+            "A personal note stays with its owner and is not a project rule.",
+            "docs/notes.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &far.id, &near(0.40)).await;
+    let saved = save_near(
+        &db.store,
+        &me,
+        decision(
+            "Record the release owner in the runbook",
+            "The runbook names one owner for each release before it ships.",
+        ),
+        &work,
+        Some(basis()),
+    )
+    .await;
+    assert!(!saved.deduplicated);
+    assert_eq!(saved.status, Status::Active);
+    assert_eq!(
+        db.store.get(&me, &saved.id).await.unwrap().scope,
+        Scope::Project
+    );
+    assert_eq!(
+        db.store.get(&me, &close.id).await.unwrap().scope,
+        Scope::Project
+    );
+    assert!(saved.hints.is_empty(), "{:?}", saved.hints);
+    assert_eq!(rank(&db.store, &saved.id).await, "normal");
+    assert_eq!(saved.related.len(), 1, "{:?}", saved.related);
+    let line = &saved.related[0];
+    assert!(
+        line.starts_with(&format!("Related rule {} '", close.id)),
+        "{line}"
+    );
+    let quoted = line.split('\'').nth(1).unwrap();
+    assert_eq!(quoted.chars().count(), 60);
+    assert!(title.starts_with(quoted));
+    assert!(line.ends_with("': check it still agrees."), "{line}");
+    assert!(!line.contains(&far.id), "{line}");
+    assert_eq!(rows(&db.store).await, 3);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_personal_decision_from_another_project_is_not_related() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project_a, _) = db
+        .store
+        .init_project(&me, "github.com/acme/place-a", None)
+        .await
+        .unwrap();
+    let (project_b, _) = db
+        .store
+        .init_project(&me, "github.com/acme/place-b", None)
+        .await
+        .unwrap();
+    let mut personal = decision(
+        "Record the release owner in the runbook",
+        "The runbook names one owner for each release before it ships.",
+    );
+    personal.scope = Some(Scope::Personal);
+    let decision = save_near(
+        &db.store,
+        &me,
+        personal,
+        &in_project(&project_a.project_id),
+        None,
+    )
+    .await;
+    let applies: bool =
+        sqlx::query_scalar("SELECT applies_here FROM memories WHERE memory_id = $1")
+            .bind(&decision.id)
+            .fetch_one(db.store.pool())
+            .await
+            .unwrap();
+    assert!(applies, "the personal decision applies only in project A");
+    embed(&db.store, &decision.id, &near(0.90)).await;
+    let fact = |title: &str| {
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "title": title,
+            "summary": "Each release names one owner before the deploy starts.",
+            "reason": "Chosen in the release review after comparing the options.",
+            "fields": {"source": "the release notes"},
+        }))
+    };
+    let elsewhere = save_near(
+        &db.store,
+        &me,
+        fact("Name the release owner from project B"),
+        &in_project(&project_b.project_id),
+        Some(basis()),
+    )
+    .await;
+    assert!(elsewhere.related.is_empty(), "{:?}", elsewhere.related);
+    let here = save_near(
+        &db.store,
+        &me,
+        fact("Name the release owner from project A"),
+        &in_project(&project_a.project_id),
+        Some(basis()),
+    )
+    .await;
+    assert!(
+        here.related.iter().any(|line| line.contains(&decision.id)),
+        "{:?}",
+        here.related
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn related_lists_the_two_closest_rules_or_decisions() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let near_rule = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off the main branch",
+            "Deploys are cut from main once the checks have passed.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &near_rule.id, &near(0.90)).await;
+    let mid = save_near(
+        &db.store,
+        &me,
+        decision(
+            "Keep the nightly backup window",
+            "Backups stay in the nightly window so deploys do not overlap them.",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &mid.id, &near(0.75)).await;
+    let low = save_near(
+        &db.store,
+        &me,
+        note(
+            "Page the on-call after two failures",
+            "Two failed deploys page the on-call instead of retrying again.",
+            "docs/oncall.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &low.id, &near(0.65)).await;
+    let saved = save_near(
+        &db.store,
+        &me,
+        decision(
+            "Name one owner for each release",
+            "Each release names one owner before the deploy starts.",
+        ),
+        &work,
+        Some(basis()),
+    )
+    .await;
+    assert!(!saved.deduplicated);
+    assert_eq!(saved.related.len(), 2, "{:?}", saved.related);
+    assert!(
+        saved.related[0].starts_with(&format!("Related rule {} '", near_rule.id)),
+        "{:?}",
+        saved.related
+    );
+    assert!(
+        saved.related[1].starts_with(&format!("Related decision {} '", mid.id)),
+        "{:?}",
+        saved.related
+    );
+    assert!(
+        saved.related.iter().all(|line| !line.contains(&low.id)),
+        "{:?}",
+        saved.related
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_chat_save_lists_no_related() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let rule = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off the main branch",
+            "Deploys are cut from main once the checks have passed.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &rule.id, &near(0.90)).await;
+    let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
+        "platform": "telegram",
+        "kind": "dm",
+        "chat_id_hash": "b".repeat(64),
+    }))
+    .unwrap();
+    let saved = save_near(
+        &db.store,
+        &me,
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "title": "Name one owner for each release",
+            "summary": "Each release names one owner before the deploy starts.",
+            "reason": "Chosen in the release review after comparing the options.",
+            "fields": {"source": "the release notes"},
+        })),
+        &WorkContext {
+            chat: Some(chat),
+            ..WorkContext::default()
+        },
+        Some(basis()),
+    )
+    .await;
+    assert!(saved.related.is_empty(), "{:?}", saved.related);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_chat_project_share_lists_no_related() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/chat-share", None)
+        .await
+        .unwrap();
+    let rule = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off the main branch",
+            "Deploys are cut from main once the checks have passed.",
+            "docs/release.md",
+        ),
+        &WorkContext::default(),
+        None,
+    )
+    .await;
+    embed(&db.store, &rule.id, &near(0.90)).await;
+    let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
+        "platform": "telegram",
+        "kind": "dm",
+        "chat_id_hash": "d".repeat(64),
+    }))
+    .unwrap();
+    let saved = save_near(
+        &db.store,
+        &me,
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "title": "Name one owner for each release",
+            "summary": "Each release names one owner before the deploy starts.",
+            "reason": "Chosen in the release review after comparing the options.",
+            "fields": {"source": "the release notes"},
+        })),
+        &WorkContext {
+            chat: Some(chat),
+            project_id: Some(project.project_id.clone()),
+            ..WorkContext::default()
+        },
+        Some(basis()),
+    )
+    .await;
+    let memory = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(memory.scope, Scope::Project);
+    assert!(memory.chat_id_hash.is_none());
+    assert!(saved.related.is_empty(), "{:?}", saved.related);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_coding_save_never_lists_a_chat_rule() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
+        "platform": "telegram",
+        "kind": "dm",
+        "chat_id_hash": "b".repeat(64),
+    }))
+    .unwrap();
+    let rule = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off the main branch",
+            "Deploys are cut from main once the checks have passed.",
+            "docs/release.md",
+        ),
+        &WorkContext {
+            chat: Some(chat),
+            ..WorkContext::default()
+        },
+        None,
+    )
+    .await;
+    embed(&db.store, &rule.id, &near(0.90)).await;
+    let saved = save_near(
+        &db.store,
+        &me,
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "scope": "personal",
+            "title": "Name one owner for each release",
+            "summary": "Each release names one owner before the deploy starts.",
+            "reason": "Chosen in the release review after comparing the options.",
+            "fields": {"source": "the release notes"},
+        })),
+        &WorkContext::default(),
+        Some(basis()),
+    )
+    .await;
+    assert!(saved.related.is_empty(), "{:?}", saved.related);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn system_and_handoff_saves_have_no_related() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let rule = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &rule.id, &basis()).await;
+    let system = db
+        .store
+        .save_system_with_embedding(
+            &me,
+            decision(
+                "Keep money as integer cents",
+                "Invoice totals stay exact when money is integer cents.",
+            ),
+            &work,
+            Some(basis()),
+        )
+        .await
+        .unwrap();
+    assert!(!system.deduplicated);
+    assert!(system.related.is_empty(), "{:?}", system.related);
+    let handoff = db
+        .store
+        .save_system_with_embedding(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "handoff",
+                "title": "Stop after the related check",
+                "summary": "The session stopped after checking the related rule.",
+                "reason": "The distill job writes the handoff for this checkout.",
+                "fields": {"next_steps": ["Check the related rule"]},
+            })),
+            &work,
+            Some(basis()),
+        )
+        .await
+        .unwrap();
+    assert!(!handoff.deduplicated);
+    assert!(handoff.related.is_empty(), "{:?}", handoff.related);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_save_without_a_vector_has_no_related() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let rule = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &rule.id, &basis()).await;
+    let saved = save_near(
+        &db.store,
+        &me,
+        decision(
+            "Name one owner for each release",
+            "Each release names one owner before the deploy starts.",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    assert!(!saved.deduplicated);
+    assert_ne!(saved.id, rule.id);
+    assert!(saved.related.is_empty(), "{:?}", saved.related);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn an_exact_duplicate_has_no_similar_hint() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let original = || {
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        )
+    };
+    let first = save_near(&db.store, &me, original(), &work, None).await;
+    let other = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+            "docs/runbook.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &other.id, &basis()).await;
+    let duplicate = save_near(&db.store, &me, original(), &work, Some(near(0.90))).await;
+    assert!(duplicate.deduplicated);
+    assert_eq!(duplicate.id, first.id);
+    assert!(duplicate.hints.is_empty(), "{:?}", duplicate.hints);
+    assert_eq!(rows(&db.store).await, 2);
+    assert_eq!(db.store.get(&me, &first.id).await.unwrap().proof_count, 2);
+    db.finish().await;
+}
+
+fn status(title: &str, summary: &str, scope: &str) -> cairn_core::memory::SaveInput {
+    save_input(serde_json::json!({
+        "kind": "status",
+        "scope": scope,
+        "title": title,
+        "summary": summary,
+        "reason": "The plan changed after the design review this morning.",
+    }))
+}
+
+async fn memory_status(store: &Store, id: &str) -> String {
+    sqlx::query_scalar("SELECT status FROM memories WHERE memory_id = $1")
+        .bind(id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+async fn supersedes_link(store: &Store, source: &str, target: &str) -> (String, String) {
+    sqlx::query_as("SELECT relation, origin FROM links WHERE source_id = $1 AND target_id = $2")
+        .bind(source)
+        .bind(target)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_newer_project_status_supersedes_the_older_one() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/status", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let older = db
+        .store
+        .save(
+            &me,
+            status(
+                "Alpha plan for this project",
+                "The alpha plan is the current project status.",
+                "project",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    let newer = db
+        .store
+        .save(
+            &me,
+            status(
+                "Beta plan for this project",
+                "The beta plan replaced the alpha project status.",
+                "project",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(!newer.deduplicated);
+    assert_ne!(newer.id, older.id);
+    assert_eq!(memory_status(&db.store, &newer.id).await, "active");
+    assert_eq!(memory_status(&db.store, &older.id).await, "superseded");
+    assert_eq!(
+        supersedes_link(&db.store, &newer.id, &older.id).await,
+        ("supersedes".to_owned(), "system".to_owned())
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn two_concurrent_first_statuses_leave_one_active() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/status", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let (first, second) = tokio::join!(
+        db.store.save(
+            &me,
+            status(
+                "Alpha plan for this project",
+                "The alpha plan is the current project status.",
+                "project",
+            ),
+            &work,
+        ),
+        db.store.save(
+            &me,
+            status(
+                "Beta plan for this project",
+                "The beta plan replaced the alpha project status.",
+                "project",
+            ),
+            &work,
+        ),
+    );
+    let first = first.unwrap();
+    let second = second.unwrap();
+    let statuses = [
+        memory_status(&db.store, &first.id).await,
+        memory_status(&db.store, &second.id).await,
+    ];
+    assert_eq!(
+        statuses.iter().filter(|status| *status == "active").count(),
+        1
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| *status == "superseded")
+            .count(),
+        1
+    );
+    db.finish().await;
+}
+
+fn is_stale_version(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Conflict(message) if message.contains("no longer the current version")
+    )
+}
+
+fn is_rewrite_conflict(error: &StoreError) -> bool {
+    match error {
+        StoreError::Conflict(message) => {
+            message.contains("no longer the current version")
+                || message == "this memory changed at the same time; rewrite it again"
+                || message == "rewrite the current version"
+        }
+        _ => false,
+    }
+}
+
+#[tokio::test]
+async fn a_status_correction_and_a_status_save_do_not_deadlock() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let mut both = 0;
+    let mut save_only = 0;
+    for n in 0..20 {
+        let (project, _) = db
+            .store
+            .init_project(&me, &format!("github.com/acme/status-n1-{n}"), None)
+            .await
+            .unwrap();
+        let work = in_project(&project.project_id);
+        let older = db
+            .store
+            .save(
+                &me,
+                status(
+                    "Alpha plan for this project",
+                    "The alpha plan is the current project status.",
+                    "project",
+                ),
+                &work,
+            )
+            .await
+            .unwrap();
+        let mut correction = status(
+            "Gamma plan for this project",
+            "The gamma plan replaced the alpha project status.",
+            "project",
+        );
+        correction.supersedes = Some(older.id);
+        let (plain, corrected) = tokio::join!(
+            db.store.save(
+                &me,
+                status(
+                    "Beta plan for this project",
+                    "The beta plan replaced the alpha project status.",
+                    "project",
+                ),
+                &work,
+            ),
+            db.store.save(&me, correction, &work),
+        );
+        assert!(plain.is_ok(), "status save must succeed: {plain:?}");
+        match &corrected {
+            Ok(_) => both += 1,
+            Err(error) if is_stale_version(error) => save_only += 1,
+            Err(error) => panic!("status correction: {error}"),
+        }
+        let active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memories
+              WHERE project_id = $1 AND kind = 'status' AND status = 'active'",
+        )
+        .bind(&project.project_id)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(active, 1, "iteration {n}");
+    }
+    eprintln!("n1 winners over 20 runs: both={both} save_only={save_only}");
+    assert_eq!(both + save_only, 20);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn an_admin_rewrite_and_a_status_correction_do_not_deadlock() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let mut both = 0;
+    let mut rewrite_only = 0;
+    let mut correction_only = 0;
+    for n in 0..20 {
+        let (project, _) = db
+            .store
+            .init_project(&me, &format!("github.com/acme/status-n4-{n}"), None)
+            .await
+            .unwrap();
+        let work = in_project(&project.project_id);
+        let older = db
+            .store
+            .save(
+                &me,
+                status(
+                    "Alpha plan for this project",
+                    "The alpha plan is the current project status.",
+                    "project",
+                ),
+                &work,
+            )
+            .await
+            .unwrap();
+        let mut correction = status(
+            "Gamma plan for this project",
+            "The gamma plan replaced the alpha project status.",
+            "project",
+        );
+        correction.supersedes = Some(older.id.clone());
+        let (rewritten, corrected) = tokio::join!(
+            db.store.rewrite_memory(
+                &me,
+                &older.id,
+                RewriteText {
+                    title: "Beta plan rewritten by an admin".into(),
+                    summary: "The admin rewrite replaced the alpha project status.".into(),
+                    reason: "The plan changed after the design review this morning.".into(),
+                    fields: None,
+                    detail: None,
+                },
+            ),
+            db.store.save(&me, correction, &work),
+        );
+        match (&rewritten, &corrected) {
+            (Ok(_), Ok(_)) => both += 1,
+            (Ok(_), Err(error)) if is_rewrite_conflict(error) => rewrite_only += 1,
+            (Err(error), Ok(_)) if is_rewrite_conflict(error) => correction_only += 1,
+            _ => panic!("iteration {n}: rewrite={rewritten:?} correction={corrected:?}"),
+        }
+        let active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memories
+              WHERE project_id = $1 AND kind = 'status' AND status = 'active'",
+        )
+        .bind(&project.project_id)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(active, 1, "iteration {n}");
+    }
+    eprintln!(
+        "n4 winners over 20 runs: both={both} rewrite_only={rewrite_only} correction_only={correction_only}"
+    );
+    assert_eq!(both + rewrite_only + correction_only, 20);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn an_old_version_rewrite_and_a_correction_of_its_head_do_not_deadlock() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let mut both = 0;
+    let mut rewrite_only = 0;
+    let mut correction_only = 0;
+    for n in 0..20 {
+        let (project, _) = db
+            .store
+            .init_project(&me, &format!("github.com/acme/status-n4-old-{n}"), None)
+            .await
+            .unwrap();
+        let personal_title = format!("Private plan {n} for this person");
+        let personal_summary = format!("The private plan {n} is this person's own status.");
+        let personal = db
+            .store
+            .save(
+                &me,
+                status(&personal_title, &personal_summary, "personal"),
+                &WorkContext::default(),
+            )
+            .await
+            .unwrap();
+        let (personal_scope, personal_project): (String, Option<String>) =
+            sqlx::query_as("SELECT scope, project_id FROM memories WHERE memory_id = $1")
+                .bind(&personal.id)
+                .fetch_one(db.store.pool())
+                .await
+                .unwrap();
+        assert_eq!(personal_scope, "personal");
+        assert!(personal_project.is_none(), "iteration {n}: P has a project");
+        let shared_title = format!("Shared plan {n} for this project");
+        let shared_summary = format!("The shared plan {n} replaced the private status.");
+        let mut successor = status(&shared_title, &shared_summary, "project");
+        successor.supersedes = Some(personal.id.clone());
+        let work = in_project(&project.project_id);
+        let head = db
+            .store
+            .save(&me, successor, &work)
+            .await
+            .expect("a project status may supersede the owner's personal status");
+        assert!(!head.deduplicated);
+        assert_eq!(memory_status(&db.store, &personal.id).await, "superseded");
+        assert_eq!(memory_status(&db.store, &head.id).await, "active");
+        let (head_scope, head_project): (String, Option<String>) =
+            sqlx::query_as("SELECT scope, project_id FROM memories WHERE memory_id = $1")
+                .bind(&head.id)
+                .fetch_one(db.store.pool())
+                .await
+                .unwrap();
+        assert_eq!(head_scope, "project");
+        assert_eq!(head_project.as_deref(), Some(project.project_id.as_str()));
+        let mut correction = status(
+            &format!("Gamma plan {n} for this project"),
+            &format!("The gamma plan {n} replaced the shared project status."),
+            "project",
+        );
+        correction.supersedes = Some(head.id.clone());
+        let (rewritten, corrected) = tokio::join!(
+            db.store.rewrite_memory(
+                &me,
+                &personal.id,
+                RewriteText {
+                    title: format!("Beta plan {n} rewritten by an admin"),
+                    summary: format!("The admin rewrite {n} replaced the shared project status."),
+                    reason: "The plan changed after the design review this morning.".into(),
+                    fields: None,
+                    detail: None,
+                },
+            ),
+            db.store.save(&me, correction, &work),
+        );
+        match (&rewritten, &corrected) {
+            (Ok(_), Ok(_)) => both += 1,
+            (Ok(_), Err(error)) if is_rewrite_conflict(error) => rewrite_only += 1,
+            (Err(error), Ok(_)) if is_rewrite_conflict(error) => correction_only += 1,
+            _ => panic!("iteration {n}: rewrite={rewritten:?} correction={corrected:?}"),
+        }
+        let active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memories
+              WHERE project_id = $1 AND scope = 'project' AND kind = 'status' AND status = 'active'
+                AND chat_id_hash IS NULL",
+        )
+        .bind(&project.project_id)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(active, 1, "iteration {n}");
+    }
+    eprintln!(
+        "old-version n4 winners over 20 runs: both={both} rewrite_only={rewrite_only} correction_only={correction_only}"
+    );
+    assert_eq!(both + rewrite_only + correction_only, 20);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_cross_scope_correction_and_an_archive_do_not_deadlock() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let mut saved_ok = 0;
+    let mut archived_conflict = 0;
+    let mut not_found = 0;
+    let mut handoff_forgotten = 0;
+    let mut handoff_superseded = 0;
+    for n in 0..20 {
+        let name = format!("E2E Cross scope {n}");
+        let (project, _) = db
+            .store
+            .init_project(&me, &format!("github.com/acme/e2e-cross-{n}"), Some(&name))
+            .await
+            .unwrap();
+        assert!(project.is_test, "{}", project.name);
+        let work = in_project(&project.project_id);
+        let handoff = db
+            .store
+            .save_system_with_embedding(
+                &me,
+                save_input(serde_json::json!({
+                    "kind": "handoff",
+                    "scope": "project",
+                    "title": "Stop after the archive check",
+                    "summary": "The session stopped after writing the project handoff.",
+                    "reason": "The distill job writes the handoff for this checkout.",
+                    "fields": {"next_steps": ["Archive the test project"]},
+                })),
+                &work,
+                None,
+            )
+            .await
+            .unwrap();
+        let mut personal = save_input(serde_json::json!({
+            "kind": "fact",
+            "scope": "personal",
+            "title": "The handoff moved to a personal fact",
+            "summary": "The owner kept the handoff text as a personal fact.",
+            "reason": "The project is about to be archived after this session.",
+        }));
+        personal.supersedes = Some(handoff.id.clone());
+        let (saved, archived) = tokio::join!(
+            db.store.save(&me, personal, &work),
+            db.store
+                .set_project_archived(&me, false, &project.project_id, true),
+        );
+        assert!(archived.is_ok(), "archive must succeed: {archived:?}");
+        match &saved {
+            Ok(_) => saved_ok += 1,
+            Err(StoreError::Conflict(message)) if message.contains("is archived") => {
+                archived_conflict += 1;
+            }
+            Err(StoreError::NotFound(message)) if message == &format!("memory {}", handoff.id) => {
+                not_found += 1;
+            }
+            Err(error) => panic!("personal correction: {error}"),
+        }
+        let project_archived: bool = sqlx::query_scalar(
+            "SELECT archived_at IS NOT NULL FROM projects WHERE project_id = $1",
+        )
+        .bind(&project.project_id)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+        assert!(project_archived, "iteration {n}");
+        match memory_status(&db.store, &handoff.id).await.as_str() {
+            "forgotten" => handoff_forgotten += 1,
+            "superseded" => handoff_superseded += 1,
+            other => panic!("iteration {n}: handoff status {other}"),
+        }
+    }
+    eprintln!(
+        "n2 winners over 20 runs: saved_ok={saved_ok} archived_conflict={archived_conflict} not_found={not_found} handoff_forgotten={handoff_forgotten} handoff_superseded={handoff_superseded}"
+    );
+    assert_eq!(saved_ok + archived_conflict + not_found, 20);
+    assert_eq!(handoff_forgotten + handoff_superseded, 20);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn personal_and_project_status_do_not_supersede_each_other() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/status", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let project_status = db
+        .store
+        .save(
+            &me,
+            status(
+                "Shared plan for this project",
+                "The shared plan is the project status for everyone.",
+                "project",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    let personal_status = db
+        .store
+        .save(
+            &me,
+            status(
+                "Private plan for this person",
+                "The private plan is this person's own status.",
+                "personal",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        memory_status(&db.store, &project_status.id).await,
+        "active",
+        "a personal status does not supersede the project status"
+    );
+    assert_eq!(
+        memory_status(&db.store, &personal_status.id).await,
+        "active"
+    );
+    let newer_project = db
+        .store
+        .save(
+            &me,
+            status(
+                "Updated shared plan for this project",
+                "The shared plan moved ahead for the whole project.",
+                "project",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert_eq!(memory_status(&db.store, &newer_project.id).await, "active");
+    assert_eq!(
+        memory_status(&db.store, &project_status.id).await,
+        "superseded"
+    );
+    assert_eq!(
+        memory_status(&db.store, &personal_status.id).await,
+        "active",
+        "a project status does not supersede the personal status"
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn personal_statuses_of_different_people_do_not_supersede() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let ann = db.person("ann").await;
+    let bo = db.person("bo").await;
+    let (project, _) = db
+        .store
+        .init_project(&ann, "github.com/acme/status", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let ann_status = db
+        .store
+        .save(
+            &ann,
+            status(
+                "Ann plan for this project",
+                "Ann keeps a personal plan beside the project.",
+                "personal",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    let bo_status = db
+        .store
+        .save(
+            &bo,
+            status(
+                "Bo plan for this project",
+                "Bo keeps a different personal plan beside the project.",
+                "personal",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert_eq!(memory_status(&db.store, &ann_status.id).await, "active");
+    assert_eq!(memory_status(&db.store, &bo_status.id).await, "active");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_near_project_status_inserts_a_new_row_and_supersedes() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/status", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let first = save_near(
+        &db.store,
+        &me,
+        status(
+            "Vector plan for this project",
+            "The first plan is stored with a hand-made vector.",
+            "project",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let second = save_near(
+        &db.store,
+        &me,
+        status(
+            "Revised vector plan for this project",
+            "The second plan is close in meaning and still a new row.",
+            "project",
+        ),
+        &work,
+        Some(near(0.95)),
+    )
+    .await;
+    assert!(!second.deduplicated);
+    assert_ne!(second.id, first.id);
+    assert_eq!(rows(&db.store).await, 2);
+    assert_eq!(memory_status(&db.store, &second.id).await, "active");
+    assert_eq!(memory_status(&db.store, &first.id).await, "superseded");
+    assert_eq!(
+        supersedes_link(&db.store, &second.id, &first.id).await,
+        ("supersedes".to_owned(), "system".to_owned())
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn applies_here_is_true_only_for_a_personal_gotcha_saved_in_a_project() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("applies-save").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "local:applies-save", Some("Applies"))
+        .await
+        .unwrap();
+    let gotcha = |title: &str| {
+        save_input(serde_json::json!({
+            "kind": "gotcha",
+            "scope": "personal",
+            "title": title,
+            "summary": "The row records whether this personal gotcha applies only here.",
+            "reason": "because the test needs one",
+            "fields": {
+                "symptom": "the flag is wrong",
+                "cause": "the save did not set applies_here",
+                "fix": "Set applies_here from the scope, project and kind."
+            }
+        }))
+    };
+    let saved = db
+        .store
+        .save(
+            &me,
+            gotcha("Personal gotcha saved in a project"),
+            &in_project(&project.project_id),
+        )
+        .await
+        .unwrap();
+    let rule = db
+        .store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule",
+                "scope": "personal",
+                "title": "Personal rule saved in a project",
+                "summary": "A personal rule saved in a project still applies everywhere.",
+                "reason": "because the test needs one"
+            })),
+            &in_project(&project.project_id),
+        )
+        .await
+        .unwrap();
+    let unscoped = db
+        .store
+        .save(
+            &me,
+            gotcha("Personal gotcha saved with no project"),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap();
+    let applies = async |id| {
+        sqlx::query_scalar::<_, bool>("SELECT applies_here FROM memories WHERE memory_id = $1")
+            .bind(id)
+            .fetch_one(db.store.pool())
+            .await
+            .unwrap()
+    };
+    assert!(applies(saved.id).await);
+    assert!(!applies(rule.id).await);
+    assert!(!applies(unscoped.id).await);
+    db.finish().await;
+}
+
+fn library(title: &str, summary: &str) -> cairn_core::memory::SaveInput {
+    let mut input = save_input(serde_json::json!({
+        "kind": "fact",
+        "title": title,
+        "summary": summary,
+        "reason": "The guard checks this text before a global save is stored."
+    }));
+    input.scope = Some(Scope::Global);
+    input
+}
+
+#[tokio::test]
+async fn an_agent_global_save_cannot_name_a_path_or_a_project() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("library").await;
+    let work = WorkContext::default();
+    let message = |error: StoreError| match error {
+        StoreError::Validation(message) => message,
+        other => panic!("expected validation, got {other}"),
+    };
+    let path = db
+        .store
+        .save(
+            &me,
+            library(
+                "Run the store memory test",
+                "Run crates/store/tests/memory.rs first",
+            ),
+            &work,
+        )
+        .await
+        .unwrap_err();
+    let path = message(path);
+    assert!(path.contains("Library entries must not name"), "{path}");
+
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/widgets", Some("Widget Bench"))
+        .await
+        .unwrap();
+    assert_eq!(project.name, "Widget Bench");
+    let named = db
+        .store
+        .save(
+            &me,
+            library(
+                "Widget Bench keeps claims short",
+                "A short claim lease is enough for this queue.",
+            ),
+            &work,
+        )
+        .await
+        .unwrap_err();
+    let named = message(named);
+    assert!(named.contains("Library entries must not name"), "{named}");
+
+    let saved = db
+        .store
+        .save(
+            &me,
+            library(
+                "Prefer SKIP LOCKED for job queues",
+                "Workers claim queued jobs without waiting on a locked row.",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(!saved.deduplicated);
+    let memory = db.store.get(&me, &saved.id).await.unwrap();
+    assert_eq!(memory.scope, Scope::Global);
+    assert_eq!(memory.trust().0.as_str(), "new");
+    assert_eq!(rank(&db.store, &saved.id).await, "candidate");
+
+    let other = db.person("other").await;
+    let (secret, _) = db
+        .store
+        .init_project(
+            &other,
+            "github.com/acme/secret",
+            Some("Secret Acquisition Plan"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(secret.name, "Secret Acquisition Plan");
+    let named_by_other = db
+        .store
+        .save(
+            &me,
+            library(
+                "Keep acquisition notes short",
+                "Secret Acquisition Plan is a phrase this caller may store.",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(!named_by_other.deduplicated);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_library_save_rejects_a_repo_file_in_evidence() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("library-evidence").await;
+    let mut input = library(
+        "Prefer SKIP LOCKED for job queues",
+        "Workers claim queued jobs without waiting on a locked row.",
+    );
+    input.evidence = vec!["src/private/payroll.rs:12".into()];
+    let error = db
+        .store
+        .save(&me, input, &WorkContext::default())
+        .await
+        .unwrap_err();
+    let message = match error {
+        StoreError::Validation(message) => message,
+        other => panic!("expected validation, got {other}"),
+    };
+    assert!(
+        message.contains("Library entries must not name"),
+        "{message}"
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_library_save_drops_the_checkout() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("library-checkout").await;
+    let work = WorkContext {
+        repository: Some("github.com/acme/private-payroll".into()),
+        branch: Some("secret-comp".into()),
+        worktree: Some("/Users/me/src/private/payroll.rs".into()),
+        commit: Some("abc123dead".into()),
+        ..WorkContext::default()
+    };
+    let saved = db
+        .store
+        .save(
+            &me,
+            library(
+                "Prefer SKIP LOCKED for job queues",
+                "Workers claim queued jobs without waiting on a locked row.",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    let checkout: (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT repo, repo_branch, repo_worktree, repo_commit FROM memories WHERE memory_id = $1",
+    )
+    .bind(&saved.id)
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(checkout, (None, None, None, None));
+    let leaked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM entities WHERE memory_id = $1 AND kind IN ('file', 'repo')",
+    )
+    .bind(&saved.id)
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(leaked, 0);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_new_save_suggests_sharing_only_for_a_general_agent_fact() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("suggest").await;
+    let work = WorkContext::default();
+    let fact = |title: &str, summary: &str| {
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "title": title,
+            "summary": summary,
+            "reason": "The suggestion is checked on this new personal fact."
+        }))
+    };
+    let saved = db
+        .store
+        .save(
+            &me,
+            fact(
+                "Prefer SKIP LOCKED for job queues",
+                "Workers claim queued jobs without waiting on a locked row.",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    let suggest = saved.suggest.as_deref().expect("a general fact suggests");
+    assert!(
+        suggest.contains(&format!("scope global and supersedes={}", saved.id)),
+        "{suggest}"
+    );
+
+    let path = db
+        .store
+        .save(
+            &me,
+            fact(
+                "Repo file in a personal fact",
+                "Edit crates/store/src/memory.rs to fix it before sharing.",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(path.suggest.is_none(), "{:?}", path.suggest);
+
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/widgets", Some("Widget Bench"))
+        .await
+        .unwrap();
+    let mut project_fact = fact(
+        "Claim queued jobs with SKIP LOCKED",
+        "A project fact stays with the project that already holds it.",
+    );
+    project_fact.scope = Some(Scope::Project);
+    let project_saved = db
+        .store
+        .save(&me, project_fact, &in_project(&project.project_id))
+        .await
+        .unwrap();
+    assert!(
+        project_saved.suggest.is_none(),
+        "{:?}",
+        project_saved.suggest
+    );
+
+    let rule = db
+        .store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule",
+                "scope": "personal",
+                "title": "Keep personal rules with the person",
+                "summary": "A personal rule is not offered to the Library.",
+                "reason": "The suggestion is only for a gotcha, fact or procedure."
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(rule.suggest.is_none(), "{:?}", rule.suggest);
+
+    let system = db
+        .store
+        .save_system_with_embedding(
+            &me,
+            fact(
+                "Prefer advisory locks for schedulers",
+                "A scheduler claims work with an advisory lock instead of a row lock.",
+            ),
+            &work,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(system.suggest.is_none(), "{:?}", system.suggest);
+
+    let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
+        "platform": "telegram",
+        "kind": "dm",
+        "chat_id_hash": "c".repeat(64),
+    }))
+    .unwrap();
+    let chat_saved = db
+        .store
+        .save(
+            &me,
+            fact(
+                "Widget Bench claims jobs with SKIP LOCKED",
+                "Workers on Widget Bench claim queued jobs without waiting on a locked row.",
+            ),
+            &WorkContext {
+                chat: Some(chat),
+                ..WorkContext::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(chat_saved.suggest.is_none(), "{:?}", chat_saved.suggest);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn another_teams_project_name_does_not_change_the_share_suggestion() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("suggest-own").await;
+    let other = db.person("suggest-other").await;
+    db.store
+        .init_project(
+            &other,
+            "github.com/rival/secret-plan",
+            Some("Secret Acquisition Plan"),
+        )
+        .await
+        .unwrap();
+    let saved = db
+        .store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "fact",
+                "title": "Secret Acquisition Plan meetings run on Fridays",
+                "summary": "Meetings named Secret Acquisition Plan are held on Fridays.",
+                "reason": "Another team's project name must not change this reply."
+            })),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap();
+    // Not a member of that project, so its name is not checked and the offer stays.
+    assert!(saved.suggest.is_some(), "{:?}", saved.suggest);
     db.finish().await;
 }

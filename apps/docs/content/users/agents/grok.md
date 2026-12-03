@@ -23,6 +23,7 @@ Supply the device token on stdin. On a previously configured device, run `cairn 
 
 - **MCP tools**: Registers the Cairn MCP server and adds `MCPTool(cairn__*)` permissions in Grok's `config.toml`.
 - **Hooks**: Installs hook definitions to `hooks/cairn.json` inside the Grok configuration directory.
-- **Delivery**: The first tool result of a session carries the opening session brief. Restart Grok to activate.
+- **Instructions**: Writes the 350-byte pointer line to `AGENTS.md`. The hook delivers the full session instruction.
+- **Delivery**: The first tool result of a session carries the opening session brief. Name recall can add one "Cairn project" card, at most 3 per session, outside the 8-card budget. Restart Grok to activate.
 
 See [Grok Build hook details](../../technical/hooks/grok.md).

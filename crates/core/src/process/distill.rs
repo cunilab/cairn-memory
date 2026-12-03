@@ -3,7 +3,7 @@ use crate::capture::{CaptureKind, Observation, WorkContext};
 use crate::id::sha256_hex;
 use crate::memory::validate::validate_quality;
 use crate::memory::validate::{
-    FIELD_TEXT_MAX, LIST_ITEM_MAX, LIST_MAX_ITEMS, SUMMARY_SUGGESTED, TITLE_SUGGESTED,
+    DETAIL_MAX, FIELD_TEXT_MAX, LIST_ITEM_MAX, LIST_MAX_ITEMS, SUMMARY_SUGGESTED, TITLE_SUGGESTED,
 };
 use crate::memory::{Fields, Kind, SaveInput, Scope};
 use serde_json::{Map, Value, json};
@@ -42,14 +42,12 @@ pub struct Note {
 }
 
 /// Rule-based output of one session: typed notes from `Decision:`-style lines, a fail-then-fix
-/// gotcha, a test-command fact, a handoff, and one session digest when files changed. All are
-/// plain `SaveInput`s built to pass the same validation and quality rules as an agent's save.
+/// gotcha, a test-command fact, and a handoff. All are plain `SaveInput`s built to pass the same
+/// validation and quality rules as an agent's save. Session digests are not written.
 #[derive(Clone, Debug, Default)]
 pub struct Distilled {
     pub notes: Vec<Note>,
     pub handoff: Option<SaveInput>,
-    /// One note for the session when it changed files. `None` when it did not.
-    pub digest: Option<SaveInput>,
     pub why_none: Vec<&'static str>,
 }
 
@@ -114,7 +112,6 @@ pub fn distill(observations: &[Observation]) -> Distilled {
     Distilled {
         notes,
         handoff: handoff(observations, &failures),
-        digest: digest(observations),
         why_none,
     }
 }
@@ -221,6 +218,14 @@ fn gotchas(observations: &[Observation], failures: &[Failure<'_>]) -> Vec<Note> 
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+        let summary_source = error.unwrap_or_else(|| {
+            format!(
+                "`{key}` failed, then passed after editing {}.",
+                edited.join(", ")
+            )
+        });
+        let summary = clip(&summary_source, SUMMARY_SUGGESTED);
+        let detail = kept_detail(&summary_source, &summary);
         notes.push(Note {
             input: SaveInput {
                 kind: Kind::Gotcha,
@@ -228,19 +233,11 @@ fn gotchas(observations: &[Observation], failures: &[Failure<'_>]) -> Vec<Note> 
                     &format!("`{key}` failed until {} changed", names.join(", ")),
                     TITLE_SUGGESTED,
                 ),
-                summary: clip(
-                    &error.unwrap_or_else(|| {
-                        format!(
-                            "`{key}` failed, then passed after editing {}.",
-                            edited.join(", ")
-                        )
-                    }),
-                    SUMMARY_SUGGESTED,
-                ),
+                summary,
                 reason:
                     "Seen in one session: the command failed, files were edited, then it passed."
                         .to_owned(),
-                detail: None,
+                detail,
                 fields: Some(json!({
                     "symptom": clip(&symptom, FIELD_TEXT_MAX),
                     "fix": clip(&fix, FIELD_TEXT_MAX),
@@ -358,6 +355,9 @@ fn test_fact(observations: &[Observation]) -> Option<Note> {
         o.kind == CaptureKind::Command && o.ok == Some(true) && is_test_command(command_text(o))
     })?;
     let command = normalize_command(command_text(passed));
+    let summary_source = format!("`{command}` is the test command that passed in this repository.");
+    let summary = clip(&summary_source, SUMMARY_SUGGESTED);
+    let detail = kept_detail(&summary_source, &summary);
     Some(Note {
         input: SaveInput {
             kind: Kind::Fact,
@@ -365,12 +365,9 @@ fn test_fact(observations: &[Observation]) -> Option<Note> {
                 &format!("Tests run with `{}`", clip(&command, 50)),
                 TITLE_SUGGESTED,
             ),
-            summary: clip(
-                &format!("`{command}` is the test command that passed in this repository."),
-                SUMMARY_SUGGESTED,
-            ),
+            summary,
             reason: "Observed a passing run in a session.".to_owned(),
-            detail: None,
+            detail,
             fields: Some(json!({ "source": "session capture" })),
             evidence: vec![passed.event_id.clone()],
             supersedes: None,
@@ -382,106 +379,12 @@ fn test_fact(observations: &[Observation]) -> Option<Note> {
     })
 }
 
-/// One searchable note for a session that changed files: the paths, and the last result of each
-/// recognised test command. Prompt text stays out.
-fn digest(observations: &[Observation]) -> Option<SaveInput> {
-    let mut files = Vec::new();
-    for observation in observations {
-        if observation.kind != CaptureKind::Edit {
-            continue;
-        }
-        for file in &observation.context.files {
-            let file = file.trim();
-            if !file.is_empty() && !files.iter().any(|seen| seen == file) {
-                files.push(file.to_owned());
-            }
-        }
-    }
-    if files.is_empty() {
-        return None;
-    }
-    let mut results: Vec<(String, bool)> = Vec::new();
-    for observation in observations {
-        if observation.kind != CaptureKind::Command {
-            continue;
-        }
-        let Some(ok) = observation.ok else {
-            continue;
-        };
-        if !is_test_command(command_text(observation)) {
-            continue;
-        }
-        let key = key_of(observation);
-        if key.is_empty() {
-            continue;
-        }
-        if let Some(slot) = results.iter_mut().find(|(name, _)| name == &key) {
-            slot.1 = ok;
-        } else {
-            results.push((key, ok));
-        }
-    }
-    let listed = if files.len() > 6 {
-        format!(
-            "{}, +{} more",
-            files
-                .iter()
-                .take(6)
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", "),
-            files.len() - 6
-        )
+fn kept_detail(source: &str, summary: &str) -> Option<String> {
+    if source.chars().count() <= summary.chars().count() {
+        None
     } else {
-        files.join(", ")
-    };
-    let tests = results
-        .iter()
-        .take(3)
-        .map(|(command, ok)| format!("{command} {}", if *ok { "pass" } else { "fail" }))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let last = observations.last()?;
-    let place = last
-        .context
-        .branch
-        .clone()
-        .or_else(|| {
-            last.context.repository.as_deref().map(|repository| {
-                basename(repository.strip_prefix("local:").unwrap_or(repository)).to_owned()
-            })
-        })
-        .unwrap_or_else(|| "workspace".to_owned());
-    let mut evidence = Vec::new();
-    for file in &files {
-        push_unique(&mut evidence, file);
+        Some(clip(source, DETAIL_MAX))
     }
-    for (command, _) in results.iter().take(3) {
-        push_unique(&mut evidence, command);
-    }
-    Some(SaveInput {
-        kind: Kind::Note,
-        title: clip(
-            &format!("Session {} on {place}", date(last.captured_at)),
-            TITLE_SUGGESTED,
-        ),
-        summary: clip(
-            &if tests.is_empty() {
-                format!("Changed {listed}.")
-            } else {
-                format!("Changed {listed}. Tests: {tests}.")
-            },
-            SUMMARY_SUGGESTED,
-        ),
-        reason: "Derived from the captures of one session.".to_owned(),
-        detail: None,
-        fields: None,
-        evidence,
-        supersedes: None,
-        contradicts: None,
-        scope: None,
-        aliases: Vec::new(),
-    })
 }
 
 /// D4: what the next session needs: the task, edited files, the last run, next steps and open
@@ -619,22 +522,22 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
                 .map(|r| basename(r.strip_prefix("local:").unwrap_or(r)).to_owned())
         })
         .unwrap_or_else(|| "workspace".to_owned());
+    let summary_source = handoff_summary(
+        task.as_deref(),
+        &files,
+        outside,
+        last_run.as_deref(),
+        open.len(),
+        &date(last.captured_at),
+    );
+    let summary = clip(&summary_source, SUMMARY_SUGGESTED);
+    let detail = kept_detail(&summary_source, &summary);
     Some(SaveInput {
         kind: Kind::Handoff,
         title: clip(&format!("Handoff: {place}"), TITLE_SUGGESTED),
-        summary: clip(
-            &handoff_summary(
-                task.as_deref(),
-                &files,
-                outside,
-                last_run.as_deref(),
-                open.len(),
-                &date(last.captured_at),
-            ),
-            SUMMARY_SUGGESTED,
-        ),
+        summary,
         reason: "Derived from the captures of one session.".to_owned(),
-        detail: None,
+        detail,
         fields: Some(json!({ "next_steps": next_steps, "open_questions": open, "files": files })),
         evidence,
         supersedes: None,
@@ -824,21 +727,21 @@ impl Draft {
     }
 
     fn into_note(self) -> (SaveInput, Vec<String>) {
+        let summary_source = format!("{} noted in a session: {}", self.kind.as_str(), self.value);
+        let summary = clip(&summary_source, SUMMARY_SUGGESTED);
+        let detail = kept_detail(&summary_source, &summary);
         let input = SaveInput {
             kind: self.kind,
             title: clip(&self.value, TITLE_SUGGESTED),
             // The summary may not repeat the title (quality rule), so it says where it came from.
-            summary: clip(
-                &format!("{} noted in a session: {}", self.kind.as_str(), self.value),
-                SUMMARY_SUGGESTED,
-            ),
+            summary,
             // Provenance only; no cause is invented.
             reason: if self.reason.chars().count() < 10 {
                 "Distilled from a captured session note.".to_owned()
             } else {
                 self.reason
             },
-            detail: None,
+            detail,
             fields: Some(Value::Object(self.fields)),
             evidence: vec![self.event_id],
             supersedes: None,
@@ -930,7 +833,7 @@ fn push_unique(list: &mut Vec<String>, value: &str) -> bool {
 mod tests {
     use super::*;
     use crate::capture::{CaptureKind, WorkContext};
-    use crate::memory::validate::validate_quality;
+    use crate::memory::validate::{DETAIL_MAX, validate_quality};
     use crate::memory::{Fields, Kind};
 
     fn ob(
@@ -1523,60 +1426,117 @@ mod tests {
             pass("c2", "cargo test"),
             pass("c3", "cargo build"),
         ]);
-        let digest = d.digest.expect("digest");
-        assert_eq!(digest.kind, Kind::Note);
-        assert_eq!(digest.title, "Session 2026-09-21 on feat/x");
-        assert_eq!(
-            digest.summary,
-            "Changed src/ui/LedControls.tsx, src/panel/removed.tsx. Tests: cargo test pass."
+        assert!(
+            d.notes
+                .iter()
+                .all(|note| !note.input.title.starts_with("Session ")),
+            "{:?}",
+            d.notes
         );
-        assert!(!digest.summary.contains("zephyr-quilt"), "{digest:?}");
-        assert!(!digest.summary.contains("mismatched"), "{digest:?}");
-        assert!(!digest.summary.contains("cargo build"), "{digest:?}");
-        assert!(!digest.summary.contains("fail"), "{digest:?}");
-        assert_eq!(digest.reason, "Derived from the captures of one session.");
-        assert_eq!(
-            digest.evidence,
-            [
-                "src/ui/LedControls.tsx",
-                "src/panel/removed.tsx",
-                "cargo test",
-            ]
-        );
+        assert!(d.handoff.is_some());
         let mut many = vec![pass("t1", "cargo test")];
         for index in 0..8 {
             many.push(edit(&format!("m{index}"), &format!("f{index}.rs")));
         }
-        let summary = distill(&many).digest.expect("long digest").summary;
-        assert_eq!(
-            summary,
-            "Changed f0.rs, f1.rs, f2.rs, f3.rs, f4.rs, f5.rs, +2 more. Tests: cargo test pass."
+        let long = distill(&many);
+        assert!(
+            long.notes
+                .iter()
+                .all(|note| !note.input.title.starts_with("Session "))
         );
-        assert!(!summary.contains("zephyr-quilt"));
     }
 
     #[test]
     fn digest_omits_tests_when_there_are_none() {
-        let summary = distill(&[edit("e1", "src/a.rs")])
-            .digest
-            .expect("digest")
-            .summary;
-        assert_eq!(summary, "Changed src/a.rs.");
-        assert!(!summary.contains("Tests:"), "{summary}");
+        let distilled = distill(&[edit("e1", "src/a.rs")]);
+        assert!(
+            distilled
+                .notes
+                .iter()
+                .all(|note| !note.input.title.starts_with("Session "))
+        );
+        assert!(distilled.handoff.is_some());
     }
 
     #[test]
     fn no_digest_without_changed_files() {
-        assert!(
-            distill(&[prompt("p1", "TODO: later"), pass("c1", "cargo test")])
-                .digest
-                .is_none()
+        for distilled in [
+            distill(&[prompt("p1", "TODO: later"), pass("c1", "cargo test")]),
+            distill(&[fail("c1", "cargo test", "boom boom boom boom")]),
+        ] {
+            assert!(
+                distilled
+                    .notes
+                    .iter()
+                    .all(|note| !note.input.title.starts_with("Session "))
+            );
+        }
+    }
+
+    #[test]
+    fn long_handoff_and_candidate_keep_source_in_detail() {
+        let value = "é".repeat(9_000);
+        let mut observations = vec![prompt(
+            "p1",
+            &format!("Decision: {value}\nFact: crates compile on stable"),
+        )];
+        let files: Vec<String> = (0..HANDOFF_FILES_MAX)
+            .map(|i| format!("src/module{i:02}_{}.rs", "p".repeat(40)))
+            .collect();
+        for (i, file) in files.iter().enumerate() {
+            let mut edited = edit(&format!("e{i}"), file);
+            if i == 0 {
+                edited.context.outside_files = 1;
+            }
+            observations.push(edited);
+        }
+        observations.push(pass("c1", "cargo test"));
+        let source = handoff_summary(
+            None,
+            &files,
+            1,
+            Some("last run `cargo test` passed"),
+            0,
+            &date(1_790_000_000),
         );
         assert!(
-            distill(&[fail("c1", "cargo test", "boom boom boom boom")])
-                .digest
-                .is_none()
+            source.chars().count() > SUMMARY_SUGGESTED,
+            "fixture must overflow the summary"
         );
+        let distilled = distill(&observations);
+        let handoff = distilled.handoff.expect("handoff");
+        let capped: String = source.chars().take(DETAIL_MAX).collect();
+        assert_eq!(handoff.summary, clip(&source, SUMMARY_SUGGESTED));
+        assert_eq!(handoff.detail.as_deref(), Some(capped.as_str()));
+        assert!(capped.chars().count() <= DETAIL_MAX);
+        assert!(capped.is_char_boundary(capped.len()));
+        assert!(handoff.summary.chars().count() < capped.chars().count());
+
+        let decision_source = format!("decision noted in a session: {value}");
+        let decision = distilled
+            .notes
+            .iter()
+            .find(|note| note.input.kind == Kind::Decision)
+            .expect("candidate");
+        let decision_detail: String = decision_source.chars().take(DETAIL_MAX).collect();
+        assert_eq!(decision_detail.chars().count(), DETAIL_MAX);
+        assert!(decision_detail.is_char_boundary(decision_detail.len()));
+        assert!(decision_detail.ends_with('é'));
+        assert_eq!(
+            decision.input.summary,
+            clip(&decision_source, SUMMARY_SUGGESTED)
+        );
+        assert_eq!(
+            decision.input.detail.as_deref(),
+            Some(decision_detail.as_str())
+        );
+
+        let short = distilled
+            .notes
+            .iter()
+            .find(|note| note.input.title == "crates compile on stable")
+            .expect("short fact");
+        assert_eq!(short.input.detail, None);
     }
 
     #[test]

@@ -423,3 +423,61 @@ async fn attention_is_a_session_only_slice_of_stats() {
     }
     app.finish().await;
 }
+
+#[tokio::test]
+async fn get_increments_fetched() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "d").await;
+    let id = app.save(&device, rule("Get counts as used")).await;
+    app.post("get", json!({"ids": [id]}), &device).await;
+    let fetched: i32 = sqlx::query_scalar("SELECT fetched FROM usage WHERE memory_id = $1")
+        .bind(&id)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(fetched, 1);
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn stats_count_memories_in_a_test_project() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let test_project = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/e2e-stats", "name": "E2E Stats"}),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let real_project = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/cairn-stats", "name": "Cairn Stats"}),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.save(
+        &device,
+        in_project(rule("Counted test rule"), &test_project),
+    )
+    .await;
+    app.save(
+        &device,
+        in_project(rule("Counted work rule"), &real_project),
+    )
+    .await;
+
+    let stats = app.get("stats", &admin).await;
+    assert_eq!(stats["memories"]["total"], 2, "{stats}");
+    assert_eq!(stats["memories"]["by_scope"], json!({"project": 2}));
+    app.finish().await;
+}

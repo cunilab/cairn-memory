@@ -1,9 +1,7 @@
 use crate::link::insert_link;
-use crate::memory::{MEMORY_SELECT, SaveSource, memory_from_row, visible};
+use crate::memory::{MEMORY_SELECT_WITH_DETAIL, SaveSource, memory_from_row, visible};
 use crate::{Result, Store};
 use cairn_core::capture::WorkContext;
-use cairn_core::memory::identity::evidence_hash;
-use cairn_core::memory::validate::LIST_MAX_ITEMS;
 use cairn_core::memory::{Memory, Relation, SaveInput, Scope};
 use cairn_core::process::consolidate::{Band, CANDIDATES, SUPERSEDE_AT, Side, band, guard};
 use cairn_core::process::{NewMemory, Origin};
@@ -126,10 +124,10 @@ async fn ensure_system_owner(pool: &sqlx::PgPool) -> Result<()> {
 
 impl Store {
     /// The `consolidate` job body. Takes the 20 nearest neighbours with the same owner, scope,
-    /// project and kind (the cohort is selected first, then ranked exactly). Cosine >= 0.92: the
-    /// newer supersedes the older, evidence is unioned onto the newer, and the older stays in
-    /// history as `superseded`. 0.75..0.92: an automatic `relates` link. A declared `contradicts`
-    /// link between two memories is never overridden.
+    /// project and kind (the cohort is selected first, then ranked exactly). Cosine >= 0.75 adds
+    /// an automatic `relates` link and does not supersede: save-time merge owns that cohort.
+    /// A declared `contradicts` link between two memories is never overridden. Cross-project
+    /// promotion is unchanged.
     pub async fn consolidate_memory(&self, memory_id: &str) -> Result<Consolidated> {
         let mut out = Consolidated::default();
         let mut tx = self.pool.begin().await?;
@@ -155,16 +153,6 @@ impl Store {
             return Ok(out);
         }
         let vector: String = subject.try_get("embedding")?;
-        let subject_branch: Option<String> = subject.try_get("repo_branch")?;
-        let subject_text = format!(
-            "{} {}",
-            subject.try_get::<String, _>("title")?,
-            subject.try_get::<String, _>("summary")?
-        );
-        let subject_origin: Origin = subject
-            .try_get::<String, _>("origin")?
-            .parse()
-            .map_err(crate::StoreError::Validation)?;
         // The cohort is materialised before the distance sort, so no hnsw scan can cut the
         // window to other people's nearest vectors first.
         let neighbours = sqlx::query(
@@ -191,15 +179,12 @@ impl Store {
         .bind(subject.try_get::<Option<String>, _>("chat_id_hash")?)
         .fetch_all(&mut *tx)
         .await?;
-        let mut subject_superseded = false;
-        let subject_owner: String = subject.try_get("owner_id")?;
-        // Newer memory -> the duplicates it absorbed, for one `memory_merged` event each.
-        let mut merged: std::collections::BTreeMap<String, Vec<String>> =
-            std::collections::BTreeMap::new();
         for row in neighbours {
             let neighbour: String = row.try_get("memory_id")?;
             let cosine = row.try_get::<f64, _>("cosine")? as f32;
-            let Some(band) = band(cosine) else { continue };
+            if band(cosine).is_none() {
+                continue;
+            }
             if declared_contradiction(&mut tx, memory_id, &neighbour).await? {
                 continue;
             }
@@ -208,86 +193,22 @@ impl Store {
             if related {
                 continue;
             }
-            let neighbour_newer: bool = row.try_get("neighbour_newer")?;
-            let neighbour_branch: Option<String> = row.try_get("repo_branch")?;
-            let neighbour_origin: Origin = row
-                .try_get::<String, _>("origin")?
-                .parse()
-                .map_err(crate::StoreError::Validation)?;
-            let subject_side = Side {
-                branch: subject_branch.as_deref(),
-                origin: subject_origin,
-            };
-            let neighbour_side = Side {
-                branch: neighbour_branch.as_deref(),
-                origin: neighbour_origin,
-            };
-            let neighbour_text = format!(
-                "{} {}",
-                row.try_get::<String, _>("title")?,
-                row.try_get::<String, _>("summary")?
-            );
-            let band = if neighbour_newer {
-                guard(
-                    band,
-                    neighbour_side,
-                    subject_side,
-                    &neighbour_text,
-                    &subject_text,
-                )
-            } else {
-                guard(
-                    band,
-                    subject_side,
-                    neighbour_side,
-                    &subject_text,
-                    &neighbour_text,
-                )
-            };
-            match band {
-                Band::Supersede if !subject_superseded => {
-                    let (newer, older) = if neighbour_newer {
-                        (neighbour.as_str(), memory_id)
-                    } else {
-                        (memory_id, neighbour.as_str())
-                    };
-                    supersede(&mut tx, newer, older).await?;
-                    subject_superseded = older == memory_id;
-                    out.superseded.push(older.to_owned());
-                    merged
-                        .entry(newer.to_owned())
-                        .or_default()
-                        .push(older.to_owned());
-                }
-                Band::Supersede => {}
-                Band::Relate => {
-                    let done = sqlx::query(
-                        "INSERT INTO links (source_id, target_id, relation, origin)
-                         SELECT $1, $2, 'relates', 'auto'
-                          WHERE NOT EXISTS (SELECT 1 FROM links WHERE relation = 'relates'
-                                             AND ((source_id = $1 AND target_id = $2) OR (source_id = $2 AND target_id = $1)))",
-                    )
-                    .bind(memory_id)
-                    .bind(&neighbour)
-                    .execute(&mut *tx)
-                    .await?;
-                    if done.rows_affected() == 1 {
-                        out.related.push(neighbour);
-                    }
-                }
+            // Same-cohort pairs are not superseded. Save-time merge is the writer for that.
+            let done = sqlx::query(
+                "INSERT INTO links (source_id, target_id, relation, origin)
+                 SELECT $1, $2, 'relates', 'auto'
+                  WHERE NOT EXISTS (SELECT 1 FROM links WHERE relation = 'relates'
+                                     AND ((source_id = $1 AND target_id = $2) OR (source_id = $2 AND target_id = $1)))",
+            )
+            .bind(memory_id)
+            .bind(&neighbour)
+            .execute(&mut *tx)
+            .await?;
+            if done.rows_affected() == 1 {
+                out.related.push(neighbour);
             }
         }
         tx.commit().await?;
-        for (into, older) in merged.into_iter().filter(|_| subject_owner != SYSTEM_OWNER) {
-            self.record_audit(
-                &subject_owner,
-                None,
-                "memory_merged",
-                Some(&into),
-                serde_json::json!({"into": into, "merged": older}),
-            )
-            .await?;
-        }
         out.promoted = self.promote_memory(memory_id).await?;
         // A copy's source count only changes when something is promoted or superseded here; the
         // sweep covers every other change.
@@ -314,7 +235,7 @@ impl Store {
         .await?;
         let active = crate::memory::active_project_memory("m");
         let rows = sqlx::query(&format!(
-            "{MEMORY_SELECT} WHERE m.memory_id = $1 AND {active} AND m.scope = 'project' AND m.kind IN ('rule','gotcha')
+            "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id = $1 AND {active} AND m.scope = 'project' AND m.kind IN ('rule','gotcha')
                 AND m.origin = 'agent' AND m.rank <> 'candidate' AND m.status = 'active' AND m.embedding IS NOT NULL"
         ))
         .bind(memory_id)
@@ -353,11 +274,35 @@ impl Store {
         lock_promotion(&mut lock, source.kind.as_str()).await?;
         crate::project::lock_memory_projects(&mut lock, &[memory_id, &twin_id]).await?;
         let twin = memory_from_row(
-            &sqlx::query(&format!("{MEMORY_SELECT} WHERE m.memory_id = $1"))
-                .bind(&twin_id)
-                .fetch_one(&mut *lock)
-                .await?,
+            &sqlx::query(&format!(
+                "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id = $1"
+            ))
+            .bind(&twin_id)
+            .fetch_one(&mut *lock)
+            .await?,
         )?;
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT name, repository FROM projects")
+            .fetch_all(&mut *lock)
+            .await?;
+        let mut names = Vec::new();
+        for (name, repository) in rows {
+            names.push(name);
+            if let Some((_, rest)) = repository.split_once('/') {
+                names.push(rest.to_owned());
+            }
+        }
+        let published = newer(&source, &twin);
+        let text = format!(
+            "{}\n{}\n{}\n{}\n{}",
+            published.title,
+            published.summary,
+            published.reason,
+            published.detail,
+            published.fields.text()
+        );
+        if cairn_core::memory::kind::library_guard(&text, &names).is_err() {
+            return Ok(None);
+        }
         // An existing copy (live or withdrawn) is reused: first the one already linked to either
         // source (it may not be embedded yet), then the nearest embedded one.
         let existing: Option<String> = sqlx::query_scalar(
@@ -386,6 +331,7 @@ impl Store {
                     input,
                     &WorkContext::default(),
                     SaveSource::System,
+                    None,
                     None,
                     None,
                 )
@@ -420,21 +366,25 @@ impl Store {
     }
 }
 
+fn newer<'a>(a: &'a Memory, b: &'a Memory) -> &'a Memory {
+    if (a.created_us, &a.id) >= (b.created_us, &b.id) {
+        a
+    } else {
+        b
+    }
+}
+
 /// The global copy: the newer source's text only. No evidence is copied (paths, commits and URLs
 /// belong to a project; the hidden links to the sources already record where it came from), and
 /// the redaction in `save_as` runs over the text again.
 fn global_copy(a: &Memory, b: &Memory) -> SaveInput {
-    let newer = if (a.created_us, &a.id) >= (b.created_us, &b.id) {
-        a
-    } else {
-        b
-    };
+    let newer = newer(a, b);
     SaveInput {
         kind: newer.kind,
         title: newer.title.clone(),
         summary: newer.summary.clone(),
         reason: newer.reason.clone(),
-        detail: None,
+        detail: (!newer.detail.is_empty()).then(|| newer.detail.clone()),
         fields: Some(newer.fields.to_json()),
         evidence: Vec::new(),
         supersedes: None,
@@ -453,58 +403,4 @@ async fn declared_contradiction(tx: &mut PgConnection, a: &str, b: &str) -> Resu
     .bind(b)
     .fetch_one(tx)
     .await?)
-}
-
-/// `older` becomes `superseded`; `newer` keeps its text and gains the older's evidence and count.
-async fn supersede(tx: &mut PgConnection, newer: &str, older: &str) -> Result<()> {
-    let rows = sqlx::query(
-        "SELECT memory_id, evidence, evidence_count, proof_count FROM memories WHERE memory_id = ANY($1)",
-    )
-    .bind([newer, older])
-    .fetch_all(&mut *tx)
-    .await?;
-    let (mut newer_evidence, mut older_evidence) = (Vec::<String>::new(), Vec::<String>::new());
-    let (mut newer_count, mut older_count) = (0_i32, 0_i32);
-    let (mut newer_proof, mut older_proof) = (0_i32, 0_i32);
-    for row in rows {
-        let (evidence, count, proof) = (
-            row.try_get::<Vec<String>, _>("evidence")?,
-            row.try_get::<i32, _>("evidence_count")?,
-            row.try_get::<i32, _>("proof_count")?,
-        );
-        if row.try_get::<String, _>("memory_id")? == newer {
-            (newer_evidence, newer_count, newer_proof) = (evidence, count, proof);
-        } else {
-            (older_evidence, older_count, older_proof) = (evidence, count, proof);
-        }
-    }
-    for item in older_evidence {
-        if newer_evidence.len() < LIST_MAX_ITEMS && !newer_evidence.contains(&item) {
-            newer_evidence.push(item);
-        }
-    }
-    sqlx::query("UPDATE memories SET evidence = $2, evidence_count = $3, evidence_hash = $4, proof_count = $5, updated_at = now() WHERE memory_id = $1")
-        .bind(newer)
-        .bind(&newer_evidence)
-        .bind(newer_count + older_count)
-        .bind(evidence_hash(&newer_evidence))
-        .bind(newer_proof + older_proof)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("UPDATE memories SET status = 'superseded', stale_cause = NULL, status_changed_at = now(), updated_at = now() WHERE memory_id = $1 AND status IN ('active','stale')")
-        .bind(older)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "INSERT INTO links (source_id, target_id, relation, origin) VALUES ($1, $2, 'supersedes', 'auto')
-         ON CONFLICT (source_id, target_id, relation) DO NOTHING",
-    )
-    .bind(newer)
-    .bind(older)
-    .execute(&mut *tx)
-    .await?;
-    // The newer side restates the older one, which confirms it.
-    let confirmed = [newer.to_owned()];
-    crate::memory::promote_candidates(&mut *tx, &confirmed, false).await?;
-    Ok(())
 }

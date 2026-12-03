@@ -90,6 +90,12 @@ pub struct SessionState {
     /// or subagent session.
     #[serde(default)]
     pub correction: Option<String>,
+    /// The person's other projects (name, about) from the brief, for name recall.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<(String, String)>,
+    /// Project names already shown by name recall this session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<String>,
 }
 
 fn push_capped(list: &mut Vec<String>, value: &str, cap: usize) {
