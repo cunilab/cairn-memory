@@ -11,7 +11,7 @@ Version history, breaking changes, database migrations, and upgrade instructions
 
 | Version | Key changes | Upgrade check |
 | --- | --- | --- |
-| [0.1.16](0.1.16.md) | Smaller session brief, save-time merge, status kind, project about and test projects, teaching field errors, consistent console paging | Migrations 0029–0033; upgrade the server first, then web and clients. |
+| [0.1.16](0.1.16.md) | Smaller session brief, similar-memory save hints, status kind, project about and test projects, teaching field errors, consistent console paging | Migrations 0029–0033; upgrade the server first, then web and clients. |
 | [0.1.15](0.1.15.md) | Console pagination and exact totals, audit text filter, clear Hermes argument errors | Client works with a 0.1.14 server. Upgrade web and server together; no database migrations. |
 | [0.1.14](0.1.14.md) | Hermes CLI and chats get Cairn instructions in the system prompt | Client works with a 0.1.13 server. Restart Hermes and send `/new`. |
 | [0.1.13](0.1.13.md) | Hermes chats are guided to use Cairn tools and skills directly | Client works with a 0.1.12 server; no database changes. |

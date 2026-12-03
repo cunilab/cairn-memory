@@ -111,7 +111,8 @@ def main():
         work_out = session("work", fixture["work"], repo)
         work_rows = rows(project)
         handoffs = [m for m in work_rows if m["kind"] == "handoff"]
-        handoff = handoffs[0] if len(handoffs) == 1 else {}
+        handoff = http.call(f"/memories/{handoffs[0]['id']}", token=device) if len(handoffs) == 1 else {}
+        handoff_work = (handoff.get("summary", ""), json.dumps(handoff.get("fields", {})), handoff.get("detail", ""))
         notes = [m for m in work_rows if m["kind"] in ("decision", "gotcha")]
         digest = [m for m in work_rows if m["kind"] == "note" and m["title"].startswith("Session ")]
         work_stops = [out for event, out in work_out if event == "Stop"]
@@ -130,13 +131,13 @@ def main():
         injected_bytes = sum(len(out.encode("utf-8")) for _, out in work_out)
         checks = {
             "W1": bool(any(m["kind"] == "decision" for m in notes) and any(m["kind"] == "gotcha" for m in notes) and all(m["scope"] == "project" and m["rank"] == "candidate" for m in notes)),
-            "W2": len(digest) == 1 and all(s in digest[0]["summary"] for s in ("src/a.ts", "src/old.ts", "bun test pass")),
+            "W2": len(digest) == 0 and all(any(s in part for part in handoff_work) for s in ("src/a.ts", "src/old.ts", "last run `rm src/old.ts`")),
             "W3": handoff.get("fields", {}).get("next_steps") == ["next: wire the web report"] and "src/old.ts" in handoff.get("fields", {}).get("files", []),
             "W4": len(work_stops) == 2 and "rule" in work_stops[0].lower() and "never edit migrations" in work_stops[0].lower() and not work_stops[1],
             "W5": not any(out for event, out in chat_out if event == "Stop") and len(chat_handoffs) == 1 and chat_handoffs[0]["id"] == handoff.get("id"),
             "W6": (not any(out for event, out in sub_out if event == "Stop")
                    and len(sub_handoffs) == 1 and sub_handoffs[0]["id"] == handoff.get("id")
-                   and sub_report.get("notes_written", 0) >= 1 and sub_report.get("digest_written") is True
+                   and sub_report.get("notes_written", 0) >= 1 and sub_report.get("digest_written") is False
                    and bool(sub_notes) and all(m["scope"] == "project" and m["rank"] == "candidate" for m in sub_notes)
                    and {m["id"] for m in sub_rows if m["id"] in {n["id"] for n in notes} and m["rank"] == "candidate"}
                    == {n["id"] for n in notes}),

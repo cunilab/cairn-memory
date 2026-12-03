@@ -43,7 +43,7 @@ General context that does not require fields specific to another kind. A note ca
 
 ### Status (kind)
 
-A memory kind with no fields. It records the current state of one place: the project, or your own personal or chat place. A newer status supersedes the older ones of that place, and it does not merge. In a repository it defaults to project scope. Two saves of one place at the same moment leave one active.
+A memory kind with no fields. It records the current state of one place: the project, or your own personal or chat place. A newer status supersedes the older ones of that place. In a repository it defaults to project scope. Two saves of one place at the same moment leave one active.
 
 ### Handoff
 
@@ -68,6 +68,10 @@ A typed edge between memories. Cairn uses relations such as `relates`, `causes`,
 ### Related
 
 An optional line on a save reply. It names up to two rules or decisions at a cosine similarity of at least 0.60 and asks you to check that the new memory still agrees. The line is `Related <kind> <id> '<title>': check it still agrees.` A save made from a chat gets none, including one shared into a project. Personal memories that apply only in another project are not related. Other lines come from your non-chat personal memories and the current project. Related does not affect rank.
+
+### Similar memory hint
+
+An optional line on a save reply that names an active memory of the same kind and cohort at a cosine similarity of at least 0.85. The save keeps its own record. Only exact duplicates can raise the proof count. See [Trust and corrections](users/memory/trust.md#corrections-links-and-forgetting).
 
 ### Suggest
 
@@ -155,7 +159,7 @@ The usual trust label for a verified record without enough helpful feedback or r
 
 ### Proven
 
-Trust earned through at least two helpful votes or at least three saves of the same knowledge. Proven records come first in the brief one-liners, ahead of newer ones.
+Trust earned through at least two helpful votes or a proof count of at least three from exact repeat saves. Proven records come first in the brief one-liners, ahead of newer ones.
 
 ### Re-learned
 

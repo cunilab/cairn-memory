@@ -4,15 +4,12 @@ use crate::{Result, Store, StoreError};
 use cairn_core::capture::WorkContext;
 use cairn_core::id::{new_id, now_seconds};
 use cairn_core::memory::coaching::save_hints;
-use cairn_core::memory::identity::evidence_hash;
 use cairn_core::memory::model::Rank;
-use cairn_core::memory::validate::LIST_MAX_ITEMS;
 use cairn_core::memory::{
     Context, Entity, EntityKind, Fields, Kind, Link, Memory, Relation, SaveInput, Scope, Status,
     TrustLevel, Usage,
 };
-use cairn_core::process::consolidate::MERGE_AT;
-use cairn_core::process::entities::ENTITY_CAP;
+use cairn_core::process::consolidate::SIMILAR_AT;
 use cairn_core::process::jobs::JobKind;
 use cairn_core::process::prepare::prepare_coached_save;
 use cairn_core::process::{NewMemory, Origin, prepare_save};
@@ -1611,16 +1608,16 @@ async fn insert_memory_row(
 /// A new save lists existing rules and decisions at least this close as related.
 const RELATED_AT: f32 = 0.60;
 
-/// The closest active neighbour at cosine >= `MERGE_AT` in this save's cohort, if the caller
+/// The closest active neighbour at cosine >= `SIMILAR_AT` in this save's cohort, if the caller
 /// supplied a vector. Exact-identity rows are left for the conflict path. Global, system, handoff,
-/// status, `supersedes` and `contradicts` saves do not merge.
-async fn nearest_merge(
+/// status, `supersedes` and `contradicts` saves get no similar hint.
+async fn nearest_similar(
     tx: &mut PgConnection,
     person_id: &str,
     project_id: Option<&str>,
     new: &NewMemory,
     vector: &[f32],
-) -> Result<Option<String>> {
+) -> Result<Option<(String, String)>> {
     if new.origin != Origin::Agent
         || new.kind == Kind::Handoff
         || new.kind == Kind::Status
@@ -1631,20 +1628,20 @@ async fn nearest_merge(
         return Ok(None);
     }
     let vector = crate::embed::vector_text(vector);
-    let threshold = f64::from(MERGE_AT);
-    let id = match new.scope {
+    let threshold = f64::from(SIMILAR_AT);
+    let similar = match new.scope {
         Scope::Personal => {
-            sqlx::query_scalar(
+            sqlx::query_as(
                 "WITH cohort AS MATERIALIZED (
-                    SELECT m.memory_id, m.embedding FROM memories m
+                    SELECT m.memory_id, m.title, m.embedding FROM memories m
                      WHERE m.embedding IS NOT NULL AND m.status = 'active'
                        AND m.kind = $4 AND m.scope = 'personal' AND m.owner_id = $2
                        AND m.chat_id_hash IS NOT DISTINCT FROM $7
-                       -- rules and preferences apply everywhere; other personal kinds merge only in the place they were saved
+                       -- rules and preferences apply everywhere; other personal kinds stay in the place they were saved
                        AND (m.kind IN ('rule','preference') OR coalesce(m.project_id, '') = coalesce($3, ''))
                        AND NOT (m.identity_hash = $5 AND coalesce(m.project_id, '') = coalesce($3, ''))
                  )
-                 SELECT memory_id FROM cohort
+                 SELECT memory_id, title FROM cohort
                   WHERE 1 - (embedding <=> $1::vector) >= $6
                   ORDER BY embedding <=> $1::vector, memory_id
                   LIMIT 1",
@@ -1663,9 +1660,9 @@ async fn nearest_merge(
             let Some(project_id) = project_id else {
                 return Ok(None);
             };
-            sqlx::query_scalar(
+            sqlx::query_as(
                 "WITH cohort AS MATERIALIZED (
-                    SELECT m.memory_id, m.embedding FROM memories m
+                    SELECT m.memory_id, m.title, m.embedding FROM memories m
                      WHERE m.embedding IS NOT NULL AND m.status = 'active'
                        AND m.kind = $4 AND m.scope = 'project' AND m.project_id = $3
                        AND EXISTS (SELECT 1 FROM project_members pm
@@ -1673,7 +1670,7 @@ async fn nearest_merge(
                        AND NOT (m.owner_id = $2 AND m.identity_hash = $5
                                 AND coalesce(m.project_id, '') = coalesce($3, ''))
                  )
-                 SELECT memory_id FROM cohort
+                 SELECT memory_id, title FROM cohort
                   WHERE 1 - (embedding <=> $1::vector) >= $6
                   ORDER BY embedding <=> $1::vector, memory_id
                   LIMIT 1",
@@ -1689,85 +1686,7 @@ async fn nearest_merge(
         }
         Scope::Global => None,
     };
-    Ok(id)
-}
-
-/// Proof + 1 and the new evidence unioned onto `id`. Text stays as stored.
-/// None when the target stopped being active before the lock; the caller then inserts normally.
-async fn merge_save(tx: &mut PgConnection, id: &str, new: &NewMemory) -> Result<Option<Saved>> {
-    let Some(row) = sqlx::query(
-        "SELECT evidence, evidence_count FROM memories WHERE memory_id = $1 AND status = 'active' FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    else {
-        return Ok(None);
-    };
-    let mut evidence: Vec<String> = row.try_get("evidence")?;
-    let count: i32 = row.try_get("evidence_count")?;
-    let mut added = Vec::new();
-    for item in &new.evidence {
-        if evidence.len() < LIST_MAX_ITEMS && !evidence.contains(item) {
-            evidence.push(item.clone());
-            added.push(item.clone());
-        }
-    }
-    sqlx::query(
-        "UPDATE memories SET evidence = $2, evidence_count = $3, evidence_hash = $4,
-                proof_count = proof_count + 1, updated_at = now()
-          WHERE memory_id = $1",
-    )
-    .bind(id)
-    .bind(&evidence)
-    .bind(count + new.evidence.len() as i32)
-    .bind(evidence_hash(&evidence))
-    .execute(&mut *tx)
-    .await?;
-    // Evidence a merge adds must be findable by file and command recall, like a new row's.
-    if !added.is_empty() {
-        let have: Vec<(String, String)> =
-            sqlx::query_as("SELECT kind, name FROM entities WHERE memory_id = $1")
-                .bind(id)
-                .fetch_all(&mut *tx)
-                .await?;
-        let room = ENTITY_CAP.saturating_sub(have.len());
-        let (kinds, names): (Vec<&str>, Vec<String>) =
-            cairn_core::process::entities::derive_with_evidence(
-                &[],
-                &added,
-                &WorkContext::default(),
-            )
-            .into_iter()
-            .filter(|entity| {
-                !have
-                    .iter()
-                    .any(|(kind, name)| kind == entity.kind.as_str() && name == &entity.name)
-            })
-            .take(room)
-            .map(|entity| (entity.kind.as_str(), entity.name))
-            .unzip();
-        if !kinds.is_empty() {
-            sqlx::query("INSERT INTO entities (memory_id, kind, name) SELECT $1, k, n FROM unnest($2::text[], $3::text[]) AS t(k, n) ON CONFLICT DO NOTHING")
-                .bind(id)
-                .bind(&kinds)
-                .bind(&names)
-                .execute(&mut *tx)
-                .await?;
-        }
-    }
-    enqueue_tx(tx, JobKind::Link, id).await?;
-    Ok(Some(Saved {
-        id: id.to_owned(),
-        status: Status::Active,
-        deduplicated: true,
-        hints: vec![format!(
-            "merged into {id}: a similar {} already exists",
-            new.kind.as_str()
-        )],
-        related: Vec::new(),
-        suggest: None,
-    }))
+    Ok(similar)
 }
 
 /// Up to two active rules or decisions in this save's personal (not chat) or project cohort, closest first. Chat saves get none.
@@ -1874,12 +1793,6 @@ pub(crate) async fn insert_memory(
             person_id,
         )
         .await?;
-    }
-    if let Some(vector) = embedding
-        && let Some(existing) = nearest_merge(tx, person_id, project_id, new, vector).await?
-        && let Some(saved) = merge_save(tx, &existing, new).await?
-    {
-        return Ok(saved);
     }
     let id = fixed_id.map_or_else(|| new_id("mem"), str::to_owned);
     let mut hints = if coach && new.kind != Kind::Handoff {
@@ -2088,6 +2001,16 @@ pub(crate) async fn insert_memory(
             .execute(&mut *tx)
             .await?;
         }
+    }
+    if let Some(vector) = embedding
+        && let Some((similar_id, title)) =
+            nearest_similar(tx, person_id, project_id, new, vector).await?
+        && similar_id != id
+    {
+        let title: String = title.chars().take(60).collect();
+        hints.push(format!(
+            "Similar to {similar_id} '{title}': if this is the same lesson, save again with supersedes={similar_id}; otherwise keep both."
+        ));
     }
     let related = match embedding {
         Some(vector)

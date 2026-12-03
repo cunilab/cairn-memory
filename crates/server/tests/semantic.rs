@@ -98,7 +98,7 @@ async fn meaning_finds_memories_and_never_crosses_people() {
 }
 
 #[tokio::test]
-async fn consolidate_supersedes_near_duplicates_and_links_related() {
+async fn consolidation_keeps_near_duplicates_active() {
     let Some(model) = model() else { return };
     let Some(app) = App::with_model(Some(model)).await else {
         return;
@@ -116,14 +116,13 @@ async fn consolidate_supersedes_near_duplicates_and_links_related() {
         .unwrap()
         .to_owned();
     app.settle().await;
-    let merged = save(
+    let similar = save(
         "Store money as integer cents.",
         "Never store money as floats; use integer cents everywhere!",
     )
     .await;
-    // A near copy merges at save. Consolidate no longer supersedes this cohort.
-    assert_eq!(merged["id"], old);
-    assert_eq!(merged["deduplicated"], true);
+    assert_ne!(similar["id"], old);
+    assert_eq!(similar["deduplicated"], false);
     app.settle().await;
     let old_memory = app.get(&format!("memories/{old}"), &owner).await;
     assert_eq!(old_memory["status"], "active", "{old_memory}");
@@ -284,20 +283,24 @@ async fn ranking_follows_the_match_not_the_kind_or_the_age_of_the_embedding() {
     app.finish().await;
 }
 
-/// A real MiniLM paraphrase of a personal rule merges into the first row at save time.
+/// A real MiniLM paraphrase of a personal rule gives a hint at save time.
 #[tokio::test]
-async fn paraphrase_merges_on_save() {
+async fn paraphrase_gives_a_hint_on_save() {
     let Some(model) = model() else { return };
     let Some(app) = App::with_model(Some(model)).await else {
         return;
     };
     let owner = app.admin("owner").await;
+    // Personal rules can receive similarity hints across projects, where coaching does not compare them.
+    let device = app.device(&owner, "release").await;
+    let project = app.project(&device, "github.com/acme/release").await;
     let first = json!({
         "kind": "rule",
         "title": "Store money as integer cents",
         "summary": "Never store money as floats; use integer cents everywhere.",
         "reason": "money and the test says why",
         "scope": "personal",
+        "context": {"project_id": project},
     });
     let second = json!({
         "kind": "rule",
@@ -332,25 +335,28 @@ async fn paraphrase_merges_on_save() {
     println!("paraphrase cosine {cosine}; one query embed {embed_time:?}");
     assert!(
         cosine >= 0.85,
-        "paraphrase cosine {cosine} is below the merge line"
+        "paraphrase cosine {cosine} is below the similarity threshold"
     );
-    let merged = app.post("remember", second, &owner).await;
-    assert_eq!(merged["id"], id, "{merged}");
-    assert_eq!(merged["deduplicated"], true, "{merged}");
-    let hint = format!("merged into {id}: a similar rule already exists");
-    assert!(
-        merged["hints"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item == &hint),
-        "{merged}"
+    let similar = app.post("remember", second, &owner).await;
+    assert_ne!(similar["id"], id, "{similar}");
+    assert_eq!(similar["deduplicated"], false, "{similar}");
+    let hint = format!(
+        "Similar to {id} 'Store money as integer cents': if this is the same lesson, save again with supersedes={id}; otherwise keep both."
     );
+    assert_eq!(similar["hints"], json!([hint]), "{similar}");
+    assert!(similar.get("improve").is_none(), "{similar}");
+    let proof_count: i32 =
+        sqlx::query_scalar("SELECT proof_count FROM memories WHERE memory_id = $1")
+            .bind(&id)
+            .fetch_one(app.db.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(proof_count, 1);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM memories")
         .fetch_one(app.db.store.pool())
         .await
         .unwrap();
-    assert_eq!(count, 1);
+    assert_eq!(count, 2);
     app.finish().await;
 }
 

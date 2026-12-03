@@ -57,6 +57,6 @@ The **Fixes** panel highlights detected issues. It uses the shared filters, load
   - **F12**: Review an unused memory
   - **F13**: Review a lesson agents keep re-learning
 
-F13 is a copy-prompt card for a memory saved 3 or more times. A save can merge into a similar memory; see [Trust and corrections](memory/trust.md).
+F13 is a copy-prompt card for a memory saved 3 or more times. Only exact duplicates can raise a memory's proof count. See [Trust and corrections](memory/trust.md).
 
 See [Accounts and authentication](../technical/security.md) and [Trust and corrections](memory/trust.md).

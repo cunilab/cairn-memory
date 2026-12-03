@@ -40,12 +40,11 @@ struct Coaching {
 }
 
 impl Coaching {
-    /// The store's coaching hints (they made the save a candidate) plus size notes, which change
-    /// nothing about the save and ask for no second one.
+    /// The store's coaching and similarity hints, plus size notes.
     fn from_saved(saved: &mut Saved, title: &str, summary: &str) -> Option<Self> {
         let mut hints = std::mem::take(&mut saved.hints);
-        // A merge hint is the result, not a request to save a replacement.
-        let coaching = hints.iter().any(|hint| !hint.starts_with("merged into "));
+        // A similar-memory hint asks the agent to choose, not to improve this save.
+        let coaching = hints.iter().any(|hint| !hint.starts_with("Similar to "));
         let improve =
             coaching.then(|| format!("Improve it: save again with supersedes={}.", saved.id));
         hints.extend(length_hints(title, summary));
@@ -54,7 +53,7 @@ impl Coaching {
 }
 
 /// Embedding text for this save, using the same redaction and entity derivation as the embed job.
-/// Global, handoff and `supersedes` saves are not merged, so they are not embedded here.
+/// Global, handoff and `supersedes` saves get no similar hint and skip this embedding.
 fn save_embedding_text(input: &SaveInput, context: &WorkContext) -> Option<String> {
     if input.supersedes.is_some()
         || input.kind == Kind::Handoff

@@ -1,6 +1,5 @@
 use cairn_core::capture::WorkContext;
 use cairn_core::memory::{Kind, Relation, Scope, Status};
-use cairn_core::process::entities::ENTITY_CAP;
 use cairn_store::memory::{ListFilter, RewriteText, Vote};
 use cairn_store::testing::{TestDb, rule, save_input};
 use cairn_store::{Store, StoreError};
@@ -1366,7 +1365,7 @@ async fn rows(store: &Store) -> i64 {
 }
 
 #[tokio::test]
-async fn a_personal_paraphrase_merges_into_the_existing_memory() {
+async fn a_personal_paraphrase_inserts_with_a_similar_hint() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -1397,224 +1396,25 @@ async fn a_personal_paraphrase_merges_into_the_existing_memory() {
         Some(near(0.90)),
     )
     .await;
-    assert_eq!(again.id, first.id);
-    assert!(again.deduplicated);
+    assert_ne!(again.id, first.id);
+    assert!(!again.deduplicated);
+    let id = &first.id;
     assert_eq!(
         again.hints,
-        vec![format!(
-            "merged into {}: a similar rule already exists",
-            first.id
+        [format!(
+            "Similar to {id} 'Deploy from the main branch': if this is the same lesson, save again with supersedes={id}; otherwise keep both."
         )]
     );
-    assert_eq!(rows(&db.store).await, 1);
-    let got = db.store.get(&me, &first.id).await.unwrap();
-    assert_eq!(got.title, "Deploy from the main branch");
-    assert_eq!(got.proof_count, 2);
-    assert_eq!(
-        got.evidence,
-        ["docs/release.md".to_owned(), "docs/runbook.md".to_owned()]
-    );
-    assert_eq!(got.evidence_count, 2);
-    let hash: String =
-        sqlx::query_scalar("SELECT evidence_hash FROM memories WHERE memory_id = $1")
-            .bind(&first.id)
-            .fetch_one(db.store.pool())
-            .await
-            .unwrap();
-    assert_eq!(
-        hash,
-        cairn_core::memory::identity::evidence_hash(&got.evidence)
-    );
+    assert_eq!(rows(&db.store).await, 2);
+    let got = db.store.get(&me, id).await.unwrap();
+    assert_eq!(got.proof_count, 1);
+    assert_eq!(got.evidence, ["docs/release.md"]);
+    assert_eq!(rank(&db.store, &again.id).await, "normal");
     db.finish().await;
 }
 
 #[tokio::test]
-async fn a_merge_indexes_the_new_evidence() {
-    let Some(db) = TestDb::new().await else {
-        return;
-    };
-    let me = db.person("me").await;
-    let work = WorkContext::default();
-    let first = save_near(
-        &db.store,
-        &me,
-        note(
-            "Deploy from the main branch",
-            "Every deploy is cut from main after the checks pass.",
-            "docs/release.md",
-        ),
-        &work,
-        None,
-    )
-    .await;
-    embed(&db.store, &first.id, &basis()).await;
-    let again = save_near(
-        &db.store,
-        &me,
-        note(
-            "Ship releases off main",
-            "Deploys are cut from the main branch once checks pass.",
-            "src/new_queue.rs:12",
-        ),
-        &work,
-        Some(near(0.90)),
-    )
-    .await;
-    assert_eq!(again.id, first.id);
-    assert!(again.deduplicated);
-    let names: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM entities WHERE memory_id = $1 AND kind = 'file'")
-            .bind(&first.id)
-            .fetch_all(db.store.pool())
-            .await
-            .unwrap();
-    assert!(
-        names.iter().any(|name| name == "src/new_queue.rs"),
-        "{names:?}"
-    );
-    db.finish().await;
-}
-
-#[tokio::test]
-async fn a_merge_near_the_entity_cap_indexes_its_new_evidence() {
-    let Some(db) = TestDb::new().await else {
-        return;
-    };
-    let me = db.person("me").await;
-    let work = WorkContext::default();
-    let first = save_near(
-        &db.store,
-        &me,
-        note(
-            "Deploy from the main branch",
-            "Every deploy is cut from main after the checks pass.",
-            "docs/release.md",
-        ),
-        &work,
-        None,
-    )
-    .await;
-    embed(&db.store, &first.id, &basis()).await;
-    let have: i64 = sqlx::query_scalar("SELECT count(*) FROM entities WHERE memory_id = $1")
-        .bind(&first.id)
-        .fetch_one(db.store.pool())
-        .await
-        .unwrap();
-    let need = i64::try_from(ENTITY_CAP).unwrap() - 1 - have;
-    assert!(need > 0, "the merge target already has {have} entities");
-    sqlx::query(
-        "INSERT INTO entities (memory_id, kind, name)
-         SELECT $1, 'term', 'cap-term-' || g::text FROM generate_series(1::bigint, $2::bigint) AS g",
-    )
-    .bind(&first.id)
-    .bind(need)
-    .execute(db.store.pool())
-    .await
-    .unwrap();
-    let again = save_near(
-        &db.store,
-        &me,
-        note(
-            "Ship releases off main",
-            "Every deploy is cut from main after the checks pass.",
-            "src/new_queue.rs:12",
-        ),
-        &work,
-        Some(near(0.90)),
-    )
-    .await;
-    assert_eq!(again.id, first.id);
-    assert!(again.deduplicated);
-    let names: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM entities WHERE memory_id = $1 AND kind = 'file'")
-            .bind(&first.id)
-            .fetch_all(db.store.pool())
-            .await
-            .unwrap();
-    assert!(
-        names.iter().any(|name| name == "src/new_queue.rs"),
-        "{names:?}"
-    );
-    db.finish().await;
-}
-
-async fn merge_indexes_stored_evidence(stored: usize, indexes_file: bool) {
-    let Some(db) = TestDb::new().await else {
-        return;
-    };
-    let me = db.person("me").await;
-    let work = WorkContext::default();
-    let first = save_near(
-        &db.store,
-        &me,
-        note(
-            "Deploy from the main branch",
-            "Every deploy is cut from main after the checks pass.",
-            "docs/release.md",
-        ),
-        &work,
-        None,
-    )
-    .await;
-    embed(&db.store, &first.id, &basis()).await;
-    let evidence: Vec<String> = (0..stored)
-        .map(|n| format!("https://example.com/evidence-{n}"))
-        .collect();
-    sqlx::query("UPDATE memories SET evidence = $2, evidence_count = $3 WHERE memory_id = $1")
-        .bind(&first.id)
-        .bind(&evidence)
-        .bind(stored as i32)
-        .execute(db.store.pool())
-        .await
-        .unwrap();
-    let again = save_near(
-        &db.store,
-        &me,
-        note(
-            "Ship releases off main",
-            "Deploys are cut from the main branch once checks pass.",
-            "src/new_queue.rs:12",
-        ),
-        &work,
-        Some(near(0.90)),
-    )
-    .await;
-    assert_eq!(again.id, first.id);
-    assert!(again.deduplicated);
-    let memory = db.store.get(&me, &first.id).await.unwrap();
-    assert_eq!(
-        memory
-            .evidence
-            .iter()
-            .any(|item| item == "src/new_queue.rs:12"),
-        indexes_file
-    );
-    let names: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM entities WHERE memory_id = $1 AND kind = 'file'")
-            .bind(&first.id)
-            .fetch_all(db.store.pool())
-            .await
-            .unwrap();
-    assert_eq!(
-        names.iter().any(|name| name == "src/new_queue.rs"),
-        indexes_file,
-        "{names:?}"
-    );
-    db.finish().await;
-}
-
-#[tokio::test]
-async fn a_merge_with_full_evidence_indexes_nothing_new() {
-    merge_indexes_stored_evidence(cairn_core::memory::validate::LIST_MAX_ITEMS, false).await;
-}
-
-#[tokio::test]
-async fn a_merge_with_one_free_evidence_slot_indexes_it() {
-    merge_indexes_stored_evidence(cairn_core::memory::validate::LIST_MAX_ITEMS - 1, true).await;
-}
-
-#[tokio::test]
-async fn a_personal_decision_in_another_project_does_not_merge() {
+async fn a_personal_decision_in_another_project_gets_no_similar_hint() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -1659,12 +1459,18 @@ async fn a_personal_decision_in_another_project_does_not_merge() {
     .await;
     assert_ne!(again.id, first.id);
     assert!(!again.deduplicated);
+    assert!(
+        again
+            .hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
     assert_eq!(rows(&db.store).await, 2);
     db.finish().await;
 }
 
 #[tokio::test]
-async fn a_personal_rule_merges_across_projects() {
+async fn a_personal_rule_gets_a_similar_hint_across_projects() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -1709,14 +1515,20 @@ async fn a_personal_rule_merges_across_projects() {
         Some(near(0.90)),
     )
     .await;
-    assert_eq!(again.id, first.id);
-    assert!(again.deduplicated);
-    assert_eq!(db.store.get(&me, &first.id).await.unwrap().proof_count, 2);
+    assert_ne!(again.id, first.id);
+    assert!(!again.deduplicated);
+    assert!(
+        again
+            .hints
+            .iter()
+            .any(|hint| hint.starts_with(&format!("Similar to {} ", first.id)))
+    );
+    assert_eq!(db.store.get(&me, &first.id).await.unwrap().proof_count, 1);
     db.finish().await;
 }
 
 #[tokio::test]
-async fn project_paraphrases_merge_across_members() {
+async fn a_project_paraphrase_gets_a_similar_hint_across_members() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -1724,7 +1536,7 @@ async fn project_paraphrases_merge_across_members() {
     let member = db.person("member").await;
     let (project, _) = db
         .store
-        .init_project(&owner, "github.com/acme/merge", None)
+        .init_project(&owner, "github.com/acme/similar", None)
         .await
         .unwrap();
     db.store
@@ -1757,24 +1569,22 @@ async fn project_paraphrases_merge_across_members() {
         Some(near(0.90)),
     )
     .await;
-    assert_eq!(again.id, first.id);
-    assert!(again.deduplicated);
-    assert_eq!(
-        again.hints,
-        vec![format!(
-            "merged into {}: a similar rule already exists",
-            first.id
-        )]
+    assert_ne!(again.id, first.id);
+    assert!(!again.deduplicated);
+    assert!(
+        again
+            .hints
+            .iter()
+            .any(|hint| hint.starts_with(&format!("Similar to {} ", first.id)))
     );
-    assert_eq!(rows(&db.store).await, 1);
+    assert_eq!(rows(&db.store).await, 2);
     let got = db.store.get(&owner, &first.id).await.unwrap();
-    assert_eq!(got.proof_count, 2);
-    assert_eq!(got.evidence_count, 2);
+    assert_eq!(got.proof_count, 1);
     db.finish().await;
 }
 
 #[tokio::test]
-async fn a_different_kind_does_not_merge() {
+async fn a_different_kind_gets_no_similar_hint() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -1808,13 +1618,18 @@ async fn a_different_kind_does_not_merge() {
     )
     .await;
     assert!(!fact.deduplicated);
+    assert!(
+        fact.hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
     assert_ne!(fact.id, first.id);
     assert_eq!(rows(&db.store).await, 2);
     db.finish().await;
 }
 
 #[tokio::test]
-async fn personal_does_not_merge_with_project_or_another_chat() {
+async fn personal_gets_no_similar_hint_from_a_project_or_another_chat() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -1850,6 +1665,12 @@ async fn personal_does_not_merge_with_project_or_another_chat() {
     )
     .await;
     assert!(!project_save.deduplicated);
+    assert!(
+        project_save
+            .hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
     assert_ne!(project_save.id, personal.id);
     let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
         "platform": "telegram",
@@ -1873,13 +1694,19 @@ async fn personal_does_not_merge_with_project_or_another_chat() {
     )
     .await;
     assert!(!tagged.deduplicated);
+    assert!(
+        tagged
+            .hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
     assert_ne!(tagged.id, personal.id);
     assert_eq!(rows(&db.store).await, 3);
     db.finish().await;
 }
 
 #[tokio::test]
-async fn a_save_with_supersedes_never_merges() {
+async fn a_save_with_supersedes_gets_no_similar_hint() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -1906,13 +1733,19 @@ async fn a_save_with_supersedes_never_merges() {
     next.supersedes = Some(first.id.clone());
     let saved = save_near(&db.store, &me, next, &work, Some(near(0.90))).await;
     assert!(!saved.deduplicated);
+    assert!(
+        saved
+            .hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
     assert_ne!(saved.id, first.id);
     assert_eq!(rows(&db.store).await, 2);
     db.finish().await;
 }
 
 #[tokio::test]
-async fn a_save_with_contradicts_never_merges() {
+async fn a_save_with_contradicts_gets_no_similar_hint() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -1939,6 +1772,12 @@ async fn a_save_with_contradicts_never_merges() {
     next.contradicts = Some(first.id.clone());
     let saved = save_near(&db.store, &me, next, &work, Some(near(0.90))).await;
     assert!(!saved.deduplicated);
+    assert!(
+        saved
+            .hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
     assert_ne!(saved.id, first.id);
     assert_eq!(rows(&db.store).await, 2);
     let links: i64 = sqlx::query_scalar(
@@ -1986,6 +1825,12 @@ async fn a_distant_memory_inserts_a_new_row() {
     )
     .await;
     assert!(!other.deduplicated);
+    assert!(
+        other
+            .hints
+            .iter()
+            .all(|hint| !hint.starts_with("Similar to "))
+    );
     assert_ne!(other.id, first.id);
     assert_eq!(rows(&db.store).await, 2);
     assert_eq!(db.store.get(&me, &first.id).await.unwrap().proof_count, 1);
@@ -2478,26 +2323,21 @@ async fn a_save_without_a_vector_has_no_related() {
 }
 
 #[tokio::test]
-async fn a_merged_save_has_no_related() {
+async fn an_exact_duplicate_has_no_similar_hint() {
     let Some(db) = TestDb::new().await else {
         return;
     };
     let me = db.person("me").await;
     let work = WorkContext::default();
-    let first = save_near(
-        &db.store,
-        &me,
+    let original = || {
         note(
             "Deploy from the main branch",
             "Every deploy is cut from main after the checks pass.",
             "docs/release.md",
-        ),
-        &work,
-        None,
-    )
-    .await;
-    embed(&db.store, &first.id, &basis()).await;
-    let merged = save_near(
+        )
+    };
+    let first = save_near(&db.store, &me, original(), &work, None).await;
+    let other = save_near(
         &db.store,
         &me,
         note(
@@ -2506,13 +2346,16 @@ async fn a_merged_save_has_no_related() {
             "docs/runbook.md",
         ),
         &work,
-        Some(near(0.90)),
+        None,
     )
     .await;
-    assert!(merged.deduplicated);
-    assert_eq!(merged.id, first.id);
-    assert!(merged.related.is_empty(), "{:?}", merged.related);
-    assert_eq!(rows(&db.store).await, 1);
+    embed(&db.store, &other.id, &basis()).await;
+    let duplicate = save_near(&db.store, &me, original(), &work, Some(near(0.90))).await;
+    assert!(duplicate.deduplicated);
+    assert_eq!(duplicate.id, first.id);
+    assert!(duplicate.hints.is_empty(), "{:?}", duplicate.hints);
+    assert_eq!(rows(&db.store).await, 2);
+    assert_eq!(db.store.get(&me, &first.id).await.unwrap().proof_count, 2);
     db.finish().await;
 }
 
