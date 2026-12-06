@@ -50,7 +50,7 @@ hermes plugins list
 
 - **Memory provider**: Updates `config.yaml` to set `memory.provider: cairn-memory`.
 - **Plugin enabled**: Enables `plugins/cairn-memory/` in `plugins.enabled`.
-- **Instruction**: Adds the 350-byte pointer line to `SOUL.md`. The hook delivers the full session instruction. Update the Cairn plugin and restart Hermes so the tools pick up field shapes. `alternatives` and `steps` are lists of texts. Send only the kind’s keys, and put anything else in `detail`.
+- **Instruction**: Adds the 337-byte pointer line to `SOUL.md`. The hook delivers the full session instruction. Update the Cairn plugin and restart Hermes so the tools pick up field shapes. `alternatives` and `steps` are lists of texts. Send only the kind’s keys, and put anything else in `detail`.
 - **Native tools**: The provider supplies memory and skill tools directly without separate MCP configuration ([Hermes provider tools](../reference/mcp.md#hermes-provider-tools)).
 - **Removal**: Run `cairn setup hermes --remove` to restore the previous memory provider.
 

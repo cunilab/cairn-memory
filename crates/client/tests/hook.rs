@@ -3765,7 +3765,7 @@ fn empty_or_missing_server_text_and_an_unreachable_server_use_the_built_in_text(
         reason.starts_with("You changed 1 file(s). If you learned something reusable"),
         "{reason}"
     );
-    // The server is not there at session start: the built-in line goes in alone.
+    // The server is not there on the first prompt: the built-in line goes in alone.
     let env = Env::new("hook-nudge-down", "http://127.0.0.1:9");
     with_project(&env);
     let text = start(&env, "d1").unwrap();

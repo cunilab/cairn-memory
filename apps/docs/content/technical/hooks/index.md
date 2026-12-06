@@ -29,7 +29,7 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 
 ## Reminders (agent nudges)
 
-- **Session instruction**: The hook appends the web-editable session instruction, the one full copy (the default is 276 bytes). It tells the agent to use Cairn as its memory and to put extra context in `detail`. The managed block in CLAUDE.md, AGENTS.md and SOUL.md, and the MCP initialize text, are one 350-byte pointer, refreshed on update.
+- **Session instruction**: The hook appends the web-editable session instruction, the one full copy (the default is 276 bytes). It tells the agent to use Cairn as its memory and to put extra context in `detail`. The managed block in CLAUDE.md, AGENTS.md and SOUL.md, and the MCP initialize text, are one 337-byte pointer, refreshed on update.
 - **Stop reminder**: Runs once per eligible session after file edits or corrections, asking to save up to 3 reusable notes and, if work is unfinished, to end with a `Next:` line. Suppressed if notes were already saved. Hermes coding sessions get it with the next prompt's recall instead of at Stop.
 - **Nudge overrides**: Project instructions override global instructions, which override default prompts. Set Stop text to `off` to disable. Set `nudge: false` in config or `CAIRN_NO_NUDGE=1` to disable all nudges.
 
