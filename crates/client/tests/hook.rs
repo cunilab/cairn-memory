@@ -4044,6 +4044,96 @@ fn grok_delivers_prompt_recall_once_on_the_next_tool_result() {
     assert!(run("PostToolUse", tool).stdout.is_empty());
 }
 
+#[test]
+fn recall_sends_agent_path_and_command_facts() {
+    let server = fake();
+    let env = Env::new("recall-facts", &server.url);
+    let prompt = env.prompt("facts", "Explain the violet quartz scheduler");
+    assert!(prompt.status.success(), "{prompt:?}");
+    let topic = env.edit("facts", "src/facts.rs", "fn apply() {}");
+    assert!(topic.status.success(), "{topic:?}");
+    let command = env.run(
+        "PreToolUse",
+        &env.payload(
+            "facts",
+            json!({"tool_name": "Bash", "tool_input": {"command": "cargo   test --workspace && echo private"}}),
+        ),
+    );
+    assert!(command.status.success(), "{command:?}");
+    let secret = env.run(
+        "PreToolUse",
+        &env.payload(
+            "facts-secret",
+            json!({"tool_name": "Bash", "tool_input": {"command": "cargo test --password hunter2"}}),
+        ),
+    );
+    assert!(secret.status.success(), "{secret:?}");
+    let long = format!("cargo test pkg {}", "abcdefg ".repeat(100));
+    assert!(long.len() > 800, "{}", long.len());
+    let omitted = env.run(
+        "PreToolUse",
+        &env.payload(
+            "facts-long",
+            json!({"tool_name": "Bash", "tool_input": {"command": long}}),
+        ),
+    );
+    assert!(omitted.status.success(), "{omitted:?}");
+
+    let prompts = server.to("prompt-recall");
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].user_agent.contains("(claude; hook)"),
+        "{}",
+        prompts[0].user_agent
+    );
+    assert!(prompts[0].body.get("path").is_none());
+    assert!(prompts[0].body.get("command_fact").is_none());
+    assert!(prompts[0].body.get("command").is_none());
+    let files = &prompts[0].body["context"]["files"];
+    assert!(files.is_null() || files.as_array().is_some_and(|items| items.is_empty()));
+    let commands = &prompts[0].body["context"]["commands"];
+    assert!(commands.is_null() || commands.as_array().is_some_and(|items| items.is_empty()));
+
+    let topics = server.to("topic");
+    assert_eq!(topics.len(), 1);
+    assert_eq!(topics[0].body["path"], "src/facts.rs");
+    assert!(
+        topics[0].user_agent.contains("(claude; hook)"),
+        "{}",
+        topics[0].user_agent
+    );
+    assert!(topics[0].body.get("command_fact").is_none());
+
+    let recalls = server.to("command-recall");
+    assert_eq!(recalls.len(), 3);
+    assert!(
+        recalls
+            .iter()
+            .all(|request| request.user_agent.contains("(claude; hook)"))
+    );
+    assert_eq!(recalls[0].body["command"], "cargo test --workspace");
+    assert_eq!(
+        recalls[0].body["command_fact"],
+        "cargo test --workspace && echo private"
+    );
+    assert!(
+        recalls[1].body.get("command_fact").is_none(),
+        "{:?}",
+        recalls[1].body
+    );
+    assert!(
+        !recalls[1].body.to_string().contains("hunter2"),
+        "{:?}",
+        recalls[1].body
+    );
+    assert_eq!(recalls[2].body["command"], "cargo test pkg");
+    assert!(
+        recalls[2].body.get("command_fact").is_none(),
+        "{:?}",
+        recalls[2].body
+    );
+}
+
 fn brief_listing_projects(request: &Req) -> (u16, String) {
     if request.path.ends_with("/brief") {
         return (

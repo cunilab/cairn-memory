@@ -50,6 +50,8 @@ Upgrade the server before the clients. A 0.1.16 client offers the `status` kind,
 
 > Save verified, reusable knowledge. Per note: title <=10 words, about 80 chars (200 max); summary one sentence, <=30 words, about 240 chars (1000 max). Extra context goes in detail. reason: why true or chosen (required except note), <=1,000 chars. fields by kind (only these keys; [] = list of texts): decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}; preference {example}. status: newest replaces older. supersedes=<id> replaces an older version. contradicts=<id> for a conflict you cannot replace. Default scope: project in initialized repos, personal otherwise or for preference/note. No secrets, logs or guesses. items: up to 3 notes in one call. aliases: up to 5 short questions this answers.
 
+`applies_when` is optional. Each of `paths`, `commands`, and `agents` takes 1 to 8 strings of at most 128 UTF-8 bytes, and the object is at most 2048 bytes. Example: `{"paths":["crates/store/"],"commands":["cargo test"],"agents":["codex"]}`. Saving the same memory with a different `applies_when` returns a conflict: `applies_when differs from the stored memory`. Omitting it keeps the stored selectors.
+
 Memory tool definitions stay within 3,528 bytes.
 
 - **Fields**: Send only that kind’s keys. `alternatives` and `steps` are lists of texts. Put anything else in `detail`. A wrong shape is rejected, for example `fields for decision: alternatives must be a list of texts, like ["first", "second"]. Decision fields: context (text), alternatives (list of texts), consequences (text).` and `fields for fact: "analyst" is not a fact field. Fact fields: source (text). Put anything else in detail.`

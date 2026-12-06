@@ -35,6 +35,8 @@ use std::time::Duration;
 
 const OBSERVE: &str = "/cairn-memory/observe";
 const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
+/// `POST /session/command-recall` rejects a command input over this many bytes.
+const COMMAND_RECALL_MAX_BYTES: usize = 800;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// After a request got no answer, further requests are skipped (captures go straight to the
 /// outbox) for this long, so a dead network costs one timeout instead of one per hook call.
@@ -363,6 +365,20 @@ fn names_word(text: &str, name: &str) -> bool {
         let after = haystack[at + needle.len()..].chars().next();
         !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
     })
+}
+
+/// The original shell command, redacted and whitespace-normalized, before entity truncation.
+/// Omitted when redaction would change it or it exceeds the command-recall byte bound.
+fn command_fact(raw: &str) -> Option<String> {
+    let redacted = redact_sensitive_content(raw);
+    if redacted != raw {
+        return None;
+    }
+    let normalized = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() || normalized.len() > COMMAND_RECALL_MAX_BYTES {
+        return None;
+    }
+    Some(normalized)
 }
 
 struct Hook<'a> {
@@ -1146,7 +1162,7 @@ impl Hook<'_> {
     /// This lookup has a short independent deadline and never queues observations or logs.
     fn command_recall(&self, failed: bool) -> Option<String> {
         let tool = self.payload.tool()?;
-        let command = tool.shell_command()?;
+        let raw = tool.shell_command()?;
         let error_tail = if failed {
             Some(error_tail(
                 tool.failure_text(self.event == "PostToolUseFailure")?,
@@ -1154,7 +1170,8 @@ impl Hook<'_> {
         } else {
             None
         };
-        let command = normalize_command(&redact_sensitive_content(command));
+        let command_fact = command_fact(raw);
+        let command = normalize_command(&redact_sensitive_content(raw));
         if command.is_empty() || command.chars().count() > 200 || self.server_is_down() {
             return None;
         }
@@ -1169,6 +1186,9 @@ impl Hook<'_> {
             "project_id": project_id,
             "error_tail": error_tail,
         });
+        if let Some(fact) = command_fact {
+            body["command_fact"] = json!(fact);
+        }
         if let Some(chat) = &self.chat {
             body["chat"] = json!(chat);
         }

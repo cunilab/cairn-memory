@@ -3,6 +3,9 @@ use crate::auth::{Agent, Caller};
 use crate::error::{ApiError, ApiResult};
 use axum::Json;
 use axum::extract::{Query, State};
+use axum::http::HeaderMap;
+use axum::http::header::USER_AGENT;
+use cairn_core::account::{ClientKind, parse_user_agent};
 use cairn_core::capture::{ChatContext, WorkContext, redact_sensitive_content};
 use cairn_core::memory::{Kind, Relation, Scope};
 use cairn_core::project::model::TEST_PROJECT_ABOUT;
@@ -12,12 +15,27 @@ use cairn_core::retrieve::filter::Filter;
 use cairn_core::retrieve::graph::{Graph, GraphFilter};
 use cairn_core::retrieve::pack::{BUDGET_DEFAULT, Cards};
 use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, should_recall};
+use cairn_store::retrieve::RecallFacts;
 use cairn_store::usage::Lookup;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 const MAX_LIMIT: usize = 20;
 const RECALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
+/// Command-recall input byte bound. A longer command fact is omitted by the hook and refused here.
+const COMMAND_RECALL_MAX_BYTES: usize = 800;
+
+/// The current request's integration, and only when the client says it is the hook.
+fn hook_agent(headers: &HeaderMap) -> Option<String> {
+    let info = headers
+        .get(USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_user_agent)?;
+    if info.kind != Some(ClientKind::Hook) {
+        return None;
+    }
+    info.agent
+}
 
 fn five() -> usize {
     5
@@ -367,6 +385,7 @@ pub async fn brief(
 pub async fn topic(
     State(state): State<AppState>,
     Agent(account): Agent,
+    headers: HeaderMap,
     Json(body): Json<Topic>,
 ) -> Result<Json<Value>, ApiError> {
     if body.path.trim().is_empty() {
@@ -376,11 +395,12 @@ pub async fn topic(
         chat_project(&state, &account.person_id, body.context.unwrap_or_default()).await?;
     let topic = state
         .store
-        .topic(
+        .topic_in(
             &account.person_id,
             &body.path,
             &context,
             push_session_id(body.session_id.as_deref())?,
+            hook_agent(&headers).as_deref(),
         )
         .await?;
     let reply = json!(topic);
@@ -403,16 +423,24 @@ pub struct CommandRecall {
     command: String,
     error_tail: Option<String>,
     chat: Option<ChatContext>,
+    /// Original command, redacted and whitespace-normalized, before entity truncation.
+    #[serde(default)]
+    command_fact: Option<String>,
 }
 
 pub async fn command_recall(
     State(state): State<AppState>,
     Agent(account): Agent,
+    headers: HeaderMap,
     Json(body): Json<CommandRecall>,
 ) -> ApiResult<Value> {
     push_session_id(Some(&body.session_id))?;
     validate_chat_session(&body.session_id, body.chat.as_ref())?;
-    if body.command.len() > 800
+    if body.command.len() > COMMAND_RECALL_MAX_BYTES
+        || body
+            .command_fact
+            .as_ref()
+            .is_some_and(|fact| fact.len() > COMMAND_RECALL_MAX_BYTES)
         || body
             .error_tail
             .as_ref()
@@ -432,6 +460,11 @@ pub async fn command_recall(
         },
     )
     .await?;
+    let facts = RecallFacts {
+        command: body.command_fact.clone(),
+        agent: hook_agent(&headers),
+        ..RecallFacts::default()
+    };
     let recall = state.store.command_recall_in(
         &account.person_id,
         &body.session_id,
@@ -439,6 +472,7 @@ pub async fn command_recall(
         &body.command,
         body.error_tail.as_deref(),
         work.chat.as_ref(),
+        &facts,
     );
     let text = match tokio::time::timeout(RECALL_TIMEOUT, recall).await {
         Ok(result) => result?,
@@ -459,6 +493,7 @@ pub struct PromptRecall {
 pub async fn prompt_recall(
     State(state): State<AppState>,
     Agent(account): Agent,
+    headers: HeaderMap,
     Json(body): Json<PromptRecall>,
 ) -> ApiResult<Value> {
     push_session_id(Some(&body.session_id))?;
@@ -482,12 +517,13 @@ pub async fn prompt_recall(
         let embedding = vector(&state, &prompt).await;
         state
             .store
-            .prompt_recall(
+            .prompt_recall_in(
                 &account.person_id,
                 &body.session_id,
                 context,
                 &prompt,
                 embedding.as_deref(),
+                hook_agent(&headers).as_deref(),
             )
             .await
     };

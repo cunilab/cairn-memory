@@ -93,6 +93,22 @@ fn chat_key(chat: Option<&ChatContext>) -> Option<&str> {
     chat.map(|chat| chat.chat_id_hash.as_str())
 }
 
+/// Facts from the current hook event. An absent fact fails a selector dimension that needs it.
+/// A null `applies_when` still matches.
+#[derive(Clone, Debug, Default)]
+pub struct RecallFacts {
+    pub path: Option<String>,
+    pub command: Option<String>,
+    pub agent: Option<String>,
+}
+
+/// Whitespace-normalized command fact. Empty input is an absent fact.
+fn normalize_command_fact(command: Option<&str>) -> Option<String> {
+    let command = command?;
+    let normalized = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!normalized.is_empty()).then_some(normalized)
+}
+
 /// The request's project and kind, applied inside every channel's `WHERE` so the candidate pool
 /// holds only memories the filter would keep. `cairn_core::retrieve::filter::matches` still runs
 /// afterwards and is exact (it also reads a handoff's session, branch and worktree).
@@ -109,6 +125,10 @@ pub struct Narrow {
     branch: Option<String>,
     version: Option<String>,
     projects: Vec<String>,
+    /// Prompt recall only. Search leaves these empty, and its SQL does not bind them.
+    fact_path: Option<String>,
+    fact_command: Option<String>,
+    fact_agent: Option<String>,
 }
 
 impl Narrow {
@@ -123,6 +143,9 @@ impl Narrow {
         branch: None,
         version: None,
         projects: Vec::new(),
+        fact_path: None,
+        fact_command: None,
+        fact_agent: None,
     };
 
     /// ` AND ...` over `alias`, numbering its binds from `$first`; empty when nothing narrows.
@@ -137,6 +160,9 @@ impl Narrow {
     fn sql(&self, alias: &str, person: &str, first: usize) -> String {
         if self.prompt_session.is_some() {
             let session = first + 1;
+            let fact_path = first + 2 + usize::from(self.chat.is_some());
+            let fact_command = fact_path + 1;
+            let fact_agent = fact_path + 2;
             return format!(
                 " AND (({alias}.scope = 'personal' AND {alias}.kind IN ('preference','rule'))
                        OR ({alias}.scope = 'project' AND {alias}.project_id = ${first}
@@ -147,7 +173,8 @@ impl Narrow {
                   AND {}
                   AND NOT EXISTS (SELECT 1 FROM session_shown s
                        WHERE s.person_id = {person} AND s.session_id = ${session}
-                         AND s.memory_id = {alias}.memory_id){}",
+                         AND s.memory_id = {alias}.memory_id){}
+                  AND cairn_applies_when({alias}.applies_when, ${fact_path}, ${fact_command}, ${fact_agent})",
                 unmuted(alias, person), self.chat_sql(alias, session + 1)
             );
         }
@@ -232,7 +259,20 @@ impl Narrow {
         if let Some(key) = chat_key(self.chat.as_ref()) {
             q = q.bind(key);
         }
+        if self.prompt_session.is_some() {
+            q = q
+                .bind(self.fact_path.as_deref())
+                .bind(normalize_command_fact(self.fact_command.as_deref()))
+                .bind(self.fact_agent.as_deref());
+        }
         q
+    }
+
+    fn for_prompt(&mut self, session_id: &str, facts: &RecallFacts) {
+        self.prompt_session = Some(session_id.to_owned());
+        self.fact_path.clone_from(&facts.path);
+        self.fact_command.clone_from(&facts.command);
+        self.fact_agent.clone_from(&facts.agent);
     }
 }
 
@@ -249,6 +289,9 @@ impl From<&Filter> for Narrow {
             branch: f.branch.clone(),
             version: f.version.clone(),
             projects: f.projects.clone(),
+            fact_path: None,
+            fact_command: None,
+            fact_agent: None,
         }
     }
 }
@@ -593,7 +636,7 @@ impl Store {
         query: &str,
         vector: Option<&[f32]>,
         filter: &Filter,
-        prompt_session: Option<&str>,
+        prompt_session: Option<(&str, &RecallFacts)>,
         expand_lexical: bool,
     ) -> Result<Pool> {
         if query.trim().is_empty() {
@@ -609,7 +652,9 @@ impl Store {
         }
         let per_channel = CANDIDATES_PER_CHANNEL as i64;
         let mut narrow = Narrow::from(filter);
-        narrow.prompt_session = prompt_session.map(str::to_owned);
+        if let Some((session, facts)) = prompt_session {
+            narrow.for_prompt(session, facts);
+        }
         let lexical = self
             .lexical_candidates_in(
                 person_id,
@@ -838,6 +883,7 @@ impl Store {
     }
 
     /// Automatic prompt recall shares the hybrid candidates and scoring, without marking a fetch.
+    /// A prompt event carries the agent only.
     pub async fn prompt_recall(
         &self,
         person_id: &str,
@@ -846,12 +892,36 @@ impl Store {
         prompt: &str,
         vector: Option<&[f32]>,
     ) -> Result<(String, bool)> {
+        self.prompt_recall_in(person_id, session_id, context, prompt, vector, None)
+            .await
+    }
+
+    pub async fn prompt_recall_in(
+        &self,
+        person_id: &str,
+        session_id: &str,
+        context: WorkContext,
+        prompt: &str,
+        vector: Option<&[f32]>,
+        agent: Option<&str>,
+    ) -> Result<(String, bool)> {
+        let facts = RecallFacts {
+            agent: agent.map(str::to_owned),
+            ..RecallFacts::default()
+        };
         let filter = Filter {
             context: Some(context.clone()),
             ..Filter::default()
         };
         let pool = self
-            .candidate_pool(person_id, prompt, vector, &filter, Some(session_id), false)
+            .candidate_pool(
+                person_id,
+                prompt,
+                vector,
+                &filter,
+                Some((session_id, &facts)),
+                false,
+            )
             .await?;
         let now = cairn_core::id::now_seconds();
         let mut ranked = Vec::new();
@@ -909,23 +979,20 @@ impl Store {
         }
         let ids: Vec<_> = ranked.iter().map(|(_, memory, _)| &memory.id).collect();
         let mut narrow = Narrow::from(&filter);
-        narrow.prompt_session = Some(session_id.to_owned());
+        narrow.for_prompt(session_id, &facts);
         let statement = format!(
             "SELECT m.memory_id FROM memories m WHERE m.memory_id = ANY($2) AND {}{}",
             visible("m", "$1"),
             narrow.sql("m", "$1", 3)
         );
-        let query = sqlx::query_scalar(&statement)
-            .bind(person_id)
-            .bind(ids)
-            .bind(&narrow.project)
-            .bind(session_id);
-        let query = if let Some(key) = chat_key(narrow.chat.as_ref()) {
-            query.bind(key)
-        } else {
-            query
-        };
-        let eligible: HashSet<String> = query.fetch_all(&mut *tx).await?.into_iter().collect();
+        let rows = narrow
+            .bind(sqlx::query(&statement).bind(person_id).bind(ids))
+            .fetch_all(&mut *tx)
+            .await?;
+        let eligible: HashSet<String> = rows
+            .iter()
+            .map(|row| row.try_get("memory_id"))
+            .collect::<std::result::Result<_, sqlx::Error>>()?;
         let chosen: Vec<_> = ranked
             .into_iter()
             .filter(|(_, memory, _)| eligible.contains(&memory.id))
@@ -1144,10 +1211,19 @@ impl Store {
         command: &str,
         failure: Option<&str>,
     ) -> Result<String> {
-        self.command_recall_in(person_id, session_id, project_id, command, failure, None)
-            .await
+        self.command_recall_in(
+            person_id,
+            session_id,
+            project_id,
+            command,
+            failure,
+            None,
+            &RecallFacts::default(),
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)] // the recall path threads the event through; a struct would only rename it
     pub async fn command_recall_in(
         &self,
         person_id: &str,
@@ -1156,6 +1232,7 @@ impl Store {
         command: &str,
         failure: Option<&str>,
         chat: Option<&ChatContext>,
+        facts: &RecallFacts,
     ) -> Result<String> {
         let command = entities::normalize_command(&redact_sensitive_content(command));
         if command.is_empty() || command.contains('\0') || command.chars().count() > 200 {
@@ -1230,6 +1307,12 @@ impl Store {
                 search_matches(terms)
             )
         });
+        let fact_path = if phrase.is_some() { 9 } else { 7 };
+        let fact_command = fact_path + 1;
+        let fact_agent = fact_path + 2;
+        let applies = format!(
+            "AND cairn_applies_when(m.applies_when, ${fact_path}, ${fact_command}, ${fact_agent})"
+        );
         let sql = format!(
             "SELECT m.memory_id, m.kind, m.title, m.summary, EXTRACT(EPOCH FROM m.created_at)::bigint
                FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
@@ -1238,6 +1321,7 @@ impl Store {
                 AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $2)
                 AND m.kind IN ('gotcha', 'procedure') AND m.memory_id <> ALL($4)
                 AND {candidates} {} {error_match}
+                {applies}
               ORDER BY (m.kind = 'gotcha') DESC, coalesce(u.helpful, 0) DESC,
                        m.updated_at DESC, m.memory_id
               LIMIT $5",
@@ -1255,7 +1339,14 @@ impl Store {
         } else {
             query
         };
-        let rows: Vec<(String, String, String, String, i64)> = query.fetch_all(&mut *tx).await?;
+        // A command event has no path fact. Never infer one from the command text.
+        let fact_command = normalize_command_fact(facts.command.as_deref());
+        let rows: Vec<(String, String, String, String, i64)> = query
+            .bind(None::<&str>)
+            .bind(fact_command.as_deref())
+            .bind(facts.agent.as_deref())
+            .fetch_all(&mut *tx)
+            .await?;
 
         let now = cairn_core::id::now_seconds();
         let notes: Vec<_> = rows
@@ -1298,6 +1389,19 @@ impl Store {
         context: &WorkContext,
         session_id: Option<&str>,
     ) -> Result<Topic> {
+        self.topic_in(person_id, path, context, session_id, None)
+            .await
+    }
+
+    /// `path` is the repo-relative topic path. A topic event has no command fact.
+    pub async fn topic_in(
+        &self,
+        person_id: &str,
+        path: &str,
+        context: &WorkContext,
+        session_id: Option<&str>,
+        agent: Option<&str>,
+    ) -> Result<Topic> {
         let unmuted = unmuted("m", "$1");
         let mut tx = self.pool.begin().await?;
         let shown = already_shown(&mut tx, person_id, session_id).await?;
@@ -1329,6 +1433,7 @@ impl Store {
                 AND ((e.kind = 'file' AND e.name = $2) OR (e.kind = 'module' AND e.name = $4)
                      OR (e.kind = 'symbol' AND e.name = ANY($5)
                          AND (m.scope <> 'project' OR m.project_id = $3)))
+                AND cairn_applies_when(m.applies_when, $9, $10, $11)
               GROUP BY m.memory_id
               ORDER BY CASE WHEN m.kind IN ('rule', 'gotcha') THEN 0
                             WHEN m.kind = 'decision' THEN 1
@@ -1348,6 +1453,9 @@ impl Store {
         .bind(&shown.ids)
         .bind(limit as i64)
         .bind(chat_key(context.chat.as_ref()))
+        .bind(path)
+        .bind(None::<&str>)
+        .bind(agent)
         .fetch_all(&mut *tx)
         .await?;
 
