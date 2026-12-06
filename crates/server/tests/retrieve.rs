@@ -1781,8 +1781,9 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
         &app,
         &token,
         json!({
-            "kind": "note", "title": "Private identity pin",
-            "summary": "This pin is available only to the account owner."
+            "kind": "fact", "scope": "personal", "title": "Private identity pin",
+            "summary": "This pin is available only to the account owner.",
+            "reason": "The account owner keeps this pin on their own identity."
         }),
     )
     .await;
@@ -1804,8 +1805,9 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
     )
     .await;
     let saved_body = json!({
-        "kind": "note", "scope": "global", "title": "Kestrel observatory schedule",
+        "kind": "fact", "scope": "global", "title": "Kestrel observatory schedule",
         "summary": "The Kestrel observatory runs a public tour every Thursday.",
+        "reason": "The Thursday tour is the public schedule for that site.",
         "context": {"chat": group}
     });
     let group_id = save(&app, &token, saved_body.clone()).await;
@@ -1830,7 +1832,8 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
     assert!(search(&other_group, &token).await.is_empty());
     assert!(search(&dm, &token).await.is_empty());
     let dm_saved = save(&app, &token, json!({
-        "kind": "note", "title": "Kestrel ticket", "summary": "The next Kestrel tour runs on Thursday.",
+        "kind": "fact", "scope": "personal", "title": "Kestrel ticket", "summary": "The next Kestrel tour runs on Thursday.",
+        "reason": "Thursday is the next dated public visit.",
         "context": {"chat": dm}
     })).await;
     assert_eq!(search(&dm, &token).await, [dm_saved.as_str()]);
@@ -1838,8 +1841,9 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
     assert!(search(&group, &foreign_token).await.is_empty());
 
     let project_save = json!({
-        "kind": "note", "title": "Kestrel tour capacity",
+        "kind": "fact", "scope": "project", "title": "Kestrel tour capacity",
         "summary": "The Kestrel tour can take twelve passengers.",
+        "reason": "Twelve is the passenger limit for that tour.",
         "context": {"chat": group, "project_id": "E2E Hermes chat"}
     });
     let project_note = save(&app, &token, project_save.clone()).await;

@@ -1454,6 +1454,11 @@ pub(crate) async fn save_in_tx(
                     "Use kind=rule and scope=personal. Put an example in detail.".into(),
                 ));
             }
+            if input.kind == Kind::Note {
+                return Err(StoreError::Validation(
+                    "Choose a specific kind, for example fact, and provide a reason.".into(),
+                ));
+            }
             prepare_coached_save(input, work, project_id.is_some(), now_seconds())?
         }
         SaveSource::StrictAgent | SaveSource::ImportedChat(_) => prepare_save(
