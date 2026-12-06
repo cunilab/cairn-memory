@@ -273,6 +273,8 @@
     {"id": "cw1", "query": "quantum chromodynamics lattice simulation", "hook": {"event": "UserPromptSubmit", "prompt": "quantum chromodynamics lattice simulation"}},
     {"id": "cw2", "query": "sourdough starter hydration ratio", "hook": {"event": "UserPromptSubmit", "prompt": "sourdough starter hydration ratio please"}},
     {"id": "cw3", "query": "xyzzy plugh frobnicate widget", "hook": {"event": "UserPromptSubmit", "prompt": "xyzzy plugh frobnicate widget"}},
-    {"id": "cw4", "query": "Premier League fixtures this weekend", "hook": {"event": "UserPromptSubmit", "prompt": "Premier League fixtures this weekend"}}
+    {"id": "cw4", "query": "Premier League fixtures this weekend", "hook": {"event": "UserPromptSubmit", "prompt": "Premier League fixtures this weekend"}},
+    {"id": "rw01", "query": "src/jobs/unrelated_astronomy.rs", "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "src/jobs/unrelated_astronomy.rs"}}},
+    {"id": "rw02", "query": "src/jobs/unrelated_bakery.rs", "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "src/jobs/unrelated_bakery.rs"}}}
   ]
 }

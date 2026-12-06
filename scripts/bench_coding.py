@@ -63,6 +63,42 @@ def self_check():
         "Amber claims rows in batches",
         "Birch claims rows one by one",
     ]
+    groups = coding_groups(spec)
+    merged = [group for group in groups if set(group["members"]) == {"c01", "c10"}]
+    assert len(merged) == 1, merged
+    assert merged[0]["surface"] == "read" and merged[0]["polarity"] == "positive"
+    assert all(len(group["members"]) == 1 or set(group["members"]) == {"c01", "c10"} for group in groups)
+    read_pos = sorted(
+        (group for group in groups if group["surface"] == "read" and group["polarity"] == "positive"),
+        key=lambda group: group["id"])
+    assert [group["split"] for group in read_pos] == ["fit", "holdout", "fit"], read_pos
+    read_weak = sorted(
+        (group for group in groups if group["surface"] == "read" and group["polarity"] == "weak"),
+        key=lambda group: group["id"])
+    assert [group["members"] for group in read_weak] == [["rw01"], ["rw02"]], read_weak
+    assert [group["split"] for group in read_weak] == ["fit", "holdout"]
+    for surface in ("edit", "bash"):
+        lone = [group for group in groups if group["surface"] == surface]
+        assert len(lone) == 1 and lone[0]["split"] == "current", lone
+    # A shared path merges; a weak query stays alone; one group in a stratum is current.
+    toy = coding_groups({
+        "questions": [
+            {"id": "a", "gold": ["x"], "hook": {"event": "PostToolUse", "tool_name": "Read",
+                                                "tool_input": {"file_path": "same.rs"}}},
+            {"id": "b", "gold": ["y"], "hook": {"event": "PostToolUse", "tool_name": "Read",
+                                                "tool_input": {"file_path": "same.rs"}}},
+            {"id": "d", "gold": ["z"], "hook": {"event": "PostToolUseFailure", "tool_name": "Bash",
+                                                "tool_input": {"command": "cargo test"}}},
+        ],
+        "weak_queries": [
+            {"id": "w", "hook": {"event": "PostToolUse", "tool_name": "Read",
+                                 "tool_input": {"file_path": "same.rs"}}},
+        ],
+    })
+    assert [group["members"] for group in toy if "a" in group["members"]] == [["a", "b"]]
+    weak = next(group for group in toy if group["members"] == ["w"])
+    assert weak["split"] == "current" and weak["polarity"] == "weak"
+    assert next(group for group in toy if group["members"] == ["d"])["split"] == "current"
 
 
 def _text(memory):
@@ -146,11 +182,121 @@ def _sql_ident(value, label):
     return value
 
 
-def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, semantic, label, out):
-    self_check()
+def hook_surface(question):
+    """Read, prompt, edit, or bash. None when the hook names none of those."""
+    hook = question.get("hook") or {}
+    tool = hook.get("tool_name")
+    event = hook.get("event")
+    if tool == "Read" or event == "Read":
+        return "read"
+    if tool == "Edit" or event == "Edit":
+        return "edit"
+    if event == "PostToolUseFailure":
+        return "bash"
+    if event == "UserPromptSubmit":
+        return "prompt"
+    return None
+
+
+def hook_anchor(question):
+    """File path shared by a read or an edit, or the command a failure runs. None otherwise."""
+    hook = question.get("hook") or {}
+    tool = hook.get("tool_name")
+    event = hook.get("event")
+    tool_input = hook.get("tool_input") or {}
+    if tool in ("Read", "Edit") or event in ("Read", "Edit"):
+        path = tool_input.get("file_path")
+        if path:
+            return ("file", path)
+    if event == "PostToolUseFailure":
+        command = tool_input.get("command")
+        if command:
+            return ("command", command)
+    return None
+
+
+def coding_groups(spec):
+    """One group per question, merged when hooks share a file path or a command.
+
+    Weak queries stay their own groups. The primary stratum is the hook surface plus
+    positive (non-empty gold) or weak. Within a stratum, sorted group ids alternate
+    fit, holdout, fit... A stratum with fewer than two groups is current.
+    """
+    questions = list(spec["questions"])
+    parent = {question["id"]: question["id"] for question in questions}
+
+    def find(item):
+        while parent[item] != item:
+            parent[item] = parent[parent[item]]
+            item = parent[item]
+        return item
+
+    def union(left, right):
+        left, right = find(left), find(right)
+        if left == right:
+            return
+        if left < right:
+            parent[right] = left
+        else:
+            parent[left] = right
+
+    anchors = {}
+    for question in questions:
+        anchor = hook_anchor(question)
+        if anchor is None:
+            continue
+        previous = anchors.get(anchor)
+        if previous is None:
+            anchors[anchor] = question["id"]
+        else:
+            union(question["id"], previous)
+
+    buckets = {}
+    for question in questions:
+        buckets.setdefault(find(question["id"]), []).append(question)
+
+    groups = []
+
+    def add_group(members):
+        members = sorted(members, key=lambda question: question["id"])
+        surfaces = {hook_surface(question) for question in members}
+        polarities = {"positive" if question.get("gold") else "weak" for question in members}
+        if len(surfaces) != 1 or None in surfaces:
+            raise RuntimeError(f"mixed hook surfaces in {[question['id'] for question in members]}: {surfaces}")
+        if len(polarities) != 1:
+            raise RuntimeError(f"mixed gold in {[question['id'] for question in members]}: {polarities}")
+        groups.append({
+            "id": "+".join(question["id"] for question in members),
+            "members": [question["id"] for question in members],
+            "surface": surfaces.pop(),
+            "polarity": polarities.pop(),
+        })
+
+    for members in buckets.values():
+        add_group(members)
+    for question in spec.get("weak_queries") or []:
+        add_group([question])
+
+    strata = {}
+    for group in groups:
+        strata.setdefault((group["surface"], group["polarity"]), []).append(group)
+    for items in strata.values():
+        items.sort(key=lambda group: group["id"])
+        if len(items) < 2:
+            for group in items:
+                group["split"] = "current"
+        else:
+            for index, group in enumerate(items):
+                group["split"] = "fit" if index % 2 == 0 else "holdout"
+    groups.sort(key=lambda group: (group["surface"], group["polarity"], group["id"]))
+    return groups
+
+
+def load_suite(http, session, device, repo, git_env, sql, embedded):
+    """Load the coding fixture into the disposable database. Same load the suite scores."""
     spec = json.loads(FIXTURE.read_text())
-    by_key = {m["key"]: m for m in spec["memories"]}
-    titles = {m["key"]: m["title"] for m in spec["memories"]}
+    by_key = {memory["key"]: memory for memory in spec["memories"]}
+    titles = {memory["key"]: memory["title"] for memory in spec["memories"]}
     harbor = json.loads((repo / ".cairn" / "project.json").read_text())["project_id"]
     harbor = _sql_ident(harbor, "project id")
     person = sql("SELECT person_id FROM cairn.accounts WHERE email = 'bench-owner@example.test'")
@@ -207,7 +353,24 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
     wrong = {key: statuses[key] for key in expected if statuses[key] != expected[key]}
     if wrong:
         raise RuntimeError(f"coding memories changed status: {wrong}")
+    return {
+        "spec": spec,
+        "ids": ids,
+        "titles": titles,
+        "by_key": by_key,
+        "harbor": harbor,
+        "person": person,
+        "statuses": statuses,
+        "distractors": len(distractors),
+    }
 
+
+def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, semantic, label, out):
+    self_check()
+    loaded = load_suite(http, session, device, repo, git_env, sql, embedded)
+    spec, ids, titles = loaded["spec"], loaded["ids"], loaded["titles"]
+    person, harbor = loaded["person"], loaded["harbor"]
+    statuses = loaded["statuses"]
     key_of = {value: key for key, value in ids.items()}
     visible = _visible_rows(sql, person, harbor)
     mcp = bench.Mcp(exe, repo, env)
@@ -241,7 +404,7 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
             "old_wins": "delivered lists where a forbid_win id ranked above gold",
             "sibling_outranks": "the other branch's memory ranked above the checkout branch; not part of hit@5",
         },
-        "corpus": {"coding_memories": len(spec["memories"]), "distractors": len(distractors),
+        "corpus": {"coding_memories": len(spec["memories"]), "distractors": loaded["distractors"],
                    "questions": len(spec["questions"]), "weak_queries": len(spec["weak_queries"])},
         "semantic_channel": {"server_health": semantic, "embedding_model": "pinned all-MiniLM-L6-v2" if embedded else None},
         "explicit_search": aggregate(explicit),

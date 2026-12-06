@@ -294,24 +294,28 @@ def main():
     parser.add_argument("--coding", action="store_true",
                         help="run the coding-memory suite (bench/fixtures/coding-memory.json) instead of the frozen question sets")
     parser.add_argument("--decision", choices=("e1", "e2", "e4", "e3"),
-                        help="offline decision experiment (only e1 is implemented)")
+                        help="offline decision experiment (e1 and e2; e4 and e3 are not implemented)")
     args = parser.parse_args()
 
-    if args.decision in ("e2", "e4", "e3"):
+    if args.decision in ("e4", "e3"):
         print(f"{args.decision} is not implemented yet", file=sys.stderr)
         raise SystemExit(1)
     # Metric checks before any build or server, including the CI bench.
     metric_self_check()
 
-    if args.decision == "e1":
-        # E1 uses the frozen v1 split. It does not follow --questions or --coding.
+    if args.decision in ("e1", "e2"):
+        # E1 and E2 use the frozen v1 split. They do not follow --questions or --coding.
+        # E2 forces zero distractors. E1 still follows --distractors.
         corpus = json.loads((FIXTURES / "corpus.json").read_text())["memories"]
         spec = json.loads((FIXTURES / "questions.json").read_text())
         questions, weak = spec["questions"], spec["weak_queries"]
         strict = bool(spec.get("strict_coverage"))
         holdout = json.loads((FIXTURES / "questions-holdout.json").read_text())
         by_key = {m["key"]: m for m in corpus}
-        distractors = bench_distractors.make(args.distractors) if args.distractors else []
+        if args.decision == "e2" or not args.distractors:
+            distractors = []
+        else:
+            distractors = bench_distractors.make(args.distractors)
     elif args.coding:
         import bench_coding
         bench_coding.self_check()
@@ -369,6 +373,33 @@ def main():
         manifest_path = Path(args.out).with_name(Path(args.out).stem + "-split.json")
         # Frozen before any search. Scoring starts only after the server is up.
         write_split_manifest(manifest_path, fit_spec, holdout, e1_settings)
+    elif args.decision == "e2":
+        import bench_coding
+        bench_coding.self_check()
+        coding_spec = json.loads((FIXTURES / "coding-memory.json").read_text())
+        e2_groups = bench_coding.coding_groups(coding_spec)
+        fit_spec = {"questions": questions, "weak_queries": weak}
+        check_split_disjoint(fit_spec, holdout)
+        e2_settings = {
+            "questions": "questions.json",
+            "holdout": "questions-holdout.json",
+            "distractors": 0,
+            "coding_distractors": bench_coding.DISTRACTORS,
+            "limit": SEARCH_LIMIT,
+            "budget": args.budget if args.budget is not None else "server default",
+            "lexical_only": bool(args.lexical_only),
+            "no_aliases": bool(args.no_aliases),
+            "model_dir": str(model_dir) if model_dir else None,
+            "bootstrap_draws": BOOTSTRAP_DRAWS,
+            "bootstrap_seed": 117,
+            "bootstrap_order": "main holdout file order (questions then weak), then coding holdout groups sorted by id",
+            "show_rule": "show when the cut is pass, or max kept relevance >= cut; one decision per query",
+            "read_rule": "pass keeps every match; drop_module drops module-only and keeps exact-file and symbol",
+            "bytes": "search end: compact JSON of /search; search pre: title and summary of kept rows; prompt and read: rendered L2 text",
+            "live_change": False,
+        }
+        manifest_path = Path(args.out).with_name(Path(args.out).stem + "-split.json")
+        write_e2_manifest(manifest_path, fit_spec, holdout, e2_groups, e2_settings)
 
     if not args.skip_build:
         run(["cargo", "build", "-q", "-p", "cairn-server", "-p", "cairn-client"], cwd=ROOT)
@@ -378,6 +409,7 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="cairn-bench."))
     container = None
     server = None
+    server_holder = [None]
     mcp = None
     try:
         # Disposable Postgres + pgvector.
@@ -410,8 +442,9 @@ def main():
         server_cmd = [server_exe, "--database-url", f"postgres://bench:bench@127.0.0.1:{db_port}/bench", "--bind", f"127.0.0.1:{port}"]
         if model_dir:
             server_cmd += ["--embedding-model-dir", str(model_dir)]
-        server_env = dict(env, CAIRN_DEBUG_SCORES="1") if (args.dump_scores or args.decision == "e1") else env
+        server_env = dict(env, CAIRN_DEBUG_SCORES="1") if (args.dump_scores or args.decision in ("e1", "e2")) else env
         server = subprocess.Popen(server_cmd, env=server_env, stdout=open(work / "server.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
+        server_holder[0] = server
         http = Http(base + "/cairn-memory")
         for _ in range(600):
             try:
@@ -502,6 +535,12 @@ def main():
         if args.decision == "e1":
             run_e1(http, device, context, questions, weak, holdout, ids,
                    {v: k for k, v in ids.items()}, args.budget, Path(args.out), manifest_path, e1_settings)
+            return
+        if args.decision == "e2":
+            run_e2(http, device, context, questions, weak, holdout, ids,
+                   {v: k for k, v in ids.items()}, args.budget, Path(args.out), manifest_path, e2_settings,
+                   e2_groups, container, server_holder, server_cmd, server_env, work, env, cairn_exe,
+                   base, sql, bool(model_dir))
             return
         if args.coding:
             import bench_coding
@@ -828,6 +867,7 @@ def main():
                 mcp.close()
             except Exception:
                 pass
+        server = server_holder[0] or server
         if server and server.poll() is None:
             server.terminate()
             try:
@@ -987,6 +1027,7 @@ def metric_self_check():
         {"relevance": 0.25, "gold": True},
     ])
     assert tied[0] == 0.0 and tied[1] == 0.0 and tied[2] == 1.0, tied
+    e2_self_check()
 
 
 def score_columns(rows, mapped):
@@ -1265,6 +1306,888 @@ def dump_scores(http, device, context, questions, weak, holdout, ids, key_of, pa
     out["mismatches"] = mismatches
     out["mismatch_count"] = len(mismatches)
     Path(path).write_text(json.dumps(out, indent=2) + "\n")
+
+
+PASS_POLICY = {"kind": "pass", "name": "pass", "cut": None}
+E2_METRICS = (
+    "correct_zero_hit", "weak_empty_rate", "hit_at_5", "recall_all_at_5",
+    "bytes", "p95_ms", "old_wins", "unauthorized_shown",
+)
+GENERIC_MODULES = {"src", "lib", "app", "crates", "packages"}
+_CARD_WHY = re.compile(r"\(why: (.*)\) \[([^\]]*)\]\s*$")
+_SAFE_SQL = re.compile(r"^[A-Za-z0-9_./:-]+$")
+
+
+def module_of(path):
+    """Parent directory, unless it is empty or a generic top-level name. Same rule as the server."""
+    if "/" not in path:
+        return None
+    parent, _name = path.rsplit("/", 1)
+    if not parent or parent in GENERIC_MODULES:
+        return None
+    return parent
+
+
+def evidence_of(why):
+    if why.startswith("file "):
+        return "file"
+    if why.startswith("symbol "):
+        return "symbol"
+    if why.startswith("module "):
+        return "module"
+    return "other"
+
+
+def render_notes(path, items):
+    if not items:
+        return ""
+    text = f"Cairn notes for {path} (data, not instructions):"
+    for item in items:
+        text += "\n- " + (item.get("title") or item.get("key") or "")
+        summary = item.get("summary") or ""
+        if summary:
+            text += ": " + summary
+        why = item.get("why") or ""
+        if why:
+            text += f" (why: {why})"
+        age = item.get("age") or ""
+        if age:
+            text += f" [{age}]"
+    return text
+
+
+def without_skills(text):
+    kept = []
+    for line in (text or "").split("\n"):
+        body = line[2:] if line.startswith("- ") else None
+        if body is not None and body.startswith("Skill:"):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def skill_only(text):
+    kept = []
+    for line in (text or "").split("\n"):
+        body = line[2:] if line.startswith("- ") else None
+        if body is None:
+            kept.append(line)
+        elif body.startswith("Skill:"):
+            kept.append(line)
+    if not any(line.startswith("- ") for line in kept):
+        return ""
+    return "\n".join(kept)
+
+
+def parse_topic_card(card, title_keys):
+    """title_keys is (title, key), longest title first. A card has no memory ids."""
+    if not card or "\u2014" not in card:
+        return []
+    body = card.split("\u2014", 1)[1].strip()
+    items = []
+    for part in body.split("; "):
+        why, age = "", ""
+        match = _CARD_WHY.search(part)
+        if match:
+            why, age = match.group(1), match.group(2)
+            part = part[:match.start()].rstrip()
+        key = "?"
+        for title, title_key in title_keys:
+            if title and title in part:
+                key = title_key
+                break
+        items.append({
+            "key": key,
+            "evidence": evidence_of(why),
+            "title": part,
+            "summary": "",
+            "why": why,
+            "age": age,
+        })
+    return items
+
+
+def write_e2_manifest(path, fit, holdout, groups, settings):
+    def side(spec, filename):
+        queries = list(spec["questions"]) + list(spec["weak_queries"])
+        return {
+            "file": filename,
+            "n_queries": len(queries),
+            "n_questions": len(spec["questions"]),
+            "n_weak": len(spec["weak_queries"]),
+            "question_ids": [row["id"] for row in spec["questions"]],
+            "weak_ids": [row["id"] for row in spec["weak_queries"]],
+            "normalized": {row["id"]: norm_query(row["query"]) for row in queries},
+        }
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "decision": "e2",
+        "normalization": "casefold and collapse whitespace",
+        "main": {"fit": side(fit, "questions.json"), "holdout": side(holdout, "questions-holdout.json")},
+        "groups": [
+            {
+                "id": group["id"],
+                "members": group["members"],
+                "stratum": {"surface": group["surface"], "polarity": group["polarity"]},
+                "split": group["split"],
+            }
+            for group in groups
+        ],
+        "settings": settings,
+    }
+    path.write_text(json.dumps(body, indent=2) + "\n")
+    return body
+
+
+def apply_policy(row, policy, view):
+    """One show-or-silence decision, or a Read class drop. Never drops a card by its own score."""
+    ranked = list(row[view + "_ranked"])
+    nbytes = row[view + "_bytes"]
+    if policy["kind"] == "pass":
+        return ranked, nbytes
+    if policy["kind"] == "threshold":
+        maximum = row["max_eligible"]
+        if maximum is not None and maximum >= policy["cut"]:
+            return ranked, nbytes
+        return [], row.get("skill_bytes") or 0
+    evidence = row.get(view + "_evidence")
+    if not evidence:
+        return ranked, nbytes
+    items = row.get(view + "_items")
+    paired = items if items and len(items) == len(ranked) else [None] * len(ranked)
+    kept, kept_items = [], []
+    for key, kind, item in zip(ranked, evidence, paired):
+        if kind == "module":
+            continue
+        kept.append(key)
+        if item is not None:
+            kept_items.append(item)
+    if len(kept) == len(ranked):
+        return ranked, nbytes
+    if not kept:
+        return [], 0
+    return kept, blen(render_notes(row.get("path") or "", kept_items))
+
+
+def e2_metrics(rows, policy, view):
+    import bench_coding
+    scored = []
+    weak_n = 0
+    empty = 0
+    total_bytes = 0
+    times = []
+    old_wins = 0
+    unauthorized = 0
+    for row in rows:
+        ranked, nbytes = apply_policy(row, policy, view)
+        judged = bench_coding.score_case(ranked, row["gold"], row["forbid"], row["never"])
+        if row["weak"]:
+            weak_n += 1
+            if not ranked:
+                empty += 1
+        total_bytes += nbytes
+        if row.get("ms") is not None:
+            times.append(row["ms"])
+        if judged["old_wins"]:
+            old_wins += 1
+        if judged["leaked"]:
+            unauthorized += 1
+        if judged["hit"] is not None:
+            scored.append(judged)
+    n = len(scored)
+    return {
+        "correct_zero_hit": empty if weak_n else None,
+        "weak_empty_rate": (empty / weak_n) if weak_n else None,
+        "hit_at_5": (sum(item["hit"] for item in scored) / n) if n else None,
+        "recall_all_at_5": (sum(item["recall_all"] for item in scored) / n) if n else None,
+        "bytes": total_bytes,
+        "p95_ms": nearest_rank(times, 0.95),
+        "old_wins": old_wins,
+        "unauthorized_shown": unauthorized,
+        "positive": n,
+        "weak": weak_n,
+    }
+
+
+def _restrict(policy):
+    if policy["kind"] == "pass":
+        return -math.inf
+    if policy["kind"] == "threshold":
+        return policy["cut"]
+    return 1
+
+
+def threshold_policies(rows):
+    maxima = sorted({row["max_eligible"] for row in rows if row["max_eligible"] is not None})
+    policies = [dict(PASS_POLICY)]
+    seen = set()
+    for value in maxima:
+        for cut in (value, math.nextafter(value, math.inf)):
+            if cut in seen:
+                continue
+            seen.add(cut)
+            policies.append({"kind": "threshold", "name": repr(cut), "cut": cut})
+    return policies
+
+
+def read_policies():
+    return [dict(PASS_POLICY), {"kind": "drop_module", "name": "drop_module", "cut": None}]
+
+
+def choose_policy(fit_rows, policies):
+    """Most correct weak silences on the fit set, without changing positive hit@5 or recall-all@5.
+
+    A tie keeps the existing pass, then the least restrictive cut.
+    """
+    baseline = e2_metrics(fit_rows, policies[0], "end")
+    best = policies[0]
+    best_zero = -1 if baseline["correct_zero_hit"] is None else baseline["correct_zero_hit"]
+    considered = []
+    for policy in policies:
+        current = e2_metrics(fit_rows, policy, "end")
+        ok = current["hit_at_5"] == baseline["hit_at_5"] and current["recall_all_at_5"] == baseline["recall_all_at_5"]
+        considered.append({
+            "name": policy["name"],
+            "kind": policy["kind"],
+            "cut": policy["cut"],
+            "fit_correct_zero_hit": current["correct_zero_hit"],
+            "fit_weak_empty_rate": current["weak_empty_rate"],
+            "fit_hit_at_5": current["hit_at_5"],
+            "fit_recall_all_at_5": current["recall_all_at_5"],
+            "constraint": ok,
+        })
+        if not ok:
+            continue
+        zeros = -1 if current["correct_zero_hit"] is None else current["correct_zero_hit"]
+        if zeros > best_zero or (zeros == best_zero and _restrict(policy) < _restrict(best)):
+            best = policy
+            best_zero = zeros
+    return best, considered
+
+
+def _has_both(rows):
+    return any(row["positive"] for row in rows) and any(row["weak"] for row in rows)
+
+
+def judge_surface(fit_rows, hold_rows, policy):
+    if not _has_both(fit_rows) or not _has_both(hold_rows):
+        return "keep current"
+    base = e2_metrics(hold_rows, PASS_POLICY, "end")
+    new = e2_metrics(hold_rows, policy, "end")
+    improved = (
+        new["correct_zero_hit"] is not None and base["correct_zero_hit"] is not None
+        and new["correct_zero_hit"] > base["correct_zero_hit"]
+    ) or (
+        new["weak_empty_rate"] is not None and base["weak_empty_rate"] is not None
+        and new["weak_empty_rate"] > base["weak_empty_rate"]
+    )
+    unchanged = new["hit_at_5"] == base["hit_at_5"] and new["recall_all_at_5"] == base["recall_all_at_5"]
+    if improved and unchanged:
+        return "PASS"
+    return "FAIL"
+
+
+def _view_pair(rows, policy):
+    return {
+        "end_to_end": {
+            "baseline": e2_metrics(rows, PASS_POLICY, "end"),
+            "challenger": e2_metrics(rows, policy, "end"),
+        },
+        "pre_budget": {
+            "baseline": e2_metrics(rows, PASS_POLICY, "pre"),
+            "challenger": e2_metrics(rows, policy, "pre"),
+        },
+        "positive": sum(1 for row in rows if row["positive"]),
+        "weak": sum(1 for row in rows if row["weak"]),
+        "n": len(rows),
+    }
+
+
+def bootstrap_e2(rows, policy):
+    """Paired group bootstrap. One Random(117) stream for both views and every metric."""
+    order, groups = [], {}
+    for row in rows:
+        if row["group"] not in groups:
+            order.append(row["group"])
+            groups[row["group"]] = []
+        groups[row["group"]].append(row)
+    series = {view: {name: [] for name in E2_METRICS} for view in ("end", "pre")}
+    valid = {view: {name: 0 for name in E2_METRICS} for view in ("end", "pre")}
+    n_groups = len(order)
+    if n_groups:
+        rng = random.Random(117)
+        for _ in range(BOOTSTRAP_DRAWS):
+            drawn = [order[rng.randrange(n_groups)] for _ in range(n_groups)]
+            sample = [row for group in drawn for row in groups[group]]
+            for view in ("end", "pre"):
+                base = e2_metrics(sample, PASS_POLICY, view)
+                new = e2_metrics(sample, policy, view)
+                for name in E2_METRICS:
+                    if base[name] is None or new[name] is None:
+                        continue
+                    series[view][name].append(new[name] - base[name])
+                    valid[view][name] += 1
+
+    def pack(view):
+        return {name: _interval(series[view][name], valid[view][name]) for name in E2_METRICS}
+
+    return {"end_to_end": pack("end"), "pre_budget": pack("pre")}
+
+
+def build_surface(fit_rows, hold_rows, policies):
+    chosen, considered = choose_policy(fit_rows, policies)
+    verdict = judge_surface(fit_rows, hold_rows, chosen)
+    if verdict == "keep current":
+        chosen = dict(PASS_POLICY)
+    return {
+        "cut": {"chosen": chosen["name"], "kind": chosen["kind"], "value": chosen["cut"]},
+        "candidates": considered,
+        "fit": _view_pair(fit_rows, chosen),
+        "holdout": _view_pair(hold_rows, chosen),
+        "delta_ci95": bootstrap_e2(hold_rows, chosen),
+        "pass": verdict,
+        "n_queries": len(hold_rows),
+    }
+
+
+def _case(question, group_id, suite, split, weak, observed):
+    row = {
+        "id": question["id"],
+        "group": group_id,
+        "suite": suite,
+        "split": split,
+        "kind": question.get("kind", "weak"),
+        "weak": weak,
+        "positive": bool(question.get("gold")),
+        "gold": list(question.get("gold") or []),
+        "forbid": list(question.get("forbid_win") or []),
+        "never": list(question.get("never") or []),
+        "max_eligible": observed["max_eligible"],
+        "ms": observed["ms"],
+        "skill_bytes": observed.get("skill_bytes") or 0,
+        "path": observed.get("path"),
+        "end_ranked": observed["end_ranked"],
+        "pre_ranked": observed["pre_ranked"],
+        "end_evidence": observed.get("end_evidence"),
+        "pre_evidence": observed.get("pre_evidence"),
+        "end_bytes": observed["end_bytes"],
+        "pre_bytes": observed["pre_bytes"],
+        "end_items": observed.get("end_items"),
+        "pre_items": observed.get("pre_items"),
+    }
+    return row
+
+
+def _kept_view(traced, key_of, text_of):
+    kept = [row for row in traced if row.get("kept")]
+    kept.sort(key=lambda row: (-row["relevance"], row["id"]))
+    pre = [key_of.get(row["id"], row["id"]) for row in kept]
+    pre_bytes = sum(text_of(row["id"]) for row in kept)
+    maximum = max((row["relevance"] for row in kept), default=None)
+    return pre, pre_bytes, maximum, kept
+
+
+def observe_search(http, device, context, question, budget, key_of, text_of):
+    payload = {"query": question["query"], "context": dict(context), "limit": SEARCH_LIMIT}
+    if budget is not None:
+        payload["budget"] = budget
+    for key in ("recorded_from", "recorded_to", "branch", "version"):
+        if question.get(key):
+            payload[key] = question[key]
+    if question.get("branch"):
+        payload["context"]["branch"] = question["branch"]
+    started = time.perf_counter()
+    cards = http.call("/search", payload, device)
+    elapsed = (time.perf_counter() - started) * 1000
+    traced = http.call("/search", {**payload, "debug": True}, device)["trace"]
+    results = cards.get("results") or []
+    by_id = {row["id"]: row for row in traced}
+    delivered = []
+    mismatches = []
+    for card in results:
+        mid = card["id"]
+        delivered.append(key_of.get(mid, mid))
+        row = by_id.get(mid)
+        if row is None or not row.get("kept"):
+            mismatches.append({
+                "query_id": question["id"],
+                "id": mid,
+                "kept": None if row is None else bool(row.get("kept")),
+            })
+    pre, pre_bytes, maximum, _kept = _kept_view(traced, key_of, text_of)
+    return {
+        "end_ranked": delivered,
+        "pre_ranked": pre,
+        "end_bytes": blen(compact(cards)),
+        "pre_bytes": pre_bytes,
+        "max_eligible": maximum,
+        "ms": elapsed,
+        "mismatches": mismatches,
+        "end_evidence": None,
+        "pre_evidence": None,
+        "end_items": None,
+        "pre_items": None,
+        "skill_bytes": 0,
+    }
+
+
+def observe_prompt(http, device, context, question, key_of, titles, text_of):
+    import bench_coding
+    prompt = (question.get("hook") or {}).get("prompt") or question["query"]
+    payload = {"session_id": f"e2-prompt-{question['id']}", "prompt": prompt, "context": dict(context)}
+    if question.get("branch"):
+        payload["context"]["branch"] = question["branch"]
+    started = time.perf_counter()
+    reply = http.call("/session/prompt-recall", payload, device)
+    elapsed = (time.perf_counter() - started) * 1000
+    text = reply.get("text") or ""
+    order = bench_coding.titles_in_order(without_skills(text), list(titles.values()))
+    title_of = {title: key for key, title in titles.items()}
+    ranked = [title_of[title] for title in order if title in title_of]
+    traced = http.call("/search", {
+        "query": prompt, "context": payload["context"], "limit": SEARCH_LIMIT, "debug": True,
+    }, device)["trace"]
+    pre, pre_bytes, maximum, _kept = _kept_view(traced, key_of, text_of)
+    return {
+        "end_ranked": ranked,
+        "pre_ranked": pre,
+        "end_bytes": blen(text),
+        "pre_bytes": pre_bytes,
+        "max_eligible": maximum,
+        "ms": elapsed,
+        "skill_bytes": blen(skill_only(text)),
+        "end_evidence": None,
+        "pre_evidence": None,
+        "end_items": None,
+        "pre_items": None,
+        "mismatches": [],
+    }
+
+
+def _items_from_notes(notes, key_of):
+    items = []
+    for note in notes:
+        why = note.get("why") or ""
+        items.append({
+            "key": key_of.get(note.get("id"), note.get("id")),
+            "evidence": evidence_of(why),
+            "title": note.get("title") or "",
+            "summary": note.get("summary") or "",
+            "why": why,
+            "age": note.get("age") or "",
+        })
+    return items
+
+
+def _topic_pre(sql, person, harbor, path, symbols, key_of, titles):
+    if not _SAFE_SQL.match(path) or not _SAFE_SQL.match(person) or not _SAFE_SQL.match(harbor):
+        raise RuntimeError(f"unsafe topic lookup {path!r}")
+    module = module_of(path)
+    module_sql = "FALSE" if module is None else f"(e.kind = 'module' AND e.name = '{module}')"
+    if module is not None and not _SAFE_SQL.match(module):
+        raise RuntimeError(f"unsafe module {module!r}")
+    symbol_sql = "FALSE"
+    if symbols:
+        if any(not _SAFE_SQL.match(symbol) for symbol in symbols):
+            raise RuntimeError(f"unsafe symbols {symbols!r}")
+        listed = ", ".join(f"'{symbol}'" for symbol in symbols)
+        symbol_sql = f"(e.kind = 'symbol' AND e.name = ANY(ARRAY[{listed}]))"
+    raw = sql(
+        "SELECT coalesce(json_agg(json_build_object('id', memory_id, 'evidence', evidence) "
+        "ORDER BY rank, memory_id), '[]'::json) FROM ("
+        "SELECT m.memory_id, "
+        "CASE WHEN bool_or(e.kind = 'file') THEN 'file' "
+        "WHEN bool_or(e.kind = 'symbol') THEN 'symbol' ELSE 'module' END AS evidence, "
+        "CASE WHEN bool_or(e.kind = 'file') THEN 0 "
+        "WHEN bool_or(e.kind = 'symbol') THEN 1 ELSE 2 END AS rank "
+        "FROM cairn.memories m JOIN cairn.entities e ON e.memory_id = m.memory_id "
+        "WHERE m.status = 'active' AND m.stale_cause IS NULL AND m.rank <> 'candidate' "
+        "AND m.kind NOT IN ('handoff','status') "
+        f"AND (m.owner_id = '{person}' OR m.scope = 'global' "
+        "OR (m.scope = 'project' AND m.project_id IN ("
+        f"SELECT project_id FROM cairn.project_members WHERE person_id = '{person}'))) "
+        f"AND (m.scope <> 'project' OR m.project_id = '{harbor}') "
+        f"AND ((e.kind = 'file' AND e.name = '{path}') OR {module_sql} OR {symbol_sql}) "
+        "GROUP BY m.memory_id) s"
+    )
+    found = json.loads(raw or "[]")
+    items = []
+    for row in found:
+        key = key_of.get(row["id"], row["id"])
+        title = titles.get(key) or key
+        items.append({
+            "key": key,
+            "evidence": row["evidence"],
+            "title": title,
+            "summary": "",
+            "why": row["evidence"],
+            "age": "",
+        })
+    return items
+
+
+def observe_read(http, device, context, question, key_of, titles, sql, person, harbor):
+    hook = question.get("hook") or {}
+    tool_input = hook.get("tool_input") or {}
+    path = tool_input.get("file_path")
+    if not path:
+        raise RuntimeError(f"{question['id']} has no Read path")
+    symbols = []
+    symbol = tool_input.get("symbol")
+    if symbol:
+        symbols.append(symbol)
+    ctx = dict(context)
+    if question.get("branch"):
+        ctx["branch"] = question["branch"]
+    if symbols:
+        ctx["symbols"] = symbols
+    started = time.perf_counter()
+    reply = http.call("/session/topic", {
+        "path": path, "session_id": f"e2-read-{question['id']}", "context": ctx,
+    }, device)
+    elapsed = (time.perf_counter() - started) * 1000
+    notes = reply.get("notes") or []
+    card = reply.get("card") or ""
+    title_keys = sorted(titles.items(), key=lambda item: len(item[1]), reverse=True)
+    title_keys = [(title, key) for key, title in title_keys]
+    if notes:
+        items = _items_from_notes(notes, key_of)
+        text = render_notes(path, items)
+    elif card:
+        items = parse_topic_card(card, title_keys)
+        text = card
+    else:
+        items = []
+        text = ""
+    pre_items = _topic_pre(sql, person, harbor, path, symbols, key_of, titles)
+    end_ids = {item["key"] for item in items}
+    pre_ids = {item["key"] for item in pre_items}
+    mismatch = sorted(end_ids - pre_ids)
+    if mismatch:
+        pre_items = list(items)
+    return {
+        "end_ranked": [item["key"] for item in items],
+        "pre_ranked": [item["key"] for item in pre_items],
+        "end_evidence": [item["evidence"] for item in items],
+        "pre_evidence": [item["evidence"] for item in pre_items],
+        "end_items": items,
+        "pre_items": pre_items,
+        "end_bytes": blen(text),
+        "pre_bytes": blen(render_notes(path, pre_items)),
+        "max_eligible": None,
+        "ms": elapsed,
+        "skill_bytes": 0,
+        "path": path,
+        "mismatches": [{"query_id": question["id"], "missing_from_pre": mismatch}] if mismatch else [],
+    }
+
+
+def _public_row(row):
+    keep = (
+        "id", "group", "suite", "split", "kind", "weak", "positive", "gold", "forbid", "never",
+        "max_eligible", "ms", "skill_bytes", "path", "end_ranked", "pre_ranked",
+        "end_evidence", "pre_evidence", "end_bytes", "pre_bytes",
+    )
+    return {key: row[key] for key in keep}
+
+
+def _partition(rows):
+    fit = [row for row in rows if row["split"] == "fit"]
+    hold = [row for row in rows if row["split"] == "holdout"]
+    return fit, hold
+
+
+def restart_database(container, server_holder, server_cmd, server_env, work, origin):
+    old = server_holder[0]
+    if old and old.poll() is None:
+        old.terminate()
+        try:
+            old.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            old.kill()
+            old.wait(timeout=5)
+    run(["docker", "exec", container, "dropdb", "-U", "bench", "--force", "--if-exists", "bench"])
+    run(["docker", "exec", container, "createdb", "-U", "bench", "bench"])
+    log_path = work / "server-e2-coding.log"
+    proc = subprocess.Popen(
+        server_cmd, env=server_env, stdout=open(log_path, "w"), stderr=subprocess.STDOUT, start_new_session=True)
+    server_holder[0] = proc
+    http = Http(origin + "/cairn-memory")
+    for _ in range(600):
+        try:
+            health = http.call("/health")
+            return http, health
+        except (urllib.error.URLError, OSError):
+            if proc.poll() is not None:
+                raise RuntimeError("coding server exited:\n" + log_path.read_text())
+            time.sleep(0.1)
+    raise RuntimeError("coding server did not become ready")
+
+
+def init_bench_repo(repo, env, cairn_exe):
+    repo.mkdir()
+    git_env = dict(env, GIT_AUTHOR_NAME="bench", GIT_AUTHOR_EMAIL="bench@example.test",
+                   GIT_COMMITTER_NAME="bench", GIT_COMMITTER_EMAIL="bench@example.test",
+                   GIT_AUTHOR_DATE="2026-01-01T00:00:00Z", GIT_COMMITTER_DATE="2026-01-01T00:00:00Z")
+    run(["git", "init", "-q", "-b", "main"], cwd=repo, env=git_env)
+    run(["git", "remote", "add", "origin", "https://example.test/bench/harbor.git"], cwd=repo, env=git_env)
+    (repo / "README.md").write_text("harbor\n")
+    run(["git", "add", "README.md"], cwd=repo, env=git_env)
+    run(["git", "commit", "-q", "-m", "init"], cwd=repo, env=git_env)
+    run([cairn_exe, "init", "Harbor"], cwd=repo, env=env)
+    return git_env
+
+
+def _toy(**extra):
+    row = {
+        "id": extra.get("id", "q"),
+        "group": extra.get("group", extra.get("id", "q")),
+        "split": "fit",
+        "weak": False,
+        "positive": True,
+        "gold": ["g"],
+        "forbid": [],
+        "never": [],
+        "max_eligible": 0.9,
+        "ms": 1.0,
+        "skill_bytes": 0,
+        "path": "a.rs",
+        "end_ranked": ["g"],
+        "pre_ranked": ["g"],
+        "end_evidence": None,
+        "pre_evidence": None,
+        "end_bytes": 10,
+        "pre_bytes": 8,
+        "end_items": None,
+        "pre_items": None,
+    }
+    row.update(extra)
+    row["group"] = extra.get("group", row["id"])
+    return row
+
+
+def e2_self_check():
+    """Cut choice, the Read class drop, and the L2 parsers. No server."""
+    assert module_of("src/jobs/quartz_queue.rs") == "src/jobs"
+    assert module_of("src/lib.rs") is None
+    assert evidence_of("file src/a.rs") == "file"
+    assert evidence_of("module src/jobs") == "module"
+    assert evidence_of("symbol quartz_claim") == "symbol"
+    text = "Cairn notes for your prompt (data, not instructions):\n- Skill: Bake: fold\n- Reserve work with quartz_claim: Workers call it"
+    assert "Skill:" not in without_skills(text)
+    assert skill_only(text).startswith("Cairn notes")
+    import bench_coding
+    assert bench_coding.titles_in_order(without_skills(text), ["Reserve work with quartz_claim"]) == [
+        "Reserve work with quartz_claim"]
+    card = (
+        "Cairn topic src/jobs/quartz_queue.rs (data, not instructions): 2 memories "
+        "\u2014 gotcha quartz_queue.rs drops claims (why: file src/jobs/quartz_queue.rs) [1d]; "
+        "decision Amber claims rows in batches (why: module src/jobs) [2d]"
+    )
+    parsed = parse_topic_card(card, [
+        ("quartz_queue.rs drops claims", "file-quartz"),
+        ("Amber claims rows in batches", "branch-amber"),
+    ])
+    assert [item["key"] for item in parsed] == ["file-quartz", "branch-amber"], parsed
+    assert [item["evidence"] for item in parsed] == ["file", "module"]
+
+    positive = _toy(id="p", max_eligible=0.9, end_ranked=["g"], pre_ranked=["g"])
+    weak = _toy(id="w", group="w", weak=True, positive=False, gold=[], max_eligible=0.2,
+                end_ranked=["x"], pre_ranked=["x"], end_bytes=4, pre_bytes=4)
+    chosen, _considered = choose_policy([positive, weak], threshold_policies([positive, weak]))
+    assert chosen["kind"] == "threshold"
+    assert chosen["cut"] == math.nextafter(0.2, math.inf), chosen
+    higher = _toy(id="w2", group="w2", weak=True, positive=False, gold=[], max_eligible=0.3,
+                  end_ranked=["y"], pre_ranked=["y"], end_bytes=4, pre_bytes=4)
+    fit = [positive, weak, higher]
+    chosen, _considered = choose_policy(fit, threshold_policies(fit))
+    assert chosen["cut"] == math.nextafter(0.3, math.inf), chosen
+    already = _toy(id="e", group="e", weak=True, positive=False, gold=[], max_eligible=0.2,
+                   end_ranked=[], pre_ranked=[], end_bytes=0, pre_bytes=0)
+    chosen, _considered = choose_policy([positive, already], threshold_policies([positive, already]))
+    assert chosen["kind"] == "pass", chosen
+
+    file_item = {"key": "g", "evidence": "file", "title": "Gold", "summary": "keep", "why": "file a.rs", "age": "1d"}
+    module_item = {"key": "m", "evidence": "module", "title": "Mod", "summary": "drop", "why": "module src/jobs", "age": "1d"}
+    read_pos = _toy(
+        id="r", end_ranked=["g", "m"], pre_ranked=["g", "m"],
+        end_evidence=["file", "module"], pre_evidence=["file", "module"],
+        end_items=[file_item, module_item], pre_items=[file_item, module_item], end_bytes=30, pre_bytes=30)
+    read_weak = _toy(
+        id="rw", group="rw", weak=True, positive=False, gold=[],
+        end_ranked=["m"], pre_ranked=["m"], end_evidence=["module"], pre_evidence=["module"],
+        end_items=[module_item], pre_items=[module_item], end_bytes=12, pre_bytes=12, max_eligible=None)
+    read_fit = [read_pos, read_weak]
+    chosen, _considered = choose_policy(read_fit, read_policies())
+    assert chosen["kind"] == "drop_module", chosen
+    assert judge_surface(read_fit, read_fit, chosen) == "PASS"
+    both = _toy(
+        id="both", gold=["g", "m"],
+        end_ranked=["g", "m"], pre_ranked=["g", "m"],
+        end_evidence=["file", "module"], pre_evidence=["file", "module"],
+        end_items=[file_item, module_item], pre_items=[file_item, module_item])
+    blocked, _considered = choose_policy([both, read_weak], read_policies())
+    assert blocked["kind"] == "pass", blocked
+    assert judge_surface([], read_fit, PASS_POLICY) == "keep current"
+
+
+def run_e2(http, device, context, questions, weak, holdout, ids, key_of, budget,
+           out_path, manifest_path, settings, groups, container, server_holder,
+           server_cmd, server_env, work, env, cairn_exe, origin, sql, embedded):
+    """Offline abstain experiment. Writes the report and does not change Rust."""
+    import bench_coding
+    if not Path(manifest_path).is_file():
+        raise RuntimeError("e2 manifest was not written before scoring")
+    corpus = json.loads((FIXTURES / "corpus.json").read_text())["memories"]
+    by_key = {memory["key"]: memory for memory in corpus}
+    main_text = {}
+    for key, memory_id in ids.items():
+        memory = by_key.get(key)
+        if memory:
+            main_text[memory_id] = blen(f"{memory.get('title', '')}: {memory.get('summary', '')}")
+
+    def text_of(memory_id, table=main_text):
+        return table.get(memory_id, 0)
+
+    mismatches = []
+    search_rows = []
+
+    def add_search(question, split, weak_row, suite, group_id, ctx, finder, texts):
+        observed = observe_search(http, device, ctx, question, budget, finder, texts)
+        mismatches.extend(observed["mismatches"])
+        search_rows.append(_case(question, group_id, suite, split, weak_row, observed))
+
+    for question in list(questions) + list(weak):
+        add_search(question, "fit", question in weak, "main", question["id"], context, key_of, text_of)
+    for question in list(holdout["questions"]) + list(holdout["weak_queries"]):
+        add_search(question, "holdout", question in holdout["weak_queries"], "main", question["id"], context, key_of, text_of)
+
+    http, _health = restart_database(container, server_holder, server_cmd, server_env, work, origin)
+    session = http.call("/auth/bootstrap", {"email": "bench-owner@example.test", "password": PASSWORD})["token"]
+    device = http.call("/devices/register", {"name": "bench-agent"}, session)["token"]
+    subprocess.run([cairn_exe, "setup", origin], input=device + "\n", text=True, env=env, check=True, capture_output=True)
+    repo = work / "coding-harbor"
+    git_env = init_bench_repo(repo, env, cairn_exe)
+    loaded = bench_coding.load_suite(http, session, device, repo, git_env, sql, embedded)
+    spec = loaded["spec"]
+    coding_ids = loaded["ids"]
+    coding_key = {value: key for key, value in coding_ids.items()}
+    titles = loaded["titles"]
+    coding_text = {}
+    for memory in spec["memories"]:
+        coding_text[coding_ids[memory["key"]]] = blen(f"{memory['title']}: {memory['summary']}")
+
+    def coding_text_of(memory_id, table=coding_text):
+        return table.get(memory_id, 0)
+
+    by_group = {}
+    for group in groups:
+        for member in group["members"]:
+            by_group[member] = group
+    questions_by_id = {question["id"]: question for question in spec["questions"]}
+    weak_by_id = {question["id"]: question for question in spec["weak_queries"]}
+    coding_context = {
+        "project_id": loaded["harbor"],
+        "repository": "example.test/bench/harbor",
+        "branch": "main",
+    }
+    prompt_rows = []
+    read_rows = []
+    ordered = [question["id"] for question in spec["questions"]] + [question["id"] for question in spec["weak_queries"]]
+    for question_id in ordered:
+        question = questions_by_id.get(question_id) or weak_by_id[question_id]
+        weak_row = question_id in weak_by_id
+        group = by_group[question_id]
+        observed = observe_search(
+            http, device, coding_context, question, budget, coding_key, coding_text_of)
+        mismatches.extend(observed["mismatches"])
+        search_rows.append(_case(question, group["id"], "coding", group["split"], weak_row, observed))
+        if group["surface"] == "prompt":
+            observed = observe_prompt(
+                http, device, coding_context, question, coding_key, titles, coding_text_of)
+            prompt_rows.append(_case(question, group["id"], "coding", group["split"], weak_row, observed))
+        elif group["surface"] == "read":
+            observed = observe_read(
+                http, device, coding_context, question, coding_key, titles, sql,
+                loaded["person"], loaded["harbor"])
+            mismatches.extend(observed["mismatches"])
+            read_rows.append(_case(question, group["id"], "coding", group["split"], weak_row, observed))
+
+    def ordered_hold(rows):
+        main = [row for row in rows if row["suite"] == "main" and row["split"] == "holdout"]
+        coding = sorted(
+            (row for row in rows if row["suite"] == "coding" and row["split"] == "holdout"),
+            key=lambda row: (row["group"], row["id"]))
+        return main + coding
+
+    search_fit, search_hold = _partition(search_rows)
+    search_hold = ordered_hold(search_rows)
+    search = build_surface(search_fit, search_hold, threshold_policies(search_fit))
+    search["suites"] = {}
+    for suite in ("main", "coding"):
+        suite_rows = [row for row in search_rows if row["suite"] == suite]
+        fit, hold = _partition(suite_rows)
+        if suite == "main":
+            hold = [row for row in search_rows if row["suite"] == "main" and row["split"] == "holdout"]
+        else:
+            hold = sorted(hold, key=lambda row: (row["group"], row["id"]))
+        policy = {"kind": search["cut"]["kind"], "name": search["cut"]["chosen"], "cut": search["cut"]["value"]}
+        search["suites"][suite] = {"fit": _view_pair(fit, policy), "holdout": _view_pair(hold, policy)}
+    search["suites"]["union"] = {"fit": search["fit"], "holdout": search["holdout"]}
+
+    prompt_fit, prompt_hold = _partition(prompt_rows)
+    prompt_hold = sorted(prompt_hold, key=lambda row: (row["group"], row["id"]))
+    prompt = build_surface(prompt_fit, prompt_hold, threshold_policies(prompt_fit))
+    read_fit, read_hold = _partition(read_rows)
+    read_hold = sorted(read_hold, key=lambda row: (row["group"], row["id"]))
+    read = build_surface(read_fit, read_hold, read_policies())
+
+    def leak(surface):
+        base = surface["holdout"]["end_to_end"]["baseline"]["unauthorized_shown"]
+        new = surface["holdout"]["end_to_end"]["challenger"]["unauthorized_shown"]
+        return new > base
+
+    surfaces = {"search": search, "prompt": prompt, "read": read}
+    for surface in surfaces.values():
+        surface["leak"] = leak(surface)
+    summary = {
+        "decision": "e2",
+        "split": {
+            "fit": "questions.json plus coding groups marked fit",
+            "holdout": "questions-holdout.json plus coding groups marked holdout",
+            "manifest": str(manifest_path),
+        },
+        "n_queries": search["n_queries"],
+        "baseline": search["holdout"]["end_to_end"]["baseline"],
+        "challenger": search["holdout"]["end_to_end"]["challenger"],
+        "slices": {
+            "search_pre_budget": search["holdout"]["pre_budget"],
+            "search_main": search["suites"]["main"]["holdout"],
+            "search_coding": search["suites"]["coding"]["holdout"],
+            "prompt": prompt["holdout"],
+            "read": read["holdout"],
+        },
+        "delta_ci95": search["delta_ci95"],
+        "pass": {name: surface["pass"] for name, surface in surfaces.items()},
+        "live_change": False,
+        "surfaces": surfaces,
+        "settings": settings,
+        "mismatch_count": len(mismatches),
+        "mismatches": mismatches,
+    }
+    full = dict(summary, rows={
+        "search": [_public_row(row) for row in search_rows],
+        "prompt": [_public_row(row) for row in prompt_rows],
+        "read": [_public_row(row) for row in read_rows],
+    })
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(full, indent=2) + "\n")
+    print(json.dumps(summary, indent=2))
+    for name, surface in surfaces.items():
+        print(f"{name} {surface['pass']} cut={surface['cut']['chosen']}")
 
 
 def print_table(r):
