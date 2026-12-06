@@ -1611,6 +1611,8 @@ const RELATED_AT: f32 = 0.60;
 /// The closest active neighbour at cosine >= `SIMILAR_AT` in this save's cohort, if the caller
 /// supplied a vector. Exact-identity rows are left for the conflict path. Global, system, handoff,
 /// status, `supersedes` and `contradicts` saves get no similar hint.
+/// An eligible vector lookup can append an advisory ID and title. On its own it never merges,
+/// supersedes, or changes rank.
 async fn nearest_similar(
     tx: &mut PgConnection,
     person_id: &str,
@@ -1818,7 +1820,7 @@ pub(crate) async fn insert_memory(
     } else {
         Rank::Normal
     };
-    let mut inserted = insert_memory_row(
+    if insert_memory_row(
         tx,
         &id,
         person_id,
@@ -1827,123 +1829,22 @@ pub(crate) async fn insert_memory(
         device_id,
         rank.as_str(),
     )
-    .await?;
-    if inserted.is_none() {
-        let existing = sqlx::query(
-            "SELECT memory_id, status, origin, rank, reason, detail FROM memories
-              WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '') AND identity_hash = $4",
+    .await?
+    .is_none()
+        && let Some(saved) = resolve_identity_conflict(
+            tx,
+            &id,
+            person_id,
+            project_id,
+            new,
+            device_id,
+            rank.as_str(),
+            coach,
+            &mut hints,
         )
-        .bind(person_id)
-        .bind(new.scope.as_str())
-        .bind(project_id)
-        .bind(&new.identity_hash)
-        .fetch_one(&mut *tx)
-        .await?;
-        let status: Status = parse(&existing, "status")?;
-        if status == Status::Forgotten {
-            return Err(StoreError::Conflict("forgotten".into()));
-        }
-        let existing_id: String = existing.try_get("memory_id")?;
-        let coached = parse::<Origin>(&existing, "origin")? == Origin::Agent
-            && parse::<Rank>(&existing, "rank")? == Rank::Candidate;
-        if status == Status::Superseded && new.supersedes.is_some() {
-            return Err(StoreError::Validation(format!(
-                "This text matches {existing_id}, an older version that was already replaced; change the text to save a new version."
-            )));
-        }
-        let self_correction = new.supersedes.as_deref() == Some(existing_id.as_str());
-        // Reason and detail are not identity. A supersede that changes either is a new version.
-        if self_correction {
-            let old_reason: String = existing.try_get("reason")?;
-            let old_detail: String = existing.try_get("detail")?;
-            let detail_changed = new
-                .detail
-                .as_deref()
-                .is_some_and(|detail| detail != old_detail);
-            if new.reason != old_reason || detail_changed {
-                if retire_identity_holder(
-                    tx,
-                    person_id,
-                    new.scope.as_str(),
-                    project_id,
-                    &new.identity_hash,
-                    &existing_id,
-                )
-                .await?
-                {
-                    inserted = if new.detail.is_none() {
-                        let mut successor = new.clone();
-                        successor.detail = Some(old_detail.clone());
-                        insert_memory_row(
-                            tx,
-                            &id,
-                            person_id,
-                            project_id,
-                            &successor,
-                            device_id,
-                            rank.as_str(),
-                        )
-                        .await?
-                    } else {
-                        insert_memory_row(
-                            tx,
-                            &id,
-                            person_id,
-                            project_id,
-                            new,
-                            device_id,
-                            rank.as_str(),
-                        )
-                        .await?
-                    };
-                } else {
-                    return Err(StoreError::Conflict(format!(
-                        "{existing_id} was changed at the same time; get its current version and save again."
-                    )));
-                }
-            }
-        }
-        if inserted.is_none() {
-            if !new.chat_candidate
-                && new.origin != Origin::System
-                && (!coached || (self_correction && coach && hints.is_empty()))
-            {
-                promote_candidates(&mut *tx, std::slice::from_ref(&existing_id), true).await?;
-                sqlx::query(
-                    "UPDATE memories SET proof_count = proof_count + 1 WHERE memory_id = $1",
-                )
-                .bind(&existing_id)
-                .execute(&mut *tx)
-                .await?;
-            }
-            // Same reason and detail: the named row already is this save.
-            if self_correction {
-                sqlx::query("UPDATE memories SET reason = $2, detail = coalesce($3, detail), updated_at = now() WHERE memory_id = $1")
-                    .bind(&existing_id)
-                    .bind(&new.reason)
-                    .bind(&new.detail)
-                    .execute(&mut *tx)
-                    .await?;
-            } else if let Some(detail) = new.detail.as_deref().filter(|detail| !detail.is_empty()) {
-                sqlx::query("UPDATE memories SET detail = $2 WHERE memory_id = $1 AND detail = ''")
-                    .bind(&existing_id)
-                    .bind(detail)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            if !coached {
-                hints.clear();
-            }
-            save_links(tx, person_id, &existing_id, project_id, new).await?;
-            return Ok(Saved {
-                id: existing_id,
-                status,
-                deduplicated: true,
-                hints,
-                related: Vec::new(),
-                suggest: None,
-            });
-        }
+        .await?
+    {
+        return Ok(saved);
     }
     let (kinds, names): (Vec<&str>, Vec<&str>) = new
         .entities
@@ -1966,41 +1867,7 @@ pub(crate) async fn insert_memory(
         enqueue_tx(tx, JobKind::Link, &id).await?;
     }
     if new.kind == Kind::Status {
-        // The newest status of a place replaces the older ones.
-        let older: Vec<String> = sqlx::query_scalar(
-            "SELECT memory_id FROM memories
-              WHERE kind = 'status' AND memory_id <> $1 AND status IN ('active','stale')
-                AND scope = $2 AND project_id IS NOT DISTINCT FROM $3
-                AND chat_id_hash IS NOT DISTINCT FROM $4
-                AND ($2 = 'project' OR owner_id = $5)
-              FOR UPDATE",
-        )
-        .bind(&id)
-        .bind(new.scope.as_str())
-        .bind(project_id)
-        .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
-        .bind(person_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        for old in older {
-            sqlx::query(
-                "INSERT INTO links (source_id, target_id, relation, origin)
-                 VALUES ($1, $2, 'supersedes', 'system')
-                 ON CONFLICT (source_id, target_id, relation) DO NOTHING",
-            )
-            .bind(&id)
-            .bind(&old)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "UPDATE memories SET status = 'superseded', stale_cause = NULL,
-                        status_changed_at = now(), updated_at = now()
-                  WHERE memory_id = $1 AND status IN ('active','stale')",
-            )
-            .bind(&old)
-            .execute(&mut *tx)
-            .await?;
-        }
+        supersede_older_statuses(tx, &id, new, project_id, person_id).await?;
     }
     if let Some(vector) = embedding
         && let Some((similar_id, title)) =
@@ -2032,6 +1899,202 @@ pub(crate) async fn insert_memory(
         related,
         suggest,
     })
+}
+
+/// The same owner, scope, effective project, and chat-hash identity returns the original ID.
+/// Forgotten rows conflict. No new row and no new job.
+///
+/// `None` means a successor was re-inserted and the caller finishes that row.
+#[allow(clippy::too_many_arguments)] // the save path threads its context through; a struct would only rename it
+async fn resolve_identity_conflict(
+    tx: &mut PgConnection,
+    id: &str,
+    person_id: &str,
+    project_id: Option<&str>,
+    new: &NewMemory,
+    device_id: Option<&str>,
+    rank: &str,
+    coach: bool,
+    hints: &mut Vec<String>,
+) -> Result<Option<Saved>> {
+    let existing = sqlx::query(
+        "SELECT memory_id, status, origin, rank, reason, detail FROM memories
+          WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '') AND identity_hash = $4",
+    )
+    .bind(person_id)
+    .bind(new.scope.as_str())
+    .bind(project_id)
+    .bind(&new.identity_hash)
+    .fetch_one(&mut *tx)
+    .await?;
+    let status: Status = parse(&existing, "status")?;
+    if status == Status::Forgotten {
+        return Err(StoreError::Conflict("forgotten".into()));
+    }
+    let existing_id: String = existing.try_get("memory_id")?;
+    let coached = parse::<Origin>(&existing, "origin")? == Origin::Agent
+        && parse::<Rank>(&existing, "rank")? == Rank::Candidate;
+    if status == Status::Superseded && new.supersedes.is_some() {
+        return Err(StoreError::Validation(format!(
+            "This text matches {existing_id}, an older version that was already replaced; change the text to save a new version."
+        )));
+    }
+    let self_correction = new.supersedes.as_deref() == Some(existing_id.as_str());
+    let reinserted = if self_correction {
+        let old_reason: String = existing.try_get("reason")?;
+        let old_detail: String = existing.try_get("detail")?;
+        reinsert_changed_correction(
+            tx,
+            id,
+            person_id,
+            project_id,
+            new,
+            device_id,
+            rank,
+            &existing_id,
+            &old_reason,
+            &old_detail,
+        )
+        .await?
+    } else {
+        None
+    };
+    if reinserted.is_some() {
+        return Ok(None);
+    }
+    if !new.chat_candidate
+        && new.origin != Origin::System
+        && (!coached || (self_correction && coach && hints.is_empty()))
+    {
+        promote_candidates(&mut *tx, std::slice::from_ref(&existing_id), true).await?;
+        sqlx::query("UPDATE memories SET proof_count = proof_count + 1 WHERE memory_id = $1")
+            .bind(&existing_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    // Same reason and detail: the named row already is this save.
+    if self_correction {
+        sqlx::query("UPDATE memories SET reason = $2, detail = coalesce($3, detail), updated_at = now() WHERE memory_id = $1")
+            .bind(&existing_id)
+            .bind(&new.reason)
+            .bind(&new.detail)
+            .execute(&mut *tx)
+            .await?;
+    } else if let Some(detail) = new.detail.as_deref().filter(|detail| !detail.is_empty()) {
+        sqlx::query("UPDATE memories SET detail = $2 WHERE memory_id = $1 AND detail = ''")
+            .bind(&existing_id)
+            .bind(detail)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if !coached {
+        hints.clear();
+    }
+    save_links(tx, person_id, &existing_id, project_id, new).await?;
+    Ok(Some(Saved {
+        id: existing_id,
+        status,
+        deduplicated: true,
+        hints: std::mem::take(hints),
+        related: Vec::new(),
+        suggest: None,
+    }))
+}
+
+/// An explicit `supersedes` follows the permission, target, and link rules.
+/// An identical self-correction can return the original.
+/// A changed reason or detail creates a successor and keeps any old detail that was omitted.
+/// The retired holder and the links change atomically.
+#[allow(clippy::too_many_arguments)] // the save path threads its context through; a struct would only rename it
+async fn reinsert_changed_correction(
+    tx: &mut PgConnection,
+    id: &str,
+    person_id: &str,
+    project_id: Option<&str>,
+    new: &NewMemory,
+    device_id: Option<&str>,
+    rank: &str,
+    existing_id: &str,
+    old_reason: &str,
+    old_detail: &str,
+) -> Result<Option<String>> {
+    // Reason and detail are not identity. A supersede that changes either is a new version.
+    let detail_changed = new
+        .detail
+        .as_deref()
+        .is_some_and(|detail| detail != old_detail);
+    if new.reason == old_reason && !detail_changed {
+        return Ok(None);
+    }
+    if !retire_identity_holder(
+        tx,
+        person_id,
+        new.scope.as_str(),
+        project_id,
+        &new.identity_hash,
+        existing_id,
+    )
+    .await?
+    {
+        return Err(StoreError::Conflict(format!(
+            "{existing_id} was changed at the same time; get its current version and save again."
+        )));
+    }
+    if new.detail.is_none() {
+        let mut successor = new.clone();
+        successor.detail = Some(old_detail.to_owned());
+        insert_memory_row(tx, id, person_id, project_id, &successor, device_id, rank).await
+    } else {
+        insert_memory_row(tx, id, person_id, project_id, new, device_id, rank).await
+    }
+}
+
+/// Saves to the same place are serialized, even the first two.
+/// There is one new active status, with system `supersedes` links to the older active or stale ones.
+/// An exact duplicate does not replace itself.
+async fn supersede_older_statuses(
+    tx: &mut PgConnection,
+    id: &str,
+    new: &NewMemory,
+    project_id: Option<&str>,
+    person_id: &str,
+) -> Result<()> {
+    // The newest status of a place replaces the older ones.
+    let older: Vec<String> = sqlx::query_scalar(
+        "SELECT memory_id FROM memories
+          WHERE kind = 'status' AND memory_id <> $1 AND status IN ('active','stale')
+            AND scope = $2 AND project_id IS NOT DISTINCT FROM $3
+            AND chat_id_hash IS NOT DISTINCT FROM $4
+            AND ($2 = 'project' OR owner_id = $5)
+          FOR UPDATE",
+    )
+    .bind(id)
+    .bind(new.scope.as_str())
+    .bind(project_id)
+    .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
+    .bind(person_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for old in older {
+        sqlx::query(
+            "INSERT INTO links (source_id, target_id, relation, origin)
+             VALUES ($1, $2, 'supersedes', 'system')
+             ON CONFLICT (source_id, target_id, relation) DO NOTHING",
+        )
+        .bind(id)
+        .bind(&old)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE memories SET status = 'superseded', stale_cause = NULL,
+                    status_changed_at = now(), updated_at = now()
+              WHERE memory_id = $1 AND status IN ('active','stale')",
+        )
+        .bind(&old)
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
 }
 
 /// The Library guard over a new memory's text, checked against the caller's own projects only:
