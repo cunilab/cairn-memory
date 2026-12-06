@@ -18,6 +18,30 @@ pub struct Tool {
     pub schema: fn() -> Value,
 }
 
+fn selector_list() -> Value {
+    json!({"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","maxLength":128}})
+}
+
+fn applies_when_schema() -> Value {
+    let mut agents = selector_list();
+    agents["items"]["enum"] = json!([
+        "claude",
+        "codex",
+        "grok",
+        "antigravity",
+        "hermes",
+        "opencode"
+    ]);
+    json!({
+        "type": ["object", "null"],
+        "minProperties": 1,
+        "additionalProperties": false,
+        "description": "Limits automatic recall to matching event paths, command prefixes, and agents. Each entry is at most 128 UTF-8 bytes; the object is at most 2048 bytes.",
+        "properties": {"paths": selector_list(), "commands": selector_list(), "agents": agents},
+        "examples": [{"paths":["crates/store/"],"commands":["cargo test"],"agents":["codex"]}]
+    })
+}
+
 pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "memory_search",
@@ -69,6 +93,7 @@ pub const TOOLS: [Tool; 5] = [
                 "contradicts":{"type":"string"},
                 "scope":{"type":"string","enum":["project","personal","global"]},
                 "aliases":{"type":"array","maxItems":5,"items":{"type":"string","maxLength":120}},
+                "applies_when": applies_when_schema(),
                 "items":{"type":"array","maxItems":3,"items":{"type":"object","properties":{
                     "kind":{"type":"string"},
                     "title":{"type":"string","maxLength":200},
@@ -80,7 +105,8 @@ pub const TOOLS: [Tool; 5] = [
                     "supersedes":{"type":"string"},
                     "contradicts":{"type":"string"},
                     "scope":{"type":"string"},
-                    "aliases":{"type":"array","maxItems":5,"items":{"type":"string","maxLength":120}}},
+                    "aliases":{"type":"array","maxItems":5,"items":{"type":"string","maxLength":120}},
+                    "applies_when": applies_when_schema()},
                   "required":["kind","title","summary"]}}}})
         },
     },
@@ -266,8 +292,10 @@ mod tests {
     fn tools_list_includes_skills_and_preserves_the_memory_budget() {
         let list = tools_list();
         let memory_tools = json!({"tools": TOOLS.iter().map(tool_schema).collect::<Vec<_>>()});
-        // 0.1.16 adds the field-shape note to memory_save.
-        assert!(memory_tools.to_string().len() <= 3528);
+        // 0.1.16 adds the field-shape note to memory_save. 0.1.17 adds applies_when
+        // to the single save and each batch item.
+        let memory_len = memory_tools.to_string().len();
+        assert!(memory_len <= 5058, "{memory_len}");
         let names: Vec<_> = list["tools"]
             .as_array()
             .unwrap()
@@ -391,6 +419,45 @@ mod tests {
         assert_eq!(
             schema["properties"]["items"]["items"]["required"],
             json!(["kind", "title", "summary"])
+        );
+    }
+
+    #[test]
+    fn memory_save_applies_when_schema_is_shared_by_single_and_batch() {
+        let schema = (find("memory_save").unwrap().schema)();
+        let top = &schema["properties"]["applies_when"];
+        let item = &schema["properties"]["items"]["items"]["properties"]["applies_when"];
+        assert_eq!(top, item);
+        assert_eq!(top["type"], json!(["object", "null"]));
+        assert_eq!(top["minProperties"], 1);
+        assert_eq!(top["additionalProperties"], false);
+        assert_eq!(
+            top["description"],
+            "Limits automatic recall to matching event paths, command prefixes, and agents. Each entry is at most 128 UTF-8 bytes; the object is at most 2048 bytes."
+        );
+        for key in ["paths", "commands", "agents"] {
+            let property = &top["properties"][key];
+            assert_eq!(property["type"], "array");
+            assert_eq!(property["minItems"], 1);
+            assert_eq!(property["maxItems"], 8);
+            assert_eq!(property["uniqueItems"], true);
+            assert_eq!(property["items"]["type"], "string");
+            assert_eq!(property["items"]["maxLength"], 128);
+        }
+        assert_eq!(
+            top["properties"]["agents"]["items"]["enum"],
+            json!([
+                "claude",
+                "codex",
+                "grok",
+                "antigravity",
+                "hermes",
+                "opencode"
+            ])
+        );
+        assert_eq!(
+            top["examples"],
+            json!([{"paths":["crates/store/"],"commands":["cargo test"],"agents":["codex"]}])
         );
     }
 

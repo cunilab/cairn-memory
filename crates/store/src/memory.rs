@@ -6,8 +6,8 @@ use cairn_core::id::{new_id, now_seconds};
 use cairn_core::memory::coaching::save_hints;
 use cairn_core::memory::model::Rank;
 use cairn_core::memory::{
-    Context, Entity, EntityKind, Fields, Kind, Link, Memory, Relation, SaveInput, Scope, Status,
-    TrustLevel, Usage,
+    AppliesWhen, AppliesWhenField, Context, Entity, EntityKind, Fields, Kind, Link, Memory,
+    Relation, SaveInput, Scope, Status, TrustLevel, Usage,
 };
 use cairn_core::process::consolidate::SIMILAR_AT;
 use cairn_core::process::jobs::JobKind;
@@ -101,7 +101,7 @@ macro_rules! memory_columns {
         concat!(
             "SELECT m.memory_id, m.owner_id, m.project_id, m.scope, m.kind,
     m.title, m.summary, m.reason, ", $detail, " AS detail, m.fields, m.evidence, m.evidence_count, m.evidence_hash,
-    m.identity_hash, m.chat_id_hash, m.applies_here, m.repo, m.repo_branch, m.repo_worktree, m.repo_commit, m.status, m.rank,
+    m.identity_hash, m.chat_id_hash, m.applies_here, m.applies_when, m.repo, m.repo_branch, m.repo_worktree, m.repo_commit, m.status, m.rank,
     m.proof_count, EXTRACT(EPOCH FROM m.faded_at)::bigint AS faded_at, (m.edited_by IS NOT NULL) AS edited_by,
     m.origin, m.stale_cause,
     EXTRACT(EPOCH FROM m.pinned_at)::bigint AS pinned_at, m.pin_position,
@@ -214,6 +214,7 @@ pub(crate) fn memory_from_row(row: &PgRow) -> Result<Memory> {
             .transpose()
             .map_err(|error| StoreError::Validation(error.into()))?,
         applies_here: row.try_get("applies_here")?,
+        applies_when: applies_when_from_row(row)?,
         usage: Usage {
             fetched: row.try_get::<i32, _>("fetched")?.max(0) as u32,
             shown: row.try_get::<i32, _>("shown")?.max(0) as u32,
@@ -1302,12 +1303,20 @@ pub(crate) async fn link_tx(
     Ok(())
 }
 
+fn applies_when_from_row(row: &PgRow) -> Result<Option<AppliesWhen>> {
+    row.try_get::<Option<serde_json::Value>, _>("applies_when")?
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| StoreError::Validation(error.to_string()))
+}
+
 struct Target {
     scope: Scope,
     project_id: Option<String>,
     status: Status,
     identity_hash: String,
     detail: String,
+    applies_when: Option<AppliesWhen>,
 }
 
 /// One correction-target read. `for_update` holds the row until the transaction ends.
@@ -1320,7 +1329,7 @@ async fn correction_row(
 ) -> Result<Option<PgRow>> {
     let lock = if for_update { " FOR UPDATE" } else { "" };
     Ok(sqlx::query(&format!(
-        "SELECT m.owner_id, m.scope, m.project_id, m.status, m.identity_hash, m.detail
+        "SELECT m.owner_id, m.scope, m.project_id, m.status, m.identity_hash, m.detail, m.applies_when
            FROM memories m WHERE m.memory_id = $2 AND {}
             AND m.chat_id_hash IS NOT DISTINCT FROM $3{lock}",
         visible("m", "$1")
@@ -1397,6 +1406,7 @@ async fn correction_target(
         status,
         identity_hash: row.try_get("identity_hash")?,
         detail: row.try_get("detail")?,
+        applies_when: applies_when_from_row(&row)?,
     }))
 }
 
@@ -1485,6 +1495,9 @@ pub(crate) async fn save_in_tx(
         {
             new.detail = Some(target.detail);
         }
+        if new.applies_when.is_missing() {
+            new.applies_when = AppliesWhenField::inherited(target.applies_when);
+        }
     }
     if new.scope == Scope::Global
         && new.origin == Origin::Agent
@@ -1572,8 +1585,8 @@ async fn insert_memory_row(
     Ok(sqlx::query_scalar(
         "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary, reason, fields,
                                evidence, evidence_count, evidence_hash, identity_hash,
-                               repo, repo_branch, repo_worktree, repo_commit, expires_at, origin, device_id, rank, detail, chat_id_hash, applies_here)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, to_timestamp($18), $19, $20, $21, $22, $23, $24)
+                               repo, repo_branch, repo_worktree, repo_commit, expires_at, origin, device_id, rank, detail, chat_id_hash, applies_here, applies_when)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, to_timestamp($18), $19, $20, $21, $22, $23, $24, $25)
          ON CONFLICT (owner_id, scope, (coalesce(project_id, '')), identity_hash) DO NOTHING
          RETURNING memory_id",
     )
@@ -1601,6 +1614,7 @@ async fn insert_memory_row(
     .bind(new.detail.as_deref().unwrap_or_default())
     .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
     .bind(new.applies_here)
+    .bind(new.applies_when.stored_value())
     .fetch_optional(&mut *tx)
     .await?)
 }
@@ -1918,7 +1932,7 @@ async fn resolve_identity_conflict(
     hints: &mut Vec<String>,
 ) -> Result<Option<Saved>> {
     let existing = sqlx::query(
-        "SELECT memory_id, status, origin, rank, reason, detail FROM memories
+        "SELECT memory_id, status, origin, rank, reason, detail, applies_when FROM memories
           WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '') AND identity_hash = $4",
     )
     .bind(person_id)
@@ -1930,6 +1944,14 @@ async fn resolve_identity_conflict(
     let status: Status = parse(&existing, "status")?;
     if status == Status::Forgotten {
         return Err(StoreError::Conflict("forgotten".into()));
+    }
+    if new.applies_when.is_explicit() {
+        let stored = applies_when_from_row(&existing)?;
+        if stored != new.applies_when.stored() {
+            return Err(StoreError::Conflict(
+                "applies_when differs from the stored memory".into(),
+            ));
+        }
     }
     let existing_id: String = existing.try_get("memory_id")?;
     let coached = parse::<Origin>(&existing, "origin")? == Origin::Agent
@@ -2356,6 +2378,7 @@ impl Store {
             contradicts: None,
             scope: Some(old.scope),
             aliases: Vec::new(),
+            applies_when: Default::default(),
         };
         let mut prepared = prepare_save(
             input,

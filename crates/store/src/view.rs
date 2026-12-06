@@ -3,7 +3,7 @@
 
 use crate::memory::{account_is_admin, may_edit_pin};
 use crate::{Result, Store, epoch};
-use cairn_core::memory::{Link, Memory, Relation, Scope, Status, TrustLevel};
+use cairn_core::memory::{AppliesWhen, Link, Memory, Relation, Scope, Status, TrustLevel};
 use cairn_core::process::Origin;
 use serde::Serialize;
 use sqlx::Row;
@@ -59,6 +59,10 @@ pub struct MemoryView {
     pub project_name: Option<String>,
     /// A personal memory that applies only in the project or chat where it was saved.
     pub applies_here: bool,
+    /// Automatic recall limits. Absent when the memory is unrestricted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub applies_when: Option<AppliesWhen>,
     pub owner_is_me: bool,
     /// The device that saved it; only its owner sees the name.
     pub device_name: Option<String>,
@@ -372,6 +376,7 @@ impl Store {
                     owner_is_me,
                     project_name,
                     applies_here: memory.applies_here,
+                    applies_when: memory.applies_when.clone(),
                     project_archived,
                     pinned_at: memory.pinned_at,
                     pin_position: memory.pin_position,

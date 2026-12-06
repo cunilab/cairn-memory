@@ -49,6 +49,7 @@ async fn migrate_twice_is_a_no_op() {
             "0031_rule_acronym_terms",
             "0032_status_kind",
             "0033_applies_here",
+            "0034_applies_when",
         ]
     );
     let tables: i64 = sqlx::query_scalar(
@@ -1050,6 +1051,7 @@ async fn fixes_migration_additive() {
     versions.push("0031_rule_acronym_terms".into());
     versions.push("0032_status_kind".into());
     versions.push("0033_applies_here".into());
+    versions.push("0034_applies_when".into());
     versions.sort();
     let after_versions: Vec<String> =
         sqlx::query_scalar("SELECT version FROM schema_version ORDER BY version")
@@ -1238,6 +1240,81 @@ async fn test_0028_widens_text_caps_on_populated_db() {
             .is_err()
     );
     store.migrate().await.expect("idempotent");
+    sqlx::raw_sql(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.pool().close().await;
+}
+
+#[tokio::test]
+async fn migration_0034_applies_cleanly() {
+    let Ok(url) = std::env::var("CAIRN_TEST_DATABASE_URL") else {
+        assert!(
+            std::env::var("CAIRN_TEST_REQUIRE_DB").as_deref() != Ok("1"),
+            "database required"
+        );
+        println!("SKIP (no CAIRN_TEST_DATABASE_URL)");
+        return;
+    };
+    let schema = format!(
+        "t_a11_{}",
+        &cairn_core::id::sha256_hex(&[&cairn_core::id::new_id("t")])[..16]
+    );
+    let store = Store::connect(&url, &schema).await.expect("connect");
+    for sql in [
+        format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
+        format!("CREATE SCHEMA {schema}"),
+        "CREATE EXTENSION IF NOT EXISTS vector SCHEMA public".to_owned(),
+    ] {
+        sqlx::raw_sql(&sql).execute(store.pool()).await.unwrap();
+    }
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".sql") && name.as_str() < "0034")
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 33, "{files:?}");
+    for file in &files {
+        let sql = std::fs::read_to_string(dir.join(file)).unwrap();
+        sqlx::raw_sql(&sql).execute(store.pool()).await.unwrap();
+        sqlx::query("INSERT INTO schema_version (version) VALUES ($1)")
+            .bind(file.trim_end_matches(".sql"))
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO accounts (person_id, email, password_hash)
+         VALUES ('p', 'old@example.test', 'x')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO memories (memory_id, owner_id, scope, kind, title, summary, evidence_hash, identity_hash)
+         VALUES ('m_old', 'p', 'personal', 'fact', 'Old row', 'Old row summary', 'e', 'i')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    store.migrate().await.expect("0034");
+    store.migrate().await.expect("second migrate");
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM schema_version WHERE version = '0034_applies_when'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1);
+    let unrestricted: bool =
+        sqlx::query_scalar("SELECT applies_when IS NULL FROM memories WHERE memory_id = 'm_old'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert!(unrestricted);
     sqlx::raw_sql(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
         .execute(store.pool())
         .await

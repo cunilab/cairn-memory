@@ -63,6 +63,16 @@ const IN_LABEL: Record<string, string> = {
   contradicts: "Contradicts",
 };
 
+function appliesWhenText(value: MemoryView["applies_when"]): string | null {
+  if (!value) return null;
+  const line = (name: string, items: string[] | undefined) =>
+    items && items.length > 0 ? `${name}: ${items.join(", ")}` : "";
+  const text = [line("paths", value.paths), line("commands", value.commands), line("agents", value.agents)]
+    .filter(Boolean)
+    .join("\n");
+  return text || null;
+}
+
 function words(key: string): string {
   const text = key.replaceAll("_", " ");
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -181,6 +191,7 @@ function Body({
 }) {
   const fields = Object.entries(memory.fields ?? {});
   const evidence = memory.evidence ?? [];
+  const applies = appliesWhenText(memory.applies_when);
   return (
     <div className="flex flex-col gap-4 px-4 pb-6">
       <p id="memory-field-summary" className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{memory.summary}</p>
@@ -232,6 +243,12 @@ function Body({
             </div>
           ))}
         </dl>
+      ) : null}
+      {applies ? (
+        <div id="memory-field-applies-when">
+          <h3 className="text-xs font-medium text-muted-foreground">Applies when</h3>
+          <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{applies}</p>
+        </div>
       ) : null}
       {memory.status === "stale" ? (
         <Section title="Why stale">

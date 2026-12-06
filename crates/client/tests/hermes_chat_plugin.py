@@ -451,6 +451,11 @@ class Gateway(Hermes):
         self.assertEqual(detail["type"], "string")
         self.assertEqual(detail["maxLength"], 8000)
         self.assertNotIn("detail", save["parameters"]["required"])
+        mcp_save = next(tool for tool in TOOLS if tool["name"] == "memory_save")
+        mcp_when = mcp_save["inputSchema"]["properties"]["applies_when"]
+        batch_when = mcp_save["inputSchema"]["properties"]["items"]["items"]["properties"]["applies_when"]
+        self.assertEqual(batch_when, mcp_when)
+        self.assertEqual(save["parameters"]["properties"]["applies_when"], mcp_when)
         provider.handle_tool_call("memory_save", {
             "kind": "note", "title": "t", "summary": "s", "detail": "extra context", "sender": "raw"})
         self.assertEqual(self.requests[-1][1]["arguments"], {

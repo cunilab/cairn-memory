@@ -5,11 +5,11 @@ use crate::memory::{MEMORY_SELECT_WITH_DETAIL, SaveSource, visible_with_archive}
 use crate::{Result, Store, StoreError};
 use cairn_core::capture::{ChatHash, WorkContext};
 use cairn_core::id::now_seconds;
-use cairn_core::memory::{Fields, Kind, Link, SaveInput, Scope, Status};
+use cairn_core::memory::{AppliesWhen, Fields, Kind, Link, SaveInput, Scope, Status};
 use cairn_core::process::{Origin, prepare_save};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// Most memories one import call takes; bigger files are split by the person.
 pub const IMPORT_MAX: usize = 5_000;
@@ -35,6 +35,8 @@ pub struct ExportedMemory {
     pub branch: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applies_when: Option<AppliesWhen>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -61,8 +63,16 @@ pub struct ImportReport {
 }
 
 /// The keys an export carries that a save takes; the rest (id, status, links, times) are ignored.
-const SAVE_KEYS: [&str; 8] = [
-    "kind", "title", "summary", "reason", "detail", "fields", "evidence", "scope",
+const SAVE_KEYS: [&str; 9] = [
+    "kind",
+    "title",
+    "summary",
+    "reason",
+    "detail",
+    "fields",
+    "evidence",
+    "scope",
+    "applies_when",
 ];
 
 impl Store {
@@ -107,6 +117,7 @@ impl Store {
                     branch: m.context.branch,
                     created_at: m.created_at,
                     updated_at: m.updated_at,
+                    applies_when: m.applies_when,
                 })
                 .collect(),
         })
@@ -127,7 +138,7 @@ impl Store {
             )));
         }
         let mut report = ImportReport::default();
-        let mut seen = HashSet::new();
+        let mut seen = HashMap::new();
         for (index, item) in items.iter().enumerate() {
             match self.import_one(person_id, item, dry_run, &mut seen).await {
                 Ok(true) => report.new += 1,
@@ -138,10 +149,14 @@ impl Store {
                     | StoreError::Forbidden(m) => {
                         report.invalid.push(Invalid { index, error: m });
                     }
-                    StoreError::Conflict(_) => report.invalid.push(Invalid {
-                        index,
-                        error: "you forgot this memory earlier; it stays forgotten".into(),
-                    }),
+                    StoreError::Conflict(message) => {
+                        let error = if message == "forgotten" {
+                            "you forgot this memory earlier; it stays forgotten".into()
+                        } else {
+                            message
+                        };
+                        report.invalid.push(Invalid { index, error });
+                    }
                     other => return Err(other),
                 },
             }
@@ -155,15 +170,18 @@ impl Store {
         person_id: &str,
         item: &Value,
         dry_run: bool,
-        seen: &mut HashSet<(String, String, String)>,
+        seen: &mut HashMap<(String, String, String), Option<AppliesWhen>>,
     ) -> Result<bool> {
         let object = item
             .as_object()
             .ok_or_else(|| StoreError::Validation("each memory must be an object".into()))?;
         let mut keep = Map::new();
         for key in SAVE_KEYS {
-            if let Some(value) = object.get(key).filter(|v| !v.is_null()) {
-                keep.insert(key.to_owned(), value.clone());
+            if let Some(value) = object.get(key) {
+                // An explicit null clears a condition. Other nulls stay omissions.
+                if key == "applies_when" || !value.is_null() {
+                    keep.insert(key.to_owned(), value.clone());
+                }
             }
         }
         let input: SaveInput = serde_json::from_value(Value::Object(keep))
@@ -220,11 +238,17 @@ impl Store {
             work.project_id.clone().unwrap_or_default(),
             new.identity_hash.clone(),
         );
-        if !seen.insert(key.clone()) {
+        let incoming = new.applies_when.stored();
+        if let Some(previous) = seen.get(&key) {
+            if new.applies_when.is_explicit() && previous != &incoming {
+                return Err(StoreError::Conflict(
+                    "applies_when differs from the stored memory".into(),
+                ));
+            }
             return Ok(false);
         }
-        let status: Option<String> = sqlx::query_scalar(
-            "SELECT status FROM memories
+        let existing: Option<(String, Option<serde_json::Value>)> = sqlx::query_as(
+            "SELECT status, applies_when FROM memories
               WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = $3 AND identity_hash = $4",
         )
         .bind(person_id)
@@ -233,10 +257,27 @@ impl Store {
         .bind(&key.2)
         .fetch_optional(&self.pool)
         .await?;
-        match status.as_deref() {
-            Some("forgotten") => Err(StoreError::Conflict("forgotten".into())),
-            Some(_) => Ok(false),
-            None => Ok(true),
+        match existing {
+            Some((status, _)) if status == "forgotten" => {
+                Err(StoreError::Conflict("forgotten".into()))
+            }
+            Some((_, stored)) => {
+                let stored = stored
+                    .map(serde_json::from_value::<AppliesWhen>)
+                    .transpose()
+                    .map_err(|error| StoreError::Validation(error.to_string()))?;
+                if new.applies_when.is_explicit() && stored != incoming {
+                    return Err(StoreError::Conflict(
+                        "applies_when differs from the stored memory".into(),
+                    ));
+                }
+                seen.insert(key, stored);
+                Ok(false)
+            }
+            None => {
+                seen.insert(key, incoming);
+                Ok(true)
+            }
         }
     }
 }

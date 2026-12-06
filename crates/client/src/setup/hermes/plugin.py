@@ -167,7 +167,21 @@ CHAT_TOOLS = [
                      "when": {"type": "string", "description": "procedure: when to use it"},
                      "source": {"type": "string", "description": "fact: where it comes from"},
                      "example": {"type": "string",
-                                 "description": "preference: a concrete case"}}}},
+                                 "description": "preference: a concrete case"}}},
+      "applies_when": {
+          "type": ["object", "null"],
+          "minProperties": 1,
+          "additionalProperties": False,
+          "description": "Limits automatic recall to matching event paths, command prefixes, and agents. Each entry is at most 128 UTF-8 bytes; the object is at most 2048 bytes.",
+          "properties": {
+              "paths": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": True,
+                        "items": {"type": "string", "maxLength": 128}},
+              "commands": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": True,
+                           "items": {"type": "string", "maxLength": 128}},
+              "agents": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": True,
+                         "items": {"type": "string", "maxLength": 128,
+                                   "enum": ["claude", "codex", "grok", "antigravity", "hermes", "opencode"]}}},
+          "examples": [{"paths": ["crates/store/"], "commands": ["cargo test"], "agents": ["codex"]}]}},
      ["kind", "title", "summary"]),
 ]
 for _name, _event, _description, _properties, _required in CHAT_TOOLS:

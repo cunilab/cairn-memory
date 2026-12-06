@@ -1,3 +1,4 @@
+use super::applies::{AppliesWhen, AppliesWhenField};
 use super::fields::Fields;
 use crate::error::Error;
 use crate::process::Origin;
@@ -91,6 +92,9 @@ pub struct SaveInput {
     /// Up to 5 short questions, each 1..=120 characters. Not part of `identity_hash`.
     #[serde(default)]
     pub aliases: Vec<String>,
+    /// Missing and null both mean unrestricted. They stay distinct until save.
+    #[serde(default, deserialize_with = "super::applies::deserialize_field")]
+    pub applies_when: AppliesWhenField,
 }
 
 /// A stored memory as the server returns it.
@@ -160,6 +164,9 @@ pub struct Memory {
     pub chat_id_hash: Option<crate::capture::ChatHash>,
     #[serde(skip)]
     pub applies_here: bool,
+    /// Not part of `identity_hash`. The console view exposes it.
+    #[serde(skip)]
+    pub applies_when: Option<AppliesWhen>,
     /// Internal only; never shown to agents.
     #[serde(skip)]
     pub usage: Usage,

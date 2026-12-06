@@ -4,7 +4,9 @@ use crate::error::Error;
 use crate::memory::identity::{evidence_hash, identity_hash, normalize_evidence};
 use crate::memory::kind::{expires_at, resolve_scope};
 use crate::memory::validate::{validate_quality, validate_save};
-use crate::memory::{Context, Entity, EntityKind, Fields, Kind, SaveInput, Scope};
+use crate::memory::{
+    AppliesWhenField, Context, Entity, EntityKind, Fields, Kind, SaveInput, Scope,
+};
 
 /// Who is saving. Only the system path may write a handoff.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -48,6 +50,8 @@ pub struct NewMemory {
     pub scope: Scope,
     /// A personal memory that applies only in the project or chat it was saved in.
     pub applies_here: bool,
+    /// Missing until a correction inherits. Null and a value are explicit.
+    pub applies_when: AppliesWhenField,
     pub origin: Origin,
     pub title: String,
     pub summary: String,
@@ -184,6 +188,7 @@ fn prepare(
         applies_here: scope == Scope::Personal
             && (has_project || work.chat.is_some())
             && !matches!(input.kind, Kind::Rule | Kind::Preference),
+        applies_when: input.applies_when.clone(),
         origin,
         identity_hash: identity_hash(input.kind, &input.title, &input.summary, &fields.to_json()),
         evidence_hash: evidence_hash(&evidence),
