@@ -234,7 +234,7 @@ project_id="$(printf '%s' "$project_json" | python3 -c 'import json,sys; print(j
 # A personal note stays on the owner account; a captured session distills in the background.
 private_json="$(curl -fsS -H 'content-type: application/json' \
   -H "authorization: Bearer ${device_token}" \
-  -d '{"kind":"note","scope":"personal","title":"Private note","summary":"private observation stays on the owner account","reason":"web smoke"}' \
+  -d '{"kind":"fact","scope":"personal","title":"Private note","summary":"private observation stays on the owner account","reason":"Web smoke verification"}' \
   "${api}/cairn-memory/remember")"
 private_id="$(printf '%s' "$private_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
@@ -710,7 +710,7 @@ assert dry["new"] == 0 and dry["invalid"] == [], dry  # everything exported alre
 assert dry["duplicate"] == len(export["memories"]), dry
 PY
 # Forget through the web: the same erase the memory sheet runs.
-owner_ok "save a memory to forget" remember '{"kind":"note","scope":"personal","title":"Forget me from the console","summary":"A throwaway note for the forget smoke.","reason":"Web smoke verification"}'
+owner_ok "save a memory to forget" remember '{"kind":"fact","scope":"personal","title":"Forget me from the console","summary":"A throwaway note for the forget smoke.","reason":"Web smoke verification"}'
 forget_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$workdir/owner-post.body")"
 owner_ok "forget a memory" forget "{\"id\":\"${forget_id}\"}"
 forgotten_code="$(curl -sS -o /dev/null -b "$owner_jar" -w '%{http_code}' "${web}/api/cairn/memories/${forget_id}")"

@@ -427,7 +427,8 @@ def main():
         # so every search rule (project, global, own) has unrelated rows to rank.
         for i, memory in enumerate(distractors):
             body = {k: v for k, v in memory.items() if k != "key"}
-            body["scope"] = "project" if memory["kind"] != "fact" or i % 4 == 0 else ("global" if i % 4 == 1 else "personal")
+            if "scope" not in body:
+                body["scope"] = "project" if memory["kind"] != "fact" or i % 4 == 0 else ("global" if i % 4 == 1 else "personal")
             if body["scope"] == "personal" and body["kind"] in ("rule", "decision", "gotcha"):
                 body["scope"] = "project"
             body["context"] = context
