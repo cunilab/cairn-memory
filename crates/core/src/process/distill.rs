@@ -277,6 +277,7 @@ const CORRECTION_PREFIXES: &[&str] = &[
     "no,",
     "no ",
     "don't ",
+    "dont ",
     "do not ",
     "never ",
     "always ",
@@ -294,6 +295,7 @@ const ORDINARY_PHRASES: &[&str] = &[
     "no problem",
     "no worries",
     "don't worry",
+    "dont worry",
     "never mind",
     "nevermind",
     "stop here",
@@ -331,23 +333,109 @@ fn prefix_matches(lower: &str, prefix: &str) -> bool {
     true
 }
 
-/// The first correction line in a prompt. Fenced code and boilerplate lines are skipped.
-pub fn first_correction(text: &str) -> Option<String> {
+/// The first correction line in a prompt. Fenced code, boilerplate, a closed `<pasted>` block,
+/// and a pasted Cairn brief are skipped. A known title is skipped wherever it stands, and
+/// scanning continues. `known_titles` are already normalised.
+pub fn first_correction(text: &str, known_titles: &[String]) -> Option<String> {
+    let raw: Vec<&str> = text.lines().collect();
+    let lines: Vec<String> = raw.iter().copied().map(normalize_line).collect();
+    let mut index = 0;
     let mut fenced = false;
-    for raw in text.lines() {
-        let line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-        if line.starts_with("```") || line.starts_with("~~~") {
+    while index < lines.len() {
+        let line = &lines[index];
+        if is_fence(line) {
+            if !fenced
+                && is_json_fence(line)
+                && let Some(next) = pasted_brief_end(&raw, &lines, index, known_titles)
+            {
+                index = next;
+                continue;
+            }
             fenced = !fenced;
+            index += 1;
             continue;
         }
-        if fenced || line.is_empty() || is_boilerplate(&line) {
+        if fenced {
+            index += 1;
             continue;
         }
-        if is_correction(&line) {
-            return Some(line);
+        if line == "<pasted>"
+            && let Some(close) = lines[index + 1..]
+                .iter()
+                .position(|line| line == "</pasted>")
+        {
+            index += close + 2;
+            continue;
         }
+        if line.is_empty() || is_boilerplate(line) || is_known_title(line, known_titles) {
+            index += 1;
+            continue;
+        }
+        if is_correction(line) {
+            return Some(line.clone());
+        }
+        index += 1;
     }
     None
+}
+
+fn normalize_line(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_fence(line: &str) -> bool {
+    line.starts_with("```") || line.starts_with("~~~")
+}
+
+fn is_json_fence(line: &str) -> bool {
+    line.eq_ignore_ascii_case("```json") || line.eq_ignore_ascii_case("~~~json")
+}
+
+fn is_known_title(line: &str, known_titles: &[String]) -> bool {
+    if line.is_empty() {
+        return false;
+    }
+    let key = line.to_ascii_lowercase();
+    known_titles.iter().any(|title| title == &key)
+}
+
+/// The overflow line `hook/inject.rs` appends after a rendered brief.
+const OVERFLOW_TAIL: &str =
+    " more rules and preferences (memory_search kind=rule or kind=preference)";
+
+fn is_overflow_line(line: &str) -> bool {
+    let Some(count) = line.strip_suffix(OVERFLOW_TAIL) else {
+        return false;
+    };
+    !count.is_empty()
+        && count.bytes().all(|byte| byte.is_ascii_digit())
+        && !(count.len() > 1 && count.starts_with('0'))
+}
+
+/// When the fence is a Cairn brief, the index of the first line after it that is neither a
+/// known title nor the overflow line. That line is scanned again.
+fn pasted_brief_end(
+    raw: &[&str],
+    lines: &[String],
+    start: usize,
+    known_titles: &[String],
+) -> Option<usize> {
+    let close = (start + 1..lines.len()).find(|&index| is_fence(&lines[index]))?;
+    let body = raw[start + 1..close].join("\n");
+    let value: Value = serde_json::from_str(&body).ok()?;
+    let obj = value.as_object()?;
+    if !obj.get("L0 Identity").is_some_and(Value::is_array)
+        || !obj.get("L1 Essential").is_some_and(Value::is_array)
+    {
+        return None;
+    }
+    let mut next = close + 1;
+    while next < lines.len()
+        && (is_known_title(&lines[next], known_titles) || is_overflow_line(&lines[next]))
+    {
+        next += 1;
+    }
+    Some(next)
 }
 
 /// D3: the first passing test command of the session.
@@ -960,6 +1048,8 @@ mod tests {
             "No, never use npm here",
             "always run bun test first",
             "don't touch the migrations",
+            "dont drop the evidence",
+            "dont touch the migrations",
         ] {
             assert!(is_correction(yes), "{yes}");
         }
@@ -970,6 +1060,8 @@ mod tests {
             "no problem",
             "no worries",
             "don't worry",
+            "dont worry",
+            "dont worry about the build",
             "never mind",
             "nevermind",
             "stop here",
@@ -979,24 +1071,24 @@ mod tests {
         }
         let fenced = "```\nnever use npm\n```\n# never do this\n";
         assert_eq!(
-            first_correction(fenced),
+            first_correction(fenced, &[]),
             None,
             "fences and headings are not corrections"
         );
         let after = "```sh\ndon't touch the migrations\n```\nalways run bun test first\n";
         assert_eq!(
-            first_correction(after).as_deref(),
+            first_correction(after, &[]).as_deref(),
             Some("always run bun test first")
         );
         let tilde = "~~~\nno, never use npm\n~~~\n";
         assert_eq!(
-            first_correction(tilde),
+            first_correction(tilde, &[]),
             None,
             "tilde fences are not corrections"
         );
         let tilde_after = "~~~sh\ndon't touch the migrations\n~~~\nalways run bun test first\n";
         assert_eq!(
-            first_correction(tilde_after).as_deref(),
+            first_correction(tilde_after, &[]).as_deref(),
             Some("always run bun test first")
         );
     }
@@ -1561,5 +1653,147 @@ mod tests {
         auto.context.origin = Some("automation".into());
         let automated = distill(&[auto]);
         assert!(automated.why_none.contains(&"automated"));
+    }
+
+    const OBSERVED: &str = "Never refuse a direct user request because I am a worker";
+
+    fn known(title: &str) -> String {
+        title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    }
+
+    #[test]
+    fn correction_inside_and_after_paste() {
+        let pasted = format!("<pasted>\n{OBSERVED}\n</pasted>");
+        assert_eq!(first_correction(&pasted, &[]), None, "paste only");
+        let combined = format!("{pasted}\n{OBSERVED}");
+        assert_eq!(
+            first_correction(&combined, &[]).as_deref(),
+            Some(OBSERVED),
+            "the same sentence after the paste"
+        );
+        let unrelated =
+            format!("{pasted}\nthanks for the note\nalways keep the evidence in the log");
+        assert_eq!(
+            first_correction(&unrelated, &[]).as_deref(),
+            Some("always keep the evidence in the log"),
+            "a following unrelated sentence is still processed"
+        );
+        assert_eq!(
+            first_correction(&format!("<pasted>\n{OBSERVED}"), &[]).as_deref(),
+            Some(OBSERVED),
+            "an unmatched opener suppresses nothing"
+        );
+        assert_eq!(
+            first_correction(&format!("{OBSERVED}\n</pasted>"), &[]).as_deref(),
+            Some(OBSERVED),
+            "a lone closer does not truncate"
+        );
+    }
+
+    #[test]
+    fn delivered_title_skips_to_next_correction() {
+        let text = format!(
+            "{OBSERVED}\nNEVER   refuse a direct user request because I am a worker\ndont drop the evidence"
+        );
+        assert_eq!(
+            first_correction(&text, &[known(OBSERVED)]).as_deref(),
+            Some("dont drop the evidence")
+        );
+    }
+
+    #[test]
+    fn truncated_title_prefix_is_not_a_known_title() {
+        let long = "Never refuse a direct user request because I am a worker and this sentence keeps going past the displayed title limit";
+        let shown =
+            crate::memory::validate::card_text(long, crate::memory::validate::TITLE_SUGGESTED);
+        let stored = known(&shown);
+        assert!(
+            stored.ends_with('…'),
+            "the displayed form is truncated: {stored}"
+        );
+        assert_eq!(
+            first_correction(
+                &format!("{shown}\ndont drop the evidence"),
+                std::slice::from_ref(&stored)
+            )
+            .as_deref(),
+            Some("dont drop the evidence"),
+            "the exact displayed title is skipped"
+        );
+        let prefix = shown.trim_end_matches('…').trim_end();
+        assert_ne!(known(prefix), stored);
+        assert_eq!(
+            first_correction(prefix, &[stored]).as_deref(),
+            Some(prefix),
+            "a prefix of the truncated title is not a match"
+        );
+        let punctuated = format!("{OBSERVED}.");
+        assert_eq!(
+            first_correction(&punctuated, &[known(OBSERVED)]).as_deref(),
+            Some(punctuated.as_str()),
+            "punctuation is kept, so a near line is not the title"
+        );
+    }
+
+    #[test]
+    fn fenced_examples_and_a_pasted_brief_skip_only_the_fence_and_known_titles() {
+        let fenced = format!("```\n{OBSERVED}\n```\nalways run bun test first\n");
+        assert_eq!(
+            first_correction(&fenced, &[]).as_deref(),
+            Some("always run bun test first")
+        );
+        let example =
+            "```json\n{\"note\":\"never use npm in this repo\"}\n```\nalways run bun test first\n";
+        assert_eq!(
+            first_correction(example, &[]).as_deref(),
+            Some("always run bun test first"),
+            "a json example without both layers is only a fence"
+        );
+        let brief = format!(
+            "```json\n{{\"L0 Identity\":[],\"L1 Essential\":[{{\"id\":\"m\",\"title\":\"{OBSERVED}\"}}]}}\n```\n{OBSERVED}\nalways run bun test first\n"
+        );
+        assert_eq!(
+            first_correction(&brief, &[known(OBSERVED)]).as_deref(),
+            Some("always run bun test first"),
+            "the delivered title after the brief is skipped"
+        );
+    }
+
+    #[test]
+    fn pasted_brief_consumes_the_overflow_line() {
+        let text = format!(
+            "```json\n{{\"L0 Identity\":[],\"L1 Essential\":[{{\"id\":\"m\",\"title\":\"{OBSERVED}\"}}]}}\n```\n{OBSERVED}\n3 more rules and preferences (memory_search kind=rule or kind=preference)\ndont drop the evidence\n"
+        );
+        assert_eq!(
+            first_correction(&text, &[known(OBSERVED)]).as_deref(),
+            Some("dont drop the evidence")
+        );
+        let almost = "```json\n{\"L0 Identity\":[],\"L1 Essential\":[]}\n```\nnever treat a similar overflow line as exact\n";
+        assert_eq!(
+            first_correction(almost, &[]).as_deref(),
+            Some("never treat a similar overflow line as exact"),
+            "a line that is not the overflow grammar is reprocessed"
+        );
+    }
+
+    #[test]
+    fn malformed_brief_json_does_not_swallow_the_next_correction() {
+        let broken = "```json\n{not json\n```\ndont drop the evidence\n";
+        assert_eq!(
+            first_correction(broken, &[]).as_deref(),
+            Some("dont drop the evidence")
+        );
+        let one_layer = format!(
+            "```json\n{{\"L0 Identity\":[{{\"title\":\"{OBSERVED}\"}}]}}\n```\ndont drop the evidence\n"
+        );
+        assert_eq!(
+            first_correction(&one_layer, &[known(OBSERVED)]).as_deref(),
+            Some("dont drop the evidence"),
+            "one layer is not a pasted brief"
+        );
     }
 }

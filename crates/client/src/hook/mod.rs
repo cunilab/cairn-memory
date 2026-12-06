@@ -831,23 +831,24 @@ impl Hook<'_> {
             .get("brief")
             .and_then(Value::as_str)
             .filter(|brief| !brief.is_empty())
-            .map(|brief| {
-                let rendered = inject::render_brief(brief);
-                if rendered.len() <= inject::BRIEF_MAX_BYTES {
+            .and_then(|brief| {
+                let (rendered, titles) = inject::render_brief(brief);
+                let chosen = if rendered.len() <= inject::BRIEF_MAX_BYTES {
                     rendered
                 } else {
                     brief.to_owned()
-                }
-            })
-            .filter(|brief| {
-                let fits = brief.len() <= inject::BRIEF_MAX_BYTES;
-                if !fits {
+                };
+                if chosen.len() > inject::BRIEF_MAX_BYTES {
                     eprintln!(
                         "cairn hook: the brief exceeds {} bytes; not injected",
                         inject::BRIEF_MAX_BYTES
                     );
+                    return None;
                 }
-                fits
+                if !titles.is_empty() {
+                    self.with_state(|state| state.remember_titles(&titles));
+                }
+                Some(chosen)
             });
         let resolved = reply
             .get("project_id")
@@ -1007,17 +1008,19 @@ impl Hook<'_> {
     }
 
     /// Keeps the first correction line. An automated or subagent session records none.
+    /// Delivered brief titles are read under the same state lock that stores the line.
     fn note_correction(&self, content: &str) {
         if self.automated() {
             return;
         }
-        let Some(line) = first_correction(content) else {
-            return;
-        };
         self.with_state(|state| {
-            if state.correction.is_none() {
-                state.correction = Some(event::clip(&line, 95));
+            if state.correction.is_some() {
+                return;
             }
+            let Some(line) = first_correction(content, &state.delivered_titles) else {
+                return;
+            };
+            state.correction = Some(event::clip(&line, 95));
         });
     }
 

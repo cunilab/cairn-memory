@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const TOPICS_MAX: usize = 64;
+const DELIVERED_TITLES_MAX: usize = 64;
 const EDITED_MAX: usize = 64;
 const HASHES_MAX: usize = 512;
 const STALE: Duration = Duration::from_secs(7 * 86_400);
@@ -93,6 +94,9 @@ pub struct SessionState {
     /// or subagent session.
     #[serde(default)]
     pub correction: Option<String>,
+    /// Normalised titles from briefs injected this session, most recent last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivered_titles: Vec<String>,
     /// The person's other projects (name, about) from the brief, for name recall.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<(String, String)>,
@@ -118,6 +122,22 @@ impl SessionState {
     pub fn remember_edit(&mut self, path: &str) {
         if !self.edited.iter().any(|seen| seen == path) && self.edited.len() < EDITED_MAX {
             self.edited.push(path.to_owned());
+        }
+    }
+
+    /// Keeps the most recent 64 unique titles. A repeat moves to the end.
+    pub fn remember_titles(&mut self, titles: &[String]) {
+        for title in titles {
+            if title.is_empty() {
+                continue;
+            }
+            if let Some(at) = self.delivered_titles.iter().position(|seen| seen == title) {
+                self.delivered_titles.remove(at);
+            }
+            self.delivered_titles.push(title.clone());
+            if self.delivered_titles.len() > DELIVERED_TITLES_MAX {
+                self.delivered_titles.remove(0);
+            }
         }
     }
 
@@ -388,5 +408,33 @@ mod tests {
         assert!(!left("lost.json") && !left("lost.lock"));
         assert!(left("new.lock") && left("new.brief.lock"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_state_without_delivered_titles_loads_empty() {
+        let mut value = serde_json::to_value(SessionState {
+            delivered_titles: vec!["never refuse".to_owned()],
+            generation: 3,
+            ..SessionState::default()
+        })
+        .unwrap();
+        value.as_object_mut().unwrap().remove("delivered_titles");
+        let old: SessionState = serde_json::from_value(value).unwrap();
+        assert!(old.delivered_titles.is_empty());
+        assert_eq!(old.generation, 3);
+    }
+
+    #[test]
+    fn delivered_titles_keep_the_most_recent_64() {
+        let mut state = SessionState::default();
+        let titles: Vec<_> = (0..70).map(|index| format!("title {index}")).collect();
+        state.remember_titles(&titles);
+        assert_eq!(state.delivered_titles.len(), 64);
+        assert_eq!(state.delivered_titles[0], "title 6");
+        assert_eq!(state.delivered_titles[63], "title 69");
+        state.remember_titles(&["title 6".to_owned()]);
+        assert_eq!(state.delivered_titles.len(), 64);
+        assert_eq!(state.delivered_titles.last().unwrap(), "title 6");
+        assert!(!state.delivered_titles[..63].contains(&"title 6".to_owned()));
     }
 }
