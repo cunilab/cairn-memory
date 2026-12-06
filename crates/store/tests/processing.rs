@@ -1067,6 +1067,79 @@ async fn a_copy_not_yet_linked_is_joined_by_cosine() {
     db.finish().await;
 }
 
+/// The copy commits before its links. Rejecting that link write leaves an unembedded orphan
+/// that the next promotion reuses, restoring both relates edges.
+#[tokio::test]
+async fn interrupted_promotion_reuses_unembedded_copy_and_restores_both_links() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let (_a, _b, one, two, _) = twin_gotchas(&db).await;
+    sqlx::query(
+        "ALTER TABLE links ADD CONSTRAINT test_interrupt_promotion CHECK (relation <> 'relates') NOT VALID",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let interrupted = store
+        .promote_memory(&one)
+        .await
+        .expect_err("the link constraint rejects the first promotion");
+    assert!(
+        interrupted.to_string().contains("test_interrupt_promotion"),
+        "{interrupted}"
+    );
+    let copies = globals(&db).await;
+    assert_eq!(copies.len(), 1, "one orphan global copy: {copies:?}");
+    let orphan = copies[0].clone();
+    let unembedded: bool =
+        sqlx::query_scalar("SELECT embedding IS NULL FROM memories WHERE memory_id = $1")
+            .bind(&orphan)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert!(unembedded, "the orphan has no embedding");
+    let outgoing: Vec<_> = links(&db)
+        .await
+        .into_iter()
+        .filter(|link| link.0 == orphan && link.2 == "relates")
+        .collect();
+    assert!(
+        outgoing.is_empty(),
+        "the orphan has no outgoing relates links: {outgoing:?}"
+    );
+    sqlx::query("ALTER TABLE links DROP CONSTRAINT test_interrupt_promotion")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let recovered = store
+        .promote_memory(&one)
+        .await
+        .expect("retry promotes")
+        .expect("retry returns the copy");
+    assert_eq!(recovered, orphan, "retry reuses the orphan");
+    assert_eq!(globals(&db).await, vec![orphan.clone()]);
+    let restored = links(&db).await;
+    let mut targets: Vec<String> = restored
+        .iter()
+        .filter(|link| link.0 == orphan && link.2 == "relates")
+        .map(|link| link.1.clone())
+        .collect();
+    targets.sort();
+    let mut want = vec![one.clone(), two.clone()];
+    want.sort();
+    assert_eq!(targets, want, "both sources are linked");
+    let again = store
+        .promote_memory(&one)
+        .await
+        .expect("third call")
+        .expect("third call returns the copy");
+    assert_eq!(again, orphan);
+    assert_eq!(links(&db).await, restored);
+    db.finish().await;
+}
+
 /// A twin hides behind more same-project neighbours than the index scan returns by default.
 #[tokio::test]
 async fn twin_search_finds_a_twin_behind_a_crowd_of_nearer_neighbours() {
