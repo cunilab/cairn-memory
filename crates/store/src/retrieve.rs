@@ -937,7 +937,8 @@ impl Store {
                 continue;
             }
             let input = gate_input(&pool, id, candidate);
-            let named = (memory.kind == Kind::Preference)
+            let named = (memory.kind == Kind::Preference
+                || (memory.kind == Kind::Rule && memory.scope == Scope::Personal))
                 .then(|| named_preference(prompt, &memory.title, &memory.summary))
                 .flatten();
             let relevance = if named.is_some() {

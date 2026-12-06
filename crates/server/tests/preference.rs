@@ -159,6 +159,19 @@ async fn legacy_preference_and_personal_rule_keep_separate_ids() {
         brief["brief"].as_str().unwrap().contains(&preference_id),
         "{brief}"
     );
+    let shown = |session: &str| {
+        let pool = app.db.store.pool().clone();
+        let session = session.to_owned();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT memory_id FROM session_shown WHERE session_id = $1 AND source = 'prompt' ORDER BY memory_id",
+            )
+            .bind(session)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
     let recall = app
         .post(
             "session/prompt-recall",
@@ -170,10 +183,8 @@ async fn legacy_preference_and_personal_rule_keep_separate_ids() {
         )
         .await;
     let recall_text = recall["text"].as_str().unwrap();
-    assert!(
-        recall_text.contains("Sol worker") && recall_text.contains("matches \"sol\""),
-        "{recall}"
-    );
+    assert!(recall_text.contains("matches \"sol\""), "{recall}");
+    assert_eq!(shown("legacy-recall").await, vec![preference_id.clone()]);
 
     let rule = json!({
         "kind": "rule",
@@ -209,10 +220,14 @@ async fn legacy_preference_and_personal_rule_keep_separate_ids() {
             &device,
         )
         .await;
-    let named_again = named_again["text"].as_str().unwrap();
+    let named_again_text = named_again["text"].as_str().unwrap();
     assert!(
-        named_again.contains("Sol worker") && named_again.contains("matches \"sol\""),
+        named_again_text.contains("matches \"sol\""),
         "{named_again}"
+    );
+    assert!(
+        shown("legacy-recall-again").await.contains(&preference_id),
+        "legacy preference {preference_id} was not named-recalled: {named_again}"
     );
     let ruled = app
         .post("get", json!({"ids": [&rule_id], "detail": true}), &device)
@@ -235,5 +250,97 @@ async fn legacy_preference_and_personal_rule_keep_separate_ids() {
         "fields for rule: \"example\" is not a rule field. Rule fields: exceptions (text). Put anything else in detail."
     );
     assert_eq!(hash(&preference_id).await, preference_hash);
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn personal_rule_gets_the_named_prompt_match() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("personal-rule-owner").await;
+    let device = app.device(&owner, "personal-rule-agent").await;
+    app.post(
+        "remember",
+        json!({
+            "kind": "rule",
+            "scope": "personal",
+            "title": "Sol means Codex on high effort",
+            "summary": "Launch the worker on high effort when asked to work with Sol.",
+            "reason": "The coordinator names the worker using this shorthand."
+        }),
+        &device,
+    )
+    .await;
+    let recall = app
+        .post(
+            "session/prompt-recall",
+            json!({
+                "session_id": "personal-rule-named",
+                "prompt": "Can we proceed with sol?"
+            }),
+            &device,
+        )
+        .await;
+    let text = recall["text"].as_str().unwrap();
+    assert!(
+        text.contains("Sol means Codex on high effort") && text.contains("why: matches \"sol\""),
+        "{recall}"
+    );
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn project_rule_gets_no_named_boost() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("project-rule-owner").await;
+    let device = app.device(&owner, "project-rule-agent").await;
+    let project_id = app.project(&device, "local:project-rule-sol").await;
+    app.post(
+        "remember",
+        json!({
+            "kind": "rule",
+            "scope": "project",
+            "title": "Sol means Codex on high effort",
+            "summary": "Launch the worker on high effort when asked to work with Sol.",
+            "reason": "The coordinator names the worker using this shorthand.",
+            "context": {"project_id": project_id}
+        }),
+        &device,
+    )
+    .await;
+    let prompt = |session: &str, text: &str| {
+        json!({
+            "session_id": session,
+            "prompt": text,
+            "context": {"project_id": project_id.clone()}
+        })
+    };
+    let missed = app
+        .post(
+            "session/prompt-recall",
+            prompt("project-rule-miss", "Can we proceed with sol?"),
+            &device,
+        )
+        .await;
+    assert!(
+        !missed["text"]
+            .as_str()
+            .unwrap()
+            .contains("Sol means Codex on high effort"),
+        "{missed}"
+    );
+    let hit = app
+        .post(
+            "session/prompt-recall",
+            prompt("project-rule-hit", "Sol means Codex on high effort"),
+            &device,
+        )
+        .await;
+    assert!(
+        hit["text"]
+            .as_str()
+            .unwrap()
+            .contains("Sol means Codex on high effort"),
+        "{hit}"
+    );
     app.finish().await;
 }
