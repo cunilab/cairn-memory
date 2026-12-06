@@ -30,6 +30,7 @@ IDENT = re.compile(r"^[A-Za-z0-9_-]+$")
 
 def self_check():
     """Fixture words, plus the scorer, before any server work."""
+    bench.metric_self_check()
     spec = json.loads(FIXTURE.read_text())
     by_key = {m["key"]: m for m in spec["memories"]}
     assert len(by_key) == len(spec["memories"])

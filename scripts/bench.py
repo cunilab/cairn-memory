@@ -22,6 +22,7 @@ import argparse
 import json
 import math
 import os
+import random
 import re
 import shutil
 import socket
@@ -292,9 +293,26 @@ def main():
     parser.add_argument("--dump-injected", help="also write the text each hook event injected to this file (contains random memory ids)")
     parser.add_argument("--coding", action="store_true",
                         help="run the coding-memory suite (bench/fixtures/coding-memory.json) instead of the frozen question sets")
+    parser.add_argument("--decision", choices=("e1", "e2", "e4", "e3"),
+                        help="offline decision experiment (only e1 is implemented)")
     args = parser.parse_args()
 
-    if args.coding:
+    if args.decision in ("e2", "e4", "e3"):
+        print(f"{args.decision} is not implemented yet", file=sys.stderr)
+        raise SystemExit(1)
+    # Metric checks before any build or server, including the CI bench.
+    metric_self_check()
+
+    if args.decision == "e1":
+        # E1 uses the frozen v1 split. It does not follow --questions or --coding.
+        corpus = json.loads((FIXTURES / "corpus.json").read_text())["memories"]
+        spec = json.loads((FIXTURES / "questions.json").read_text())
+        questions, weak = spec["questions"], spec["weak_queries"]
+        strict = bool(spec.get("strict_coverage"))
+        holdout = json.loads((FIXTURES / "questions-holdout.json").read_text())
+        by_key = {m["key"]: m for m in corpus}
+        distractors = bench_distractors.make(args.distractors) if args.distractors else []
+    elif args.coding:
         import bench_coding
         bench_coding.self_check()
         corpus, questions, weak = [], [], []
@@ -331,6 +349,26 @@ def main():
             if candidate and (Path(candidate) / "model.onnx").is_file():
                 model_dir = Path(candidate)
                 break
+
+    manifest_path = None
+    e1_settings = None
+    if args.decision == "e1":
+        fit_spec = {"questions": questions, "weak_queries": weak}
+        check_split_disjoint(fit_spec, holdout)
+        e1_settings = {
+            "questions": "questions.json",
+            "holdout": "questions-holdout.json",
+            "distractors": args.distractors,
+            "limit": SEARCH_LIMIT,
+            "budget": args.budget if args.budget is not None else "server default",
+            "lexical_only": bool(args.lexical_only),
+            "no_aliases": bool(args.no_aliases),
+            "model_dir": str(model_dir) if model_dir else None,
+            "bootstrap_query_order": "holdout file order, questions then weak_queries",
+        }
+        manifest_path = Path(args.out).with_name(Path(args.out).stem + "-split.json")
+        # Frozen before any search. Scoring starts only after the server is up.
+        write_split_manifest(manifest_path, fit_spec, holdout, e1_settings)
 
     if not args.skip_build:
         run(["cargo", "build", "-q", "-p", "cairn-server", "-p", "cairn-client"], cwd=ROOT)
@@ -372,7 +410,7 @@ def main():
         server_cmd = [server_exe, "--database-url", f"postgres://bench:bench@127.0.0.1:{db_port}/bench", "--bind", f"127.0.0.1:{port}"]
         if model_dir:
             server_cmd += ["--embedding-model-dir", str(model_dir)]
-        server_env = dict(env, CAIRN_DEBUG_SCORES="1") if args.dump_scores else env
+        server_env = dict(env, CAIRN_DEBUG_SCORES="1") if (args.dump_scores or args.decision == "e1") else env
         server = subprocess.Popen(server_cmd, env=server_env, stdout=open(work / "server.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
         http = Http(base + "/cairn-memory")
         for _ in range(600):
@@ -461,6 +499,10 @@ def main():
             raise RuntimeError("embeddings and consolidation did not settle")
 
         settle()
+        if args.decision == "e1":
+            run_e1(http, device, context, questions, weak, holdout, ids,
+                   {v: k for k, v in ids.items()}, args.budget, Path(args.out), manifest_path, e1_settings)
+            return
         if args.coding:
             import bench_coding
             bench_coding.run(http, session, device, repo, env, git_env, cairn_exe, config_file,
@@ -627,7 +669,7 @@ def main():
         zero_holdout = {"queries": len(rows), "correct_zero_hit": sum(1 for r in rows if r["hits"] == 0), "rows": rows}
 
         if args.dump_scores:
-            dump_scores(http, device, context, questions, weak, holdout, ids, key_of, args.dump_scores)
+            dump_scores(http, device, context, questions, weak, holdout, ids, key_of, args.dump_scores, args.budget)
 
         # (d) other call sizes, on corpus data, before the scripted session adds its own memories.
         calls = {"memory_search": stats(search_wire)}
@@ -797,12 +839,390 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
 
 
-def dump_scores(http, device, context, questions, weak, holdout, ids, key_of, path):
-    """Gate inputs: the gold memories' cosine and coverage per question, and the three highest
-    candidate cosines per weak query. Main set first (calibration input, spec 4.3); the holdout is
-    dumped under `holdout` to report where its misses fall, never to tune."""
-    def trace(query):
-        return http.call("/search", {"query": query, "context": context, "debug": True}, device)["trace"]
+SEARCH_LIMIT = 5
+BOOTSTRAP_DRAWS = 2000
+
+
+def norm_query(text):
+    return " ".join(text.casefold().split())
+
+
+def check_split_disjoint(fit, holdout):
+    """Reject a shared query id or normalized query text before any fit."""
+    def rows(spec):
+        return list(spec["questions"]) + list(spec["weak_queries"])
+
+    fit_rows, hold_rows = rows(fit), rows(holdout)
+    shared_ids = {row["id"] for row in fit_rows} & {row["id"] for row in hold_rows}
+    shared_text = {norm_query(row["query"]) for row in fit_rows} & {norm_query(row["query"]) for row in hold_rows}
+    if shared_ids or shared_text:
+        raise SystemExit(f"fit/holdout overlap: ids={sorted(shared_ids)} texts={sorted(shared_text)}")
+
+
+def write_split_manifest(path, fit, holdout, settings):
+    def side(spec, filename):
+        queries = list(spec["questions"]) + list(spec["weak_queries"])
+        return {
+            "file": filename,
+            "n_queries": len(queries),
+            "n_questions": len(spec["questions"]),
+            "n_weak": len(spec["weak_queries"]),
+            "question_ids": [row["id"] for row in spec["questions"]],
+            "weak_ids": [row["id"] for row in spec["weak_queries"]],
+            "normalized": {row["id"]: norm_query(row["query"]) for row in queries},
+        }
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "decision": "e1",
+        "normalization": "casefold and collapse whitespace",
+        "fit": side(fit, "questions.json"),
+        "holdout": side(holdout, "questions-holdout.json"),
+        "settings": settings,
+    }
+    path.write_text(json.dumps(body, indent=2) + "\n")
+    return body
+
+
+def nearest_rank(xs, p):
+    """sorted(xs)[max(1, ceil(p*len)) - 1]. None when xs is empty."""
+    if not xs:
+        return None
+    ordered = sorted(xs)
+    return ordered[max(1, math.ceil(p * len(ordered))) - 1]
+
+
+def probability_bin(p):
+    """Equal-width bin j = min(9, floor(10*p)). p == 1 lands in the last bin."""
+    j = math.floor(10 * p)
+    if j < 0:
+        raise ValueError(f"relevance {p} is below 0")
+    return min(9, j)
+
+
+def brier(ps, ys):
+    n = len(ps)
+    if n == 0:
+        return None
+    return sum((p - y) ** 2 for p, y in zip(ps, ys)) / n
+
+
+def ece(ps, ys):
+    """10 equal-width bins. An empty bin adds nothing. An empty sample is undefined, not 0."""
+    n = len(ps)
+    if n == 0:
+        return None
+    bins = [[] for _ in range(10)]
+    for p, y in zip(ps, ys):
+        bins[probability_bin(p)].append((p, y))
+    total = 0.0
+    for group in bins:
+        nj = len(group)
+        if nj == 0:
+            continue
+        mean_p = sum(p for p, _ in group) / nj
+        mean_y = sum(y for _, y in group) / nj
+        total += (nj / n) * abs(mean_p - mean_y)
+    return total
+
+
+def fit_monotone_map(rows):
+    """Pool adjacent non-empty bins while their rates descend, then fill empty bins."""
+    positives = [0] * 10
+    counts = [0] * 10
+    for row in rows:
+        j = probability_bin(row["relevance"])
+        counts[j] += 1
+        positives[j] += 1 if row["gold"] else 0
+    if sum(counts) == 0:
+        return None
+    blocks = [{"bins": [j], "pos": positives[j], "n": counts[j]} for j in range(10) if counts[j]]
+
+    def rate(block):
+        return block["pos"] / block["n"]
+
+    i = 0
+    while i < len(blocks) - 1:
+        if rate(blocks[i]) > rate(blocks[i + 1]):
+            left, right = blocks[i], blocks[i + 1]
+            blocks[i] = {
+                "bins": left["bins"] + right["bins"],
+                "pos": left["pos"] + right["pos"],
+                "n": left["n"] + right["n"],
+            }
+            del blocks[i + 1]
+            if i:
+                i -= 1
+        else:
+            i += 1
+    values = [None] * 10
+    for block in blocks:
+        pooled = block["pos"] / block["n"]
+        for j in block["bins"]:
+            values[j] = pooled
+    filled = [j for j, value in enumerate(values) if value is not None]
+    for j in range(10):
+        if values[j] is None:
+            nearest = min(filled, key=lambda k: (abs(k - j), k))
+            values[j] = values[nearest]
+    return values
+
+
+def metric_self_check():
+    """[1,2,3,4] at p=.75 is 3. Perfect probabilities have ECE 0 and Brier 0."""
+    assert nearest_rank([1, 2, 3, 4], 0.75) == 3
+    assert nearest_rank([], 0.75) is None
+    assert ece([0, 1], [0, 1]) == 0 and brier([0, 1], [0, 1]) == 0
+    assert ece([], []) is None and brier([], []) is None
+    assert probability_bin(0) == 0 and probability_bin(1) == 9
+    pooled = fit_monotone_map([
+        {"relevance": 0.05, "gold": True},
+        {"relevance": 0.15, "gold": False},
+    ])
+    assert pooled == [0.5] * 10, pooled
+    # Bin 1 is equidistant from bin 0 (rate 0) and bin 2 (rate 1); the lower bin wins.
+    tied = fit_monotone_map([
+        {"relevance": 0.05, "gold": False},
+        {"relevance": 0.25, "gold": True},
+    ])
+    assert tied[0] == 0.0 and tied[1] == 0.0 and tied[2] == 1.0, tied
+
+
+def score_columns(rows, mapped):
+    base, new, ys = [], [], []
+    for row in rows:
+        base.append(row["relevance"])
+        new.append(mapped[probability_bin(row["relevance"])])
+        ys.append(1.0 if row["gold"] else 0.0)
+    return base, new, ys
+
+
+def _delta(series, valid, rows, mapped, brier_name, ece_name):
+    base, new, ys = score_columns(rows, mapped)
+    base_brier, new_brier = brier(base, ys), brier(new, ys)
+    base_ece, new_ece = ece(base, ys), ece(new, ys)
+    if base_brier is not None and new_brier is not None:
+        series[brier_name].append(new_brier - base_brier)
+        valid[brier_name] += 1
+    if base_ece is not None and new_ece is not None:
+        series[ece_name].append(new_ece - base_ece)
+        valid[ece_name] += 1
+
+
+def _interval(values, valid):
+    return {
+        "p2_5": nearest_rank(values, 0.025),
+        "p97_5": nearest_rank(values, 0.975),
+        "valid_replicates": valid,
+    }
+
+
+def bootstrap_deltas(order, groups, mapped):
+    """Paired query bootstrap. One Random(117) stream for the primary metrics and both slices."""
+    names = ("brier", "ece", "mv_brier", "mv_ece", "en_brier", "en_ece")
+    series = {name: [] for name in names}
+    valid = {name: 0 for name in names}
+    n_groups = len(order)
+    if n_groups and mapped is not None:
+        rng = random.Random(117)
+        for _ in range(BOOTSTRAP_DRAWS):
+            drawn = [order[rng.randrange(n_groups)] for _ in range(n_groups)]
+            rows = [row for qid in drawn for row in groups[qid]]
+            _delta(series, valid, rows, mapped, "brier", "ece")
+            _delta(series, valid, [row for row in rows if row["cosine"] is None], mapped, "mv_brier", "mv_ece")
+            _delta(series, valid, [row for row in rows if row["entity_hit"]], mapped, "en_brier", "en_ece")
+
+    def pack(brier_name, ece_name):
+        return {
+            "brier": _interval(series[brier_name], valid[brier_name]),
+            "ece": _interval(series[ece_name], valid[ece_name]),
+        }
+
+    packed = pack("brier", "ece")
+    return {
+        "brier": packed["brier"],
+        "ece": packed["ece"],
+        "missing-vector": pack("mv_brier", "mv_ece"),
+        "entity": pack("en_brier", "en_ece"),
+    }
+
+
+def slice_report(rows, mapped, pred, interval):
+    chosen = [row for row in rows if pred(row)]
+    n = len(chosen)
+    if mapped is None or n == 0:
+        metrics = {"brier": None, "ece": None, "n": n}
+        return {
+            "n": n,
+            "baseline": dict(metrics),
+            "challenger": dict(metrics),
+            "delta_ci95": interval,
+            "report": "insufficient data",
+        }
+    base, new, ys = score_columns(chosen, mapped)
+    return {
+        "n": n,
+        "baseline": {"brier": brier(base, ys), "ece": ece(base, ys), "n": n},
+        "challenger": {"brier": brier(new, ys), "ece": ece(new, ys), "n": n},
+        "delta_ci95": interval,
+    }
+
+
+def observe_query(http, device, context, query, budget, split, gold_keys, ids, key_of):
+    """Normal /search first, then debug. Search marks cards seen; trace relevance does not use usage."""
+    payload = {"query": query["query"], "context": context, "limit": SEARCH_LIMIT}
+    if budget is not None:
+        payload["budget"] = budget
+    cards = http.call("/search", payload, device)
+    traced = http.call("/search", {**payload, "debug": True}, device)["trace"]
+    by_id = {row["id"]: row for row in traced}
+    positions = {}
+    delivered = []
+    mismatches = []
+    for index, card in enumerate(cards.get("results") or []):
+        mid = card["id"]
+        delivered.append(key_of.get(mid, mid))
+        if mid not in positions:
+            positions[mid] = index + 1
+        row = by_id.get(mid)
+        if row is None or not row["kept"]:
+            mismatches.append({
+                "query_id": query["id"],
+                "split": split,
+                "id": mid,
+                "fixture_id": key_of.get(mid),
+                "kept": None if row is None else bool(row["kept"]),
+            })
+    gold_ids = {ids[key] for key in gold_keys}
+    kept_rows = []
+    for row in traced:
+        if not row["kept"]:
+            continue
+        kept_rows.append({
+            "fixture_id": key_of.get(row["id"]),
+            "relevance": row["relevance"],
+            "cosine": row["cosine"],
+            "entity_hit": row["entity_hit"],
+            "delivered_position": positions.get(row["id"]),
+            "gold": row["id"] in gold_ids,
+            "query_id": query["id"],
+            "split": split,
+        })
+    return traced, delivered, kept_rows, mismatches
+
+
+def run_e1(http, device, context, questions, weak, holdout, ids, key_of, budget, out_path, manifest_path, settings):
+    candidates = []
+    mismatches = []
+    ordered = []
+
+    def collect(queries, weak_rows, split):
+        for query in list(queries) + list(weak_rows):
+            _traced, delivered, rows, bad = observe_query(
+                http, device, context, query, budget, split, query.get("gold") or [], ids, key_of)
+            candidates.extend(rows)
+            mismatches.extend(bad)
+            if split == "holdout":
+                ordered.append({
+                    "query_id": query["id"],
+                    "baseline": delivered,
+                    "challenger": list(delivered),
+                })
+
+    collect(questions, weak, "fit")
+    collect(holdout["questions"], holdout["weak_queries"], "holdout")
+    fit_rows = [row for row in candidates if row["split"] == "fit"]
+    mapped = fit_monotone_map(fit_rows)
+    hold_ids = [row["id"] for row in holdout["questions"]] + [row["id"] for row in holdout["weak_queries"]]
+    groups = {qid: [] for qid in hold_ids}
+    hold_delivered = []
+    for row in candidates:
+        if row["split"] != "holdout" or row["delivered_position"] is None:
+            continue
+        hold_delivered.append(row)
+        groups[row["query_id"]].append(row)
+    n = len(hold_delivered)
+    identical = all(item["baseline"] == item["challenger"] for item in ordered)
+    empty_ci = {
+        "brier": {"p2_5": None, "p97_5": None, "valid_replicates": 0},
+        "ece": {"p2_5": None, "p97_5": None, "valid_replicates": 0},
+    }
+    if mapped is None:
+        base = {"brier": None, "ece": None, "n": n}
+        chall = {"brier": None, "ece": None, "n": n}
+        slices = {
+            "missing-vector": slice_report(hold_delivered, None, lambda row: row["cosine"] is None, empty_ci),
+            "entity": slice_report(hold_delivered, None, lambda row: row["entity_hit"], empty_ci),
+        }
+        delta = empty_ci
+        passed = False
+        report = "insufficient data"
+    else:
+        base_ps, new_ps, ys = score_columns(hold_delivered, mapped)
+        base = {"brier": brier(base_ps, ys), "ece": ece(base_ps, ys), "n": n}
+        chall = {"brier": brier(new_ps, ys), "ece": ece(new_ps, ys), "n": n}
+        ci = bootstrap_deltas(hold_ids, groups, mapped)
+        slices = {
+            "missing-vector": slice_report(
+                hold_delivered, mapped, lambda row: row["cosine"] is None, ci["missing-vector"]),
+            "entity": slice_report(hold_delivered, mapped, lambda row: row["entity_hit"], ci["entity"]),
+        }
+        delta = {"brier": ci["brier"], "ece": ci["ece"]}
+        if n == 0 or base["brier"] is None or base["ece"] is None or chall["brier"] is None or chall["ece"] is None:
+            passed = False
+            report = "insufficient data"
+        else:
+            passed = chall["brier"] < base["brier"] and chall["ece"] < base["ece"] and identical
+            report = None
+    summary = {
+        "decision": "e1",
+        "split": {
+            "fit": "questions.json",
+            "holdout": "questions-holdout.json",
+            "manifest": str(manifest_path),
+        },
+        "n_queries": len(hold_ids),
+        "baseline": base,
+        "challenger": chall,
+        "slices": slices,
+        "delta_ci95": delta,
+        "pass": passed,
+        "id_lists_identical": identical,
+        "ordered_ids": ordered,
+        "mismatch_count": len(mismatches),
+        "mismatches": mismatches,
+        "map": mapped,
+        "settings": settings,
+        "counts": {
+            "fit_kept": len(fit_rows),
+            "holdout_kept": sum(1 for row in candidates if row["split"] == "holdout"),
+            "holdout_delivered": n,
+        },
+    }
+    if report:
+        summary["report"] = report
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(dict(summary, candidates=candidates), indent=2) + "\n")
+    print(json.dumps(summary, indent=2))
+    print(report or ("PASS" if passed else "FAIL"))
+
+
+def dump_scores(http, device, context, questions, weak, holdout, ids, key_of, path, budget=None):
+    """Gate inputs for the old summary, plus one record per kept candidate.
+
+    The old keys (questions, weak, holdout, summary) stay. `candidates` is the calibration rows.
+    """
+    candidates = []
+    mismatches = []
+
+    def traced_of(query, split, gold_keys):
+        traced, _delivered, rows, bad = observe_query(
+            http, device, context, query, budget, split, gold_keys, ids, key_of)
+        candidates.extend(rows)
+        mismatches.extend(bad)
+        return traced
 
     def top_cosines(rows, gold_ids=()):
         """The five highest candidate cosines, best first, and whether each is a gold memory."""
@@ -811,7 +1231,7 @@ def dump_scores(http, device, context, questions, weak, holdout, ids, key_of, pa
 
     out = {"questions": [], "weak": []}
     for q in questions:
-        rows = {row["id"]: row for row in trace(q["query"])}
+        rows = {row["id"]: row for row in traced_of(q, "fit", q["gold"])}
         gold = {}
         for key in q["gold"]:
             row = rows.get(ids[key])
@@ -820,7 +1240,7 @@ def dump_scores(http, device, context, questions, weak, holdout, ids, key_of, pa
                                  "top_cosines": top_cosines(rows.values(), {ids[k] for k in q["gold"]}),
                                  "pool": len(rows)})
     for w in weak:
-        all_rows = trace(w["query"])
+        all_rows = traced_of(w, "fit", [])
         rows = sorted(all_rows, key=lambda r: -(r["cosine"] if r["cosine"] is not None else -1))[:3]
         out["weak"].append({"id": w["id"], "query": w["query"], "top_cosines": top_cosines(all_rows),
                             "top3": [{"memory": key_of.get(r["id"], "?"), **{k: r[k] for k in ("cosine", "coverage", "entity_hit", "kept")}} for r in rows]})
@@ -829,18 +1249,21 @@ def dump_scores(http, device, context, questions, weak, holdout, ids, key_of, pa
     weak_max = max((r["cosine"] for w in out["weak"] for r in w["top3"] if r["cosine"] is not None), default=0.0)
     out["holdout"] = {"questions": [], "weak": []}
     for q in holdout["questions"]:
-        rows = {row["id"]: row for row in trace(q["query"])}
+        rows = {row["id"]: row for row in traced_of(q, "holdout", q["gold"])}
         out["holdout"]["questions"].append({"id": q["id"], "query": q["query"],
                                             "top_cosines": top_cosines(rows.values(), {ids[k] for k in q["gold"]}), "gold": {
             key: (None if ids[key] not in rows else {k: rows[ids[key]][k] for k in ("cosine", "coverage", "entity_hit", "kept")})
             for key in q["gold"]}})
     for w in holdout["weak_queries"]:
-        all_rows = trace(w["query"])
+        all_rows = traced_of(w, "holdout", [])
         rows = sorted(all_rows, key=lambda r: -(r["cosine"] if r["cosine"] is not None else -1))[:3]
         out["holdout"]["weak"].append({"id": w["id"], "query": w["query"], "top_cosines": top_cosines(all_rows),
                                        "top3": [{"memory": key_of.get(r["id"], "?"), **{k: r[k] for k in ("cosine", "coverage", "entity_hit", "kept")}} for r in rows]})
     out["summary"] = {"paraphrase_best_gold_cosines_desc": best, "fourth_paraphrase_cosine": best[3] if len(best) > 3 else None,
                       "max_weak_cosine": weak_max}
+    out["candidates"] = candidates
+    out["mismatches"] = mismatches
+    out["mismatch_count"] = len(mismatches)
     Path(path).write_text(json.dumps(out, indent=2) + "\n")
 
 
