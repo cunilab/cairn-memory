@@ -542,6 +542,15 @@ mod tests {
     }
 
     #[test]
+    fn search_schema_has_no_coefficient_override() {
+        let search = (find("memory_search").unwrap().schema)();
+        let properties = search["properties"].as_object().unwrap();
+        assert!(properties.get("vote_coeff").is_none());
+        assert!(properties.get("proof_coeff").is_none());
+        assert!(properties.get("debug").is_none());
+    }
+
+    #[test]
     fn schema_snapshot() {
         let fixture = include_str!("../tests/fixtures/tools_list.json");
         assert_eq!(

@@ -57,6 +57,13 @@ pub struct Search {
     /// Calibration only: honoured when the server runs with `CAIRN_DEBUG_SCORES=1`.
     #[serde(default)]
     debug: bool,
+    /// Replaces the 0.05 vote coefficient for this response. Honoured only with `debug` and
+    /// `CAIRN_DEBUG_SCORES=1`. Omitted from the agent tool schema.
+    #[serde(default)]
+    vote_coeff: Option<f32>,
+    /// Replaces the 0.02 proof coefficient for this response. Same gate as `vote_coeff`.
+    #[serde(default)]
+    proof_coeff: Option<f32>,
     /// Inclusive ISO date or timestamp. Not read from the query text.
     #[serde(default)]
     recorded_from: Option<String>,
@@ -176,24 +183,62 @@ pub async fn search(
         projects,
         ..Filter::default()
     };
-    if body.debug && state.debug_scores {
+    if let Some(coeff) = body.vote_coeff
+        && !coeff.is_finite()
+    {
+        return Err(ApiError::invalid("vote_coeff must be finite"));
+    }
+    if let Some(coeff) = body.proof_coeff
+        && !coeff.is_finite()
+    {
+        return Err(ApiError::invalid("proof_coeff must be finite"));
+    }
+    // The grid overrides one response. Anything else, including a debug flag with no
+    // coefficients, keeps today's path.
+    let debug_weights = body.debug
+        && state.debug_scores
+        && (body.vote_coeff.is_some() || body.proof_coeff.is_some());
+    if body.debug && state.debug_scores && !debug_weights {
         let trace = state
             .store
             .score_trace(&account.person_id, &body.query, vector.as_deref(), &filter)
             .await?;
         return Ok(Json(json!({"trace": trace})));
     }
-    let cards: Cards = state
-        .store
-        .search(
-            &account.person_id,
-            &body.query,
-            vector.as_deref(),
-            body.limit.clamp(1, MAX_LIMIT),
-            body.budget.unwrap_or(BUDGET_DEFAULT),
-            &filter,
-        )
-        .await?;
+    let limit = body.limit.clamp(1, MAX_LIMIT);
+    let budget = body.budget.unwrap_or(BUDGET_DEFAULT);
+    let cards: Cards = if debug_weights {
+        state
+            .store
+            .search_weighted(
+                &account.person_id,
+                &body.query,
+                vector.as_deref(),
+                limit,
+                budget,
+                &filter,
+                Some((
+                    body.vote_coeff.unwrap_or(0.05),
+                    body.proof_coeff.unwrap_or(0.02),
+                )),
+            )
+            .await?
+    } else {
+        state
+            .store
+            .search(
+                &account.person_id,
+                &body.query,
+                vector.as_deref(),
+                limit,
+                budget,
+                &filter,
+            )
+            .await?
+    };
+    if debug_weights {
+        return Ok(Json(json!(cards)));
+    }
     let reply = json!(cards);
     let hits: Vec<cairn_store::trace::TraceHit> = cards
         .results

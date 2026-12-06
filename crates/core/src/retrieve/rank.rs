@@ -11,6 +11,18 @@ const FADED_PENALTY: f32 = -0.10;
 /// kind, a lower rank for a candidate, and repeated proof, capped at ±30 %. Reading a memory
 /// never raises its score (A17).
 pub fn adjust(m: &Memory, ctx: &WorkContext, now: i64) -> f32 {
+    adjust_with(m, ctx, now, 0.05, 0.02)
+}
+
+/// `adjust` with the vote and proof coefficients replaced. The ±0.10 vote clamp and the ±0.30
+/// sum clamp stay. Live search calls [`adjust`].
+pub fn adjust_with(
+    m: &Memory,
+    ctx: &WorkContext,
+    now: i64,
+    vote_coeff: f32,
+    proof_coeff: f32,
+) -> f32 {
     let scope = match m.scope {
         _ if ctx.project_id.is_some()
             && ctx.branch.is_some()
@@ -34,7 +46,7 @@ pub fn adjust(m: &Memory, ctx: &WorkContext, now: i64) -> f32 {
         0.0
     };
     let net = m.usage.helpful as f32 - m.usage.wrong as f32;
-    let used = (0.05 * net).clamp(-0.10, 0.10);
+    let used = (vote_coeff * net).clamp(-0.10, 0.10);
     let kind = match m.kind {
         Kind::Rule | Kind::Decision => 0.10,
         Kind::Gotcha | Kind::Procedure => 0.05,
@@ -47,8 +59,8 @@ pub fn adjust(m: &Memory, ctx: &WorkContext, now: i64) -> f32 {
     } else {
         0.0
     };
-    // 0.02 for each save after the first, and no more than +0.06.
-    let proof = 0.02 * (m.proof_count.min(4) as f32 - 1.0);
+    // `proof_coeff` for each save after the first, and no more than three extra saves.
+    let proof = proof_coeff * (m.proof_count.min(4) as f32 - 1.0);
     let faded = if m.faded_at.is_some() {
         FADED_PENALTY
     } else {
@@ -202,6 +214,12 @@ mod tests {
         assert_eq!(adjust(&plain_memory, &plain, 0), 0.06);
         plain_memory.proof_count = 9;
         assert_eq!(adjust(&plain_memory, &plain, 0), 0.06);
+        assert_eq!(adjust_with(&plain_memory, &plain, 0, 0.0, 0.04), 0.12);
+        plain_memory.proof_count = 1;
+        plain_memory.usage.helpful = 9;
+        assert_eq!(adjust_with(&plain_memory, &plain, 0, 0.10, 0.0), 0.10);
+        plain_memory.usage.helpful = 1;
+        assert_eq!(adjust_with(&plain_memory, &plain, 0, 0.0, 0.02), 0.0);
 
         let mut best = memory("b", Kind::Rule, Scope::Project);
         best.context.branch = Some("main".into());

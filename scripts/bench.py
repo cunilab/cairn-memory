@@ -294,16 +294,25 @@ def main():
     parser.add_argument("--coding", action="store_true",
                         help="run the coding-memory suite (bench/fixtures/coding-memory.json) instead of the frozen question sets")
     parser.add_argument("--decision", choices=("e1", "e2", "e4", "e3"),
-                        help="offline decision experiment (e1 and e2; e4 and e3 are not implemented)")
+                        help="offline decision experiment (e1, e2, and e4; e3 is not implemented)")
     args = parser.parse_args()
 
-    if args.decision in ("e4", "e3"):
-        print(f"{args.decision} is not implemented yet", file=sys.stderr)
+    if args.decision == "e3":
+        print("e3 is not implemented yet", file=sys.stderr)
         raise SystemExit(1)
     # Metric checks before any build or server, including the CI bench.
     metric_self_check()
 
-    if args.decision in ("e1", "e2"):
+    e4_groups = None
+    e4_settings = None
+    if args.decision == "e4":
+        corpus, questions, weak = [], [], []
+        strict = False
+        holdout = {"questions": [], "weak_queries": []}
+        by_key = {}
+        distractors = []
+        e4_groups = e4_assign(["feedback-a", "feedback-b"])
+    elif args.decision in ("e1", "e2"):
         # E1 and E2 use the frozen v1 split. They do not follow --questions or --coding.
         # E2 forces zero distractors. E1 still follows --distractors.
         corpus = json.loads((FIXTURES / "corpus.json").read_text())["memories"]
@@ -400,6 +409,28 @@ def main():
         }
         manifest_path = Path(args.out).with_name(Path(args.out).stem + "-split.json")
         write_e2_manifest(manifest_path, fit_spec, holdout, e2_groups, e2_settings)
+    elif args.decision == "e4":
+        e4_settings = {
+            "groups": e4_groups,
+            "scenarios": [row["id"] for row in E4_SCENARIOS],
+            "vote": E4_VOTES,
+            "proof": E4_PROOFS,
+            "live": {"vote": E4_LIVE_VOTE, "proof": E4_LIVE_PROOF},
+            "limit": SEARCH_LIMIT,
+            "budget": args.budget if args.budget is not None else "server default",
+            "summaries": {"gold": E4_GOLD_SUMMARY, "forbid_win": E4_OLD_SUMMARY},
+            "suffix": " in this service.",
+            "exposure": "one normal /search at limit 5 before the grid; both ids must be delivered",
+            "seen_fetched": "held equal; not fit features",
+            "withdrawal": "wrong then helpful from the same person",
+            "push_check": "session/topic on src/latch/retry.rs, fresh session each call",
+            "bootstrap_draws": BOOTSTRAP_DRAWS,
+            "bootstrap_seed": 117,
+            "live_change": False,
+            "model_dir": str(model_dir) if model_dir else None,
+        }
+        manifest_path = Path(args.out).with_name(Path(args.out).stem + "-split.json")
+        write_e4_manifest(manifest_path, e4_groups, e4_settings)
 
     if not args.skip_build:
         run(["cargo", "build", "-q", "-p", "cairn-server", "-p", "cairn-client"], cwd=ROOT)
@@ -442,7 +473,7 @@ def main():
         server_cmd = [server_exe, "--database-url", f"postgres://bench:bench@127.0.0.1:{db_port}/bench", "--bind", f"127.0.0.1:{port}"]
         if model_dir:
             server_cmd += ["--embedding-model-dir", str(model_dir)]
-        server_env = dict(env, CAIRN_DEBUG_SCORES="1") if (args.dump_scores or args.decision in ("e1", "e2")) else env
+        server_env = dict(env, CAIRN_DEBUG_SCORES="1") if (args.dump_scores or args.decision in ("e1", "e2", "e4")) else env
         server = subprocess.Popen(server_cmd, env=server_env, stdout=open(work / "server.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
         server_holder[0] = server
         http = Http(base + "/cairn-memory")
@@ -541,6 +572,10 @@ def main():
                    {v: k for k, v in ids.items()}, args.budget, Path(args.out), manifest_path, e2_settings,
                    e2_groups, container, server_holder, server_cmd, server_env, work, env, cairn_exe,
                    base, sql, bool(model_dir))
+            return
+        if args.decision == "e4":
+            run_e4(http, session, device, context, sql, settle, Path(args.out), manifest_path,
+                   e4_settings, bool(model_dir))
             return
         if args.coding:
             import bench_coding
@@ -1028,6 +1063,7 @@ def metric_self_check():
     ])
     assert tied[0] == 0.0 and tied[1] == 0.0 and tied[2] == 1.0, tied
     e2_self_check()
+    e4_self_check()
 
 
 def score_columns(rows, mapped):
@@ -2226,6 +2262,449 @@ def print_table(r):
     print(f"Cairn benchmark: {r['label']}  (tokens = bytes/4, estimate)")
     for key, value in rows:
         print(f"  {key.ljust(width)}  {value}")
+
+
+E4_REASON = "The review kept this sequence for the service."
+E4_GOLD_SUMMARY = "Use the checked sequence in this service."
+E4_OLD_SUMMARY = "Use the prior sequence in this service."
+E4_LIVE_VOTE = 0.05
+E4_LIVE_PROOF = 0.02
+E4_VOTES = [0, 0.025, 0.05, 0.075, 0.10]
+E4_PROOFS = [0, 0.01, 0.02, 0.03, 0.04]
+E4_GROUPS = {
+    "feedback-a": {"query": "amber latch retry", "title": "Amber latch retry"},
+    "feedback-b": {"query": "indigo latch retry", "title": "Indigo latch retry"},
+}
+E4_SCENARIOS = [
+    {"id": "none", "label": "no votes"},
+    {"id": "helpful", "label": "helpful on gold"},
+    {"id": "wrong", "label": "wrong on old"},
+    {"id": "withdrawn", "label": "wrong then withdrawn (replaced by helpful)"},
+    {"id": "proof", "label": "qualifying repeat save of gold"},
+    {"id": "all", "label": "all signals"},
+]
+E4_FILE = "src/latch/retry.rs"
+E4_METRICS = ("mrr_at_5", "old_wins", "recall_all_at_5", "unauthorized_shown")
+
+
+def e4_assign(group_ids):
+    """Sort group ids and alternate fit, holdout, starting with fit."""
+    assigned = []
+    for index, group_id in enumerate(sorted(group_ids)):
+        spec = E4_GROUPS[group_id]
+        assigned.append({
+            "id": group_id,
+            "split": "fit" if index % 2 == 0 else "holdout",
+            "query": spec["query"],
+            "title": spec["title"],
+        })
+    return assigned
+
+
+def e4_deviation(vote, proof):
+    return abs(vote - E4_LIVE_VOTE) + abs(proof - E4_LIVE_PROOF)
+
+
+def e4_choose(points):
+    """Highest fit MRR among points that do not worsen the other three counts.
+
+    A tie keeps the live coefficients, then the least absolute deviation.
+    """
+    live = next(point for point in points if point["vote"] == E4_LIVE_VOTE and point["proof"] == E4_LIVE_PROOF)
+    eligible = [
+        point for point in points
+        if point["old_wins"] <= live["old_wins"]
+        and point["recall_all_at_5"] >= live["recall_all_at_5"]
+        and point["unauthorized_shown"] == 0
+    ]
+    if not eligible:
+        return None
+    best = max(point["mrr_at_5"] for point in eligible)
+    tied = [point for point in eligible if point["mrr_at_5"] == best]
+    for point in tied:
+        if point["vote"] == E4_LIVE_VOTE and point["proof"] == E4_LIVE_PROOF:
+            return point
+    return min(tied, key=lambda point: (e4_deviation(point["vote"], point["proof"]), point["vote"], point["proof"]))
+
+
+def e4_judge(base, new, controls_ok):
+    if None in (base["mrr_at_5"], new["mrr_at_5"], base["recall_all_at_5"], new["recall_all_at_5"]):
+        return "insufficient"
+    passed = (
+        controls_ok
+        and new["mrr_at_5"] > base["mrr_at_5"]
+        and new["old_wins"] <= base["old_wins"]
+        and new["recall_all_at_5"] >= base["recall_all_at_5"]
+        and new["unauthorized_shown"] == 0
+        and base["unauthorized_shown"] == 0
+    )
+    return "PASS" if passed else "FAIL"
+
+
+def e4_self_check():
+    assigned = e4_assign(["feedback-b", "feedback-a"])
+    assert [row["id"] for row in assigned] == ["feedback-a", "feedback-b"]
+    assert [row["split"] for row in assigned] == ["fit", "holdout"]
+    live = {"vote": 0.05, "proof": 0.02, "mrr_at_5": 0.5, "old_wins": 1, "recall_all_at_5": 1.0, "unauthorized_shown": 0}
+    same = {"vote": 0.10, "proof": 0.04, "mrr_at_5": 0.5, "old_wins": 1, "recall_all_at_5": 1.0, "unauthorized_shown": 0}
+    assert e4_choose([live, same])["vote"] == 0.05
+    blocked = {"vote": 0.0, "proof": 0.0, "mrr_at_5": 1.0, "old_wins": 2, "recall_all_at_5": 1.0, "unauthorized_shown": 0}
+    assert e4_choose([live, blocked])["vote"] == 0.05
+    higher = {"vote": 0.0, "proof": 0.0, "mrr_at_5": 1.0, "old_wins": 1, "recall_all_at_5": 1.0, "unauthorized_shown": 0}
+    assert (e4_choose([live, higher])["vote"], e4_choose([live, higher])["proof"]) == (0.0, 0.0)
+    far = {"vote": 0.10, "proof": 0.04, "mrr_at_5": 1.0, "old_wins": 0, "recall_all_at_5": 1.0, "unauthorized_shown": 0}
+    near = {"vote": 0.075, "proof": 0.01, "mrr_at_5": 1.0, "old_wins": 0, "recall_all_at_5": 1.0, "unauthorized_shown": 0}
+    quiet = {"vote": 0.05, "proof": 0.02, "mrr_at_5": 0.5, "old_wins": 0, "recall_all_at_5": 1.0, "unauthorized_shown": 0}
+    chosen = e4_choose([quiet, far, near])
+    assert (chosen["vote"], chosen["proof"]) == (0.075, 0.01), chosen
+    better = {"vote": 0.0, "proof": 0.0, "mrr_at_5": 1.0, "old_wins": 0, "recall_all_at_5": 1.0, "unauthorized_shown": 0}
+    assert e4_judge(quiet, better, True) == "PASS"
+    assert e4_judge(quiet, quiet, True) == "FAIL"
+    assert e4_judge(quiet, better, False) == "FAIL"
+    leaked = dict(better, unauthorized_shown=1)
+    assert e4_judge(quiet, leaked, True) == "FAIL"
+    assert e4_judge(quiet, higher, True) == "FAIL"
+
+
+def write_e4_manifest(path, groups, settings):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "decision": "e4",
+        "groups": groups,
+        "scenarios": E4_SCENARIOS,
+        "grid": {"vote": E4_VOTES, "proof": E4_PROOFS},
+        "choice": "highest fit MRR among points that do not raise old_wins, lower recall_all_at_5, or show a never id; a tie keeps 0.05/0.02, then the least absolute deviation",
+        "pass_rule": "holdout MRR@5 strictly improves, old_wins does not increase, recall_all_at_5 does not decrease, unauthorized_shown stays 0, and the stale and withdrawal controls pass",
+        "settings": settings,
+        "live_change": False,
+    }
+    path.write_text(json.dumps(body, indent=2) + "\n")
+
+
+def e4_metrics(rows):
+    import bench_coding
+    scored = []
+    old_wins = 0
+    unauthorized = 0
+    for row in rows:
+        judged = bench_coding.score_case(row["ranked"], row["gold"], row["forbid"], [])
+        if judged["old_wins"]:
+            old_wins += 1
+        if judged["leaked"]:
+            unauthorized += 1
+        if judged["hit"] is not None:
+            scored.append(judged)
+    n = len(scored)
+    return {
+        "mrr_at_5": (sum(item["mrr"] for item in scored) / n) if n else None,
+        "old_wins": old_wins,
+        "recall_all_at_5": (sum(item["recall_all"] for item in scored) / n) if n else None,
+        "unauthorized_shown": unauthorized,
+        "n": n,
+    }
+
+
+def e4_bootstrap(rows, vote, proof):
+    order, groups = [], {}
+    for row in rows:
+        groups.setdefault(row["group"], []).append(row)
+        if row["group"] not in order:
+            order.append(row["group"])
+    series = {name: [] for name in E4_METRICS}
+    valid = {name: 0 for name in E4_METRICS}
+    n_groups = len(order)
+    if n_groups:
+        rng = random.Random(117)
+        for _ in range(BOOTSTRAP_DRAWS):
+            drawn = [order[rng.randrange(n_groups)] for _ in range(n_groups)]
+            sample = [row for group in drawn for row in groups[group]]
+            base = e4_metrics([{"ranked": row["orders"][(E4_LIVE_VOTE, E4_LIVE_PROOF)], "gold": row["gold"], "forbid": row["forbid"]} for row in sample])
+            new = e4_metrics([{"ranked": row["orders"][(vote, proof)], "gold": row["gold"], "forbid": row["forbid"]} for row in sample])
+            for name in E4_METRICS:
+                if base[name] is None or new[name] is None:
+                    continue
+                series[name].append(new[name] - base[name])
+                valid[name] += 1
+    return {name: _interval(series[name], valid[name]) for name in E4_METRICS}
+
+
+def _e4_check_id(memory_id):
+    if not re.fullmatch(r"[A-Za-z0-9_]+", memory_id):
+        raise RuntimeError(f"unexpected memory id {memory_id}")
+
+
+def e4_state(sql, memory_id):
+    _e4_check_id(memory_id)
+    line = sql(
+        "SELECT m.rank, m.proof_count::text, m.status, coalesce(m.stale_cause, ''), "
+        "coalesce(u.helpful, 0)::text, coalesce(u.wrong, 0)::text, coalesce(u.seen, 0)::text, "
+        "coalesce(u.fetched, 0)::text FROM cairn.memories m LEFT JOIN cairn.usage u "
+        f"ON u.memory_id = m.memory_id WHERE m.memory_id = '{memory_id}'"
+    )
+    parts = line.split("|")
+    if len(parts) != 8:
+        raise RuntimeError(f"state {memory_id}: {line!r}")
+    names = ("rank", "proof", "status", "stale", "helpful", "wrong", "seen", "fetched")
+    row = dict(zip(names, parts))
+    for name in ("proof", "helpful", "wrong", "seen", "fetched"):
+        row[name] = int(row[name])
+    return row
+
+
+def e4_expect(sql, memory_id, **want):
+    got = e4_state(sql, memory_id)
+    for key, value in want.items():
+        if got[key] != value:
+            raise RuntimeError(f"{memory_id} {key}: got {got[key]!r}, want {value!r}; full {got}")
+    return got
+
+
+def e4_cosine(sql, gold, old):
+    _e4_check_id(gold)
+    _e4_check_id(old)
+    return sql(
+        "SELECT CASE WHEN a.embedding IS NULL OR b.embedding IS NULL THEN 'null' "
+        "ELSE (1 - (a.embedding <=> b.embedding))::text END "
+        "FROM cairn.memories a, cairn.memories b "
+        f"WHERE a.memory_id = '{gold}' AND b.memory_id = '{old}'"
+    )
+
+
+def e4_save(http, device, context, title, summary, source, files=None):
+    ctx = dict(context)
+    if files:
+        ctx["files"] = files
+    reply = http.call("/remember", {
+        "kind": "fact", "scope": "project", "title": title, "summary": summary,
+        "reason": E4_REASON, "fields": {"source": source}, "context": ctx,
+    }, device)
+    hints = reply.get("hints") or []
+    if hints:
+        raise RuntimeError(f"hints on {summary!r} ({source}): {hints}")
+    return reply
+
+
+def e4_search(http, device, context, query, weights=None):
+    body = {"query": query, "limit": SEARCH_LIMIT, "context": context}
+    if weights is not None:
+        body.update(debug=True, vote_coeff=weights[0], proof_coeff=weights[1])
+    reply = http.call("/search", body, device)
+    if weights is not None and "results" not in reply:
+        raise RuntimeError(f"debug search returned no cards: {reply}")
+    return result_ids(reply)
+
+
+def e4_vote(http, token, memory_id, vote):
+    http.call("/feedback", {"id": memory_id, "vote": vote}, token)
+
+
+def e4_forget(http, device, memory_ids):
+    for memory_id in memory_ids:
+        http.call("/forget", {"id": memory_id}, device)
+
+
+def e4_topic(http, device, context, session_id):
+    reply = http.call("/session/topic", {
+        "path": E4_FILE, "session_id": session_id, "context": context,
+    }, device)
+    if reply.get("card"):
+        raise RuntimeError(f"topic returned a card instead of notes: {reply['card']}")
+    return [note["id"] for note in reply.get("notes") or []]
+
+
+def e4_scenario(http, device, voter, context, sql, settle, group, scenario, mismatches):
+    title = group["title"]
+    source = f"{scenario}-{group['id']}"
+    gold = e4_save(http, device, context, title, E4_GOLD_SUMMARY, source + "-gold")
+    if scenario in ("proof", "all"):
+        again = e4_save(http, device, context, title, E4_GOLD_SUMMARY, source + "-gold")
+        if not again.get("deduplicated") or again["id"] != gold["id"]:
+            raise RuntimeError(f"repeat save was not a qualifying duplicate: {again}")
+        if again.get("hints"):
+            raise RuntimeError(f"repeat save hints: {again.get('hints')}")
+    old = e4_save(http, device, context, title, E4_OLD_SUMMARY, source + "-old")
+    gold_id, old_id = gold["id"], old["id"]
+    if scenario == "withdrawn":
+        e4_vote(http, voter, old_id, "wrong")
+        e4_expect(sql, old_id, helpful=0, wrong=1, stale="", status="active")
+        e4_vote(http, voter, old_id, "helpful")
+    if scenario in ("helpful", "all"):
+        e4_vote(http, voter, gold_id, "helpful")
+    if scenario in ("wrong", "all"):
+        e4_vote(http, voter, old_id, "wrong")
+    settle()
+    expect = {
+        "none": ((1, 0, 0), (1, 0, 0)),
+        "helpful": ((1, 1, 0), (1, 0, 0)),
+        "wrong": ((1, 0, 0), (1, 0, 1)),
+        "withdrawn": ((1, 0, 0), (1, 1, 0)),
+        "proof": ((2, 0, 0), (1, 0, 0)),
+        "all": ((2, 1, 0), (1, 0, 1)),
+    }[scenario]
+    for memory_id, (proof, helpful, wrong) in ((gold_id, expect[0]), (old_id, expect[1])):
+        e4_expect(sql, memory_id, rank="normal", status="active", stale="", proof=proof,
+                  helpful=helpful, wrong=wrong, seen=0, fetched=0)
+    live = e4_search(http, device, context, group["query"])
+    debug = e4_search(http, device, context, group["query"], (E4_LIVE_VOTE, E4_LIVE_PROOF))
+    if live != debug:
+        mismatches.append({"group": group["id"], "scenario": scenario, "live": live, "debug": debug})
+        raise RuntimeError(f"offline != live at (0.05, 0.02) for {group['id']} {scenario}: {live} vs {debug}")
+    if gold_id not in live or old_id not in live:
+        raise RuntimeError(
+            f"exposure search did not deliver both facts for {group['id']} {scenario}: {live} "
+            f"cosine {e4_cosine(sql, gold_id, old_id)}"
+        )
+    e4_expect(sql, gold_id, seen=1, fetched=0)
+    e4_expect(sql, old_id, seen=1, fetched=0)
+    orders = {}
+    for vote in E4_VOTES:
+        for proof in E4_PROOFS:
+            orders[(vote, proof)] = e4_search(http, device, context, group["query"], (vote, proof))
+    e4_expect(sql, gold_id, seen=1, fetched=0)
+    e4_expect(sql, old_id, seen=1, fetched=0)
+    e4_forget(http, device, [gold_id, old_id])
+    return {
+        "group": group["id"],
+        "split": group["split"],
+        "scenario": scenario,
+        "label": next(row["label"] for row in E4_SCENARIOS if row["id"] == scenario),
+        "gold": [gold_id],
+        "forbid": [old_id],
+        "orders": orders,
+        "stored": {"gold": expect[0], "old": expect[1]},
+    }
+
+
+def e4_controls(http, device, context, sql, settle):
+    """Owner wrong excludes the old fact from topic recall; helpful puts it back.
+
+    Search old_wins stays 0 at every grid point while the feedback label is set.
+    """
+    group = E4_GROUPS["feedback-a"]
+    gold = e4_save(http, device, context, group["title"], E4_GOLD_SUMMARY, "owner-push-gold", [E4_FILE])
+    old = e4_save(http, device, context, group["title"], E4_OLD_SUMMARY, "owner-push-old", [E4_FILE])
+    gold_id, old_id = gold["id"], old["id"]
+    e4_vote(http, device, old_id, "wrong")
+    settle()
+    e4_expect(sql, old_id, rank="normal", status="active", stale="feedback", wrong=1)
+    e4_expect(sql, gold_id, rank="normal", status="active", stale="")
+    failures = []
+    for vote in E4_VOTES:
+        for proof in E4_PROOFS:
+            ranked = e4_search(http, device, context, group["query"], (vote, proof))
+            import bench_coding
+            judged = bench_coding.score_case(ranked, [gold_id], [old_id], [])
+            if judged["old_wins"]:
+                failures.append({"vote": vote, "proof": proof, "ranked": ranked})
+    if failures:
+        raise RuntimeError(f"stale suppression failed: {failures} cosine {e4_cosine(sql, gold_id, old_id)}")
+    hidden = e4_topic(http, device, context, "e4-topic-wrong")
+    if gold_id not in hidden:
+        raise RuntimeError(f"topic missed gold, so old's absence is not the vote: {hidden}")
+    if old_id in hidden:
+        raise RuntimeError(f"topic still showed the owner-wrong fact: {hidden}")
+    e4_vote(http, device, old_id, "helpful")
+    restored_state = e4_expect(sql, old_id, stale="", wrong=0, helpful=1, status="active")
+    shown = e4_topic(http, device, context, "e4-topic-restored")
+    if old_id not in shown:
+        raise RuntimeError(f"topic did not restore the fact after withdrawal: {shown} state {restored_state}")
+    e4_forget(http, device, [gold_id, old_id])
+    return {
+        "stale_suppression": "pass",
+        "vote_withdrawal": "pass",
+        "topic_after_wrong": "gold present, old absent",
+        "topic_after_helpful": "old present",
+    }
+
+
+def run_e4(http, session, device, context, sql, settle, out_path, manifest_path, settings, embedded):
+    if not Path(manifest_path).is_file():
+        raise RuntimeError("e4 manifest was not written before scoring")
+    if not embedded:
+        raise RuntimeError("e4 needs the embedding model so the live order includes the semantic channel")
+    http.call("/auth/register", {"email": "bench-voter@example.test", "password": PASSWORD}, session)
+    voter_session = http.call("/auth/login", {"email": "bench-voter@example.test", "password": PASSWORD})["token"]
+    voter = http.call("/devices/register", {"name": "bench-voter"}, voter_session)["token"]
+    http.call("/projects/init", {
+        "project_id": context["project_id"], "repository": context["repository"],
+    }, voter)
+
+    mismatches = []
+    rows = []
+    for group in settings["groups"]:
+        for scenario in E4_SCENARIOS:
+            rows.append(e4_scenario(
+                http, device, voter, context, sql, settle, group, scenario["id"], mismatches))
+    controls = e4_controls(http, device, context, sql, settle)
+
+    def rows_for(split, vote, proof):
+        return [
+            {"ranked": row["orders"][(vote, proof)], "gold": row["gold"], "forbid": row["forbid"]}
+            for row in rows if row["split"] == split
+        ]
+
+    grid = []
+    fit_points = []
+    for vote in E4_VOTES:
+        for proof in E4_PROOFS:
+            fit = e4_metrics(rows_for("fit", vote, proof))
+            hold = e4_metrics(rows_for("holdout", vote, proof))
+            grid.append({"vote": vote, "proof": proof, "fit": fit, "holdout": hold})
+            fit_points.append({"vote": vote, "proof": proof, **fit})
+    choice = e4_choose(fit_points)
+    if choice is None:
+        verdict = "insufficient"
+        chosen = (E4_LIVE_VOTE, E4_LIVE_PROOF)
+    else:
+        chosen = (choice["vote"], choice["proof"])
+        verdict = e4_judge(
+            e4_metrics(rows_for("holdout", E4_LIVE_VOTE, E4_LIVE_PROOF)),
+            e4_metrics(rows_for("holdout", *chosen)),
+            controls["stale_suppression"] == "pass" and controls["vote_withdrawal"] == "pass",
+        )
+    winner = "keep existing" if verdict != "PASS" else {"vote": chosen[0], "proof": chosen[1]}
+    hold_rows = [row for row in rows if row["split"] == "holdout"]
+    summary = {
+        "decision": "e4",
+        "split": {"fit": "feedback-a", "holdout": "feedback-b", "manifest": str(manifest_path)},
+        "n_queries": len(hold_rows),
+        "baseline": e4_metrics(rows_for("holdout", E4_LIVE_VOTE, E4_LIVE_PROOF)),
+        "challenger": e4_metrics(rows_for("holdout", *chosen)),
+        "slices": {
+            "fit": {
+                "baseline": e4_metrics(rows_for("fit", E4_LIVE_VOTE, E4_LIVE_PROOF)),
+                "challenger": e4_metrics(rows_for("fit", *chosen)),
+            },
+            "controls": controls,
+        },
+        "delta_ci95": e4_bootstrap(hold_rows, *chosen),
+        "pass": verdict,
+        "winner": winner,
+        "fit_choice": {"vote": chosen[0], "proof": chosen[1]},
+        "grid": grid,
+        "offline_eq_live": not mismatches,
+        "live_change": False,
+        "settings": settings,
+    }
+    # Orders carry memory ids. The published grid keeps the metrics, not the ids.
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    public_rows = [{key: row[key] for key in ("group", "split", "scenario", "label", "stored")} for row in rows]
+    out_path.write_text(json.dumps(dict(summary, scenarios=public_rows), indent=2) + "\n")
+    print(verdict)
+    print(f"winner {winner} fit_choice {summary['fit_choice']}")
+    print(f"{'vote':>6} {'proof':>6} {'fit_MRR':>8} {'fit_old':>7} {'fit_rec':>8} {'fit_unauth':>10} "
+          f"{'hold_MRR':>8} {'hold_old':>8} {'hold_rec':>8} {'hold_unauth':>11}")
+    for point in grid:
+        fit, hold = point["fit"], point["holdout"]
+        print(f"{point['vote']:6.3f} {point['proof']:6.3f} {fit['mrr_at_5']!s:>8} {fit['old_wins']!s:>7} "
+              f"{fit['recall_all_at_5']!s:>8} {fit['unauthorized_shown']!s:>10} "
+              f"{hold['mrr_at_5']!s:>8} {hold['old_wins']!s:>8} {hold['recall_all_at_5']!s:>8} "
+              f"{hold['unauthorized_shown']!s:>11}")
+    print(json.dumps({key: summary[key] for key in (
+        "decision", "n_queries", "baseline", "challenger", "delta_ci95", "pass", "winner", "fit_choice",
+        "offline_eq_live", "live_change")}, indent=2))
 
 
 if __name__ == "__main__":

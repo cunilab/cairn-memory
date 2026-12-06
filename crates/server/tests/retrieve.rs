@@ -2623,3 +2623,170 @@ async fn brief_lists_other_projects_for_name_recall_and_omits_them_in_chat() {
     assert!(chat.get("projects").is_none(), "{chat}");
     app.finish().await;
 }
+
+fn feedback_pair() -> (serde_json::Value, serde_json::Value) {
+    let reason = "The review kept this sequence for the service.";
+    let gold = json!({
+        "kind": "fact",
+        "scope": "project",
+        "title": "Amber latch retry",
+        "summary": "Use the checked sequence in this service.",
+        "reason": reason,
+    });
+    let old = json!({
+        "kind": "fact",
+        "scope": "project",
+        "title": "Amber latch retry",
+        "summary": "Use the prior sequence in this service.",
+        "reason": reason,
+    });
+    (gold, old)
+}
+
+async fn seen_of(app: &App, id: &str) -> i32 {
+    sqlx::query_scalar("SELECT coalesce(seen, 0) FROM usage WHERE memory_id = $1")
+        .bind(id)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap()
+}
+
+/// Two project facts, gold saved first and voted helpful, so a zero vote coefficient puts the
+/// newer fact first and the live coefficient puts gold first.
+async fn voted_pair(app: &App) -> (String, String, String, serde_json::Value) {
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "r", "name": "R"}),
+            &device,
+        )
+        .await;
+    let pid = project["project_id"].as_str().unwrap();
+    let context = json!({"project_id": pid, "repository": "r"});
+    let (gold_body, old_body) = feedback_pair();
+    let mut gold_body = gold_body;
+    let mut old_body = old_body;
+    gold_body["context"] = context.clone();
+    old_body["context"] = context.clone();
+    let gold = app.save(&device, gold_body).await;
+    let old = app.save(&device, old_body).await;
+    let member = app.member(&admin, "voter").await;
+    let member_device = app.device(&member, "voter").await;
+    app.post(
+        "projects/init",
+        json!({"project_id": pid, "repository": "r"}),
+        &member_device,
+    )
+    .await;
+    app.post(
+        "feedback",
+        json!({"id": gold, "vote": "helpful"}),
+        &member_device,
+    )
+    .await;
+    (device, gold, old, context)
+}
+
+#[tokio::test]
+async fn coefficients_are_ignored_when_debug_scores_is_off() {
+    let Some(app) = App::new().await else { return };
+    let (device, gold, _old, context) = voted_pair(&app).await;
+    let live = app
+        .post(
+            "search",
+            json!({"query": "amber latch retry", "context": context, "limit": 5}),
+            &device,
+        )
+        .await;
+    let ignored = app
+        .post(
+            "search",
+            json!({
+                "query": "amber latch retry",
+                "context": context,
+                "limit": 5,
+                "debug": true,
+                "vote_coeff": 0,
+                "proof_coeff": 0
+            }),
+            &device,
+        )
+        .await;
+    assert_eq!(ids(&live), ids(&ignored), "{live} {ignored}");
+    assert_eq!(ids(&live).first().map(String::as_str), Some(gold.as_str()));
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn debug_coefficients_match_live_order_and_can_reorder() {
+    let Some(app) = App::with_debug_scores().await else {
+        return;
+    };
+    let (device, gold, old, context) = voted_pair(&app).await;
+    let query = json!({"query": "amber latch retry", "context": context, "limit": 5});
+    let trace = app
+        .post(
+            "search",
+            json!({
+                "query": "amber latch retry",
+                "context": context,
+                "limit": 5,
+                "debug": true
+            }),
+            &device,
+        )
+        .await;
+    assert!(trace.get("trace").is_some(), "{trace}");
+    assert!(trace.get("results").is_none(), "{trace}");
+    assert_eq!(seen_of(&app, &gold).await, 0);
+
+    let weighted = app
+        .post(
+            "search",
+            json!({
+                "query": "amber latch retry",
+                "context": context,
+                "limit": 5,
+                "debug": true,
+                "vote_coeff": 0.05,
+                "proof_coeff": 0.02
+            }),
+            &device,
+        )
+        .await;
+    assert_eq!(
+        seen_of(&app, &gold).await,
+        0,
+        "the override must not mark seen"
+    );
+    let live = app.post("search", query, &device).await;
+    assert_eq!(ids(&weighted), ids(&live), "{weighted} {live}");
+    assert_eq!(ids(&live).first().map(String::as_str), Some(gold.as_str()));
+    let seen = seen_of(&app, &gold).await;
+    assert!(seen > 0, "a normal search marks seen");
+
+    let zero = app
+        .post(
+            "search",
+            json!({
+                "query": "amber latch retry",
+                "context": context,
+                "limit": 5,
+                "debug": true,
+                "vote_coeff": 0,
+                "proof_coeff": 0.02
+            }),
+            &device,
+        )
+        .await;
+    assert_eq!(
+        ids(&zero).first().map(String::as_str),
+        Some(old.as_str()),
+        "{zero}"
+    );
+    assert_ne!(ids(&zero), ids(&live));
+    assert_eq!(seen_of(&app, &gold).await, seen);
+    app.finish().await;
+}

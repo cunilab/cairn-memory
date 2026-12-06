@@ -29,7 +29,7 @@ use cairn_core::retrieve::graph::{Graph, GraphFilter, build, node_cap};
 use cairn_core::retrieve::hybrid::{CANDIDATES_PER_CHANNEL, POOL, fuse};
 use cairn_core::retrieve::pack::{Cards, Hit, pack, sort_best_first};
 use cairn_core::retrieve::prompt::{matching_word, named_preference};
-use cairn_core::retrieve::rank::adjust;
+use cairn_core::retrieve::rank::{adjust, adjust_with};
 use serde::Serialize;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
@@ -586,17 +586,36 @@ impl Store {
         budget: usize,
         filter: &Filter,
     ) -> Result<Cards> {
+        self.search_weighted(person_id, query, vector, limit, budget, filter, None)
+            .await
+    }
+
+    /// The live search when `weights` is `None`. `Some((vote, proof))` recomputes that one order
+    /// with those coefficients and does not mark the cards seen.
+    #[allow(clippy::too_many_arguments)] // weights is the debug pair; a struct would only rename it
+    pub async fn search_weighted(
+        &self,
+        person_id: &str,
+        query: &str,
+        vector: Option<&[f32]>,
+        limit: usize,
+        budget: usize,
+        filter: &Filter,
+        weights: Option<(f32, f32)>,
+    ) -> Result<Cards> {
         let pool = self
             .candidate_pool(person_id, query, vector, filter, None, true)
             .await?;
-        let mut hits = rank(&pool, filter, cairn_core::id::now_seconds(), query);
+        let mut hits = rank(&pool, filter, cairn_core::id::now_seconds(), query, weights);
         hits = current_project_first(hits, filter);
         if filter.kind == Some(Kind::Handoff) {
             hits = one_handoff_per_checkout(hits);
         }
         let cards = pack(&hits, limit, budget);
-        let ids: Vec<String> = cards.results.iter().map(|c| c.id.clone()).collect();
-        self.mark_seen(&ids).await?;
+        if weights.is_none() {
+            let ids: Vec<String> = cards.results.iter().map(|c| c.id.clone()).collect();
+            self.mark_seen(&ids).await?;
+        }
         Ok(cards)
     }
 
@@ -1690,7 +1709,13 @@ fn current_project_first(hits: Vec<Hit>, filter: &Filter) -> Vec<Hit> {
     here
 }
 
-fn rank(pool: &Pool, filter: &Filter, now: i64, query: &str) -> Vec<Hit> {
+fn rank(
+    pool: &Pool,
+    filter: &Filter,
+    now: i64,
+    query: &str,
+    weights: Option<(f32, f32)>,
+) -> Vec<Hit> {
     let ctx = filter.context.clone().unwrap_or_default();
     let anchors = cairn_core::retrieve::query::exact_anchors(query);
     let mut hits: Vec<Hit> = pool
@@ -1714,8 +1739,12 @@ fn rank(pool: &Pool, filter: &Filter, now: i64, query: &str) -> Vec<Hit> {
                         .is_some_and(|bits| bits & 4 != 0),
                     anchor_label(&memory, &anchors).as_deref(),
                 );
+                let adjusted = match weights {
+                    Some((vote, proof)) => adjust_with(&memory, &ctx, now, vote, proof),
+                    None => adjust(&memory, &ctx, now),
+                };
                 Hit {
-                    score: gate::relevance(&input) * (1.0 + adjust(&memory, &ctx, now)),
+                    score: gate::relevance(&input) * (1.0 + adjusted),
                     memory,
                     why,
                 }
