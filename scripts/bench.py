@@ -241,8 +241,15 @@ def check_recall_latency(http, device, context, repo, env, exe, config, out, sem
                 assert hit, f"{group} {name} did not deliver recall for {session_id}"
                 if name == "brief":
                     assert "Cairn memory data" in hit, f"brief was not delivered for {session_id}"
-                if name == "prompt":
+                if group == "http" and name == "prompt":
                     assert 'why: matches "sol"' in hit, f"Sol rule was not delivered for {session_id}"
+                # The hook's first prompt carries the brief, which already reserves the Sol rule.
+                if group == "hook" and name == "prompt":
+                    assert "Cairn memory data" in hit, f"hook prompt did not deliver the brief for {session_id}"
+                    delivered = hit.count("Sol means Codex on high effort")
+                    assert delivered == 1, (
+                        f"Sol rule appeared {delivered} times for {session_id}; expected once"
+                    )
                 # A get credits the push outside the measurement and keeps the fixture eligible.
                 used_ids = [rule, gotcha] if name == "brief" else [rule if name == "prompt" else gotcha]
                 http.call("/get", {"ids": used_ids, "session_id": session_id}, device)
