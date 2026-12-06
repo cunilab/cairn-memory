@@ -401,7 +401,7 @@ impl Store {
         let usage_counts = sqlx::query(&format!(
             "SELECT
                (SELECT count(*) FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
-                 WHERE {vis} AND m.status = 'active' AND m.kind IN {DURABLE} AND coalesce(u.fetched, 0) = 0) AS never_fetched,
+                 WHERE {vis} AND m.status = 'active' AND m.stale_cause IS NULL AND m.kind IN {DURABLE} AND coalesce(u.fetched, 0) = 0) AS never_fetched,
                (SELECT count(*) FROM memories m JOIN usage u ON u.memory_id = m.memory_id
                  WHERE {vis} AND u.last_used_at > now() - interval '30 days') AS fetched_30d,
                (SELECT count(*) FROM usage_votes v JOIN memories m ON m.memory_id = v.memory_id
@@ -439,9 +439,9 @@ impl Store {
         };
 
         let stale_row = sqlx::query(&format!(
-            "SELECT count(*) FILTER (WHERE m.status = 'stale') AS total,
-                    count(*) FILTER (WHERE m.status = 'stale' AND m.stale_cause = 'missing') AS missing,
-                    count(*) FILTER (WHERE m.status = 'stale' AND m.stale_cause = 'feedback') AS feedback
+            "SELECT count(*) FILTER (WHERE m.status = 'active' AND m.stale_cause IS NOT NULL) AS total,
+                    count(*) FILTER (WHERE m.status = 'active' AND m.stale_cause = 'missing') AS missing,
+                    count(*) FILTER (WHERE m.status = 'active' AND m.stale_cause = 'feedback') AS feedback
                FROM memories m WHERE {vis}"
         ))
         .bind(me)
@@ -471,7 +471,7 @@ impl Store {
                         SELECT 1 FROM links l JOIN memories o
                           ON o.memory_id = CASE WHEN l.source_id = m.memory_id THEN l.target_id ELSE l.source_id END
                          WHERE (l.source_id = m.memory_id OR l.target_id = m.memory_id) AND {})) AS linked
-               FROM memories m WHERE {vis} AND m.status = 'active' AND m.kind IN {DURABLE}",
+               FROM memories m WHERE {vis} AND m.status = 'active' AND m.stale_cause IS NULL AND m.kind IN {DURABLE}",
             visible("o", "$1")
         ))
         .bind(me)

@@ -811,7 +811,7 @@ async fn promotion_revives_with_two_live_sources() {
     assert_eq!(store.reconcile_promoted().await.unwrap(), (0, 0));
     assert!(store.get(&a, &global).await.is_ok());
     // A stale source still counts as live.
-    sqlx::query("UPDATE memories SET status = 'stale' WHERE memory_id = $1")
+    sqlx::query("UPDATE memories SET stale_cause = 'missing' WHERE memory_id = $1")
         .bind(&two)
         .execute(store.pool())
         .await
@@ -1307,7 +1307,7 @@ async fn a_stale_copy_that_lapses_is_not_revived_by_reconcile() {
     store.consolidate_memory(&two).await.unwrap();
     let global = globals(&db).await.remove(0);
     sqlx::query(
-        "UPDATE memories SET status = 'stale', stale_cause = 'feedback',
+        "UPDATE memories SET status = 'active', stale_cause = 'feedback',
                 status_changed_at = now() - interval '100 days' WHERE memory_id = $1",
     )
     .bind(&global)

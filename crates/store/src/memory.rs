@@ -14,7 +14,7 @@ use cairn_core::process::jobs::JobKind;
 use cairn_core::process::prepare::prepare_coached_save;
 use cairn_core::process::{NewMemory, Origin, prepare_save};
 use cairn_core::retrieve::brief::pin_limit;
-use cairn_core::retrieve::rank::status_after_votes;
+use cairn_core::retrieve::rank::cause_after_votes;
 use sqlx::postgres::PgRow;
 use sqlx::{Executor, PgConnection, PgExecutor, Postgres, Row};
 use std::collections::{HashMap, HashSet};
@@ -83,7 +83,7 @@ pub(crate) fn visible_with_archive(alias: &str, me: &str, include_archived: bool
 pub(crate) fn searchable(alias: &str, me: &str, projects: &str) -> String {
     let active = active_project_memory(alias);
     format!(
-        "({a}.status IN ('active','stale','superseded')
+        "({a}.status IN ('active','superseded')
           AND {active}
           AND ({a}.owner_id = {me} OR {a}.scope = 'global'
                OR ({a}.scope = 'project' AND {a}.project_id = ANY({projects}))))",
@@ -329,13 +329,46 @@ pub enum Vote {
     Wrong,
 }
 
+/// A list or console status token. `Stale` is the label `active` plus a cause, not a lifecycle status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusFilter {
+    Active,
+    Stale,
+    Superseded,
+    Forgotten,
+}
+
+impl StatusFilter {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Stale => "stale",
+            Self::Superseded => "superseded",
+            Self::Forgotten => "forgotten",
+        }
+    }
+}
+
+impl std::str::FromStr for StatusFilter {
+    type Err = String;
+    fn from_str(value: &str) -> std::result::Result<Self, String> {
+        match value {
+            "active" => Ok(Self::Active),
+            "stale" => Ok(Self::Stale),
+            "superseded" => Ok(Self::Superseded),
+            "forgotten" => Ok(Self::Forgotten),
+            other => Err(format!("unknown status `{other}`")),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ListFilter {
     pub project_id: Option<String>,
     pub scope: Option<Scope>,
     pub kind: Option<Kind>,
     /// Empty means every visible status.
-    pub statuses: Vec<Status>,
+    pub statuses: Vec<StatusFilter>,
     pub trust: Option<TrustLevel>,
     /// 1..=500, default 100.
     pub limit: Option<i64>,
@@ -708,7 +741,7 @@ impl Store {
         let matches = search_matches("websearch_to_tsquery('english', $10)");
         // Match Memory::trust before LIMIT so the filter covers every page.
         let trust = "CASE
-            WHEN m.status = 'stale' OR u.wrong > 0 THEN 'doubted'
+            WHEN (m.status = 'active' AND m.stale_cause IS NOT NULL) OR u.wrong > 0 THEN 'doubted'
             WHEN m.rank = 'candidate' THEN 'new'
             WHEN u.helpful >= 2 OR m.proof_count >= 3 THEN 'proven'
             ELSE 'normal'
@@ -717,7 +750,7 @@ impl Store {
             "{MEMORY_SELECT}
              WHERE {scope} AND ($2::text IS NULL OR m.project_id = $2)
                AND ($3::text IS NULL OR m.scope = $3) AND ($4::text IS NULL OR m.kind = $4)
-               AND (cardinality($5::text[]) = 0 OR m.status = ANY($5))
+               AND (cardinality($5::text[]) = 0 OR (CASE WHEN m.status = 'active' AND m.stale_cause IS NOT NULL THEN 'stale' ELSE m.status END) = ANY($5))
                AND ($6::text IS NULL OR (m.updated_at, m.memory_id) < ($6::timestamptz, $7::text))
                AND ($9::text IS NULL OR m.repo_branch = $9)
                AND ($10::text IS NULL OR {matches})
@@ -841,10 +874,15 @@ impl Store {
         Ok(())
     }
 
-    /// `helpful` or `wrong`. Feeds ranking and the stale rule. A person has one vote per memory: a
+    /// `helpful` or `wrong`. Feeds ranking and the stale label. A person has one vote per memory: a
     /// new vote replaces their earlier one, so a `helpful` after a `wrong` takes the `wrong` back
-    /// (and a memory it had made stale is active again).
-    pub async fn feedback(&self, person_id: &str, memory_id: &str, vote: Vote) -> Result<Status> {
+    /// (and clears a feedback label). Returns the lifecycle status and the cause from this transaction.
+    pub async fn feedback(
+        &self,
+        person_id: &str,
+        memory_id: &str,
+        vote: Vote,
+    ) -> Result<(Status, Option<String>)> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(&format!(
             "SELECT m.owner_id, m.status, m.stale_cause, m.scope, m.project_id FROM memories m WHERE m.memory_id = $2 AND {} FOR UPDATE OF m",
@@ -858,8 +896,7 @@ impl Store {
         lock_project_memory(&mut tx, parse(&row, "scope")?, row.try_get("project_id")?).await?;
         let owner: String = row.try_get("owner_id")?;
         let status: Status = parse(&row, "status")?;
-        let by_feedback =
-            row.try_get::<Option<String>, _>("stale_cause")?.as_deref() == Some("feedback");
+        let prior: Option<String> = row.try_get("stale_cause")?;
         let vote_text = if vote == Vote::Helpful {
             "helpful"
         } else {
@@ -895,24 +932,29 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?;
         let wrong = counts.try_get::<i32, _>("wrong")?.max(0) as u32;
-        let new_status =
-            status_after_votes(status, by_feedback, wrong, counts.try_get("owner_wrong")?);
-        if new_status != status {
+        let next = cause_after_votes(
+            status,
+            prior.as_deref(),
+            wrong,
+            counts.try_get("owner_wrong")?,
+        )
+        .map(str::to_owned);
+        if next.as_deref() != prior.as_deref() {
             sqlx::query(
-                "UPDATE memories SET status = $2, stale_cause = CASE WHEN $2 = 'stale' THEN 'feedback' END,
-                        status_changed_at = now(), updated_at = now() WHERE memory_id = $1",
+                "UPDATE memories SET stale_cause = $2, status_changed_at = now(), updated_at = now()
+                  WHERE memory_id = $1",
             )
-                .bind(memory_id)
-                .bind(new_status.as_str())
-                .execute(&mut *tx)
-                .await?;
+            .bind(memory_id)
+            .bind(next.as_deref())
+            .execute(&mut *tx)
+            .await?;
         }
         if vote == Vote::Helpful {
             let ids = [memory_id.to_owned()];
             promote_candidates(&mut *tx, &ids, true).await?;
         }
         tx.commit().await?;
-        Ok(new_status)
+        Ok((status, next))
     }
 
     /// Owner only. The row stays as `forgotten` with its text, fields, embedding, entities and
@@ -1201,7 +1243,7 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         sqlx::query(
-            "UPDATE memories SET status = 'forgotten', pinned_at = NULL, pin_position = NULL, status_changed_at = now(), updated_at = now()
+            "UPDATE memories SET status = 'forgotten', stale_cause = NULL, pinned_at = NULL, pin_position = NULL, status_changed_at = now(), updated_at = now()
               WHERE memory_id = $1",
         )
         .bind(memory_id)
@@ -1223,7 +1265,7 @@ impl Store {
 /// Back to `active` when no remaining non-forgotten memory supersedes it.
 pub(crate) async fn restore_if_unsuperseded(tx: &mut PgConnection, memory_id: &str) -> Result<()> {
     sqlx::query(
-        "UPDATE memories SET status = 'active', status_changed_at = now(), updated_at = now()
+        "UPDATE memories SET status = 'active', stale_cause = NULL, status_changed_at = now(), updated_at = now()
           WHERE memory_id = $1 AND status = 'superseded'
             AND NOT EXISTS (SELECT 1 FROM links l JOIN memories s ON s.memory_id = l.source_id
                              WHERE l.target_id = $1 AND l.relation = 'supersedes' AND s.status <> 'forgotten')",
@@ -1295,7 +1337,7 @@ pub(crate) async fn link_tx(
     .execute(&mut *tx)
     .await?;
     if relation == Relation::Supersedes {
-        sqlx::query("UPDATE memories SET status = 'superseded', stale_cause = NULL, status_changed_at = now(), updated_at = now() WHERE memory_id = $1 AND status IN ('active','stale')")
+        sqlx::query("UPDATE memories SET status = 'superseded', stale_cause = NULL, status_changed_at = now(), updated_at = now() WHERE memory_id = $1 AND status = 'active'")
             .bind(target)
             .execute(tx)
             .await?;
@@ -1395,7 +1437,7 @@ async fn correction_target(
         .await?
         .ok_or_else(|| StoreError::NotFound(format!("memory {target}")))?;
     let status: Status = parse(&row, "status")?;
-    if status != Status::Active && status != Status::Stale {
+    if status != Status::Active {
         return Err(StoreError::Conflict(format!(
             "{target} is no longer the current version; get its current version and save again with supersedes set to it."
         )));
@@ -1497,7 +1539,7 @@ pub(crate) async fn save_in_tx(
     if let Some(target) = correction_target(tx, person_id, &new, effective_project).await? {
         // A reason-only correction keeps the detail, but never carries it into a wider scope.
         if new.detail.is_none()
-            && matches!(target.status, Status::Active | Status::Stale)
+            && target.status == Status::Active
             && target.identity_hash == new.identity_hash
             && target.scope == new.scope
             && target.project_id.as_deref() == effective_project
@@ -1660,7 +1702,7 @@ async fn nearest_similar(
             sqlx::query_as(
                 "WITH cohort AS MATERIALIZED (
                     SELECT m.memory_id, m.title, m.embedding FROM memories m
-                     WHERE m.embedding IS NOT NULL AND m.status = 'active'
+                     WHERE m.embedding IS NOT NULL AND m.status = 'active' AND m.stale_cause IS NULL
                        AND m.kind = $4 AND m.scope = 'personal' AND m.owner_id = $2
                        AND m.chat_id_hash IS NOT DISTINCT FROM $7
                        -- rules and preferences apply everywhere; other personal kinds stay in the place they were saved
@@ -1689,7 +1731,7 @@ async fn nearest_similar(
             sqlx::query_as(
                 "WITH cohort AS MATERIALIZED (
                     SELECT m.memory_id, m.title, m.embedding FROM memories m
-                     WHERE m.embedding IS NOT NULL AND m.status = 'active'
+                     WHERE m.embedding IS NOT NULL AND m.status = 'active' AND m.stale_cause IS NULL
                        AND m.kind = $4 AND m.scope = 'project' AND m.project_id = $3
                        AND EXISTS (SELECT 1 FROM project_members pm
                                     WHERE pm.project_id = m.project_id AND pm.person_id = m.owner_id)
@@ -1727,7 +1769,7 @@ async fn related_lines(
     let rows = sqlx::query(
         "SELECT m.memory_id, m.kind, m.title
            FROM memories m
-          WHERE m.status = 'active' AND m.kind IN ('rule','decision') AND m.memory_id <> $1
+          WHERE m.status = 'active' AND m.stale_cause IS NULL AND m.kind IN ('rule','decision') AND m.memory_id <> $1
             AND m.embedding IS NOT NULL
             AND ((m.scope = 'personal' AND m.owner_id = $2 AND m.chat_id_hash IS NULL
                   AND (NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $3))
@@ -2082,7 +2124,7 @@ async fn reinsert_changed_correction(
 }
 
 /// Saves to the same place are serialized, even the first two.
-/// There is one new active status, with system `supersedes` links to the older active or stale ones.
+/// There is one new active status, with system `supersedes` links to the older active ones, including labelled.
 /// An exact duplicate does not replace itself.
 async fn supersede_older_statuses(
     tx: &mut PgConnection,
@@ -2094,7 +2136,7 @@ async fn supersede_older_statuses(
     // The newest status of a place replaces the older ones.
     let older: Vec<String> = sqlx::query_scalar(
         "SELECT memory_id FROM memories
-          WHERE kind = 'status' AND memory_id <> $1 AND status IN ('active','stale')
+          WHERE kind = 'status' AND memory_id <> $1 AND status = 'active'
             AND scope = $2 AND project_id IS NOT DISTINCT FROM $3
             AND chat_id_hash IS NOT DISTINCT FROM $4
             AND ($2 = 'project' OR owner_id = $5)
@@ -2120,7 +2162,7 @@ async fn supersede_older_statuses(
         sqlx::query(
             "UPDATE memories SET status = 'superseded', stale_cause = NULL,
                     status_changed_at = now(), updated_at = now()
-              WHERE memory_id = $1 AND status IN ('active','stale')",
+              WHERE memory_id = $1 AND status = 'active'",
         )
         .bind(&old)
         .execute(&mut *tx)
@@ -2235,7 +2277,7 @@ async fn current_head(tx: &mut PgConnection, id: &str) -> Result<Option<String>>
                JOIN memories s ON s.memory_id = l.source_id
               WHERE l.relation = 'supersedes' AND s.status <> 'forgotten')
          SELECT m.memory_id FROM chain JOIN memories m ON m.memory_id = chain.id
-          WHERE m.status IN ('active','stale') ORDER BY m.created_at DESC LIMIT 1",
+          WHERE m.status = 'active' ORDER BY m.created_at DESC LIMIT 1",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -2347,7 +2389,7 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
             old = memory_from_row(&row)?;
-            if !matches!(old.status, Status::Active | Status::Stale) {
+            if old.status != Status::Active {
                 return Err(StoreError::Conflict("rewrite the current version".into()));
             }
         }

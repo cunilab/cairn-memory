@@ -468,7 +468,7 @@ def main():
         key_of = {v: k for k, v in ids.items()}
 
         # Links per durable memory (step 6 §13): the fixture corpus alone, then everything incl. distractors.
-        durable = "kind in ('decision','rule','gotcha','procedure','fact') and status in ('active','stale')"
+        durable = "kind in ('decision','rule','gotcha','procedure','fact') and status = 'active'"
         linked = "exists (select 1 from cairn.links l where l.source_id = m.memory_id or l.target_id = m.memory_id)"
 
         def link_ratio(id_list):

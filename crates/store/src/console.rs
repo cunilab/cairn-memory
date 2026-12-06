@@ -3,18 +3,19 @@
 //! shortcut: exact match scans the visible rows; add a pg_trgm index if a console has more than
 //! a few thousand memories and this query shows up in the slow log.
 
+use super::memory::StatusFilter;
 use crate::memory::{
     MEMORY_SELECT_WITH_DETAIL, active_project_memory, collection_memory, owned, search_matches,
     visible_with_archive,
 };
 use crate::view::PinQuota;
 use crate::{Result, Store, StoreError};
-use cairn_core::memory::{Kind, Memory, Scope, Status, TrustLevel};
+use cairn_core::memory::{Kind, Memory, Scope, TrustLevel};
 use cairn_core::retrieve::brief::{PERSONAL_PIN_QUOTA, PROJECT_PIN_QUOTA};
 use sqlx::Row;
 
 const TRUST: &str = "CASE
-    WHEN m.status = 'stale' OR u.wrong > 0 THEN 'doubted'
+    WHEN (m.status = 'active' AND m.stale_cause IS NOT NULL) OR u.wrong > 0 THEN 'doubted'
     WHEN m.rank = 'candidate' THEN 'new'
     WHEN u.helpful >= 2 OR m.proof_count >= 3 THEN 'proven'
     ELSE 'normal'
@@ -32,7 +33,7 @@ pub struct ConsoleFilter {
     pub project_id: Option<String>,
     pub scope: Option<Scope>,
     pub kind: Option<Kind>,
-    pub statuses: Vec<Status>,
+    pub statuses: Vec<StatusFilter>,
     pub trust: Option<TrustLevel>,
     pub branch: Option<String>,
     /// Already trimmed. `None` is browse mode.
@@ -95,7 +96,7 @@ fn where_sql(filter: &ConsoleFilter) -> String {
     format!(
         "{scope} AND ($2::text IS NULL OR m.project_id = $2)
            AND ($3::text IS NULL OR m.scope = $3) AND ($4::text IS NULL OR m.kind = $4)
-           AND (cardinality($5::text[]) = 0 OR m.status = ANY($5))
+           AND (cardinality($5::text[]) = 0 OR (CASE WHEN m.status = 'active' AND m.stale_cause IS NOT NULL THEN 'stale' ELSE m.status END) = ANY($5))
            AND ($6::text IS NULL OR m.repo_branch = $6)
            AND ($7::text IS NULL OR {predicate})
            AND ($8::text IS NULL OR ({TRUST}) = $8)

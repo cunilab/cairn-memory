@@ -478,11 +478,9 @@ impl Store {
             let kept = match &previous {
                 Some(row) => {
                     let fields: serde_json::Value = row.try_get("fields")?;
-                    matches!(
-                        row.try_get::<String, _>("status")?.as_str(),
-                        "active" | "stale"
-                    ) && (json_list_nonempty(&fields, "files")
-                        || json_list_nonempty(&fields, "open_questions"))
+                    row.try_get::<String, _>("status")?.as_str() == "active"
+                        && (json_list_nonempty(&fields, "files")
+                            || json_list_nonempty(&fields, "open_questions"))
                         && handoff_is_thin(&new.fields)
                 }
                 None => false,
@@ -524,7 +522,7 @@ impl Store {
                                 sqlx::query(
                                     "UPDATE memories SET status = 'superseded', stale_cause = NULL,
                                             status_changed_at = now(), updated_at = now()
-                                      WHERE memory_id = $1 AND status IN ('active','stale')",
+                                      WHERE memory_id = $1 AND status = 'active'",
                                 )
                                 .bind(&old)
                                 .execute(&mut *tx)

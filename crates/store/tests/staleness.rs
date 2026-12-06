@@ -100,7 +100,7 @@ async fn repo_state_marks_stale_and_revives() {
     assert_eq!((out.stale, out.revived, out.promoted), (1, 0, 0));
     assert_eq!(
         status(&db, &a, &gone).await,
-        (Status::Stale, Some("missing".to_owned()))
+        (Status::Active, Some("missing".to_owned()))
     );
     // A symbol alone never decides that a memory is gone.
     for id in [&partly, &kept, &unchecked, &by_symbol] {
@@ -127,7 +127,7 @@ async fn repo_state_marks_stale_and_revives() {
     assert_eq!((out.stale, out.revived), (0, 1));
     assert_eq!(status(&db, &a, &gone).await, (Status::Active, None));
     sqlx::query(
-        "UPDATE memories SET status = 'stale', stale_cause = 'feedback' WHERE memory_id = $1",
+        "UPDATE memories SET status = 'active', stale_cause = 'feedback' WHERE memory_id = $1",
     )
     .bind(&gone)
     .execute(store.pool())
@@ -136,7 +136,7 @@ async fn repo_state_marks_stale_and_revives() {
     assert_eq!(store.repo_state(&a, &back).await.unwrap().revived, 0);
     assert_eq!(
         status(&db, &a, &gone).await,
-        (Status::Stale, Some("feedback".to_owned()))
+        (Status::Active, Some("feedback".to_owned()))
     );
     let audit = store.list_audit(&a, &Default::default()).await.unwrap();
     assert!(audit.iter().any(|e| e.action == "repo_state"));
@@ -434,7 +434,7 @@ async fn sweep_expires_unused_stale_and_purges_distilled_observations() {
     // old+unused, old but used since going stale, recent
     for (id, age) in ids.iter().zip(["100 days", "100 days", "10 days"]) {
         sqlx::query(&format!(
-            "UPDATE memories SET status = 'stale', stale_cause = 'feedback', origin = 'system',
+            "UPDATE memories SET status = 'active', stale_cause = 'feedback', origin = 'system',
                     status_changed_at = now() - interval '{age}' WHERE memory_id = $1"
         ))
         .bind(id)
@@ -725,7 +725,7 @@ async fn stale_never_expires_an_agent_memory() {
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE memories SET status = 'stale', stale_cause = 'missing',
+        "UPDATE memories SET status = 'active', stale_cause = 'missing',
                 status_changed_at = now() - interval '400 days' WHERE memory_id = ANY($1)",
     )
     .bind([durable.as_str(), derived.as_str()])
@@ -748,7 +748,10 @@ async fn stale_never_expires_an_agent_memory() {
         // Only system-derived rows lapse; an agent's memory stays, stale and down-ranked.
         assert!(!expires, "{id} is not expired by sweep");
     }
-    assert_eq!(status(&db, &a, &durable).await.0, Status::Stale);
+    assert_eq!(
+        status(&db, &a, &durable).await,
+        (Status::Active, Some("missing".to_owned()))
+    );
     db.finish().await;
 }
 
@@ -814,9 +817,12 @@ async fn repo_state_marks_stale_only_when_sure_the_file_is_gone() {
     report.symbols_missing = strings(&["user_id"]);
     let out = store.repo_state(&a, &report).await.unwrap();
     assert_eq!(out.stale, 1);
-    assert_eq!(status(&db, &a, &control).await.0, Status::Stale);
+    assert_eq!(
+        status(&db, &a, &control).await,
+        (Status::Active, Some("missing".to_owned()))
+    );
     for id in [&absolute, &outside, &words, &branch_only] {
-        assert_eq!(status(&db, &a, id).await.0, Status::Active, "{id}");
+        assert_eq!(status(&db, &a, id).await, (Status::Active, None), "{id}");
     }
     db.finish().await;
 }
@@ -1124,7 +1130,7 @@ async fn a_dot_directory_file_in_prose_is_checked_under_its_real_name() {
     assert_eq!(store.repo_state(&a, &gone).await.unwrap().stale, 1);
     assert_eq!(
         status(&db, &a, &id).await,
-        (Status::Stale, Some("missing".to_owned()))
+        (Status::Active, Some("missing".to_owned()))
     );
     assert_eq!(store.repo_state(&a, &present).await.unwrap().revived, 1);
     assert_eq!(status(&db, &a, &id).await, (Status::Active, None));

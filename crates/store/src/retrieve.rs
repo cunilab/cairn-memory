@@ -42,7 +42,7 @@ const NEIGHBOUR_SEEDS: usize = 32;
 const PROMPT_RELEVANCE_MIN: f32 = 0.60;
 /// The proven and normal cases of Memory::trust, applied before any SQL limit.
 const PUSH_TRUST: &str =
-    "m.status <> 'stale' AND m.rank <> 'candidate' AND coalesce(u.wrong, 0) = 0";
+    "m.stale_cause IS NULL AND m.rank <> 'candidate' AND coalesce(u.wrong, 0) = 0";
 
 /// L1 order: kind (rule, then preference, then the rest), then proven, then newest.
 fn essential_order() -> String {
@@ -167,7 +167,7 @@ impl Narrow {
                 " AND (({alias}.scope = 'personal' AND {alias}.kind IN ('preference','rule'))
                        OR ({alias}.scope = 'project' AND {alias}.project_id = ${first}
                            AND {alias}.kind IN ('rule','decision','gotcha','procedure')))
-                  AND {alias}.status = 'active' AND {alias}.rank <> 'candidate'
+                  AND {alias}.status = 'active' AND {alias}.stale_cause IS NULL AND {alias}.rank <> 'candidate'
                   AND ({alias}.scope <> 'personal' OR NOT {alias}.applies_here OR {alias}.project_id IS NOT DISTINCT FROM ${first})
                   AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.memory_id = {alias}.memory_id AND u.wrong > 0)
                   AND {}
@@ -931,6 +931,7 @@ impl Store {
             };
             let memory = &candidate.memory;
             if memory.status != Status::Active
+                || memory.stale_cause.is_some()
                 || !matches!(memory.trust().0, TrustLevel::Normal | TrustLevel::Proven)
             {
                 continue;
@@ -1562,7 +1563,7 @@ async fn fetch_brief_pins<'e>(
     let rows = sqlx::query(&format!(
         "{MEMORY_SELECT}
           WHERE {visible} AND ({personal} OR {project})
-            AND m.status IN ('active','stale') AND m.pinned_at IS NOT NULL
+            AND m.status = 'active' AND m.pinned_at IS NOT NULL
             AND m.memory_id <> ALL($3){}
           ORDER BY m.pin_position, m.memory_id",
         chat_visibility("m", 4)

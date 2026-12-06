@@ -443,19 +443,22 @@ async fn supersede_and_graph() {
         )
         .await;
     assert_eq!(
-        (marked["status"].as_str(), marked["id"].as_str()),
-        (Some("stale"), Some(new.as_str()))
+        (
+            marked["status"].as_str(),
+            marked["id"].as_str(),
+            marked["stale_cause"].as_str()
+        ),
+        (Some("active"), Some(new.as_str()), Some("feedback"))
     );
-    // A stale memory stays in search, and only its card carries `status`.
+    // A labelled memory stays in search. Its card omits the active status and names the cause.
     let search = app
         .post("search", json!({"query": "cache sessions"}), &device)
         .await;
     assert_eq!(ids(&search)[0], new);
     assert!(ids(&search).contains(&old));
-    assert_eq!(search["results"][0]["status"], "stale");
-    // Stale is never unexplained: reply, card and record all name the cause.
-    assert_eq!(marked["stale_cause"], "feedback");
+    assert!(search["results"][0].get("status").is_none());
     assert_eq!(search["results"][0]["stale_cause"], "feedback");
+    assert_eq!(search["results"][0]["label"], "voted wrong 1x");
     let got = app.post("get", json!({"ids": [&new]}), &device).await;
     assert_eq!(got["memories"][0]["stale_cause"], "feedback");
     // A helpful vote cannot lift a stale from the repo check, and the reply says why.
@@ -473,7 +476,7 @@ async fn supersede_and_graph() {
         .await;
     assert_eq!(
         (helped["status"].as_str(), helped["stale_cause"].as_str()),
-        (Some("stale"), Some("missing"))
+        (Some("active"), Some("missing"))
     );
     let (status, _) = app
         .send(

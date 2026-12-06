@@ -38,7 +38,7 @@ text_enum!(Kind {
 });
 text_enum!(Scope { Personal => "personal", Project => "project", Global => "global" });
 text_enum!(Status {
-    Active => "active", Stale => "stale", Superseded => "superseded", Forgotten => "forgotten",
+    Active => "active", Superseded => "superseded", Forgotten => "forgotten",
 });
 text_enum!(Rank { Candidate => "candidate", Normal => "normal" });
 text_enum!(TrustLevel { Doubted => "doubted", New => "new", Proven => "proven", Normal => "normal" });
@@ -140,7 +140,7 @@ pub struct Memory {
     /// Omitted the first time, same as a search card's `seen`.
     #[serde(default, skip_serializing_if = "proof_once")]
     pub proof_count: u32,
-    /// Why a stale memory went stale: `feedback` (wrong votes) or `missing` (cited code is gone).
+    /// Why an active memory is labelled stale: `feedback` (wrong votes) or `missing` (cited code is gone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_cause: Option<String>,
     /// Who wrote it. Internal: agents see only the memory.
@@ -184,7 +184,7 @@ pub struct Record {
     pub kind: Kind,
     pub scope: Scope,
     pub status: Status,
-    /// Why a stale record is stale: `feedback` (wrong votes) or `missing` (cited code is gone).
+    /// Why an active record is labelled stale: `feedback` (wrong votes) or `missing` (cited code is gone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_cause: Option<String>,
     pub title: String,

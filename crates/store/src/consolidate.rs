@@ -48,7 +48,7 @@ pub(crate) async fn save_duplicate(
                    SELECT count(*) AS shared FROM unnest(other.words) AS w WHERE w = ANY(input.words)
                ) n
               WHERE m.owner_id = $1 AND m.scope = $2 AND m.project_id IS NOT DISTINCT FROM $3
-                AND m.status = 'active' AND {visible} AND m.kind <> 'handoff'
+                AND m.status = 'active' AND m.stale_cause IS NULL AND {visible} AND m.kind <> 'handoff'
                 AND m.chat_id_hash IS NOT DISTINCT FROM $9
                 AND m.identity_hash <> $5 AND m.memory_id <> ALL($6)
                 AND cardinality(input.words) >= 5 AND m.search_tsv @@ input.terms
@@ -149,7 +149,7 @@ impl Store {
         };
         let kind: String = subject.try_get("kind")?;
         let status: String = subject.try_get("status")?;
-        if kind == "handoff" || !matches!(status.as_str(), "active" | "stale") {
+        if kind == "handoff" || status.as_str() != "active" {
             return Ok(out);
         }
         let vector: String = subject.try_get("embedding")?;
@@ -161,7 +161,7 @@ impl Store {
                    FROM memories m
                   WHERE m.embedding IS NOT NULL AND m.owner_id = $2 AND m.scope = $3 AND m.project_id IS NOT DISTINCT FROM $4 AND m.kind = $5
                     AND m.chat_id_hash IS NOT DISTINCT FROM $8
-                    AND m.memory_id <> $6 AND m.status IN ('active','stale')
+                    AND m.memory_id <> $6 AND m.status = 'active'
                     AND (m.origin <> 'agent' OR m.rank <> 'candidate'))
              SELECT c.memory_id, c.repo_branch, c.origin, c.title, c.summary,
                     1 - (c.embedding <=> $1::vector) AS cosine,
@@ -236,7 +236,7 @@ impl Store {
         let active = crate::memory::active_project_memory("m");
         let rows = sqlx::query(&format!(
             "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id = $1 AND {active} AND m.scope = 'project' AND m.kind IN ('rule','gotcha')
-                AND m.origin = 'agent' AND m.rank <> 'candidate' AND m.status = 'active' AND m.embedding IS NOT NULL"
+                AND m.origin = 'agent' AND m.rank <> 'candidate' AND m.status = 'active' AND m.stale_cause IS NULL AND m.embedding IS NOT NULL"
         ))
         .bind(memory_id)
         .fetch_all(&mut *lock)
@@ -257,7 +257,7 @@ impl Store {
                  SELECT m.memory_id, m.embedding <=> $1::vector AS dist
                    FROM memories m
                   WHERE m.embedding IS NOT NULL AND m.scope = 'project' AND m.project_id <> $2
-                    AND m.kind = $3 AND m.status = 'active' AND m.origin = 'agent' AND m.rank <> 'candidate' AND {active}
+                    AND m.kind = $3 AND m.status = 'active' AND m.stale_cause IS NULL AND m.origin = 'agent' AND m.rank <> 'candidate' AND {active}
                   ORDER BY m.embedding <=> $1::vector LIMIT 5)
              SELECT memory_id FROM c WHERE 1 - dist >= $4 ORDER BY dist, memory_id LIMIT 1"
         ))
@@ -307,7 +307,7 @@ impl Store {
         // source (it may not be embedded yet), then the nearest embedded one.
         let existing: Option<String> = sqlx::query_scalar(
             "SELECT g.memory_id FROM memories g
-              WHERE g.scope = 'global' AND g.origin = 'system' AND g.kind = $3 AND g.status IN ('active','stale')
+              WHERE g.scope = 'global' AND g.origin = 'system' AND g.kind = $3 AND g.status = 'active'
                 AND (EXISTS (SELECT 1 FROM links l WHERE l.source_id = g.memory_id AND l.target_id = ANY($4))
                      OR (g.embedding IS NOT NULL
                          AND 1 - (g.embedding <=> (SELECT embedding FROM memories WHERE memory_id = $1)) >= $2))

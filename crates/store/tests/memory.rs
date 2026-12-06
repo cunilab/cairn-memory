@@ -557,21 +557,26 @@ async fn a_helpful_vote_takes_back_the_same_persons_wrong_vote() {
         .id;
     assert_eq!(
         db.store.feedback(&owner, &id, Vote::Wrong).await.unwrap(),
-        Status::Stale
+        (Status::Active, Some("feedback".into()))
     );
-    // The owner changes their mind: one vote per person, so the wrong is gone and it is active.
+    // The owner changes their mind: one vote per person, so the wrong is gone and the label clears.
     assert_eq!(
         db.store.feedback(&owner, &id, Vote::Helpful).await.unwrap(),
-        Status::Active
+        (Status::Active, None)
     );
     let memory = db.store.get(&owner, &id).await.unwrap();
     assert_eq!(
-        (memory.status, memory.usage.helpful, memory.usage.wrong),
-        (Status::Active, 1, 0)
+        (
+            memory.status,
+            memory.stale_cause,
+            memory.usage.helpful,
+            memory.usage.wrong
+        ),
+        (Status::Active, None, 1, 0)
     );
-    // A memory that is stale for a missing file is not revived by a vote.
+    // A memory labelled missing is not changed by a vote.
     sqlx::query(
-        "UPDATE memories SET status = 'stale', stale_cause = 'missing' WHERE memory_id = $1",
+        "UPDATE memories SET status = 'active', stale_cause = 'missing' WHERE memory_id = $1",
     )
     .bind(&id)
     .execute(db.store.pool())
@@ -579,7 +584,7 @@ async fn a_helpful_vote_takes_back_the_same_persons_wrong_vote() {
     .unwrap();
     assert_eq!(
         db.store.feedback(&owner, &id, Vote::Helpful).await.unwrap(),
-        Status::Stale
+        (Status::Active, Some("missing".into()))
     );
     db.finish().await;
 }
@@ -622,7 +627,7 @@ async fn feedback_moves_status_and_usage() {
 
     assert_eq!(
         db.store.feedback(&member, &a, Vote::Helpful).await.unwrap(),
-        Status::Active
+        (Status::Active, None)
     );
     assert_eq!(db.store.get(&owner, &a).await.unwrap().usage.helpful, 1);
     // Votes count distinct voters: a member repeating a vote changes nothing, a second member's
@@ -630,11 +635,11 @@ async fn feedback_moves_status_and_usage() {
     for _ in 0..3 {
         assert_eq!(
             db.store.feedback(&member, &a, Vote::Helpful).await.unwrap(),
-            Status::Active
+            (Status::Active, None)
         );
         assert_eq!(
             db.store.feedback(&member, &b, Vote::Wrong).await.unwrap(),
-            Status::Active
+            (Status::Active, None)
         );
     }
     let usage = db.store.get(&owner, &b).await.unwrap().usage;
@@ -647,17 +652,18 @@ async fn feedback_moves_status_and_usage() {
         .unwrap();
     assert_eq!(
         db.store.feedback(&second, &b, Vote::Wrong).await.unwrap(),
-        Status::Stale
+        (Status::Active, Some("feedback".into()))
     );
     assert_eq!(db.store.get(&owner, &b).await.unwrap().usage.wrong, 2);
     // One `wrong` from the owner is enough.
     assert_eq!(
         db.store.feedback(&owner, &c, Vote::Wrong).await.unwrap(),
-        Status::Stale
+        (Status::Active, Some("feedback".into()))
     );
+    let labelled = db.store.get(&owner, &c).await.unwrap();
     assert_eq!(
-        db.store.get(&owner, &c).await.unwrap().status,
-        Status::Stale
+        (labelled.status, labelled.stale_cause.as_deref()),
+        (Status::Active, Some("feedback"))
     );
     assert!(
         db.store
@@ -2428,6 +2434,74 @@ async fn a_newer_project_status_supersedes_the_older_one() {
     assert_ne!(newer.id, older.id);
     assert_eq!(memory_status(&db.store, &newer.id).await, "active");
     assert_eq!(memory_status(&db.store, &older.id).await, "superseded");
+    assert_eq!(
+        supersedes_link(&db.store, &newer.id, &older.id).await,
+        ("supersedes".to_owned(), "system".to_owned())
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_labelled_status_is_superseded_and_its_cause_cleared() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/labelled-status", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let older = db
+        .store
+        .save(
+            &me,
+            status(
+                "Alpha plan still labelled",
+                "The alpha plan is the current project status.",
+                "project",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE memories SET stale_cause = 'missing' WHERE memory_id = $1")
+        .bind(&older.id)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    let newer = db
+        .store
+        .save(
+            &me,
+            status(
+                "Beta plan replaces the label",
+                "The beta plan replaced the labelled alpha status.",
+                "project",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(!newer.deduplicated);
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memories
+          WHERE project_id = $1 AND kind = 'status' AND status = 'active'",
+    )
+    .bind(&project.project_id)
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(active, 1);
+    assert_eq!(memory_status(&db.store, &newer.id).await, "active");
+    let prior: (String, Option<String>) =
+        sqlx::query_as("SELECT status, stale_cause FROM memories WHERE memory_id = $1")
+            .bind(&older.id)
+            .fetch_one(db.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(prior, ("superseded".into(), None));
     assert_eq!(
         supersedes_link(&db.store, &newer.id, &older.id).await,
         ("supersedes".to_owned(), "system".to_owned())

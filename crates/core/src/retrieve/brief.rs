@@ -1,7 +1,7 @@
 //! Bounded session-start layers and file, command and prompt recall cards.
 
 use crate::memory::validate::{SUMMARY_SUGGESTED, TITLE_SUGGESTED, card_text};
-use crate::memory::{Fields, Kind, Memory, PROVEN_HELPFUL, PROVEN_SAVES, Scope, Status};
+use crate::memory::{Fields, Kind, Memory, PROVEN_HELPFUL, PROVEN_SAVES, Scope};
 use serde_json::json;
 
 /// UTF-8 bytes, including section labels and the data fence.
@@ -519,8 +519,8 @@ fn brief_card(memory: &Memory, now: i64, room: usize) -> Option<String> {
         "age": card_age(memory.created_at, now),
         "why": why,
     });
-    if memory.status == Status::Stale {
-        card["status"] = json!(memory.status);
+    if memory.stale_cause.is_some() {
+        card["status"] = json!("stale");
     }
     // Fit the next highest-ranked card before falling through to lower-ranked cards.
     // Cards show at most the suggested sizes; the byte ladder then fits them into the brief.

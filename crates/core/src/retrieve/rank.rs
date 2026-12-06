@@ -25,7 +25,7 @@ pub fn adjust(m: &Memory, ctx: &WorkContext, now: i64) -> f32 {
     };
     let status = match m.status {
         Status::Superseded => -0.30,
-        Status::Stale => -0.20,
+        Status::Active if m.stale_cause.is_some() => -0.20,
         _ => 0.0,
     };
     let fresh = if now - m.updated_at <= FRESH_SECONDS {
@@ -58,21 +58,22 @@ pub fn adjust(m: &Memory, ctx: &WorkContext, now: i64) -> f32 {
         .clamp(-ADJUST_CAP, ADJUST_CAP)
 }
 
-/// The status after the votes changed. `wrong >= 2`, or `wrong >= 1` with the owner among them,
-/// makes an `active` memory `stale`; a memory that went stale by feedback (`by_feedback`) is
-/// `active` again once that no longer holds, because a voter changed their vote. A memory that is
-/// stale for a missing file, or any other status, never changes here.
-pub fn status_after_votes(
-    current: Status,
-    by_feedback: bool,
+/// The stale label after the votes changed. An inactive row, or a row whose cause is `missing`,
+/// keeps its cause. Otherwise `wrong >= 2`, or `wrong >= 1` with the owner among them, labels the
+/// row `feedback`; a feedback label clears once that no longer holds. Votes never change status.
+pub fn cause_after_votes(
+    status: Status,
+    cause: Option<&str>,
     wrong: u32,
     owner_wrong: bool,
-) -> Status {
-    let stale = wrong >= 2 || (wrong >= 1 && owner_wrong);
-    match current {
-        Status::Active if stale => Status::Stale,
-        Status::Stale if by_feedback && !stale => Status::Active,
-        _ => current,
+) -> Option<&str> {
+    if status != Status::Active || cause == Some("missing") {
+        return cause;
+    }
+    if wrong >= 2 || (wrong >= 1 && owner_wrong) {
+        Some("feedback")
+    } else {
+        None
     }
 }
 
@@ -96,7 +97,7 @@ mod tests {
         best.usage.helpful = 9;
         assert_eq!(adjust(&best, &ctx(), 0), ADJUST_CAP);
         let mut worst = memory("b", Kind::Handoff, Scope::Global);
-        worst.status = Status::Stale;
+        worst.stale_cause = Some("feedback".into());
         worst.usage.wrong = 9;
         worst.updated_at = -100 * 86_400;
         assert_eq!(adjust(&worst, &ctx(), 0), -ADJUST_CAP);
@@ -127,22 +128,30 @@ mod tests {
 
     #[test]
     fn staleness_rule() {
-        let after = |current, by_feedback, wrong, owner| {
-            status_after_votes(current, by_feedback, wrong, owner)
-        };
-        assert_eq!(after(Status::Active, false, 1, false), Status::Active);
-        assert_eq!(after(Status::Active, false, 1, true), Status::Stale);
-        assert_eq!(after(Status::Active, false, 2, false), Status::Stale);
+        let after = |status, cause, wrong, owner| cause_after_votes(status, cause, wrong, owner);
+        assert_eq!(after(Status::Active, None, 1, false), None);
+        assert_eq!(after(Status::Active, None, 1, true), Some("feedback"));
+        assert_eq!(after(Status::Active, None, 2, false), Some("feedback"));
         assert_eq!(
-            after(Status::Superseded, false, 5, true),
-            Status::Superseded
+            after(Status::Superseded, Some("feedback"), 0, false),
+            Some("feedback")
         );
-        // The voter who made it stale changes their vote: back to active.
-        assert_eq!(after(Status::Stale, true, 0, false), Status::Active);
-        assert_eq!(after(Status::Stale, true, 1, false), Status::Active);
-        assert_eq!(after(Status::Stale, true, 1, true), Status::Stale);
-        // A memory stale for a missing file is not revived by votes.
-        assert_eq!(after(Status::Stale, false, 0, false), Status::Stale);
+        // The voter who made it stale changes their vote: the label clears.
+        assert_eq!(after(Status::Active, Some("feedback"), 0, false), None);
+        assert_eq!(after(Status::Active, Some("feedback"), 1, false), None);
+        assert_eq!(
+            after(Status::Active, Some("feedback"), 1, true),
+            Some("feedback")
+        );
+        // A memory labelled for a missing file is not changed by votes.
+        assert_eq!(
+            after(Status::Active, Some("missing"), 0, false),
+            Some("missing")
+        );
+        assert_eq!(
+            after(Status::Active, Some("missing"), 2, true),
+            Some("missing")
+        );
     }
 
     #[test]
@@ -159,7 +168,7 @@ mod tests {
         assert_eq!(adjust(&candidate, &plain, 0), -0.10);
 
         let mut low = memory("b", Kind::Handoff, Scope::Global);
-        low.status = Status::Stale;
+        low.stale_cause = Some("missing".into());
         low.usage.wrong = 9;
         low.updated_at = -100 * 86_400;
         low.rank = Rank::Candidate;
@@ -201,7 +210,7 @@ mod tests {
         assert_eq!(adjust(&best, &ctx(), 0), ADJUST_CAP);
 
         let mut low = memory("c", Kind::Handoff, Scope::Global);
-        low.status = Status::Stale;
+        low.stale_cause = Some("feedback".into());
         low.usage.wrong = 9;
         low.updated_at = -100 * 86_400;
         low.proof_count = 9;

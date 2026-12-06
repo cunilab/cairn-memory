@@ -70,16 +70,16 @@ fn set(items: &[String]) -> HashSet<&str> {
     items.iter().map(String::as_str).collect()
 }
 
-/// A memory's cited files and symbols, and whether the report decides it is gone or back.
+/// A memory's cited files and symbols, and the stale label the report may set or clear.
 struct Cited {
-    status: String,
+    cause: Option<String>,
     files: HashSet<String>,
     symbols: HashSet<String>,
 }
 
 impl Store {
     /// `Some` only for a member on the project's default branch: the files and symbols (least
-    /// recently checked first) of its project memories that are live, or stale because missing.
+    /// recently checked first) of its active project memories that are unlabelled or labelled missing.
     pub async fn brief_check(
         &self,
         person_id: &str,
@@ -109,7 +109,7 @@ impl Store {
                 "SELECT e.name FROM entities e JOIN memories m ON m.memory_id = e.memory_id
                   WHERE m.project_id = $1 AND m.scope = 'project' AND e.kind = $2 AND {IN_REPO} AND {active}
                     AND (m.repo_branch IS NULL OR m.repo_branch = ANY($3))
-                    AND (m.status = 'active' OR (m.status = 'stale' AND m.stale_cause = 'missing'))
+                    AND m.status = 'active' AND (m.stale_cause IS NULL OR m.stale_cause = 'missing')
                   GROUP BY e.name
                   ORDER BY bool_or(m.checked_at IS NULL) DESC, min(m.checked_at), e.name
                   LIMIT {limit}"
@@ -132,8 +132,8 @@ impl Store {
     }
 
     /// Applies the hook's report in one transaction: a memory whose cited files (and symbols) are
-    /// all gone becomes `stale` (`missing`); one that was stale for that reason and has a cited
-    /// file or symbol back becomes `active`; then branches merged into the default branch move
+    /// all gone is labelled `missing` when it has no cause; one labelled `missing` that has a cited
+    /// file or symbol back loses that cause. Feedback labels stay out of this check. Then branches merged into the default branch move
     /// the reporter's own memories to it and expire the reporter's own handoffs (never another
     /// member's branches or handoffs). Rejected for a non-member or a branch that
     /// is not the project's default.
@@ -184,11 +184,11 @@ impl Store {
         crate::project::lock_active_project(&mut tx, &state.project_id).await?;
         // Only memories that cite a reported name are read and locked, with all their entities.
         let rows = sqlx::query(&format!(
-            "SELECT m.memory_id, m.status, e.kind, e.name
+            "SELECT m.memory_id, m.stale_cause, e.kind, e.name
                FROM memories m JOIN entities e ON e.memory_id = m.memory_id
               WHERE m.project_id = $1 AND m.scope = 'project' AND e.kind IN ('file','symbol') AND {IN_REPO}
                 AND (m.repo_branch IS NULL OR m.repo_branch = ANY($3))
-                AND (m.status = 'active' OR (m.status = 'stale' AND m.stale_cause = 'missing'))
+                AND m.status = 'active' AND (m.stale_cause IS NULL OR m.stale_cause = 'missing')
                 AND m.memory_id IN (SELECT r.memory_id FROM entities r WHERE r.name = ANY($2)
                                      AND r.kind IN ('file','symbol'))
               FOR UPDATE OF m"
@@ -200,13 +200,13 @@ impl Store {
         .await?;
         let mut cited: HashMap<String, Cited> = HashMap::new();
         for row in &rows {
-            let entry = cited
-                .entry(row.try_get("memory_id")?)
-                .or_insert_with(|| Cited {
-                    status: row.try_get("status").unwrap_or_default(),
-                    files: HashSet::new(),
-                    symbols: HashSet::new(),
-                });
+            let id: String = row.try_get("memory_id")?;
+            let cause: Option<String> = row.try_get("stale_cause")?;
+            let entry = cited.entry(id).or_insert_with(|| Cited {
+                cause,
+                files: HashSet::new(),
+                symbols: HashSet::new(),
+            });
             let name: String = row.try_get("name")?;
             match row.try_get::<String, _>("kind")?.as_str() {
                 "file" => entry.files.insert(name),
@@ -235,9 +235,9 @@ impl Store {
                 && all(&m.files, &files_missing)
                 && (m.symbols.is_empty() || all(&m.symbols, &symbols_missing));
             let back = any(&m.files, &files_present) || any(&m.symbols, &symbols_present);
-            if m.status == "active" && gone {
+            if m.cause.is_none() && gone {
                 stale.push(id.clone());
-            } else if m.status == "stale" && back {
+            } else if m.cause.as_deref() == Some("missing") && back {
                 revive.push(id.clone());
             }
         }
@@ -245,17 +245,13 @@ impl Store {
             .bind(&checked)
             .execute(&mut *tx)
             .await?;
-        for (ids, status, cause) in [
-            (&stale, "stale", Some("missing")),
-            (&revive, "active", None),
-        ] {
+        for (ids, cause) in [(&stale, Some("missing")), (&revive, None)] {
             sqlx::query(
-                "UPDATE memories SET status = $2, stale_cause = $3, status_changed_at = now(), updated_at = now(),
+                "UPDATE memories SET status = 'active', stale_cause = $2, status_changed_at = now(), updated_at = now(),
                         missing_entities = '{}'
                   WHERE memory_id = ANY($1)",
             )
             .bind(ids)
-            .bind(status)
             .bind(cause)
             .execute(&mut *tx)
             .await?;

@@ -10,16 +10,17 @@ impl Memory {
         use TrustLevel::{Doubted, New, Normal, Proven};
 
         let usage = &self.usage;
-        if self.status == Status::Stale || usage.wrong > 0 {
-            let reason =
-                if self.status == Status::Stale && self.stale_cause.as_deref() == Some("missing") {
-                    "file missing".to_owned()
-                } else if usage.wrong > 0 {
-                    let plural = if usage.wrong == 1 { "" } else { "s" };
-                    format!("{} wrong vote{plural}", usage.wrong)
-                } else {
-                    "stale".to_owned()
-                };
+        if (self.status == Status::Active && self.stale_cause.is_some()) || usage.wrong > 0 {
+            let reason = if self.status == Status::Active
+                && self.stale_cause.as_deref() == Some("missing")
+            {
+                "file missing".to_owned()
+            } else if usage.wrong > 0 {
+                let plural = if usage.wrong == 1 { "" } else { "s" };
+                format!("{} wrong vote{plural}", usage.wrong)
+            } else {
+                "stale".to_owned()
+            };
             return (Doubted, format!("doubted · {reason}"));
         }
         if self.rank == Rank::Candidate {

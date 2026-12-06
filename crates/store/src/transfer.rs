@@ -22,6 +22,8 @@ pub struct ExportedMemory {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id_hash: Option<ChatHash>,
     pub status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_cause: Option<String>,
     pub title: String,
     pub summary: String,
     pub reason: String,
@@ -105,6 +107,7 @@ impl Store {
                     scope: m.scope,
                     chat_id_hash: m.chat_id_hash,
                     status: m.status,
+                    stale_cause: m.stale_cause,
                     title: m.title,
                     summary: m.summary,
                     reason: m.reason,

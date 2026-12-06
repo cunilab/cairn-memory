@@ -202,7 +202,7 @@ async fn faded_ranks_lower_and_fetch_clears() {
 async fn stale_fixture(db: &TestDb) -> (String, String) {
     let owner = db.person("owner").await;
     let id = db.store.save(&owner, save_input(serde_json::json!({"kind":"fact", "title":"Stale test memory", "summary":"A complete summary for stale testing", "reason":"test evidence"})), &WorkContext::default()).await.unwrap().id;
-    sqlx::query("UPDATE memories SET status='stale', stale_cause='feedback', status_changed_at=now()-interval '8 days' WHERE memory_id=$1").bind(&id).execute(db.store.pool()).await.unwrap();
+    sqlx::query("UPDATE memories SET status='active', stale_cause='feedback', status_changed_at=now()-interval '8 days' WHERE memory_id=$1").bind(&id).execute(db.store.pool()).await.unwrap();
     db.store
         .mark_fetched(std::slice::from_ref(&id))
         .await
@@ -264,14 +264,14 @@ async fn ignore_reappears() {
         "cooldown alone must not reopen a persistent problem"
     );
     sqlx::query("UPDATE fixes SET ignored_until=now()+interval '1 day' WHERE detector='F2' AND subject_id=$1").bind(&id).execute(db.store.pool()).await.unwrap();
-    sqlx::query("UPDATE memories SET status='active' WHERE memory_id=$1")
+    sqlx::query("UPDATE memories SET stale_cause = NULL WHERE memory_id=$1")
         .bind(&id)
         .execute(db.store.pool())
         .await
         .unwrap();
     next_night(&db).await;
     db.store.fixes_nightly(true, "0.1.9").await.unwrap();
-    sqlx::query("UPDATE memories SET status='stale' WHERE memory_id=$1")
+    sqlx::query("UPDATE memories SET stale_cause = 'feedback' WHERE memory_id=$1")
         .bind(&id)
         .execute(db.store.pool())
         .await
@@ -334,14 +334,14 @@ async fn terminal_fixes_reopen_after_cooldown_with_quiet_required_for_done_and_f
                 .unwrap();
         assert_eq!(count, 1, "{status} must not immediately reopen");
         if status != "expired" {
-            sqlx::query("UPDATE memories SET status='active' WHERE memory_id=$1")
+            sqlx::query("UPDATE memories SET stale_cause = NULL WHERE memory_id=$1")
                 .bind(&id)
                 .execute(db.store.pool())
                 .await
                 .unwrap();
             next_night(&db).await;
             db.store.fixes_nightly(true, "0.1.9").await.unwrap();
-            sqlx::query("UPDATE memories SET status='stale' WHERE memory_id=$1")
+            sqlx::query("UPDATE memories SET stale_cause = 'feedback' WHERE memory_id=$1")
                 .bind(&id)
                 .execute(db.store.pool())
                 .await
@@ -371,14 +371,14 @@ async fn expired_waiting_fix_cooldown_starts_at_expiry() {
     let (_, id) = stale_fixture(&db).await;
     db.store.fixes_nightly(true, "0.1.9").await.unwrap();
     sqlx::query("UPDATE fixes SET status='waiting',waiting_since=now()-interval '15 days',last_seen_at=now()-interval '15 days' WHERE subject_id=$1 AND detector='F2'").bind(&id).execute(db.store.pool()).await.unwrap();
-    sqlx::query("UPDATE memories SET status='active' WHERE memory_id=$1")
+    sqlx::query("UPDATE memories SET stale_cause = NULL WHERE memory_id=$1")
         .bind(&id)
         .execute(db.store.pool())
         .await
         .unwrap();
     next_night(&db).await;
     db.store.fixes_nightly(true, "0.1.9").await.unwrap();
-    sqlx::query("UPDATE memories SET status='stale' WHERE memory_id=$1")
+    sqlx::query("UPDATE memories SET stale_cause = 'feedback' WHERE memory_id=$1")
         .bind(&id)
         .execute(db.store.pool())
         .await

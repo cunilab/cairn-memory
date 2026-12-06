@@ -10,7 +10,7 @@ use cairn_core::memory::validate::length_hints;
 use cairn_core::memory::{
     Kind, Memory, Record, Relation, SaveInput, Scope, Status, TimelineItem, TrustLevel,
 };
-use cairn_store::memory::{ListFilter, PinOrder, PinSlot, Saved, Vote};
+use cairn_store::memory::{ListFilter, PinOrder, PinSlot, Saved, StatusFilter, Vote};
 use cairn_store::transfer::ImportReport;
 use cairn_store::usage::Lookup;
 use cairn_store::view::{MemoryView, PinSummary};
@@ -358,7 +358,7 @@ pub async fn list(
     let status = query.status.as_deref().filter(|status| !status.is_empty());
     let statuses = match status {
         None => Vec::new(),
-        Some(status) => vec![status.parse::<Status>().map_err(ApiError::invalid)?],
+        Some(status) => vec![status.parse::<StatusFilter>().map_err(ApiError::invalid)?],
     };
     let page = state
         .store
@@ -560,7 +560,7 @@ pub async fn feedback(
         "wrong" | "stale" => Vote::Wrong,
         _ => return Err(ApiError::invalid("vote must be helpful or wrong")),
     };
-    let status = state
+    let (status, cause) = state
         .store
         .feedback(&account.person_id, &body.id, vote)
         .await?;
@@ -581,12 +581,8 @@ pub async fn feedback(
         )
         .await?;
     let mut reply = json!({"id": body.id, "status": status});
-    // A vote cannot lift a stale that came from the repo check: say why it is still stale.
-    if status == Status::Stale {
-        let memory = state.store.get(&account.person_id, &body.id).await?;
-        if let Some(cause) = memory.stale_cause {
-            reply["stale_cause"] = json!(cause);
-        }
+    if let Some(cause) = cause {
+        reply["stale_cause"] = json!(cause);
     }
     Ok(Json(reply))
 }

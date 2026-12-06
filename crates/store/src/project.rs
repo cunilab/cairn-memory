@@ -478,7 +478,7 @@ impl Store {
             // A test project's handoffs are leftovers of the test run: archiving forgets them.
             if archived && project.is_test {
                 sqlx::query(
-                    "UPDATE memories SET status = 'forgotten', pinned_at = NULL, pin_position = NULL,
+                    "UPDATE memories SET status = 'forgotten', stale_cause = NULL, pinned_at = NULL, pin_position = NULL,
                                          status_changed_at = now(), updated_at = now()
                       WHERE project_id = $1 AND kind = 'handoff' AND status <> 'forgotten'",
                 )
@@ -687,14 +687,14 @@ impl Store {
         let rows = sqlx::query(
             "SELECT p.project_id,
                     (SELECT count(*) FROM memories m WHERE m.project_id = p.project_id AND m.scope = 'project'
-                        AND m.status IN ('active','stale')) AS memories,
+                        AND m.status = 'active') AS memories,
                     (SELECT count(*) FROM memories m WHERE m.project_id = p.project_id AND m.scope = 'project'
                         AND m.status <> 'forgotten') AS archive_memory_count,
                     (SELECT count(*) FROM memories m WHERE m.project_id = p.project_id AND m.scope = 'project'
                         AND m.rank = 'candidate'
-                        AND m.status IN ('active','stale')) AS candidates,
+                        AND m.status = 'active') AS candidates,
                     (SELECT count(*) FROM memories m WHERE m.project_id = p.project_id AND m.scope = 'project'
-                        AND m.status = 'stale') AS stale,
+                        AND m.status = 'active' AND m.stale_cause IS NOT NULL) AS stale,
                     (SELECT count(*) FROM project_members pm WHERE pm.project_id = p.project_id) AS members,
                     EXTRACT(EPOCH FROM greatest(
                         (SELECT max(m.updated_at) FROM memories m
@@ -743,7 +743,7 @@ impl Store {
               WHERE l.relation = 'contradicts'
                 AND s.project_id = $1 AND t.project_id = $1
                 AND s.scope = 'project' AND t.scope = 'project' AND {active}
-                AND s.status IN ('active','stale') AND t.status IN ('active','stale')
+                AND s.status = 'active' AND t.status = 'active'
               ORDER BY l.created_at, l.source_id"
         ))
         .bind(project_id)

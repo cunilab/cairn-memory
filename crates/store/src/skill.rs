@@ -525,7 +525,7 @@ const SUGGEST_HELPFUL: i32 = 2;
 
 fn suggested() -> String {
     format!(
-        "m.kind = 'procedure' AND m.status = 'active'
+        "m.kind = 'procedure' AND m.status = 'active' AND m.stale_cause IS NULL
           AND (u.fetched >= {SUGGEST_FETCHED} OR u.helpful >= {SUGGEST_HELPFUL})
           AND jsonb_path_exists(m.fields, '$.steps[*] ? (@ like_regex \"[^[:space:]]\")')
           AND NOT EXISTS (SELECT 1 FROM skill_suggestion_dismissals d

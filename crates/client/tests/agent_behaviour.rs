@@ -283,7 +283,8 @@ fn feedback_and_forget() {
     let again = member.ok("memory_feedback", json!({"id": id, "vote": "wrong"}));
     assert_eq!(again["status"], "active");
     let owner_vote = owner.ok("memory_feedback", json!({"id": id, "vote": "wrong"}));
-    assert_eq!(owner_vote["status"], "stale");
+    assert_eq!(owner_vote["status"], "active");
+    assert_eq!(owner_vote["stale_cause"], "feedback");
 
     let forgotten = owner.ok("memory_forget", json!({"id": id}));
     assert_eq!(forgotten["status"], "forgotten");

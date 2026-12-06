@@ -33,7 +33,7 @@ impl Store {
             "SELECT m.memory_id, m.evidence, m.repo_worktree,
                     (SELECT count(*) FROM entities e WHERE e.memory_id = m.memory_id) AS have
                FROM memories m
-              WHERE m.memory_id > $1 AND m.status = 'active' AND m.evidence <> '{}'
+              WHERE m.memory_id > $1 AND m.status = 'active' AND m.stale_cause IS NULL AND m.evidence <> '{}'
               ORDER BY m.memory_id LIMIT $2",
         )
         .bind(&cursor)

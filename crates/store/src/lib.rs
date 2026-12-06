@@ -168,6 +168,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0034_applies_when",
         include_str!("../../../migrations/0034_applies_when.sql"),
     ),
+    (
+        "0035_stale_label",
+        include_str!("../../../migrations/0035_stale_label.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on
