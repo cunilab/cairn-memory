@@ -1449,6 +1449,11 @@ pub(crate) async fn save_in_tx(
     input.aliases = aliases.clone();
     let mut new = match &source {
         SaveSource::Agent => {
+            if input.kind == Kind::Preference {
+                return Err(StoreError::Validation(
+                    "Use kind=rule and scope=personal. Put an example in detail.".into(),
+                ));
+            }
             prepare_coached_save(input, work, project_id.is_some(), now_seconds())?
         }
         SaveSource::StrictAgent | SaveSource::ImportedChat(_) => prepare_save(

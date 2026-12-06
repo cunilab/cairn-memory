@@ -182,15 +182,10 @@ async fn brief_shows_the_caller_their_own_rules_only() {
         (
             "Keep personal-visible preference",
             "personal",
-            "preference",
+            "rule",
             &admin,
         ),
-        (
-            "Keep private-hidden preference",
-            "personal",
-            "preference",
-            &other,
-        ),
+        ("Keep private-hidden preference", "personal", "rule", &other),
         ("Keep project-visible rule", "project", "rule", &admin),
     ] {
         // Saving with a project context joins the project (as `init` would), so the other
@@ -826,7 +821,7 @@ async fn hook_replies_count_shown_search_seen_and_get_used() {
     let id = save(
         &app,
         &device,
-        json!({"kind": "preference", "scope": "personal", "title": "Track usage probe", "summary": "Ledger audit trail. is a summary of the test", "reason": "r and the test says why",
+        json!({"kind": "rule", "scope": "personal", "title": "Track usage probe", "summary": "Ledger audit trail. is a summary of the test", "reason": "r and the test says why",
                "detail": "Ledger audit history.", "context": {"files": ["src/usage.rs"]}}),
     )
     .await;
@@ -1776,7 +1771,7 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
         &app,
         &token,
         json!({
-            "kind": "preference", "title": "Kestrel private fallback",
+            "kind": "rule", "scope": "personal", "title": "Kestrel private fallback",
             "summary": "Use the private Kestrel fallback when generating my reports.",
             "reason": "The fallback preserves the account's report format."
         }),
@@ -1877,7 +1872,7 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
     assert_eq!(status, 400);
     assert_eq!(
         reply["error"],
-        cairn_core::process::prepare::CHAT_PREFERENCE_ERROR
+        "Use kind=rule and scope=personal. Put an example in detail."
     );
 
     let selected = app

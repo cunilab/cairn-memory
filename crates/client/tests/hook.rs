@@ -1645,9 +1645,9 @@ fn mcp_and_hermes_session_start_deduplicate_the_same_brief() {
     };
     let team = team(&server.url, "mcp-hermes");
     let dir = checkout("mcp-hermes");
-    let saved = team.owner.json_in(&dir, &["save", r#"{"kind":"preference","title":"Keep the queue visible","summary":"Show the queue when reviewing worker health.","reason":"Operators spot blocked work in that view."}"#]);
+    let saved = team.owner.json_in(&dir, &["save", r#"{"kind":"rule","scope":"personal","title":"Keep the queue visible","summary":"Show the queue when reviewing worker health.","reason":"Operators spot blocked work in that view."}"#]);
     let id = saved["id"].as_str().unwrap();
-    let pin = team.owner.json_in(&dir, &["save", r#"{"kind":"preference","title":"Show outages in local time","summary":"Put the local timezone beside each outage timestamp.","reason":"Support hands incidents off between time zones."}"#]);
+    let pin = team.owner.json_in(&dir, &["save", r#"{"kind":"rule","scope":"personal","title":"Show outages in local time","summary":"Put the local timezone beside each outage timestamp.","reason":"Support hands incidents off between time zones."}"#]);
     let pin = pin["id"].as_str().unwrap();
     team.owner_web
         .post(

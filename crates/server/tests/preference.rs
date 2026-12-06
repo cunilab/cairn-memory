@@ -1,0 +1,239 @@
+//! Agent creates of kind `preference` are refused. A strict import still restores one.
+
+mod common;
+
+use common::App;
+use serde_json::json;
+
+const MESSAGE: &str = "Use kind=rule and scope=personal. Put an example in detail.";
+
+fn preference(reason: &str, example: Option<&str>) -> serde_json::Value {
+    let mut body = json!({
+        "kind": "preference",
+        "scope": "personal",
+        "title": "Short review notes",
+        "summary": "The user prefers short review notes with specific examples.",
+        "reason": reason
+    });
+    if let Some(example) = example {
+        body["fields"] = json!({"example": example});
+    }
+    body
+}
+
+fn rule() -> serde_json::Value {
+    json!({
+        "kind": "rule",
+        "scope": "personal",
+        "title": "Keep the queue visible",
+        "summary": "Show the queue when reviewing worker health.",
+        "reason": "Operators spot blocked work in that view."
+    })
+}
+
+#[tokio::test]
+async fn preference_create_rejected_single_and_batch() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("preference-owner").await;
+    let device = app.device(&owner, "preference-agent").await;
+    let count = || async { app.get("memories", &owner).await.as_array().unwrap().len() };
+
+    for body in [
+        preference("Examples make findings easier to act on.", None),
+        preference("", None),
+        preference("", Some("Ask before replacing a provider in the review.")),
+    ] {
+        let (status, reply) = app.send("POST", "remember", body, Some(&device)).await;
+        assert_eq!(status, 400, "{reply}");
+        assert_eq!(reply["error"], MESSAGE);
+        assert_eq!(reply["code"], "validation");
+    }
+    assert_eq!(count().await, 0);
+
+    let batch = app
+        .post(
+            "remember",
+            json!({"items": [
+                preference("", Some("A concrete case does not hide the refusal.")),
+                rule()
+            ]}),
+            &device,
+        )
+        .await;
+    let results = batch["results"].as_array().unwrap();
+    assert_eq!(results[0]["status"], "error");
+    assert!(
+        results[0]["error"].as_str().unwrap().contains(MESSAGE),
+        "{batch}"
+    );
+    assert!(results[0].get("id").is_none() || results[0]["id"].is_null());
+    assert_eq!(results[1]["status"], "saved");
+    assert!(results[1]["id"].as_str().is_some());
+    assert_eq!(count().await, 1);
+    let stored = app.get("memories", &owner).await;
+    assert_eq!(stored[0]["kind"], "rule");
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn legacy_preference_and_personal_rule_keep_separate_ids() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("legacy-owner").await;
+    let device = app.device(&owner, "legacy-agent").await;
+    let example = "Ask Sol before rewriting the save path.";
+    let imported = app
+        .post(
+            "memories/import",
+            json!({
+                "version": 1,
+                "memories": [{
+                    "kind": "preference",
+                    "scope": "personal",
+                    "title": "Sol worker",
+                    "summary": "Use the Sol worker when the task needs a careful read.",
+                    "reason": "The person asked for Sol on hard reviews.",
+                    "detail": "A worked example stays in the archive.",
+                    "fields": {"example": example}
+                }]
+            }),
+            &owner,
+        )
+        .await;
+    assert_eq!(imported["new"], 1, "{imported}");
+    assert_eq!(imported["invalid"], json!([]), "{imported}");
+
+    let rows = app.get("memories", &owner).await;
+    let preference_id = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["title"] == "Sol worker")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let hash = |id: &str| {
+        let pool = app.db.store.pool().clone();
+        let id = id.to_owned();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT identity_hash FROM memories WHERE memory_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let preference_hash = hash(&preference_id).await;
+    let got = app
+        .post(
+            "get",
+            json!({"ids": [&preference_id], "detail": true}),
+            &device,
+        )
+        .await;
+    assert_eq!(got["memories"][0]["kind"], "preference");
+    assert_eq!(got["memories"][0]["fields"]["example"], example);
+    assert_eq!(
+        got["memories"][0]["detail"],
+        "A worked example stays in the archive."
+    );
+
+    let search = app
+        .post(
+            "search",
+            json!({"query": "Sol worker", "kind": "preference"}),
+            &device,
+        )
+        .await;
+    assert_eq!(search["results"][0]["id"], preference_id, "{search}");
+    let brief = app
+        .post(
+            "session/brief",
+            json!({"session_id": "legacy-brief", "context": {}}),
+            &device,
+        )
+        .await;
+    assert!(
+        brief["brief"].as_str().unwrap().contains(&preference_id),
+        "{brief}"
+    );
+    let recall = app
+        .post(
+            "session/prompt-recall",
+            json!({
+                "session_id": "legacy-recall",
+                "prompt": "Please run this with sol"
+            }),
+            &device,
+        )
+        .await;
+    let recall_text = recall["text"].as_str().unwrap();
+    assert!(
+        recall_text.contains("Sol worker") && recall_text.contains("matches \"sol\""),
+        "{recall}"
+    );
+
+    let rule = json!({
+        "kind": "rule",
+        "scope": "personal",
+        "title": "Sol worker",
+        "summary": "Use the Sol worker when the task needs a careful read.",
+        "reason": "The person asked for Sol on hard reviews.",
+        "detail": example
+    });
+    let first = app.post("remember", rule.clone(), &device).await;
+    let rule_id = first["id"].as_str().unwrap().to_owned();
+    assert_ne!(rule_id, preference_id);
+    let again = app.post("remember", rule, &device).await;
+    assert_eq!(again["id"], rule_id);
+
+    assert_eq!(hash(&preference_id).await, preference_hash);
+    let still = app
+        .post(
+            "get",
+            json!({"ids": [&preference_id], "detail": true}),
+            &device,
+        )
+        .await;
+    assert_eq!(still["memories"][0]["fields"]["example"], example);
+    assert_eq!(still["memories"][0]["kind"], "preference");
+    let named_again = app
+        .post(
+            "session/prompt-recall",
+            json!({
+                "session_id": "legacy-recall-again",
+                "prompt": "Please run this with sol"
+            }),
+            &device,
+        )
+        .await;
+    let named_again = named_again["text"].as_str().unwrap();
+    assert!(
+        named_again.contains("Sol worker") && named_again.contains("matches \"sol\""),
+        "{named_again}"
+    );
+    let ruled = app
+        .post("get", json!({"ids": [&rule_id], "detail": true}), &device)
+        .await;
+    assert_eq!(ruled["memories"][0]["detail"], example);
+    assert!(ruled["memories"][0]["fields"].get("example").is_none());
+
+    let bad = json!({
+        "kind": "rule",
+        "scope": "personal",
+        "title": "Sol worker example field",
+        "summary": "Use the Sol worker when the task needs a careful read.",
+        "reason": "The person asked for Sol on hard reviews.",
+        "fields": {"example": example}
+    });
+    let (status, reply) = app.send("POST", "remember", bad, Some(&device)).await;
+    assert_eq!(status, 400, "{reply}");
+    assert_eq!(
+        reply["error"],
+        "fields for rule: \"example\" is not a rule field. Rule fields: exceptions (text). Put anything else in detail."
+    );
+    assert_eq!(hash(&preference_id).await, preference_hash);
+    app.finish().await;
+}
