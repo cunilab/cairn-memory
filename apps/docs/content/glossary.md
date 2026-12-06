@@ -85,11 +85,11 @@ The visibility boundary on a memory: personal, project, or global (the Library).
 
 ### Personal scope
 
-Visible to the owning account. A personal memory saved inside a project applies only there, except a rule or a preference, which applies everywhere. A personal memory saved in a chat stays in that chat, whatever its kind. Search and pins still show all of your own memories. A personal memory tagged to a Hermes chat also has a [chat boundary](#chat-tag).
+Visible to the owning account. Save a preference as a rule with personal scope. Put examples in detail. Existing preference memories remain searchable and eligible for recall. A personal memory saved inside a project applies only there, except a rule or a preference, which applies everywhere. A personal memory saved in a chat stays in that chat, whatever its kind. Search and pins still show all of your own memories. A personal memory tagged to a Hermes chat also has a [chat boundary](#chat-tag).
 
 ### Applies here
 
-The flag on a personal memory saved inside a project or chat, so that memory applies only in that place. Rules and preferences do not carry it.
+The flag on a personal memory saved inside a project or chat, so that memory applies only in that place. Rules and preferences do not carry it. Existing preference memories remain searchable and eligible for recall.
 
 ### Project scope
 

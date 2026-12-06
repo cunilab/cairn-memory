@@ -77,12 +77,21 @@ pub const TOOLS: [Tool; 5] = [
     },
     Tool {
         name: "memory_save",
-        description: "Save verified, reusable knowledge. Per note: title <=10 words, about 80 chars (200 max); summary one sentence, <=30 words, about 240 chars (1000 max). Extra context goes in detail. reason: why true or chosen (required except note), <=1,000 chars. fields by kind (only these keys; [] = list of texts): decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}; preference {example}. status: newest replaces older. supersedes=<id> replaces an older version. contradicts=<id> for a conflict you cannot replace. Default scope: project in initialized repos, personal otherwise or for preference/note. No secrets, logs or guesses. items: up to 3 notes in one call. aliases: up to 5 short questions this answers.",
+        description: "Save verified, reusable knowledge. Per note: title <=10 words, about 80 chars (200 max); summary one sentence, <=30 words, about 240 chars (1000 max). Extra context goes in detail. reason: why true or chosen (required except note), <=1,000 chars. fields by kind (only these keys; [] = list of texts): decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}. status: newest replaces older. supersedes=<id> replaces an older version. contradicts=<id> for a conflict you cannot replace. Default scope: project in initialized repos, personal otherwise or for note. No secrets, logs or guesses. items: up to 3 notes in one call. aliases: up to 5 short questions this answers. Use a personal rule for a preference. Put an example in detail.",
         cli: "save",
         route: "/remember",
         schema: || {
-            json!({"type":"object","properties":{
-                "kind":{"type":"string","enum":["decision","rule","gotcha","procedure","fact","preference","note","status"]},
+            let save_kinds = json!([
+                "decision",
+                "rule",
+                "gotcha",
+                "procedure",
+                "fact",
+                "note",
+                "status"
+            ]);
+            let mut schema = json!({"type":"object","properties":{
+                "kind":{"type":"string"},
                 "title":{"type":"string","maxLength":200},
                 "summary":{"type":"string","maxLength":1000},
                 "reason":{"type":"string"},
@@ -107,7 +116,10 @@ pub const TOOLS: [Tool; 5] = [
                     "scope":{"type":"string"},
                     "aliases":{"type":"array","maxItems":5,"items":{"type":"string","maxLength":120}},
                     "applies_when": applies_when_schema()},
-                  "required":["kind","title","summary"]}}}})
+                  "required":["kind","title","summary"]}}}});
+            schema["properties"]["kind"]["enum"] = save_kinds.clone();
+            schema["properties"]["items"]["items"]["properties"]["kind"]["enum"] = save_kinds;
+            schema
         },
     },
     Tool {
@@ -294,8 +306,9 @@ mod tests {
         let memory_tools = json!({"tools": TOOLS.iter().map(tool_schema).collect::<Vec<_>>()});
         // 0.1.16 adds the field-shape note to memory_save. 0.1.17 adds applies_when
         // to the single save and each batch item.
+        // 0.1.17 gives the batch item the same save-kind enum.
         let memory_len = memory_tools.to_string().len();
-        assert!(memory_len <= 5058, "{memory_len}");
+        assert!(memory_len <= 5147, "{memory_len}");
         let names: Vec<_> = list["tools"]
             .as_array()
             .unwrap()
@@ -459,6 +472,47 @@ mod tests {
             top["examples"],
             json!([{"paths":["crates/store/"],"commands":["cargo test"],"agents":["codex"]}])
         );
+    }
+
+    #[test]
+    fn save_schema_retires_preference() {
+        let save = (find("memory_save").unwrap().schema)();
+        let kinds = &save["properties"]["kind"]["enum"];
+        let item_kinds = &save["properties"]["items"]["items"]["properties"]["kind"]["enum"];
+        assert_eq!(kinds, item_kinds);
+        assert!(
+            kinds
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|kind| kind != "preference")
+        );
+        let search = (find("memory_search").unwrap().schema)();
+        assert!(
+            search["properties"]["kind"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|kind| kind == "preference")
+        );
+        assert!(
+            find("memory_save")
+                .unwrap()
+                .description
+                .contains("rule {exceptions}")
+        );
+        let hermes = include_str!("setup/hermes/plugin.py");
+        let chat = hermes
+            .split_once("CHAT_TOOLS = [")
+            .unwrap()
+            .1
+            .split_once("SKILL_TOOLS")
+            .unwrap()
+            .0;
+        assert!(!chat.contains("preference"));
+        assert!(!chat.contains("\"example\""));
+        assert!(chat.contains("\"exceptions\""));
+        assert!(chat.contains("Save a personal rule without a project. Put an example in detail."));
     }
 
     #[test]

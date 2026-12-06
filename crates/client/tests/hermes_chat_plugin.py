@@ -447,6 +447,10 @@ class Gateway(Hermes):
         self.assertEqual(self.requests[-1][1]["arguments"], {"kind": "note", "title": "t", "summary": "s"})
         save = next(schema for schema in schemas if schema["name"] == "memory_save")
         self.assertIn("Extra context goes in detail.", save["description"])
+        self.assertNotIn("preference", save["parameters"]["properties"]["kind"]["enum"])
+        self.assertNotIn("example", save["parameters"]["properties"]["fields"]["properties"])
+        self.assertIn("exceptions", save["parameters"]["properties"]["fields"]["properties"])
+        self.assertIn("Save a personal rule without a project. Put an example in detail.", save["description"])
         detail = save["parameters"]["properties"]["detail"]
         self.assertEqual(detail["type"], "string")
         self.assertEqual(detail["maxLength"], 8000)

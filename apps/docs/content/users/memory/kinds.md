@@ -7,7 +7,7 @@ description: "Select the right record type and supply the fields that help agent
 
 # Kinds and records
 
-Every authored memory requires a `kind`, `title`, and `summary`. A `reason` is required for every kind except `note`. Add [`evidence`](../../glossary.md#evidence) (source files/URLs) and kind-specific fields to maximize reuse value.
+Every authored memory requires a `kind`, `title`, and `summary`. A `reason` is required for every kind except `note`. Save a preference as a rule with personal scope. Put examples in detail. Existing preference memories remain searchable and eligible for recall. Add [`evidence`](../../glossary.md#evidence) (source files/URLs) and kind-specific fields to maximize reuse value.
 
 The summary stays short. Extra context goes in optional `detail`, at most 8,000 characters. Agents leave it out of ordinary reads and fetch it with `memory_get` (`detail: true`). The web console shows it on the memory sheet. An administrator can add or edit it there. That save supersedes the previous version, which keeps its own detail. An empty detail clears it on the new version.
 
@@ -20,7 +20,7 @@ The summary stays short. Extra context goes in optional `detail`, at most 8,000 
 | **[Gotcha](../../glossary.md#gotcha)** | Verified failure symptom and fix | *Setup targeted wrong profile* | `symptom` (text), `cause` (text), `fix` (text) |
 | **[Procedure](../../glossary.md#procedure)** | Step-by-step repeatable workflow | *Rotate a device credential* | `steps` (list of texts), `when` (text) |
 | **[Fact](../../glossary.md#fact)** | Verified environment or configuration property | *Server listens on port 3111 by default* | `source` (text) |
-| **[Preference](../../glossary.md#preference)** | Personal working style or habit | *Ask before replacing a provider* | `example` (text) |
+| **[Preference](../../glossary.md#preference)** | Save a preference as a rule with personal scope. Put examples in detail. Existing preference memories remain searchable and eligible for recall. | *Ask before replacing a provider* | `example` (text) |
 | **[Note](../../glossary.md#note)** | General context without specific structure | *Notes from a migration review* | None |
 | **[Status](../../glossary.md#status-kind)** | Current state of one place (the project, or your own personal or chat place). A newer status supersedes the older ones of that place. In a repository it defaults to project scope. Two saves of one place at the same moment leave one active. | *Release branch is frozen* | None |
 | **[Handoff](../../glossary.md#handoff)** | Distillation writes this continuity record and keeps the uncut source in `detail` | *Resume after the last test run* | None (system-managed) |
