@@ -3,4 +3,8 @@
 /**
  * The memory at the other end of a link, as far as the reader may know it.
  */
-export type LinkOther = { id: string, kind: string, title: string, status: string, };
+export type LinkOther = { id: string, kind: string, title: string, status: string, 
+/**
+ * Set when the other memory is active and labelled stale.
+ */
+stale_cause?: string, };

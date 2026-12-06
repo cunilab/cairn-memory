@@ -7,11 +7,11 @@ import type { Status } from "./Status";
  */
 export type Card = { id: string, kind: Kind, title: string, summary: string, 
 /**
- * Only when the memory is not `active` (a stale memory still ranks, lower).
+ * Only when the memory is not `active`. A stale label stays on `stale_cause`.
  */
 status?: Status, 
 /**
- * Why a stale card is stale: `feedback` (wrong votes) or `missing` (cited code is gone).
+ * Why an active card is labelled stale: `feedback` (wrong votes) or `missing` (cited code is gone).
  */
 stale_cause?: string | null, 
 /**

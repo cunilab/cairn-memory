@@ -57,7 +57,7 @@ edited_by?: boolean,
  */
 proof_count?: number, 
 /**
- * Why a stale memory went stale: `feedback` (wrong votes) or `missing` (cited code is gone).
+ * Why an active memory is labelled stale: `feedback` (wrong votes) or `missing` (cited code is gone).
  */
 stale_cause?: string | null, 
 /**

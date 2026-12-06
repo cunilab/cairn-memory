@@ -33,7 +33,7 @@ import { whereLabel } from "../_lib/where-label";
 const KINDS = ["decision", "rule", "gotcha", "procedure", "fact", "preference", "note", "handoff", "status"];
 const STATUSES: FilterOption[] = [
   { value: "active", label: "Active" },
-  { value: "stale", label: "Stale" },
+  { value: "stale", label: "Stale (label)" },
   { value: "superseded", label: "Superseded" },
 ];
 const KIND_OPTIONS: FilterOption[] = KINDS.map((kind) => ({

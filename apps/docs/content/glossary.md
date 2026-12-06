@@ -167,15 +167,15 @@ A memory saved at least three times. It is listed in the brief one-liners. Fixes
 
 ### Doubted
 
-A trust warning shown after a wrong vote or when a record is stale.
+A trust warning shown after a wrong vote or when an active record carries a stale label.
 
 ### Stale
 
-A record status that lowers its rank and labels it in search. Feedback marks a record stale after one wrong vote from the owner or wrong votes from two people.
+A label on an active record, not a separate status. `stale_cause` is `feedback` or `missing`. The label lowers rank. Search keeps the record and names the cause. Feedback sets `feedback` after one wrong vote from the owner or wrong votes from two people. A cited file that is gone sets `missing`.
 
 ### Active
 
-The record status for a memory that has not been marked stale, superseded, or forgotten.
+The record status for a memory that has not been superseded or forgotten. An active memory can still carry a stale label.
 
 ### Superseded
 

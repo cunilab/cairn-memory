@@ -122,7 +122,9 @@ function Lineage({
                   >
                     {link.other?.title ?? otherId}
                   </button>
-                  {link.other ? <StatusBadge status={link.other.status} /> : null}
+                  {link.other ? (
+                    <StatusBadge status={link.other.status} cause={link.other.stale_cause} />
+                  ) : null}
                   {link.auto ? <Badge variant="outline">auto</Badge> : null}
                 </dd>
               );
@@ -250,7 +252,7 @@ function Body({
           <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{applies}</p>
         </div>
       ) : null}
-      {memory.status === "stale" ? (
+      {memory.status === "active" && memory.stale_cause ? (
         <Section title="Why stale">
           <p className="text-sm [overflow-wrap:anywhere]">
             {memory.missing_entities.length > 0

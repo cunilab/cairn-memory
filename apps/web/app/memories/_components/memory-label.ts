@@ -27,10 +27,10 @@ export function memoryLabel(memory: {
     if (!newest) return null;
     return { text: `replaced by ${newest.source}`, id: newest.source };
   }
-  if (memory.status === "stale" && memory.stale_cause === "feedback") {
+  if (memory.status === "active" && memory.stale_cause === "feedback") {
     return { text: `voted wrong ${memory.wrong ?? 0}x`, id: null };
   }
-  if (memory.status === "stale" && memory.stale_cause === "missing") {
+  if (memory.status === "active" && memory.stale_cause === "missing") {
     return { text: "file deleted", id: null };
   }
   return null;

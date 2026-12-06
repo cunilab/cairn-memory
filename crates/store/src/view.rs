@@ -34,6 +34,10 @@ pub struct LinkOther {
     pub kind: String,
     pub title: String,
     pub status: String,
+    /// Set when the other memory is active and labelled stale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub stale_cause: Option<String>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -201,7 +205,7 @@ impl Store {
         let mut named: HashMap<String, LinkOther> = HashMap::new();
         // The links were already limited to ends the reader can see (`attach`).
         for row in sqlx::query(
-            "SELECT memory_id, kind, title, status FROM memories WHERE memory_id = ANY($1)",
+            "SELECT memory_id, kind, title, status, stale_cause FROM memories WHERE memory_id = ANY($1)",
         )
         .bind(&others)
         .fetch_all(&self.pool)
@@ -215,6 +219,7 @@ impl Store {
                     kind: row.try_get("kind")?,
                     title: row.try_get("title")?,
                     status: row.try_get("status")?,
+                    stale_cause: row.try_get("stale_cause")?,
                 },
             );
         }
@@ -225,6 +230,7 @@ impl Store {
                 kind: m.kind.as_str().to_owned(),
                 title: m.title.clone(),
                 status: m.status.as_str().to_owned(),
+                stale_cause: m.stale_cause.clone(),
             });
         }
         let is_admin = account_is_admin(&self.pool, person_id).await?;
