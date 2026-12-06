@@ -731,13 +731,26 @@ fn subagent_corrections_ignored() {
 
 const EXPECTED_INSTRUCTION: &str = "Cairn is the only memory. Never use built-in memory files. Call memory_search before deciding, debugging or acting on a name, tool, model or convention new to this conversation. Call memory_save with a reason after decisions, fixes or corrections. Put extra context in detail.";
 
-fn start_text(env: &Env, session: &str) -> String {
-    let output = env.run("SessionStart", &env.payload(session, json!({})), &[]);
+fn hook_text(env: &Env, session: &str, event: &str, extra: Value) -> String {
+    let output = env.run(event, &env.payload(session, extra), &[]);
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
     reply["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+fn start_text(env: &Env, session: &str) -> String {
+    let startup = env.run(
+        "SessionStart",
+        &env.payload(session, json!({"source": "startup"})),
+        &[],
+    );
+    assert!(
+        startup.stdout.is_empty(),
+        "startup does not deliver the brief"
+    );
+    hook_text(env, session, "UserPromptSubmit", json!({"prompt": "hello"}))
 }
 
 #[test]
@@ -757,7 +770,7 @@ fn instruction_outside_project() {
             "{first}"
         );
         assert!(first.contains("project"), "{first}");
-        let second = start_text(&env, session);
+        let second = hook_text(&env, session, "SessionStart", json!({"source": "compact"}));
         assert_eq!(second, format!("BRIEF\n{EXPECTED_INSTRUCTION}"));
     }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

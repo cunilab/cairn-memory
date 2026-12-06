@@ -64,6 +64,8 @@ jobs:
           python3 scripts/test_check_migrations.py
       - name: Hermes plugin and memory provider (stubbed Hermes)
         run: python3 -I crates/client/tests/hermes_chat_plugin.py
+      - name: OpenCode plugin callbacks
+        run: node --test crates/client/tests/opencode_plugin.test.mjs
 
   rust-tests:
     name: Rust tests

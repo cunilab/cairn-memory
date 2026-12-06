@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -214,6 +214,10 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Req>>, responder: &Res
         log.len() - 1
     };
     let (status, body) = responder(index, &request);
+    if status == 0 {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return;
+    }
     let reply = if (300..400).contains(&status) {
         format!(
             "HTTP/1.1 {status} Redirect\r\nlocation: {body}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
@@ -509,17 +513,21 @@ fn antigravity_hooks_capture_native_payloads_and_checkpoint_on_stop() {
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
         serde_json::from_slice::<Value>(&out.stdout).unwrap_or(Value::Null)
     };
-    let start = invoke("SessionStart", json!({}));
+    assert_eq!(invoke("SessionStart", json!({})), Value::Null);
+    assert!(fake.to("brief").is_empty());
+    let first = invoke(
+        "PreInvocation",
+        json!({"invocationNum": 0, "lastUserInput": "Edit the file"}),
+    );
     assert_eq!(
-        start["injectSteps"][0]["systemMessage"]["systemMessage"],
+        first["injectSteps"][0]["systemMessage"]["systemMessage"],
         brief_and_hint()
     );
-    for invocation in 0..2 {
-        invoke(
-            "PreInvocation",
-            json!({"invocationNum": invocation, "lastUserInput": "Edit the file"}),
-        );
-    }
+    let second = invoke(
+        "PreInvocation",
+        json!({"invocationNum": 1, "lastUserInput": "Edit the file"}),
+    );
+    assert!(second.get("injectSteps").is_none(), "{second}");
     let edit = json!({
         "toolCall": {"name": "multi_replace_file_content", "args": {
             "TargetFile": env.repo.join("src.rs"),
@@ -574,13 +582,15 @@ fn hermes_hooks_capture_native_prompts_edits_commands_and_lookups() {
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
         out
     };
+    assert!(invoke("SessionStart", json!({})).stdout.is_empty());
+    assert!(fake.to("brief").is_empty());
     assert_eq!(
-        injected(&invoke("SessionStart", json!({}))).as_deref(),
+        injected(&invoke(
+            "UserPromptSubmit",
+            json!({"user_message": "Edit and test the widget"}),
+        ))
+        .as_deref(),
         Some(brief_and_hint().as_str())
-    );
-    invoke(
-        "UserPromptSubmit",
-        json!({"user_message": "Edit and test the widget"}),
     );
     let terminal = json!({
         "tool_name": "terminal", "tool_call_id": "cmd-1", "args": {"command": "cargo test"},
@@ -873,8 +883,20 @@ fn hermes_chat_hook_forwards_project_and_chat_instruction() {
         out
     };
     let start = invoke("SessionStart", &chat, Value::Null);
+    assert!(start.stdout.is_empty());
+    assert!(server.to("brief").is_empty());
+    let prompt = with_stdin(
+        command(&env.home).args(["hook", "UserPromptSubmit", "--agent", "hermes"]),
+        &json!({
+            "session_id": format!("hchat_{}", "b".repeat(32)),
+            "chat_context": chat,
+            "user_message": "Where should we sit tonight",
+        })
+        .to_string(),
+    );
+    assert!(prompt.status.success(), "{prompt:?}");
     assert_eq!(
-        injected(&start).as_deref(),
+        injected(&prompt).as_deref(),
         Some("Chat recall\nCustom chat line.")
     );
     let scope = &server.to("brief")[0].body["context"];
@@ -884,9 +906,9 @@ fn hermes_chat_hook_forwards_project_and_chat_instruction() {
         assert!(scope["chat"].get(key).is_none());
     }
     let managed = with_stdin(
-        command(&env.home).args(["hook", "SessionStart", "--agent", "hermes"]),
+        command(&env.home).args(["hook", "UserPromptSubmit", "--agent", "hermes"]),
         &json!({"session_id": format!("hchat_{}", "c".repeat(32)), "chat_context": chat,
-               "system_prompt_instruction": true})
+               "user_message": "hello", "system_prompt_instruction": true})
         .to_string(),
     );
     assert_eq!(injected(&managed).as_deref(), Some("Chat recall"));
@@ -1204,11 +1226,14 @@ fn session_brief_renders_rule_titles_and_the_overflow_line() {
         default_reply(request)
     });
     let env = Env::new("hook-rule-lines", &server.url);
-    let text = injected(&env.run(
-        "SessionStart",
-        &env.payload("rules", json!({"source": "startup"})),
-    ))
-    .unwrap();
+    assert!(
+        injected(&env.run(
+            "SessionStart",
+            &env.payload("rules", json!({"source": "startup"})),
+        ))
+        .is_none()
+    );
+    let text = injected(&env.prompt("rules", "hello")).unwrap();
     let lines: Vec<_> = text.lines().collect();
     assert!(lines.contains(&"Alpha rule"), "{text}");
     assert!(lines.contains(&"Short answers"), "{text}");
@@ -1225,13 +1250,19 @@ fn session_brief_renders_rule_titles_and_the_overflow_line() {
 fn start_injects_brief_only_and_end_after_work() {
     let server = fake();
     let env = Env::new("hook-start", &server.url);
-    let start = env.run(
+    let startup = env.run(
         "SessionStart",
         &env.payload("s1", json!({"source": "startup"})),
     );
+    assert!(startup.stdout.is_empty());
+    assert!(server.to("brief").is_empty());
+    let start = env.prompt("s1", "hello");
     assert_eq!(injected(&start).as_deref(), Some(brief_and_hint().as_str()));
     let value: Value = serde_json::from_slice(&start.stdout).unwrap();
-    assert_eq!(value["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    assert_eq!(
+        value["hookSpecificOutput"]["hookEventName"],
+        "UserPromptSubmit"
+    );
     let brief = &server.to("brief")[0];
     assert_eq!(brief.auth, format!("Bearer {TOKEN}"));
     // The console shows each device's client version and agent from this header.
@@ -1295,10 +1326,15 @@ fn session_start_reports_repo_state() {
     git(repo, &["checkout", "-q", "-b", "unmerged"]);
     git(repo, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
     git(repo, &["checkout", "-q", "main"]);
-    let start = env.run(
-        "SessionStart",
-        &env.payload("s1", json!({"source": "startup"})),
+    assert!(
+        injected(&env.run(
+            "SessionStart",
+            &env.payload("s1", json!({"source": "startup"})),
+        ))
+        .is_none()
     );
+    assert!(server.to("repo-state").is_empty());
+    let start = env.prompt("s1", "hello");
     // A project file is there, so the brief carries the instruction line.
     assert!(
         injected(&start)
@@ -1329,7 +1365,7 @@ fn session_start_reports_repo_state() {
     // no check in the reply: no report
     let quiet = fake();
     let env = Env::new("hook-repo-state-none", &quiet.url);
-    env.run("SessionStart", &env.payload("s1", json!({})));
+    env.prompt("s1", "hello");
     assert!(quiet.to("repo-state").is_empty());
 }
 
@@ -1338,10 +1374,7 @@ fn recent_files_list_status_then_commits_without_duplicates() {
     let server = fake();
     let env = Env::new("hook-recent", &server.url);
     std::fs::write(env.repo.join("new.rs"), "x").unwrap();
-    env.run(
-        "SessionStart",
-        &env.payload("s1", json!({"source": "resume"})),
-    );
+    env.prompt("s1", "hello");
     assert_eq!(
         server.to("brief")[0].body["recent_files"],
         json!(["new.rs"])
@@ -1509,18 +1542,16 @@ fn http_401_names_config_keeps_stdout_valid() {
     });
     let env = Env::new("hook-401", &server.url);
     let start = env.run("SessionStart", &env.payload("s1", json!({})));
+    assert!(start.stdout.is_empty() && start.stderr.is_empty());
     let prompt = env.prompt("s1", "hello");
     assert_eq!(
-        injected(&start).as_deref(),
+        injected(&prompt).as_deref(),
         Some(DEFAULT_SESSION_INSTRUCTION)
     );
-    assert!(prompt.stdout.is_empty());
-    for output in [&start, &prompt] {
-        let text = stderr(output);
-        assert!(text.contains(env.config().to_str().unwrap()), "{text}");
-        assert!(text.contains("cairn setup"), "{text}");
-        assert!(!text.contains(TOKEN), "{text}");
-    }
+    let text = stderr(&prompt);
+    assert!(text.contains(env.config().to_str().unwrap()), "{text}");
+    assert!(text.contains("cairn setup"), "{text}");
+    assert!(!text.contains(TOKEN), "{text}");
     assert!(!env.outbox().exists(), "a 401 is not queued");
 }
 
@@ -1604,6 +1635,250 @@ fn compact_reinjects_brief_and_precompact_checkpoints() {
     );
 }
 
+#[test]
+fn first_prompt_reserves_handoff_before_recall() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            return (200, json!({"brief": "HANDOFF"}).to_string());
+        }
+        if request.path.ends_with("/prompt-recall") {
+            return (200, json!({"text": "L2 card"}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("hook-first-brief", &server.url);
+    let prompt = "Explain the queue lock order";
+    assert!(
+        injected(&env.run(
+            "SessionStart",
+            &env.payload("s1", json!({"source": "startup"})),
+        ))
+        .is_none()
+    );
+    assert!(server.to("brief").is_empty(), "zero brief calls at startup");
+    let first = injected(&env.prompt("s1", prompt)).unwrap();
+    assert!(first.starts_with("HANDOFF\n"), "{first}");
+    assert_eq!(server.to("brief").len(), 1);
+    env.run(
+        "SessionStart",
+        &env.payload("s1", json!({"source": "startup"})),
+    );
+    let second = injected(&env.prompt("s1", prompt)).unwrap();
+    assert!(!second.contains("HANDOFF"), "{second}");
+    assert!(second.contains("L2 card"), "{second}");
+    assert_eq!(server.to("brief").len(), 1);
+
+    let Some(live) = Server::start() else {
+        return;
+    };
+    let team = team(&live.url, "hook-reserve");
+    let dir = checkout("hook-reserve");
+    let init = team.owner.run_in(&dir, &["init", "E2E Reserve"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let saved = team.owner.json_in(&dir, &["save", r#"{"kind":"rule","scope":"personal","title":"Keep the queue visible","summary":"Show the queue when reviewing worker health.","reason":"Operators spot blocked work in that view."}"#]);
+    let id = saved["id"].as_str().unwrap();
+    team.owner_web
+        .post(
+            &format!("/cairn-memory/memories/{id}/pin"),
+            &json!({"pinned": true}),
+        )
+        .unwrap();
+    let run = |event: &str, session: &str, extra: Value| {
+        let mut payload = json!({"session_id": session, "cwd": dir});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let output = with_stdin(
+            command(&team.owner.home)
+                .current_dir(&dir)
+                .args(["hook", event, "--agent", "claude"]),
+            &payload.to_string(),
+        );
+        assert!(output.status.success(), "{event}: {}", stderr(&output));
+        injected(&output).unwrap_or_default()
+    };
+    assert_eq!(run("SessionStart", "reserve", json!({})), "");
+    let opened = run("UserPromptSubmit", "reserve", json!({"prompt": "hello"}));
+    assert!(opened.contains(id), "{opened}");
+    assert_eq!(opened.matches(id).count(), 1, "{opened}");
+    let again = run(
+        "UserPromptSubmit",
+        "reserve",
+        json!({"prompt": "Please review the queue visibility today"}),
+    );
+    assert!(
+        !again.contains(id),
+        "the reserved handoff does not appear again in L2: {again}"
+    );
+}
+
+#[test]
+fn compact_fetch_does_not_consume_the_first_prompt_claim() {
+    let server = fake();
+    let env = Env::new("hook-compact-claim", &server.url);
+    assert!(
+        injected(&env.run(
+            "SessionStart",
+            &env.payload("s1", json!({"source": "startup"})),
+        ))
+        .is_none()
+    );
+    assert!(server.to("brief").is_empty());
+    let compact = env.run(
+        "SessionStart",
+        &env.payload("s1", json!({"source": "compact"})),
+    );
+    assert_eq!(
+        injected(&compact).as_deref(),
+        Some(brief_and_hint().as_str())
+    );
+    assert_eq!(server.to("brief").len(), 1);
+    let prompt = injected(&env.prompt("s1", "hello")).unwrap();
+    assert!(prompt.starts_with("BRIEF\n"), "{prompt}");
+    assert!(!prompt.contains(NO_PROJECT_HINT), "{prompt}");
+    assert_eq!(server.to("brief").len(), 2);
+    env.prompt("s1", "hello");
+    assert_eq!(server.to("brief").len(), 2);
+    env.run(
+        "SessionStart",
+        &env.payload("s1", json!({"source": "compact"})),
+    );
+    assert_eq!(server.to("brief").len(), 3);
+}
+
+#[test]
+fn outage_then_recovery_once() {
+    let briefs = Arc::new(AtomicUsize::new(0));
+    let seen = briefs.clone();
+    let server = fake_with(move |_, request| {
+        if request.path.ends_with("/brief") && seen.fetch_add(1, Ordering::SeqCst).is_multiple_of(2)
+        {
+            return (0, String::new());
+        }
+        if request.path.ends_with("/brief") {
+            return (200, json!({"brief": "HANDOFF"}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("hook-outage", &server.url);
+    let prompt = "Explain the queue lock order";
+    let agents = [
+        ("claude", "UserPromptSubmit"),
+        ("codex", "UserPromptSubmit"),
+        ("opencode", "UserPromptSubmit"),
+        ("hermes", "UserPromptSubmit"),
+        ("antigravity", "PreInvocation"),
+        ("grok", "PostToolUse"),
+    ];
+    for (agent, event) in agents {
+        let extra = match agent {
+            "antigravity" => json!({"lastUserInput": prompt}),
+            "grok" => {
+                json!({"toolName": "Bash", "toolUseId": agent, "toolInput": {"command": "pwd"}, "toolResult": {"exit_code": 0}})
+            }
+            _ => json!({"prompt": prompt}),
+        };
+        let payload = env.payload(agent, extra);
+        let run = |payload: &Value| env.run_with(event, payload, &["--agent", agent], &[]);
+        let failed = run(&payload);
+        let failed_text = delivered(&failed);
+        assert!(
+            failed_text.contains(DEFAULT_SESSION_INSTRUCTION),
+            "{agent}: {failed_text}"
+        );
+        assert!(!failed_text.contains("HANDOFF"), "{agent}: {failed_text}");
+        let _ = std::fs::remove_file(env.home.join("cairn").join("server-down.json"));
+        let recovered = run(&payload);
+        let recovered_text = delivered(&recovered);
+        assert!(
+            recovered_text.contains("HANDOFF"),
+            "{agent}: {recovered_text}"
+        );
+        assert!(
+            !recovered_text.contains(DEFAULT_SESSION_INSTRUCTION),
+            "{agent}: {recovered_text}"
+        );
+        assert_eq!(recovered_text.matches("HANDOFF").count(), 1, "{agent}");
+        let later = run(&payload);
+        let later_text = delivered(&later);
+        assert!(!later_text.contains("HANDOFF"), "{agent}: {later_text}");
+        assert!(
+            !later_text.contains(DEFAULT_SESSION_INSTRUCTION),
+            "{agent}: {later_text}"
+        );
+    }
+    let _ = briefs;
+}
+
+fn delivered(output: &Output) -> String {
+    let text = String::from_utf8_lossy(&output.stdout);
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    let value: Value = serde_json::from_str(&text).expect("stdout is one JSON object");
+    value["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .or_else(|| value["injectSteps"][0]["systemMessage"]["systemMessage"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn concurrent_prompts_cannot_recall_before_the_brief_reservation() {
+    let recalls = Arc::new(AtomicUsize::new(0));
+    let recall_count = recalls.clone();
+    let started = Arc::new((Mutex::new(false), Condvar::new()));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let (started_flag, release_flag) = (started.clone(), release.clone());
+    let server = fake_with(move |_, request| {
+        if request.path.ends_with("/prompt-recall") {
+            recall_count.fetch_add(1, Ordering::SeqCst);
+            return (200, json!({"text": "L2 card"}).to_string());
+        }
+        if request.path.ends_with("/brief") {
+            let mut ready = started_flag.0.lock().unwrap();
+            *ready = true;
+            started_flag.1.notify_one();
+            drop(ready);
+            let go = release_flag.0.lock().unwrap();
+            drop(release_flag.1.wait_while(go, |go| !*go).unwrap());
+            return (200, json!({"brief": "HANDOFF"}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("hook-brief-lock", &server.url);
+    let prompt = "Explain the queue lock order";
+    thread::scope(|scope| {
+        scope.spawn(|| env.prompt("s1", prompt));
+        scope.spawn(|| env.prompt("s1", prompt));
+        let ready = started.0.lock().unwrap();
+        drop(started.1.wait_while(ready, |ready| !*ready).unwrap());
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            recalls.load(Ordering::SeqCst),
+            0,
+            "the second prompt reached recall before the brief returned"
+        );
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+    });
+    assert_eq!(server.to("brief").len(), 1);
+    assert_eq!(server.to("prompt-recall").len(), 2);
+    let handoffs = server
+        .requests()
+        .into_iter()
+        .filter(|request| {
+            request.path.ends_with("/brief") || request.path.ends_with("/prompt-recall")
+        })
+        .map(|request| request.path)
+        .collect::<Vec<_>>();
+    assert!(
+        handoffs[0].ends_with("/brief"),
+        "recall follows the reservation: {handoffs:?}"
+    );
+}
+
 fn mcp_instructions(home: &Path, checkout: &Path, session_id: Option<&str>) -> String {
     let request = json!({
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -1639,7 +1914,7 @@ fn mcp_initialize_falls_back_to_static_instructions_on_brief_timeout() {
 }
 
 #[test]
-fn mcp_and_hermes_session_start_deduplicate_the_same_brief() {
+fn mcp_and_hermes_first_prompt_deduplicate_the_same_brief() {
     let Some(server) = Server::start() else {
         return;
     };
@@ -1657,19 +1932,30 @@ fn mcp_and_hermes_session_start_deduplicate_the_same_brief() {
         .unwrap();
 
     let initialize = |session| mcp_instructions(&team.owner.home, &dir, session);
-    let hermes_start = |session| {
+    let hermes = |event: &str, session: &str, extra: Value| {
+        let mut payload = json!({"session_id": session, "cwd": dir});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().cloned().unwrap_or_default());
         let output = with_stdin(
-            command(&team.owner.home).current_dir(&dir).args([
-                "hook",
-                "SessionStart",
-                "--agent",
-                "hermes",
-            ]),
-            &json!({"session_id": session, "cwd": dir}).to_string(),
+            command(&team.owner.home)
+                .current_dir(&dir)
+                .args(["hook", event, "--agent", "hermes"]),
+            &payload.to_string(),
         );
         assert!(output.status.success(), "{}", stderr(&output));
-        injected(&output).unwrap()
+        injected(&output).unwrap_or_default()
     };
+    assert_eq!(
+        hermes(
+            "SessionStart",
+            "startup-quiet",
+            json!({"source": "startup"})
+        ),
+        "",
+        "a fresh Hermes startup returns no brief"
+    );
     let text = initialize(Some("mcp-first"));
     let brief = text
         .strip_prefix(cairn_client::tools::instructions())
@@ -1684,9 +1970,16 @@ fn mcp_and_hermes_session_start_deduplicate_the_same_brief() {
     assert!(brief.len() <= cairn_core::retrieve::brief::SESSION_BRIEF_MAX_BYTES);
     assert!(brief.contains("L0 Identity") && brief.contains(pin));
     assert!(brief.contains("L1 Essential"));
-    let same_session = hermes_start("mcp-first");
-    assert!(!same_session.contains(id) && !same_session.contains(pin));
-    let hermes_first = hermes_start("hermes-first");
+    let same_session = hermes("UserPromptSubmit", "mcp-first", json!({"prompt": "hello"}));
+    assert!(
+        !same_session.contains(id) && !same_session.contains(pin),
+        "mcp-first prompt was: {same_session}"
+    );
+    let hermes_first = hermes(
+        "UserPromptSubmit",
+        "hermes-first",
+        json!({"prompt": "hello"}),
+    );
     assert!(hermes_first.contains("Keep the queue visible") && hermes_first.contains(pin));
     assert_eq!(
         initialize(Some("hermes-first")),
@@ -2352,6 +2645,7 @@ fn a_flapping_server_loses_no_capture_across_many_processes() {
     kept.extend(
         std::fs::read(env.outbox()).map_or_else(|_| Vec::new(), |_| queued_ids(&env.outbox())),
     );
+    kept.retain(|id| !id.is_empty());
     kept.sort();
     kept.dedup();
     assert_eq!(kept.len(), 8, "every capture is delivered or still queued");
@@ -2626,16 +2920,29 @@ fn a_hanging_git_does_not_hold_the_hook() {
         &[],
         &[("PATH", &path)],
     );
-    assert_eq!(
-        injected(&output).as_deref(),
-        Some(brief_and_hint().as_str()),
-        "{}",
-        stderr(&output)
-    );
+    assert!(injected(&output).is_none(), "{}", stderr(&output));
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "git calls are bounded: {:?}",
         started.elapsed()
+    );
+    let prompted = Instant::now();
+    let prompt = env.run_with(
+        "UserPromptSubmit",
+        &env.payload("s1", json!({"prompt": "hello"})),
+        &[],
+        &[("PATH", &path)],
+    );
+    assert_eq!(
+        injected(&prompt).as_deref(),
+        Some(brief_and_hint().as_str()),
+        "{}",
+        stderr(&prompt)
+    );
+    assert!(
+        prompted.elapsed() < Duration::from_secs(5),
+        "git calls are bounded: {:?}",
+        prompted.elapsed()
     );
 }
 
@@ -2682,7 +2989,13 @@ fn mcp_search_finds_a_checkpoint_note_and_handoff_in_the_same_checkout() {
     run("SessionEnd", "recall", json!({}));
     server.distill(&team.owner_id, "recall");
 
-    let brief = injected(&run("SessionStart", "next-session", json!({}))).unwrap();
+    assert!(injected(&run("SessionStart", "next-session", json!({}))).is_none());
+    let brief = injected(&run(
+        "UserPromptSubmit",
+        "next-session",
+        json!({"prompt": "hello"}),
+    ))
+    .unwrap();
     assert!(brief.contains("verify exponential backoff"), "{brief}");
     assert!(!brief.contains("bound queue concurrency"), "{brief}");
 
@@ -2744,7 +3057,8 @@ fn the_next_session_brief_carries_the_task_and_the_agents_next_step() {
     run("SessionEnd", "work", json!({}));
     server.distill(&team.owner_id, "work");
 
-    let brief = injected(&run("SessionStart", "next", json!({}))).unwrap();
+    assert!(injected(&run("SessionStart", "next", json!({}))).is_none());
+    let brief = injected(&run("UserPromptSubmit", "next", json!({"prompt": "hello"}))).unwrap();
     for part in [
         "Task: Fix the queue so it prints ok. Edited src/queue.rs",
         "; 1 open item; last activity ",
@@ -2800,10 +3114,18 @@ fn a_grok_task_naming_a_command_flag_reaches_the_handoff() {
     grok("SessionEnd", "session_end", json!({"reason": "other"}));
     server.distill(&team.owner_id, "grok-work");
 
+    assert!(
+        injected(&run(
+            "SessionStart",
+            "claude",
+            json!({"session_id": "next", "cwd": dir}),
+        ))
+        .is_none()
+    );
     let brief = injected(&run(
-        "SessionStart",
+        "UserPromptSubmit",
         "claude",
-        json!({"session_id": "next", "cwd": dir}),
+        json!({"session_id": "next", "cwd": dir, "prompt": "hello"}),
     ))
     .unwrap();
     assert!(
@@ -3017,10 +3339,15 @@ fn blocked(output: &Output) -> Option<String> {
 }
 
 fn start(env: &Env, session: &str) -> Option<String> {
-    injected(&env.run(
+    let startup = env.run(
         "SessionStart",
         &env.payload(session, json!({"source": "startup"})),
-    ))
+    );
+    assert!(
+        injected(&startup).is_none(),
+        "startup does not deliver the brief"
+    );
+    injected(&env.prompt(session, "hello"))
 }
 
 #[test]
@@ -3068,9 +3395,21 @@ fn hermes_system_instruction_reads_only_the_selected_scope() {
         server.to("brief")[0].body,
         json!({"context": {"project_id": "prj_demo"}})
     );
-    let managed = run("SessionStart", json!({"system_prompt_instruction": true}));
+    assert!(
+        run("SessionStart", json!({"source": "startup"}))
+            .stdout
+            .is_empty()
+    );
+    let managed = run(
+        "UserPromptSubmit",
+        json!({"user_message": "hello", "system_prompt_instruction": true}),
+    );
     assert_eq!(injected(&managed).as_deref(), Some("brief card"));
-    let legacy = run("SessionStart", json!({}));
+    let legacy = with_stdin(
+        command(&env.home).args(["hook", "UserPromptSubmit", "--agent", "hermes"]),
+        &env.payload("legacy", json!({"user_message": "hello"}))
+            .to_string(),
+    );
     assert_eq!(
         injected(&legacy).as_deref(),
         Some("brief card\nproject or server fallback")
@@ -3110,12 +3449,19 @@ fn hermes_instruction_failure_has_no_block_or_brief_fallback() {
     with_project(&env);
     assert!(run("Instruction", json!({})).stdout.is_empty());
     assert!(
-        run("SessionStart", json!({"system_prompt_instruction": true}))
-            .stdout
-            .is_empty()
+        run(
+            "UserPromptSubmit",
+            json!({"user_message": "hello", "system_prompt_instruction": true})
+        )
+        .stdout
+        .is_empty()
     );
     assert_eq!(
-        injected(&run("SessionStart", json!({}))).as_deref(),
+        injected(&run(
+            "UserPromptSubmit",
+            json!({"user_message": "hello again"})
+        ))
+        .as_deref(),
         Some(DEFAULT_SESSION_INSTRUCTION)
     );
 }
@@ -3157,6 +3503,13 @@ fn start_gives_the_line_even_when_the_project_has_no_brief_yet() {
     with_project(&env);
     let text = start(&env, "s1").unwrap();
     assert!(text == DEFAULT_SESSION_INSTRUCTION, "{text}");
+    assert_eq!(server.to("brief").len(), 1);
+    assert!(injected(&env.prompt("s1", "hello again")).is_none());
+    assert_eq!(
+        server.to("brief").len(),
+        1,
+        "an empty brief still spends the claim"
+    );
 }
 
 #[test]
@@ -3330,7 +3683,14 @@ fn the_reminders_can_be_turned_off_by_config_or_environment() {
     // Environment.
     env.edit("e", "src/a.rs", "x");
     let off = [("CAIRN_NO_NUDGE", "1")];
-    let started = env.run_with("SessionStart", &env.payload("e", json!({})), &[], &off);
+    let startup = env.run_with("SessionStart", &env.payload("e", json!({})), &[], &off);
+    assert!(injected(&startup).is_none());
+    let started = env.run_with(
+        "UserPromptSubmit",
+        &env.payload("e", json!({"prompt": "hello"})),
+        &[],
+        &off,
+    );
     assert_eq!(injected(&started).as_deref(), Some("BRIEF"));
     let stopped = env.run_with("Stop", &env.payload("e", json!({})), &[], &off);
     assert!(blocked(&stopped).is_none());
@@ -3422,14 +3782,24 @@ fn no_project_start_prints_hint_once() {
     let first = start(&env, "s1").unwrap();
     assert_eq!(first, brief_and_hint());
     assert!(NO_PROJECT_HINT.len() <= 90, "{}", NO_PROJECT_HINT.len());
+    assert!(injected(&env.prompt("s1", "hello")).is_none());
+    let compact = env.run(
+        "SessionStart",
+        &env.payload("s1", json!({"source": "compact"})),
+    );
     assert_eq!(
-        start(&env, "s1").as_deref(),
+        injected(&compact).as_deref(),
         Some(format!("BRIEF\n{DEFAULT_SESSION_INSTRUCTION}").as_str()),
         "the hint is once per session"
     );
     let off = [("CAIRN_NO_NUDGE", "1")];
     let quiet = Env::new("hook-no-project-off", &server.url);
-    let started = quiet.run_with("SessionStart", &quiet.payload("e", json!({})), &[], &off);
+    let started = quiet.run_with(
+        "UserPromptSubmit",
+        &quiet.payload("e", json!({"prompt": "hello"})),
+        &[],
+        &off,
+    );
     assert_eq!(injected(&started).as_deref(), Some("BRIEF"));
     let down = Env::new("hook-no-project-down", "http://127.0.0.1:9");
     assert_eq!(
@@ -3719,13 +4089,18 @@ fn renamed_project_notice_appears_once_per_session() {
     let path = env.repo.join(".cairn/project.json");
     let original = r#"{"project_id":"proj_test","name":"Old"}"#;
     std::fs::write(&path, original).unwrap();
-    let first = injected(&env.run("SessionStart", &env.payload("rename", json!({})))).unwrap();
+    assert!(injected(&env.run("SessionStart", &env.payload("rename", json!({})))).is_none());
+    let first = injected(&env.prompt("rename", "hello")).unwrap();
     assert!(first.contains("Cairn: this project was renamed to \"New\"; run `cairn init` and commit .cairn/project.json."));
-    let second = injected(&env.run("SessionStart", &env.payload("rename", json!({})))).unwrap();
+    let second = injected(&env.run(
+        "SessionStart",
+        &env.payload("rename", json!({"source": "compact"})),
+    ))
+    .unwrap();
     assert!(!second.contains("was renamed"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     std::fs::write(&path, r#"{"project_id":"proj_test","name":"New"}"#).unwrap();
-    let matching = injected(&env.run("SessionStart", &env.payload("matching", json!({})))).unwrap();
+    let matching = injected(&env.prompt("matching", "hello")).unwrap();
     assert!(!matching.contains("was renamed"));
 }
 
@@ -3810,7 +4185,7 @@ fn rename_notice_marks_a_long_name_as_truncated() {
         r#"{"project_id":"proj_test","name":"Old"}"#,
     )
     .unwrap();
-    let text = injected(&env.run("SessionStart", &env.payload("s", json!({})))).unwrap();
+    let text = injected(&env.prompt("s", "hello")).unwrap();
     let notice = text
         .lines()
         .find(|line| line.contains("was renamed"))
@@ -3955,7 +4330,7 @@ fn antigravity_command_recall_allows_the_tool_and_delivers_failures_once() {
     assert_eq!(fake.to("command-recall")[1].body["error_tail"], "");
     assert_eq!(
         serde_json::from_slice::<Value>(&invoke("PreInvocation", json!({}))).unwrap(),
-        json!({"injectSteps": [{"systemMessage": {"systemMessage": "Cairn failed-command recall"}}]}),
+        json!({"injectSteps": [{"systemMessage": {"systemMessage": format!("{}\nCairn failed-command recall", brief_and_hint())}}]}),
     );
     assert!(invoke("PreInvocation", json!({})).is_empty());
     assert_eq!(fake.to("command-recall").len(), 2);
@@ -3991,19 +4366,29 @@ fn prompt_hook_skips_noise_and_spent_budget_and_fails_silently_on_timeout() {
             .unwrap()
             .contains(r#"why: matches "sol""#)
     );
-    assert!(injected(&run("no-match", "Inspect the cedar leaves tomorrow")).is_none());
-    assert!(injected(&run("short", "with sol")).is_none());
-    assert!(injected(&run("slash", "/run this job with sol")).is_none());
-    assert!(injected(&run("spent", "Please proceed with sol")).is_none());
+    assert_eq!(
+        injected(&run("no-match", "Inspect the cedar leaves tomorrow")).as_deref(),
+        Some(brief_and_hint().as_str())
+    );
+    assert_eq!(
+        injected(&run("short", "with sol")).as_deref(),
+        Some(brief_and_hint().as_str())
+    );
+    assert_eq!(
+        injected(&run("slash", "/run this job with sol")).as_deref(),
+        Some(brief_and_hint().as_str())
+    );
+    assert_eq!(
+        injected(&run("spent", "Please proceed with sol")).as_deref(),
+        Some(brief_and_hint().as_str())
+    );
     assert!(injected(&run("spent", "Explain the linker failure afterwards")).is_none());
     let start = Instant::now();
     let secret = format!("ghp_{}", "a".repeat(40));
     let out = run("timeout", &format!("Please continue with sol {secret}"));
     assert!(start.elapsed() < Duration::from_millis(1_300));
-    assert!(
-        out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),
-        "{out:?}"
-    );
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(injected(&out).as_deref(), Some(brief_and_hint().as_str()));
     let calls = server.to("prompt-recall");
     assert_eq!(calls.len(), 4);
     assert!(!calls.last().unwrap().body.to_string().contains(&secret));
@@ -4157,6 +4542,8 @@ fn name_recall_matches_a_whole_project_name_and_injects_one_card() {
     let env = Env::new("name-recall", &server.url);
     let start = |session: &str| {
         env.run("SessionStart", &env.payload(session, json!({})));
+        // The brief stores project names. A prompt that names none spends that claim.
+        env.prompt(session, "hello");
     };
     let shown = |output: &Output| injected(output).unwrap_or_default();
     let usage = "Cairn project \"E2E Grok real usage\": Test project; its data is not real work.";

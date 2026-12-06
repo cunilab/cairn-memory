@@ -381,6 +381,24 @@ fn command_fact(raw: &str) -> Option<String> {
     Some(normalized)
 }
 
+struct BriefFetch {
+    text: Option<String>,
+    /// The server answered. An empty brief still counts.
+    ok: bool,
+    /// `text` is the configured fallback line, so the caller records that it was shown.
+    fallback: bool,
+}
+
+impl BriefFetch {
+    fn failed(text: Option<String>) -> Self {
+        Self {
+            fallback: text.is_some(),
+            text,
+            ok: false,
+        }
+    }
+}
+
 struct Hook<'a> {
     event: &'a str,
     /// Sent in the user agent so the console knows the device's host.
@@ -418,6 +436,8 @@ impl Hook<'_> {
                     self.note_correction(&capture.content);
                 }
                 let capture_result = self.capture(prompt);
+                // The brief lock is not the session lock, and it covers only this fetch.
+                let brief = self.claimed_brief();
                 let mut recall = self
                     .payload
                     .prompt_text()
@@ -431,13 +451,15 @@ impl Hook<'_> {
                     (recall, name) => recall.or(name),
                 };
                 let mut pending = Vec::new();
+                pending.extend(brief);
                 if self.agent == "grok" && recall.is_some() {
                     self.with_state(|s| s.pending_prompt_recall = recall.take());
                 }
                 if self.event == "PreInvocation" {
-                    pending = self
-                        .with_state(|s| std::mem::take(&mut s.pending_command_recall))
-                        .unwrap_or_default();
+                    pending.extend(
+                        self.with_state(|s| std::mem::take(&mut s.pending_command_recall))
+                            .unwrap_or_default(),
+                    );
                 }
                 pending.extend(recall);
                 if self.agent == "hermes" {
@@ -454,12 +476,7 @@ impl Hook<'_> {
                 }
             }
             "PostToolUse" => {
-                let brief = (self.agent == "grok"
-                    && self
-                        .with_state(|s| !std::mem::replace(&mut s.grok_brief_shown, true))
-                        .unwrap_or(false))
-                .then(|| self.brief())
-                .flatten();
+                let brief = self.claimed_brief();
                 let topic = self.tool()?;
                 let named = self
                     .payload
@@ -717,15 +734,48 @@ impl Hook<'_> {
         };
         self.with_state(|state| {
             state.baseline_dirty = dirty;
-            state.grok_brief_shown = false;
         });
-        (self.agent != "grok").then(|| self.brief()).flatten()
+        // A normal startup records the baseline and does not fetch the brief. Compaction does,
+        // without taking or clearing the first-prompt claim.
+        if self.payload.text("source") == Some("compact") && self.agent != "grok" {
+            return self.brief(false).text;
+        }
+        None
     }
 
-    fn brief(&self) -> Option<String> {
-        let in_system_prompt = self.agent == "hermes"
-            && self.event == "SessionStart"
-            && self.payload.flag("system_prompt_instruction");
+    /// The first non-blank prompt, Antigravity's PreInvocation, or Grok's first tool result.
+    fn claimed_brief(&self) -> Option<String> {
+        let eligible = match (self.agent, self.event) {
+            ("grok", "PostToolUse") => true,
+            ("grok", _) => false,
+            (_, "PreInvocation") => true,
+            (_, "UserPromptSubmit") => self.payload.prompt_text().is_some(),
+            _ => false,
+        };
+        if !eligible {
+            return None;
+        }
+        let Ok(_guard) = state::BriefLock::acquire(&self.state_dir(), &self.key) else {
+            return None;
+        };
+        if self
+            .with_state(|state| state.brief_delivered)
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        let fetch = self.brief(true);
+        if fetch.ok {
+            self.with_state(|state| state.brief_delivered = true);
+        } else if fetch.fallback {
+            self.with_state(|state| state.brief_fallback_emitted = true);
+        }
+        fetch.text
+    }
+
+    fn brief(&self, first: bool) -> BriefFetch {
+        let in_system_prompt =
+            self.agent == "hermes" && self.payload.flag("system_prompt_instruction");
         let body = json!({
             "session_id": self.session_id,
             "context": self.work_context(),
@@ -740,16 +790,24 @@ impl Hook<'_> {
                     &error,
                 );
                 if in_system_prompt {
-                    return None;
+                    return BriefFetch::failed(None);
                 }
-                if self.chat.is_some() {
-                    return Some(DEFAULT_CHAT_INSTRUCTION.to_owned());
+                let fallback = if self.chat.is_some() {
+                    Some(DEFAULT_CHAT_INSTRUCTION.to_owned())
+                } else {
+                    self.config
+                        .nudge()
+                        .then(|| DEFAULT_SESSION_INSTRUCTION.to_owned())
+                };
+                let already = first
+                    && fallback.is_some()
+                    && self
+                        .with_state(|state| state.brief_fallback_emitted)
+                        .unwrap_or(false);
+                if already {
+                    return BriefFetch::failed(None);
                 }
-                return self
-                    .config
-                    .nudge()
-                    .then_some(DEFAULT_SESSION_INSTRUCTION)
-                    .map(str::to_owned);
+                return BriefFetch::failed(fallback);
             }
         };
         if let Some(check) = reply.get("check").filter(|check| check.is_object()) {
@@ -800,17 +858,24 @@ impl Hook<'_> {
         if let Some(id) = resolved.clone() {
             self.with_state(|s| s.project_id = Some(id));
         }
+        let fallback_shown = first
+            && self
+                .with_state(|state| state.brief_fallback_emitted)
+                .unwrap_or(false);
         let line = if self.chat.is_some() {
             (!in_system_prompt)
                 .then(|| inject::server_text(&reply, "chat_instruction", DEFAULT_CHAT_INSTRUCTION))
+                .filter(|line| !(fallback_shown && line == DEFAULT_CHAT_INSTRUCTION))
         } else if !self.config.nudge() {
             None
         } else {
             let stop = inject::server_text(&reply, "stop_nudge", DEFAULT_STOP_NUDGE);
             self.with_state(|s| s.stop_nudge = Some(stop));
-            let mut instruction = (!in_system_prompt).then(|| {
-                inject::server_text(&reply, "session_instruction", DEFAULT_SESSION_INSTRUCTION)
-            });
+            let mut instruction = (!in_system_prompt)
+                .then(|| {
+                    inject::server_text(&reply, "session_instruction", DEFAULT_SESSION_INSTRUCTION)
+                })
+                .filter(|line| !(fallback_shown && line == DEFAULT_SESSION_INSTRUCTION));
             if resolved.is_none() && !self.file_project() {
                 let first = self
                     .with_state(|state| {
@@ -856,10 +921,16 @@ impl Hook<'_> {
             (None, Some(notice)) => Some(notice),
             (line, None) => line,
         };
-        match (brief, line) {
+        let text = match (brief, line) {
             (Some(brief), Some(line)) => Some(format!("{brief}\n{line}")),
-            (Some(brief), None) => Some(brief.to_owned()),
+            (Some(brief), None) => Some(brief),
             (None, line) => line,
+        };
+        // An empty brief is still a successful fetch: the claim is consumed.
+        BriefFetch {
+            text,
+            ok: true,
+            fallback: false,
         }
     }
 

@@ -101,7 +101,7 @@ export default {
   id: "cairn",
   async setup(ctx) {
     if (!ctx || !ctx.session || typeof ctx.session.hook !== "function") return
-    const briefed = new Set()
+    const starting = new Map()
     const pending = new Map()
     const queue = (sessionID, text) => {
       if (!sessionID || !text) return
@@ -114,31 +114,34 @@ export default {
       pending.delete(sessionID)
       return list.join("\n")
     }
+    const startup = (sessionID, directory) => {
+      let job = starting.get(sessionID)
+      if (!job) {
+        job = runHook({ hook_event_name: "SessionStart", session_id: sessionID, cwd: directory, source: "startup" })
+        starting.set(sessionID, job)
+      }
+      return job
+    }
     await ctx.session.hook("prompt", async (event) => {
       const sessionID = event && (event.sessionID || event.sessionId)
       const directory = await directoryFor(ctx, sessionID)
       const text = event && event.prompt && event.prompt.text
       if (!directory || typeof text !== "string" || !text) return
+      await startup(sessionID, directory)
       queue(sessionID, await runHook({ hook_event_name: "UserPromptSubmit", session_id: sessionID, cwd: directory, prompt: text }))
     })
     await ctx.session.hook("context", async (event) => {
       const sessionID = event && event.sessionID
       const directory = await directoryFor(ctx, sessionID)
       if (!directory || ignored(directory) || !event) return
-      const parts = []
-      if (!briefed.has(sessionID)) {
-        briefed.add(sessionID)
-        parts.push(await runHook({ hook_event_name: "SessionStart", session_id: sessionID, cwd: directory, source: "startup" }))
-      }
-      parts.push(take(sessionID))
-      pushText(event, parts.filter(Boolean).join("\n"))
+      await startup(sessionID, directory)
+      pushText(event, take(sessionID))
     })
     await ctx.session.hook("compaction", async (event) => {
       const sessionID = event && event.sessionID
       const directory = await directoryFor(ctx, sessionID)
       if (!directory || ignored(directory) || !event) return
       await runHook({ hook_event_name: "Stop", session_id: sessionID, cwd: directory })
-      briefed.delete(sessionID)
       pushText(event, await runHook({ hook_event_name: "SessionStart", session_id: sessionID, cwd: directory, source: "compact" }))
     })
     if (ctx.tool && typeof ctx.tool.hook === "function") {

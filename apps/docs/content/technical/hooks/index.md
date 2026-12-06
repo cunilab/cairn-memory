@@ -15,7 +15,7 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 
 | Event | Execution action | Context injected |
 | --- | --- | --- |
-| `SessionStart` | Initializes session and repository context | Session brief (L0 Identity pins + L1 Essential) up to 1,800 bytes |
+| `SessionStart` | Initializes session and repository context | Startup records the workspace baseline. The first user prompt requests the brief before prompt recall. Grok delivers the brief with its first tool result. Compaction refreshes context separately. |
 | `UserPromptSubmit` | Captures user prompt text | Relevant preferences, project rules, and a matched skill card, plus name recall when the prompt names another of your projects |
 | `PreToolUse` | Command warning lookup before execution | Up to 2 gotchas or procedures for matching commands |
 | `PostToolUse` | Captures file edits and shell commands | File topic notes (up to 4 cards); name recall from a non-Cairn tool result; recognizes Cairn saves |

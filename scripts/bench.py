@@ -186,8 +186,8 @@ def check_recall_latency(http, device, context, repo, env, exe, config, out, sem
     command = "cargo test phase_c_recall"
     error = "Error: amber scheduler queue overflow"
     prompt = "Can we proceed with sol?"
-    preference = http.call("/remember", {
-        "scope": "personal", "kind": "preference", "title": "Sol means Codex on high effort",
+    rule = http.call("/remember", {
+        "scope": "personal", "kind": "rule", "title": "Sol means Codex on high effort",
         "summary": "Launch the worker on high effort when asked to work with Sol.",
         "reason": "The coordinator names the worker using this shorthand.",
     }, device)["id"]
@@ -213,7 +213,7 @@ def check_recall_latency(http, device, context, repo, env, exe, config, out, sem
         "prompt": ("session/prompt-recall", {"context": context, "prompt": prompt}, "text"),
     }
     hooks = {
-        "brief": ("SessionStart", {"source": "startup"}),
+        "brief": ("UserPromptSubmit", {"prompt": "hello"}),
         "topic": ("PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": path}}),
         "warning": ("PreToolUse", tool),
         "failure": ("PostToolUseFailure", dict(tool, error=f"Exit code 1\n{error}")),
@@ -242,9 +242,9 @@ def check_recall_latency(http, device, context, repo, env, exe, config, out, sem
                 if name == "brief":
                     assert "Cairn memory data" in hit, f"brief was not delivered for {session_id}"
                 if name == "prompt":
-                    assert 'why: matches "sol"' in hit, f"Sol preference was not delivered for {session_id}"
+                    assert 'why: matches "sol"' in hit, f"Sol rule was not delivered for {session_id}"
                 # A get credits the push outside the measurement and keeps the fixture eligible.
-                used_ids = [preference, gotcha] if name == "brief" else [preference if name == "prompt" else gotcha]
+                used_ids = [rule, gotcha] if name == "brief" else [rule if name == "prompt" else gotcha]
                 http.call("/get", {"ids": used_ids, "session_id": session_id}, device)
                 if sample >= 3:
                     timings.append(elapsed)

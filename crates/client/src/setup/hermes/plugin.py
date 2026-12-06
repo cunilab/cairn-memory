@@ -260,6 +260,7 @@ class Chat:
         return forward(event, state["id"], chat_context=chat, **fields)
 
     def close(self, state):
+        state["earliest"] = state["latest"] = None
         self.send("Stop", state, state["chat"])
         self.send("SessionEnd", state, state["chat"])
 
@@ -299,10 +300,10 @@ class Chat:
             self.end(session_id)
 
     def prompt(self, session_id, user_message, **details):
-        """Returns (brief for a new chat session, prompt recall)."""
+        """Records startup once, then the prompt output for the next prefetch."""
         current = self.route(session_id, **details)
         if current is None:
-            return None, None
+            return
         key, chat = current
         expired = None
         with self.lock:
@@ -327,11 +328,25 @@ class Chat:
             state["chat"] = chat
         if expired is not None:
             self.close(expired)
-        start = context(self.send("SessionStart", state, chat, system_prompt_instruction=True)) if first else None
-        recall = None
-        if isinstance(user_message, str):
-            recall = context(self.send("UserPromptSubmit", state, chat, user_message=user_message))
-        return start, recall
+        if first:
+            self.send("SessionStart", state, chat, system_prompt_instruction=True)
+        if isinstance(user_message, str) and user_message.strip():
+            self.remember(state, context(self.send(
+                "UserPromptSubmit", state, chat, system_prompt_instruction=True, user_message=user_message)))
+
+    def remember(self, state, text):
+        """Keep the earliest undelivered prompt output, then a later one when it differs."""
+        if not text:
+            return
+        if not state.get("earliest"):
+            state["earliest"] = text
+        elif text != state["earliest"]:
+            state["latest"] = text
+
+    def take_pending(self, state):
+        parts = [part for part in (state.get("earliest"), state.get("latest")) if part]
+        state["earliest"] = state["latest"] = None
+        return "\n".join(parts)
 
     def turn_end(self, session_id, **details):
         current = self.route(session_id, **details)
@@ -409,8 +424,8 @@ class CairnProvider(MemoryProvider):
         self.primary = True
         self.chat = None
         self.started = set()
-        self.brief = None
-        self.recall = None
+        self.earliest = None
+        self.latest = None
 
     def is_available(self):
         return True
@@ -471,19 +486,33 @@ class CairnProvider(MemoryProvider):
         self.cwd = self.host_cwd or turn_cwd() or self.cwd
         if GATEWAY:
             if self.chat is not None:
-                start, self.recall = self.chat.prompt(self.session_id, message)
-                self.brief = start or self.brief
+                self.chat.prompt(self.session_id, message)
             return
         if self.session_id not in self.started:
             self.started.add(self.session_id)
-            self.brief = context(forward("SessionStart", self.session_id, self.cwd,
-                                         system_prompt_instruction=True)) or self.brief
-        self.recall = context(forward("UserPromptSubmit", self.session_id, self.cwd, user_message=message))
+            forward("SessionStart", self.session_id, self.cwd, system_prompt_instruction=True)
+        if isinstance(message, str) and message.strip():
+            self.note(context(forward(
+                "UserPromptSubmit", self.session_id, self.cwd, system_prompt_instruction=True,
+                user_message=message)))
+
+    def note(self, text):
+        if not text:
+            return
+        if self.earliest is None:
+            self.earliest = text
+        elif text != self.earliest:
+            self.latest = text
 
     def prefetch(self, query, *, session_id=""):
-        notes = [text for text in (self.brief, self.recall) if text]
-        self.brief = self.recall = None
-        return "\n".join(notes)
+        if GATEWAY and self.chat is not None:
+            state, _chat = self.chat.active(session_id=session_id or self.session_id)
+            if state is None:
+                return ""
+            return self.chat.take_pending(state)
+        parts = [part for part in (self.earliest, self.latest) if part]
+        self.earliest = self.latest = None
+        return "\n".join(parts)
 
     def sync_turn(self, user_content, assistant_content, *, session_id="", **_):
         if not GATEWAY and self.live():
@@ -505,7 +534,7 @@ class CairnProvider(MemoryProvider):
             if reset and self.chat is not None:
                 self.chat.end(self.session_id)
         elif kwargs.get("reason") == "compression":
-            self.started.add(new_session_id)  # The same conversation continues: no second brief.
+            self.started.add(new_session_id)  # The same conversation continues: no second SessionStart.
         self.session_id = new_session_id
 
 

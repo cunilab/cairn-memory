@@ -35,9 +35,12 @@ pub struct SessionState {
     /// Paths already dirty at SessionStart (`git status --porcelain`), at most 200.
     #[serde(default)]
     pub baseline_dirty: Vec<String>,
-    /// Grok can deliver the brief through PostToolUse only.
+    /// The first eligible event already delivered the brief. Old files used `grok_brief_shown`.
+    #[serde(default, alias = "grok_brief_shown")]
+    pub brief_delivered: bool,
+    /// The outage fallback line was already shown, so a later success does not repeat it.
     #[serde(default)]
-    pub grok_brief_shown: bool,
+    pub brief_fallback_emitted: bool,
     /// Rendered Antigravity cards held until the next model invocation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_command_recall: Vec<String>,
@@ -131,6 +134,39 @@ impl SessionState {
 /// sha256(origin, token, agent, session)[..32]: another server, device or agent never shares a file.
 pub fn key(origin: &str, token: &str, agent: &str, session_id: &str) -> String {
     sha256_hex(&[origin, token, agent, session_id])[..32].to_owned()
+}
+
+/// One session's first-brief attempt. The file ends in `.lock`, so `sweep` drops it once it is a
+/// day old and its own state file is gone. The session state stays `<key>.json`.
+pub struct BriefLock {
+    _lock: File,
+}
+
+impl BriefLock {
+    /// Waits up to a second. The process exit drops the file, which releases the lock.
+    pub fn acquire(dir: &Path, key: &str) -> Result<Self, String> {
+        create_private_dir(dir)
+            .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+        let lock_path = dir.join(format!("{key}.brief.lock"));
+        let mut options = OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let lock = options
+            .open(&lock_path)
+            .map_err(|error| format!("cannot open {}: {error}", lock_path.display()))?;
+        let started = std::time::Instant::now();
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => return Err("hook brief is busy".to_owned()),
+            }
+        }
+        Ok(Self { _lock: lock })
+    }
 }
 
 /// The state of one session, locked until dropped.
@@ -284,6 +320,22 @@ mod tests {
     }
 
     #[test]
+    fn old_grok_brief_shown_loads_as_brief_delivered() {
+        let current = SessionState {
+            brief_delivered: true,
+            ..SessionState::default()
+        };
+        let old_text = serde_json::to_string(&current)
+            .unwrap()
+            .replace("brief_delivered", "grok_brief_shown");
+        let old: SessionState = serde_json::from_str(&old_text).unwrap();
+        assert!(old.brief_delivered);
+        assert!(!old.brief_fallback_emitted);
+        let written = serde_json::to_string(&old).unwrap();
+        assert!(written.contains("brief_delivered") && !written.contains("grok_brief_shown"));
+    }
+
+    #[test]
     fn unchanged_state_is_not_rewritten() {
         let dir = dir("unchanged");
         Locked::open(&dir, "k").unwrap().save().unwrap();
@@ -321,11 +373,20 @@ mod tests {
         age("lost.lock", 30);
         // A lock whose state is gone but which was just created is a session being started.
         age("new.lock", 0);
+        // `{key}.brief.lock` has no `{key}.brief.json`, so sweep ages the lock file itself.
+        age("live.brief.lock", 30);
+        age("done.brief.lock", 2);
+        age("new.brief.lock", 0);
         sweep(&dir);
         let left = |name: &str| dir.join(name).exists();
         assert!(left("live.json") && left("live.lock"));
-        assert!(!left("done.lock") && !left("lost.json") && !left("lost.lock"));
-        assert!(left("new.lock"));
+        assert!(
+            !left("live.brief.lock"),
+            "an old brief lock with no state file is removed"
+        );
+        assert!(!left("done.lock") && !left("done.brief.lock"));
+        assert!(!left("lost.json") && !left("lost.lock"));
+        assert!(left("new.lock") && left("new.brief.lock"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

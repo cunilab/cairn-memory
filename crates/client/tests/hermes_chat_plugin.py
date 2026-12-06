@@ -86,6 +86,7 @@ class Hermes(unittest.TestCase):
         self.config = Path(self.home) / "selected.json"
         self.config.write_text("{}")
         self.instruction_output = '{"instruction":"custom instruction"}'
+        self.prompt_replies = []
         self.instruction_timeouts = []
         env = patch.dict("os.environ", {"HERMES_HOME": home.name})
         env.start()
@@ -151,9 +152,15 @@ class Hermes(unittest.TestCase):
             if self.instruction_output is None:
                 raise self.plugin["subprocess"].TimeoutExpired(command, timeout)
             return types.SimpleNamespace(stdout=self.instruction_output)
-        notes = {"SessionStart": "brief card", "UserPromptSubmit": "recall"}
-        if event == "SessionStart":
+        if event in ("SessionStart", "UserPromptSubmit"):
             self.assertIs(request.get("system_prompt_instruction"), True)
+        if event == "UserPromptSubmit" and self.prompt_replies:
+            text = self.prompt_replies.pop(0)
+            return types.SimpleNamespace(stdout=json.dumps(
+                {"hookSpecificOutput": {"additionalContext": text}}))
+        if event == "SessionStart":
+            return types.SimpleNamespace(stdout="")
+        notes = {"UserPromptSubmit": "recall"}
         if event in notes:
             return types.SimpleNamespace(stdout=json.dumps({"hookSpecificOutput": {"additionalContext": notes[event]}}))
         if event == "PostToolUse" and request["tool_name"] == "terminal":
@@ -170,6 +177,22 @@ class Hermes(unittest.TestCase):
     def events(self):
         return [event for event, _ in self.requests]
 
+    def test_skipped_prefetch_delivers_the_first_handoff_once(self):
+        if self.gateway:
+            self.route()
+        self.prompt_replies = ["handoff: ship the queue", "latest recall"]
+        provider = self.provider()
+        provider.on_turn_start(1, "hi")  # Hermes skips prefetch for a short prompt.
+        provider.on_turn_start(2, "Explain the queue lock order")
+        delivered = provider.prefetch("Explain the queue lock order")
+        self.assertEqual(delivered, "handoff: ship the queue\nlatest recall")
+        self.assertEqual(delivered.count("handoff: ship the queue"), 1)
+        self.assertNotIn("Cairn is the only memory", delivered)
+        self.assertEqual(provider.prefetch("later"), "")
+        prompts = [body for event, body in self.requests if event == "UserPromptSubmit"]
+        self.assertEqual(len(prompts), 2)
+        self.assertTrue(all(body.get("system_prompt_instruction") is True for body in prompts))
+
 
 class CommandLine(Hermes):
     def test_system_instruction_uses_the_bound_cwd_before_first_turn(self):
@@ -182,7 +205,7 @@ class CommandLine(Hermes):
                                                          "gateway": False})])
         self.assertEqual(self.instruction_timeouts, [2])
         provider.on_turn_start(1, "first prompt")
-        self.assertEqual(provider.prefetch("first prompt"), "brief card\nrecall")
+        self.assertEqual(provider.prefetch("first prompt"), "recall")
         self.instruction_output = '{"instruction":null}'
         self.assertIn("Cairn tools", provider.system_prompt_block())
         self.instruction_output = '{"instruction":404}'
@@ -226,7 +249,7 @@ class CommandLine(Hermes):
         self.assertTrue(all(body["cwd"] == "/repo" and body["session_id"] == "host-session"
                             for _, body in self.requests))
         self.assertEqual(self.requests[-1][1]["user_message"], "first prompt")
-        self.assertEqual(provider.prefetch("first prompt"), "brief card\nrecall")
+        self.assertEqual(provider.prefetch("first prompt"), "recall")
         self.assertEqual(provider.prefetch("again"), "")
         provider.on_turn_start(2, "second prompt")
         self.assertEqual(self.events()[-1], "UserPromptSubmit")
@@ -263,7 +286,7 @@ class CommandLine(Hermes):
         provider = self.provider()
         provider.on_turn_start(1, "hi")  # Hermes skips prefetch for a trivial prompt.
         provider.on_turn_start(2, "real question")
-        self.assertEqual(provider.prefetch("real question"), "brief card\nrecall")
+        self.assertEqual(provider.prefetch("real question"), "recall")
         self.assertEqual(self.events().count("SessionStart"), 1)
 
     def test_tools_mirror_mcp_and_run_through_the_cli(self):
@@ -361,7 +384,7 @@ class CommandLine(Hermes):
         self.bound.clear()
         older_hermes = self.provider("live", agent_context=None)
         older_hermes.on_turn_start(1, "interactive")
-        self.assertEqual(older_hermes.prefetch("interactive"), "brief card\nrecall")
+        self.assertEqual(older_hermes.prefetch("interactive"), "recall")
 
 
 class Gateway(Hermes):
@@ -427,7 +450,7 @@ class Gateway(Hermes):
         self.assertEqual(self.requests, [])
 
         self.route("new_platform-2")
-        self.assertEqual(self.turn(provider), "brief card\nrecall")
+        self.assertEqual(self.turn(provider), "recall")
         self.assertEqual(self.turn(provider), "recall")
         provider.handle_tool_call("memory_search", {"query": "needle", "project": "E2E Hermes", "owner": "sender-id"})
         event, request = self.requests[-1]
@@ -535,7 +558,7 @@ class Gateway(Hermes):
         self.assertEqual(self.requests[-1][1]["session_id"], first["session_id"])
         self.assertEqual(self.requests[-1][1]["chat_context"], same["chat_context"])
         self.route("discord", "raw-thread-1", "thread", "actor1", "raw-thread-1", "raw-channel")
-        self.assertEqual(self.turn(self.provider()), "brief card\nrecall")
+        self.assertEqual(self.turn(self.provider()), "recall")
         self.assertNotEqual(first["session_id"], self.requests[-1][1]["session_id"])
 
     def finalize(self, session="host-session", reason="new_session", new="fresh"):
@@ -570,7 +593,7 @@ class Gateway(Hermes):
         self.assertEqual(self.events().count("SessionEnd"), 1)
         self.route(session="fresh")
         provider = self.provider("fresh")
-        self.assertEqual(self.turn(provider), "brief card\nrecall")
+        self.assertEqual(self.turn(provider), "recall")
         second = self.requests[-1][1]["session_id"]
         self.assertNotEqual(second, first)
         before = len(self.requests)
@@ -594,7 +617,7 @@ class Gateway(Hermes):
         third = self.requests[-1][1]["session_id"]
         self.finalize("third", reason="shutdown", new=None)
         self.route(session="fourth")
-        self.assertEqual(self.turn(self.provider("fourth")), "brief card\nrecall")
+        self.assertEqual(self.turn(self.provider("fourth")), "recall")
         self.assertEqual([(event, body["session_id"]) for event, body in self.requests[-4:-2]],
                          [("Stop", third), ("SessionEnd", third)])
         self.end("third")
@@ -614,7 +637,7 @@ class Gateway(Hermes):
         self.assertEqual(self.events()[-2:], ["Stop", "SessionEnd"])
         self.assertEqual(self.requests[-1][1]["session_id"], first)
         self.route(session="fresh")
-        self.assertEqual(self.turn(provider), "brief card\nrecall")
+        self.assertEqual(self.turn(provider), "recall")
         self.assertNotEqual(self.requests[-1][1]["session_id"], first)
 
     def test_terminal_recall_and_background_turns(self):

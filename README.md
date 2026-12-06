@@ -156,7 +156,7 @@ Back up PostgreSQL, then upgrade the server first, the web console next and clie
 
 ## Use Cairn
 
-At session start the hook requests a brief and an instruction. The brief leads with pins, then the checkout handoff, then one-line titles for the current status, rules, preferences and memories saved at least three times. During work it captures prompts, edits and non-read-only commands; a worked session can produce reusable notes and a handoff. In an eligible project session, the Stop hook may ask the agent to save useful notes. Agents can search as needed or fetch a full memory. If a project owner renames a project in the web, teammates see a session-start notice; run `cairn init` to update the local name and commit the file.
+Startup records the workspace baseline. The first user prompt requests the brief before prompt recall. Grok delivers the brief with its first tool result. Compaction refreshes context separately. The brief leads with pins, then the checkout handoff, then one-line titles for the current status, rules, preferences and memories saved at least three times. During work it captures prompts, edits and non-read-only commands; a worked session can produce reusable notes and a handoff. In an eligible project session, the Stop hook may ask the agent to save useful notes. Agents can search as needed or fetch a full memory. If a project owner renames a project in the web, teammates see a session-start notice; run `cairn init` to update the local name and commit the file.
 
 | MCP tool | Purpose |
 | --- | --- |
