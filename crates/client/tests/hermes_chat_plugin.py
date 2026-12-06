@@ -442,12 +442,16 @@ class Gateway(Hermes):
             provider.handle_tool_call(skill["name"], dict(args, project="unwanted", context={"chat": "raw"}))
             event, request = self.requests[-1]
             self.assertEqual((event, request["skill_tool"], request["arguments"]), ("ChatSkill", skill["name"], args))
-        provider.handle_tool_call("memory_save", {"kind": "note", "title": "t", "summary": "s", "sender": "raw"})
+        provider.handle_tool_call("memory_save", {
+            "kind": "fact", "title": "t", "summary": "s", "reason": "holds in this chat", "sender": "raw"})
         self.assertEqual(self.requests[-1][0], "ChatSave")
-        self.assertEqual(self.requests[-1][1]["arguments"], {"kind": "note", "title": "t", "summary": "s"})
+        self.assertEqual(self.requests[-1][1]["arguments"], {
+            "kind": "fact", "title": "t", "summary": "s", "reason": "holds in this chat"})
         save = next(schema for schema in schemas if schema["name"] == "memory_save")
         self.assertIn("Extra context goes in detail.", save["description"])
         self.assertNotIn("preference", save["parameters"]["properties"]["kind"]["enum"])
+        self.assertNotIn("note", save["parameters"]["properties"]["kind"]["enum"])
+        self.assertIn("reason", save["parameters"]["required"])
         self.assertNotIn("example", save["parameters"]["properties"]["fields"]["properties"])
         self.assertIn("exceptions", save["parameters"]["properties"]["fields"]["properties"])
         self.assertIn("Save a personal rule without a project. Put an example in detail.", save["description"])
@@ -461,9 +465,11 @@ class Gateway(Hermes):
         self.assertEqual(batch_when, mcp_when)
         self.assertEqual(save["parameters"]["properties"]["applies_when"], mcp_when)
         provider.handle_tool_call("memory_save", {
-            "kind": "note", "title": "t", "summary": "s", "detail": "extra context", "sender": "raw"})
+            "kind": "fact", "title": "t", "summary": "s", "reason": "holds in this chat",
+            "detail": "extra context", "sender": "raw"})
         self.assertEqual(self.requests[-1][1]["arguments"], {
-            "kind": "note", "title": "t", "summary": "s", "detail": "extra context"})
+            "kind": "fact", "title": "t", "summary": "s", "reason": "holds in this chat",
+            "detail": "extra context"})
         transport = json.dumps(self.requests)
         for value in ["chat-transport-id", "user-owner", "sender-id", "sender_id_hash", "project_id"]:
             self.assertNotIn(value, transport)

@@ -144,8 +144,8 @@ CHAT_TOOLS = [
      "Search this chat's memories. Pass a project ID or exact name when you also need memories from that project.",
      {"query": {"type": "string"}}, ["query"]),
     ("memory_save", "ChatSave",
-     "Save lasting knowledge for this chat. Pass a project ID or exact name only to share a note, rule, decision, gotcha, procedure, or fact with that project. Save a personal rule without a project. Put an example in detail. Extra context goes in detail. Fields by kind: decision {context, alternatives (list), consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps (list), when}; fact {source}; note and status have none.",
-     {"kind": {"type": "string", "enum": ["note", "decision", "rule",
+     "Save lasting knowledge for this chat. Pass a project ID or exact name only to share a rule, decision, gotcha, procedure, or fact with that project. Save a personal rule without a project. Put an example in detail. Extra context goes in detail. Fields by kind: decision {context, alternatives (list), consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps (list), when}; fact {source}; status has none.",
+     {"kind": {"type": "string", "enum": ["decision", "rule",
                                          "procedure", "gotcha", "fact", "status"]},
       "title": {"type": "string", "maxLength": 200, "description": "About 80 characters."},
       "summary": {"type": "string", "maxLength": 1000, "description": "About 240 characters."},
@@ -180,7 +180,7 @@ CHAT_TOOLS = [
                          "items": {"type": "string", "maxLength": 128,
                                    "enum": ["claude", "codex", "grok", "antigravity", "hermes", "opencode"]}}},
           "examples": [{"paths": ["crates/store/"], "commands": ["cargo test"], "agents": ["codex"]}]}},
-     ["kind", "title", "summary"]),
+     ["kind", "title", "summary", "reason"]),
 ]
 for _name, _event, _description, _properties, _required in CHAT_TOOLS:
     _properties["project"] = {"type": "string", "description": "Project ID or exact name."}

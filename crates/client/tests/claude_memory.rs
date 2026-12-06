@@ -184,7 +184,7 @@ fn import_preserves_sources_and_deduplicates_across_retries() {
     let read = memories();
     assert_eq!(read.len(), 5);
     for (title, kind, scope) in [
-        ("Project release cadence", "note", "project"),
+        ("Project release cadence", "fact", "project"),
         ("Review presentation", "rule", "personal"),
         ("Preserve stable fixtures", "rule", "personal"),
         ("Deployment guide", "fact", "personal"),

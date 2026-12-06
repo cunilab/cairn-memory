@@ -39,7 +39,7 @@ A person's working convention, such as how they want an agent to handle a choice
 
 ### Note
 
-General context that does not require fields specific to another kind. A note can be saved without a reason.
+General context that does not require fields specific to another kind. Choose a specific kind, for example fact, and provide a reason. Existing notes can still be read and edited.
 
 ### Status (kind)
 
