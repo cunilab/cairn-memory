@@ -294,12 +294,9 @@ def main():
     parser.add_argument("--coding", action="store_true",
                         help="run the coding-memory suite (bench/fixtures/coding-memory.json) instead of the frozen question sets")
     parser.add_argument("--decision", choices=("e1", "e2", "e4", "e3"),
-                        help="offline decision experiment (e1, e2, and e4; e3 is not implemented)")
+                        help="offline decision experiment (e1, e2, e4, and e3)")
     args = parser.parse_args()
 
-    if args.decision == "e3":
-        print("e3 is not implemented yet", file=sys.stderr)
-        raise SystemExit(1)
     # Metric checks before any build or server, including the CI bench.
     metric_self_check()
 
@@ -312,16 +309,16 @@ def main():
         by_key = {}
         distractors = []
         e4_groups = e4_assign(["feedback-a", "feedback-b"])
-    elif args.decision in ("e1", "e2"):
-        # E1 and E2 use the frozen v1 split. They do not follow --questions or --coding.
-        # E2 forces zero distractors. E1 still follows --distractors.
+    elif args.decision in ("e1", "e2", "e3"):
+        # E1, E2, and E3 use the frozen v1 split. They do not follow --questions or --coding.
+        # E2 and E3 force zero distractors. E1 still follows --distractors.
         corpus = json.loads((FIXTURES / "corpus.json").read_text())["memories"]
         spec = json.loads((FIXTURES / "questions.json").read_text())
         questions, weak = spec["questions"], spec["weak_queries"]
         strict = bool(spec.get("strict_coverage"))
         holdout = json.loads((FIXTURES / "questions-holdout.json").read_text())
         by_key = {m["key"]: m for m in corpus}
-        if args.decision == "e2" or not args.distractors:
+        if args.decision in ("e2", "e3") or not args.distractors:
             distractors = []
         else:
             distractors = bench_distractors.make(args.distractors)
@@ -409,6 +406,43 @@ def main():
         }
         manifest_path = Path(args.out).with_name(Path(args.out).stem + "-split.json")
         write_e2_manifest(manifest_path, fit_spec, holdout, e2_groups, e2_settings)
+    elif args.decision == "e3":
+        import bench_coding
+        bench_coding.self_check()
+        coding_spec = json.loads((FIXTURES / "coding-memory.json").read_text())
+        e3_groups = bench_coding.coding_groups(coding_spec)
+        fit_spec = {"questions": questions, "weak_queries": weak}
+        check_split_disjoint(fit_spec, holdout)
+        e3_settings = {
+            "questions": "questions.json",
+            "holdout": "questions-holdout.json",
+            "distractors": 0,
+            "coding_distractors": bench_coding.DISTRACTORS,
+            "limit": SEARCH_LIMIT,
+            "budget": args.budget if args.budget is not None else "server default",
+            "lexical_only": bool(args.lexical_only),
+            "no_aliases": bool(args.no_aliases),
+            "model_dir": str(model_dir) if model_dir else None,
+            "alpha": E3_ALPHA,
+            "predictor": "max(1, count of leading delivered trace relevances >= 0.5), capped by the caller limit",
+            "scores": "raw trace relevance of the delivered cards, in delivered order",
+            "residual": "one residual per positive fit query: worst gold position in that delivery, or +inf when a gold is absent, minus the predicted prefix",
+            "quantile": "sorted residual at ceil((n+1)*(1-alpha)); +inf when that rank exceeds n",
+            "correction": "predicted prefix plus the quantile, clipped to [1, caller limit]; an infinite quantile keeps the caller limit",
+            "replay": "debug /search with vote_coeff 0.05 and proof_coeff 0.02 at limit k; it does not mark seen",
+            "silences": "none; E2 search failed, so the baseline is today's search",
+            "secondary": "secondary, E1 map, not promoted",
+            "e1_map": str(E3_MAP),
+            "wide_limit": E3_WIDE_LIMIT,
+            "loss_rule": "a gold absent from the caller-limit delivery is missing-from-pool when it is not a kept trace row, outside the caller limit when the limit-20 pack places it past the caller limit, and packed-out otherwise",
+            "current_groups": "coding groups marked current keep today's limit and are not scored",
+            "bootstrap_draws": BOOTSTRAP_DRAWS,
+            "bootstrap_seed": 117,
+            "bootstrap_order": "union holdout: main file order (questions then weak), then coding holdout rows sorted by group id and query id",
+            "live_change": False,
+        }
+        manifest_path = Path(args.out).with_name(Path(args.out).stem + "-split.json")
+        write_e3_manifest(manifest_path, fit_spec, holdout, e3_groups, e3_settings)
     elif args.decision == "e4":
         e4_settings = {
             "groups": e4_groups,
@@ -473,7 +507,7 @@ def main():
         server_cmd = [server_exe, "--database-url", f"postgres://bench:bench@127.0.0.1:{db_port}/bench", "--bind", f"127.0.0.1:{port}"]
         if model_dir:
             server_cmd += ["--embedding-model-dir", str(model_dir)]
-        server_env = dict(env, CAIRN_DEBUG_SCORES="1") if (args.dump_scores or args.decision in ("e1", "e2", "e4")) else env
+        server_env = dict(env, CAIRN_DEBUG_SCORES="1") if (args.dump_scores or args.decision in ("e1", "e2", "e3", "e4")) else env
         server = subprocess.Popen(server_cmd, env=server_env, stdout=open(work / "server.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
         server_holder[0] = server
         http = Http(base + "/cairn-memory")
@@ -571,6 +605,12 @@ def main():
             run_e2(http, device, context, questions, weak, holdout, ids,
                    {v: k for k, v in ids.items()}, args.budget, Path(args.out), manifest_path, e2_settings,
                    e2_groups, container, server_holder, server_cmd, server_env, work, env, cairn_exe,
+                   base, sql, bool(model_dir))
+            return
+        if args.decision == "e3":
+            run_e3(http, device, context, questions, weak, holdout, ids,
+                   {v: k for k, v in ids.items()}, args.budget, Path(args.out), manifest_path, e3_settings,
+                   e3_groups, container, server_holder, server_cmd, server_env, work, env, cairn_exe,
                    base, sql, bool(model_dir))
             return
         if args.decision == "e4":
@@ -1064,6 +1104,7 @@ def metric_self_check():
     assert tied[0] == 0.0 and tied[1] == 0.0 and tied[2] == 1.0, tied
     e2_self_check()
     e4_self_check()
+    e3_self_check()
 
 
 def score_columns(rows, mapped):
@@ -2705,6 +2746,569 @@ def run_e4(http, session, device, context, sql, settle, out_path, manifest_path,
     print(json.dumps({key: summary[key] for key in (
         "decision", "n_queries", "baseline", "challenger", "delta_ci95", "pass", "winner", "fit_choice",
         "offline_eq_live", "live_change")}, indent=2))
+
+
+E3_ALPHA = 0.10
+E3_VOTE = 0.05
+E3_PROOF = 0.02
+# Server clamps /search at 20. That pack separates "past the caller limit" from "never packed".
+E3_WIDE_LIMIT = 20
+E3_MAP = ROOT / "refrences-project" / "cairn-plans" / "v0117-bench" / "e1.json"
+E3_METRICS = ("mean_cards", "delivered_all_gold_fraction", "precision_at_5", "bytes")
+
+
+def e3_prefix(scores, limit):
+    """Leading delivered scores at least 0.5. At least 1, and never past the caller limit."""
+    count = 0
+    for score in scores:
+        if score >= 0.5:
+            count += 1
+        else:
+            break
+    return min(limit, max(1, count))
+
+
+def e3_required(delivered, gold):
+    """Worst 1-based gold position in this delivery. +inf when any gold is absent."""
+    positions = []
+    for key in gold:
+        if key not in delivered:
+            return math.inf
+        positions.append(delivered.index(key) + 1)
+    return max(positions)
+
+
+def e3_quantile(residuals, alpha=E3_ALPHA):
+    """1-based rank ceil((n+1)*(1-alpha)). +inf when that rank is past n."""
+    n = len(residuals)
+    rank = math.ceil((n + 1) * (1 - alpha))
+    if rank > n:
+        return rank, math.inf
+    return rank, sorted(residuals)[rank - 1]
+
+
+def e3_k(prefix, correction, caller_limit):
+    """Finite correction clips to [1, caller_limit]. An infinite one keeps the caller limit."""
+    if isinstance(correction, float) and math.isinf(correction):
+        return caller_limit
+    return min(caller_limit, max(1, prefix + correction))
+
+
+def e3_losses(gold, delivered, kept, wide, limit):
+    """Gold ids missed by the caller-limit delivery: missing, past the limit, or packed out."""
+    missing = outside = packed = 0
+    have = set(delivered)
+    place = {key: index + 1 for index, key in enumerate(wide)}
+    for key in gold:
+        if key in have:
+            continue
+        if key not in kept:
+            missing += 1
+        elif key in place and place[key] > limit:
+            outside += 1
+        else:
+            packed += 1
+    return missing, outside, packed
+
+
+def e3_judge(base, new):
+    """PASS needs both denominators, fewer cards, and the same all-gold fraction, at one limit and budget."""
+    needed = (
+        base["positive"], base["reachable"],
+        base["mean_cards"], new["mean_cards"],
+        base["delivered_all_gold_fraction"], new["delivered_all_gold_fraction"],
+    )
+    if any(value is None for value in needed):
+        return False, "insufficient data"
+    if base["caller_limit"] != new["caller_limit"] or base["budget"] != new["budget"]:
+        return False, "limit mismatch"
+    passed = (
+        new["mean_cards"] < base["mean_cards"]
+        and new["delivered_all_gold_fraction"] == base["delivered_all_gold_fraction"]
+    )
+    return passed, None
+
+
+def e3_json(value):
+    """JSON has no infinity. Residuals use the string '+inf'."""
+    if isinstance(value, float) and math.isinf(value):
+        return "+inf" if value > 0 else "-inf"
+    if isinstance(value, dict):
+        return {key: e3_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [e3_json(item) for item in value]
+    return value
+
+
+def e3_self_check():
+    """Prefix, residual, quantile, clip, loss buckets, and the PASS rule. No server."""
+    assert e3_prefix([0.9, 0.8, 0.4, 0.99], 5) == 2
+    assert e3_prefix([0.5, 0.5, 0.49], 5) == 2
+    assert e3_prefix([0.4, 0.9], 5) == 1
+    assert e3_prefix([0.9, 0.9, 0.9], 2) == 2
+    assert e3_prefix([], 5) == 1
+    assert e3_required(["b", "a", "c"], ["a", "c"]) == 3
+    assert math.isinf(e3_required(["a"], ["a", "b"]))
+    assert math.isinf(e3_required([], ["g"]))
+    rank, correction = e3_quantile([])
+    assert rank == 1 and math.isinf(correction)
+    rank, correction = e3_quantile([0, 1, 2])
+    assert rank == math.ceil(4 * 0.9) and rank > 3 and math.isinf(correction)
+    rank, correction = e3_quantile(list(range(1, 10)))
+    assert rank == 9 and correction == 9
+    rank, correction = e3_quantile(list(range(1, 11)))
+    assert rank == 10 and correction == 10
+    assert math.isinf(e3_quantile([0] * 8 + [math.inf])[1])
+    assert e3_k(2, math.inf, 5) == 5
+    assert e3_k(2, 1, 5) == 3
+    assert e3_k(2, 10, 5) == 5
+    assert e3_k(2, -3, 5) == 1
+    assert e3_losses(["g"], ["g"], {"g"}, ["g"], 5) == (0, 0, 0)
+    assert e3_losses(["g"], [], set(), [], 5) == (1, 0, 0)
+    assert e3_losses(["g"], [], {"g"}, ["a", "b", "c", "d", "e", "g"], 5) == (0, 1, 0)
+    assert e3_losses(["g"], [], {"g"}, ["a", "g"], 5) == (0, 0, 1)
+    assert e3_losses(["g"], [], {"g"}, [], 5) == (0, 0, 1)
+    base = {
+        "positive": 2, "reachable": 1, "mean_cards": 3.0,
+        "delivered_all_gold_fraction": 0.5, "caller_limit": 5, "budget": "server default",
+    }
+    assert e3_judge(base, dict(base, mean_cards=2.0)) == (True, None)
+    assert e3_judge(base, dict(base)) == (False, None)
+    assert e3_judge(base, dict(base, mean_cards=2.0, delivered_all_gold_fraction=0.0)) == (False, None)
+    assert e3_judge(dict(base, positive=None), dict(base, mean_cards=2.0)) == (False, "insufficient data")
+    assert e3_json({"rank": math.inf, "k": 2}) == {"rank": "+inf", "k": 2}
+
+
+def write_e3_manifest(path, fit, holdout, groups, settings):
+    def side(spec, filename):
+        queries = list(spec["questions"]) + list(spec["weak_queries"])
+        return {
+            "file": filename,
+            "n_queries": len(queries),
+            "n_questions": len(spec["questions"]),
+            "n_weak": len(spec["weak_queries"]),
+            "question_ids": [row["id"] for row in spec["questions"]],
+            "weak_ids": [row["id"] for row in spec["weak_queries"]],
+            "normalized": {row["id"]: norm_query(row["query"]) for row in queries},
+        }
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "decision": "e3",
+        "normalization": "casefold and collapse whitespace",
+        "main": {"fit": side(fit, "questions.json"), "holdout": side(holdout, "questions-holdout.json")},
+        "groups": [
+            {
+                "id": group["id"],
+                "members": group["members"],
+                "stratum": {"surface": group["surface"], "polarity": group["polarity"]},
+                "split": group["split"],
+            }
+            for group in groups
+        ],
+        "settings": settings,
+        "live_change": False,
+    }
+    path.write_text(json.dumps(body, indent=2) + "\n")
+    return body
+
+
+def e3_body(question, context, limit, budget, weights):
+    payload = {"query": question["query"], "context": dict(context), "limit": limit}
+    if budget is not None:
+        payload["budget"] = budget
+    for key in ("recorded_from", "recorded_to", "branch", "version"):
+        if question.get(key):
+            payload[key] = question[key]
+    if question.get("branch"):
+        payload["context"]["branch"] = question["branch"]
+    if weights:
+        payload["debug"] = True
+        payload["vote_coeff"] = E3_VOTE
+        payload["proof_coeff"] = E3_PROOF
+    return payload
+
+
+def e3_summary(reply, finder):
+    ids = result_ids(reply)
+    return {
+        "keys": [finder.get(mid, mid) for mid in ids],
+        "cards": len(ids),
+        "bytes": blen(compact(reply)),
+        "more": int(reply.get("more") or 0),
+    }
+
+
+def e3_abort(out_path, payload):
+    path = Path(out_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(e3_json(payload), indent=2) + "\n")
+    print(json.dumps(e3_json(payload), indent=2))
+    raise SystemExit(1)
+
+
+def e3_observe(http, device, question, context, budget, finder, mapped, out_path, suite):
+    """Normal /search, the E1 trace join, then the debug-weights pack at every k from 1 to the caller limit."""
+    normal = http.call("/search", e3_body(question, context, SEARCH_LIMIT, budget, False), device)
+    normal_ids = result_ids(normal)
+    trace_body = e3_body(question, context, SEARCH_LIMIT, budget, False)
+    trace_body["debug"] = True
+    traced = http.call("/search", trace_body, device)["trace"]
+    by_id = {row["id"]: row for row in traced}
+    scores = []
+    for mid in normal_ids:
+        row = by_id.get(mid)
+        if row is None or not row.get("kept"):
+            e3_abort(out_path, {
+                "decision": "e3", "pass": False, "live_change": False,
+                "equality": {"ok": False, "query_id": question["id"], "suite": suite, "reason": "trace join"},
+                "join": {
+                    "query_id": question["id"],
+                    "id": finder.get(mid, mid),
+                    "kept": None if row is None else bool(row.get("kept")),
+                },
+            })
+        scores.append(float(row["relevance"]))
+    weighted = http.call("/search", e3_body(question, context, SEARCH_LIMIT, budget, True), device)
+    if "results" not in weighted:
+        e3_abort(out_path, {
+            "decision": "e3", "pass": False, "live_change": False,
+            "equality": {"ok": False, "query_id": question["id"], "suite": suite, "reason": "debug weights returned no cards"},
+        })
+    weight_ids = result_ids(weighted)
+    if weight_ids != normal_ids:
+        e3_abort(out_path, {
+            "decision": "e3", "pass": False, "live_change": False,
+            "equality": {
+                "ok": False,
+                "query_id": question["id"],
+                "suite": suite,
+                "normal": [finder.get(mid, mid) for mid in normal_ids],
+                "debug": [finder.get(mid, mid) for mid in weight_ids],
+            },
+        })
+    packs = {SEARCH_LIMIT: e3_summary(weighted, finder)}
+    for limit in range(1, SEARCH_LIMIT):
+        packs[limit] = e3_summary(
+            http.call("/search", e3_body(question, context, limit, budget, True), device), finder)
+    base = e3_summary(normal, finder)
+    gold = list(question.get("gold") or [])
+    delivered = base["keys"]
+    wide = []
+    if any(key not in delivered for key in gold):
+        wide_reply = http.call("/search", e3_body(question, context, E3_WIDE_LIMIT, budget, True), device)
+        wide = e3_summary(wide_reply, finder)["keys"]
+    kept = {finder.get(row["id"], row["id"]) for row in traced if row.get("kept")}
+    missing, outside, packed = e3_losses(gold, delivered, kept, wide, SEARCH_LIMIT)
+    identity = all(
+        packs[limit]["more"] == packs[SEARCH_LIMIT]["more"] + packs[SEARCH_LIMIT]["cards"] - packs[limit]["cards"]
+        for limit in packs
+    )
+    return {
+        "scores": scores,
+        "prefix": e3_prefix(scores, SEARCH_LIMIT),
+        "prefix_secondary": e3_prefix(
+            [mapped[probability_bin(score)] for score in scores], SEARCH_LIMIT),
+        "required_rank": e3_required(delivered, gold) if gold else None,
+        "base": base,
+        "packs": packs,
+        "more_normal": base["more"],
+        "more_debug_matches": base["more"] == packs[SEARCH_LIMIT]["more"],
+        "identity_all_k": identity,
+        "missing_from_pool": missing,
+        "outside_caller_limit": outside,
+        "packed_out": packed,
+        "reachable": bool(gold) and missing == 0 and outside == 0 and packed == 0,
+    }
+
+
+def e3_finish(question, group_id, suite, split, weak_row, observed, correction, correction_secondary):
+    """Look up the cached pack at the corrected limit. No further search."""
+    gold = list(question.get("gold") or [])
+    k = e3_k(observed["prefix"], correction, SEARCH_LIMIT)
+    k_secondary = e3_k(observed["prefix_secondary"], correction_secondary, SEARCH_LIMIT)
+    base = observed["base"]
+    new = observed["packs"][k]
+    secondary = observed["packs"][k_secondary]
+
+    def gold_cards(keys):
+        wanted = set(gold)
+        return sum(1 for key in keys if key in wanted)
+
+    def covered(keys):
+        if not gold:
+            return None
+        have = set(keys)
+        return all(key in have for key in gold)
+
+    required = observed["required_rank"]
+    residual = None if required is None else required - observed["prefix"]
+    residual_secondary = None if required is None else required - observed["prefix_secondary"]
+    limit_pack = observed["packs"][SEARCH_LIMIT]
+    return {
+        "id": question["id"],
+        "group": f"{suite}:{group_id}",
+        "suite": suite,
+        "split": split,
+        "weak": weak_row,
+        "positive": bool(gold),
+        "gold": gold,
+        "scores": observed["scores"],
+        "prefix": observed["prefix"],
+        "prefix_secondary": observed["prefix_secondary"],
+        "required_rank": required,
+        "residual": residual,
+        "residual_secondary": residual_secondary,
+        "k": k,
+        "k_secondary": k_secondary,
+        "delivered_base": base["keys"],
+        "delivered_new": new["keys"],
+        "delivered_secondary": secondary["keys"],
+        "cards_base": base["cards"],
+        "cards_new": new["cards"],
+        "cards_secondary": secondary["cards"],
+        "gold_cards_base": gold_cards(base["keys"]),
+        "gold_cards_new": gold_cards(new["keys"]),
+        "gold_cards_secondary": gold_cards(secondary["keys"]),
+        "all_gold_base": covered(base["keys"]),
+        "all_gold_new": covered(new["keys"]),
+        "all_gold_secondary": covered(secondary["keys"]),
+        "bytes_base": base["bytes"],
+        "bytes_new": new["bytes"],
+        "bytes_secondary": secondary["bytes"],
+        "more_base": observed["more_normal"],
+        "more_debug_limit": limit_pack["more"],
+        "more_new": new["more"],
+        "more_secondary": secondary["more"],
+        "more_debug_matches_normal": observed["more_debug_matches"],
+        "more_identity_all_k": observed["identity_all_k"],
+        "more_identity_chosen": new["more"] == limit_pack["more"] + limit_pack["cards"] - new["cards"],
+        "missing_from_pool": observed["missing_from_pool"],
+        "outside_caller_limit": observed["outside_caller_limit"],
+        "packed_out": observed["packed_out"],
+        "reachable": observed["reachable"],
+    }
+
+
+def e3_metrics(rows, which, caller_limit, budget):
+    card_key = "cards_" + which
+    byte_key = "bytes_" + which
+    gold_key = "gold_cards_" + which
+    all_key = "all_gold_" + which
+    n = len(rows)
+    positive = [row for row in rows if row["positive"]]
+    p = len(positive)
+    card_sum = sum(row[card_key] for row in positive)
+    gold_sum = sum(row[gold_key] for row in positive)
+    return {
+        "n": n,
+        "positive": p,
+        "reachable": sum(1 for row in positive if row["reachable"]),
+        "missing_from_pool": sum(row["missing_from_pool"] for row in rows),
+        "outside_caller_limit": sum(row["outside_caller_limit"] for row in rows),
+        "packed_out": sum(row["packed_out"] for row in rows),
+        "delivered_all_gold_fraction": (sum(1 for row in positive if row[all_key]) / p) if p else None,
+        "mean_cards": (sum(row[card_key] for row in rows) / n) if n else None,
+        "precision_at_5": (gold_sum / card_sum) if card_sum else None,
+        "bytes": sum(row[byte_key] for row in rows),
+        "caller_limit": caller_limit,
+        "budget": budget,
+    }
+
+
+def e3_union(rows, split):
+    main = [row for row in rows if row["suite"] == "main" and row["split"] == split]
+    coding = sorted(
+        (row for row in rows if row["suite"] == "coding" and row["split"] == split),
+        key=lambda row: (row["group"], row["id"]))
+    return main + coding
+
+
+def e3_bootstrap(rows, caller_limit, budget):
+    """Paired group bootstrap of challenger minus baseline on the union holdout."""
+    groups, order = {}, []
+    for row in rows:
+        if row["group"] not in groups:
+            order.append(row["group"])
+            groups[row["group"]] = []
+        groups[row["group"]].append(row)
+    series = {name: [] for name in E3_METRICS}
+    valid = {name: 0 for name in E3_METRICS}
+    n_groups = len(order)
+    if n_groups:
+        rng = random.Random(117)
+        for _ in range(BOOTSTRAP_DRAWS):
+            drawn = [order[rng.randrange(n_groups)] for _ in range(n_groups)]
+            sample = [row for group in drawn for row in groups[group]]
+            base = e3_metrics(sample, "base", caller_limit, budget)
+            new = e3_metrics(sample, "new", caller_limit, budget)
+            for name in E3_METRICS:
+                if base[name] is None or new[name] is None:
+                    continue
+                series[name].append(new[name] - base[name])
+                valid[name] += 1
+    return {name: _interval(series[name], valid[name]) for name in E3_METRICS}
+
+
+def e3_slice(rows, which, caller_limit, budget):
+    return {
+        "n": len(rows),
+        "baseline": e3_metrics(rows, "base", caller_limit, budget),
+        "challenger": e3_metrics(rows, which, caller_limit, budget),
+    }
+
+
+def e3_view(rows, which, caller_limit, budget):
+    """Each suite, and the union, for one split."""
+    view = {}
+    for suite in ("main", "coding"):
+        chosen = [row for row in rows if row["suite"] == suite]
+        if suite == "coding":
+            chosen = sorted(chosen, key=lambda row: (row["group"], row["id"]))
+        view[suite] = e3_slice(chosen, which, caller_limit, budget)
+    view["union"] = e3_slice(rows, which, caller_limit, budget)
+    return view
+
+
+def run_e3(http, device, context, questions, weak, holdout, ids, key_of, budget,
+           out_path, manifest_path, settings, groups, container, server_holder,
+           server_cmd, server_env, work, env, cairn_exe, origin, sql, embedded):
+    """Offline adaptive limit. Writes the report and does not change Rust."""
+    import bench_coding
+    if not Path(manifest_path).is_file():
+        raise RuntimeError("e3 manifest was not written before scoring")
+    if not embedded:
+        raise RuntimeError("e3 needs the embedding model, same as the E1 map run")
+    mapped = json.loads(E3_MAP.read_text())["map"]
+    if not isinstance(mapped, list) or len(mapped) != 10:
+        raise RuntimeError("e1 map is not 10 bins")
+    caller_budget = settings["budget"]
+    observed = []
+
+    def collect(question, split, suite, group_id, weak_row, ctx, finder):
+        seen = e3_observe(http, device, question, ctx, budget, finder, mapped, out_path, suite)
+        observed.append((question, split, suite, group_id, weak_row, seen))
+
+    for question in list(questions) + list(weak):
+        collect(question, "fit", "main", question["id"], question in weak, context, key_of)
+    for question in list(holdout["questions"]) + list(holdout["weak_queries"]):
+        collect(question, "holdout", "main", question["id"], question in holdout["weak_queries"], context, key_of)
+
+    http, _health = restart_database(container, server_holder, server_cmd, server_env, work, origin)
+    session = http.call("/auth/bootstrap", {"email": "bench-owner@example.test", "password": PASSWORD})["token"]
+    device = http.call("/devices/register", {"name": "bench-agent"}, session)["token"]
+    subprocess.run([cairn_exe, "setup", origin], input=device + "\n", text=True, env=env, check=True, capture_output=True)
+    repo = work / "coding-harbor"
+    git_env = init_bench_repo(repo, env, cairn_exe)
+    loaded = bench_coding.load_suite(http, session, device, repo, git_env, sql, embedded)
+    spec = loaded["spec"]
+    coding_ids = loaded["ids"]
+    coding_key = {value: key for key, value in coding_ids.items()}
+    by_group = {}
+    for group in groups:
+        for member in group["members"]:
+            by_group[member] = group
+    questions_by_id = {question["id"]: question for question in spec["questions"]}
+    weak_by_id = {question["id"]: question for question in spec["weak_queries"]}
+    coding_context = {
+        "project_id": loaded["harbor"],
+        "repository": "example.test/bench/harbor",
+        "branch": "main",
+    }
+    ordered = [question["id"] for question in spec["questions"]] + [question["id"] for question in spec["weak_queries"]]
+    for question_id in ordered:
+        question = questions_by_id.get(question_id) or weak_by_id[question_id]
+        group = by_group[question_id]
+        if group["split"] == "current":
+            continue
+        collect(question, group["split"], "coding", group["id"], question_id in weak_by_id, coding_context, coding_key)
+
+    fit_obs = [item for item in observed if item[1] == "fit" and (item[0].get("gold") or [])]
+    residuals = []
+    residuals_secondary = []
+    for question, _split, suite, group_id, _weak, seen in fit_obs:
+        residuals.append(seen["required_rank"] - seen["prefix"])
+        residuals_secondary.append(seen["required_rank"] - seen["prefix_secondary"])
+    quantile_rank, correction = e3_quantile(residuals)
+    secondary_rank, correction_secondary = e3_quantile(residuals_secondary)
+    rows = [
+        e3_finish(question, group_id, suite, split, weak_row, seen, correction, correction_secondary)
+        for question, split, suite, group_id, weak_row, seen in observed
+    ]
+    fit_detail = [
+        {
+            "id": row["id"], "group": row["group"], "suite": row["suite"],
+            "required_rank": row["required_rank"], "prefix": row["prefix"], "residual": row["residual"],
+            "prefix_secondary": row["prefix_secondary"], "residual_secondary": row["residual_secondary"],
+        }
+        for row in rows if row["split"] == "fit" and row["positive"]
+    ]
+    holdout = e3_union(rows, "holdout")
+    fit_rows = e3_union(rows, "fit")
+    primary = {
+        "fit": e3_view(fit_rows, "new", SEARCH_LIMIT, caller_budget),
+        "holdout": e3_view(holdout, "new", SEARCH_LIMIT, caller_budget),
+    }
+    secondary = {
+        "label": "secondary, E1 map, not promoted",
+        "fit_n": len(residuals_secondary),
+        "quantile_rank": secondary_rank,
+        "correction": correction_secondary,
+        "fit": e3_view(fit_rows, "secondary", SEARCH_LIMIT, caller_budget),
+        "holdout": e3_view(holdout, "secondary", SEARCH_LIMIT, caller_budget),
+    }
+    union_base = primary["holdout"]["union"]["baseline"]
+    union_new = primary["holdout"]["union"]["challenger"]
+    passed, report = e3_judge(union_base, union_new)
+    n_queries = len(holdout)
+    more_n = len(rows)
+    summary = {
+        "decision": "e3",
+        "split": {
+            "fit": "questions.json plus coding groups marked fit",
+            "holdout": "questions-holdout.json plus coding groups marked holdout",
+            "manifest": str(manifest_path),
+        },
+        "n_queries": n_queries,
+        "baseline": union_base,
+        "challenger": union_new,
+        "slices": primary,
+        "delta_ci95": e3_bootstrap(holdout, SEARCH_LIMIT, caller_budget),
+        "pass": passed,
+        "live_change": False,
+        "fit": {
+            "alpha": E3_ALPHA,
+            "n": len(residuals),
+            "n_groups": len({(item[2], item[3]) for item in fit_obs}),
+            "quantile_rank": quantile_rank,
+            "correction": correction,
+            "residuals": fit_detail,
+        },
+        "equality": {"ok": True, "queries": more_n, "caller_limit": SEARCH_LIMIT},
+        "more": {
+            "debug_limit_matches_normal": sum(1 for row in rows if row["more_debug_matches_normal"]),
+            "identity_all_k": sum(1 for row in rows if row["more_identity_all_k"]),
+            "identity_chosen_k": sum(1 for row in rows if row["more_identity_chosen"]),
+            "queries": more_n,
+            "nonzero_more_at_caller_limit": sum(1 for row in rows if row["more_base"]),
+            "note": (
+                "more(k) == more(caller limit) + cards(caller limit) - cards(k) on the debug-weights path "
+                "means the replayed more is the hits not returned. The caller-limit more would be short by "
+                "the cards the smaller pack dropped."
+            ),
+        },
+        "secondary": secondary,
+        "map": mapped,
+        "settings": settings,
+    }
+    if report:
+        summary["report"] = report
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(e3_json(dict(summary, rows=rows)), indent=2) + "\n")
+    print(json.dumps(e3_json(summary), indent=2))
+    print(report or ("PASS" if passed else "FAIL"))
 
 
 if __name__ == "__main__":
