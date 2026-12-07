@@ -40,13 +40,15 @@ L0 Identity is pins. L1 Essential starts with the checkout handoff, then one-lin
 
 | Trigger | Search criteria | Priority & limits |
 | --- | --- | --- |
-| **File topics** | Matches edited or read file paths, module names, or symbols. Excludes `status`. | Rules & Gotchas > Decisions > Facts & Procedures. At most 2 cards of 300 bytes. |
+| **File topics** | Matches edited or read file paths, module names, or symbols. Excludes `status`. | Rules & Gotchas > Decisions > Facts & Procedures. At most 2 memories, packed into one note of at most 300 bytes. When 3 or more match, the note states the count. |
 | **Command warnings** | Exact normalized command entity (first 3 words before `\|`, `&&`, `;`) | Up to 2 gotchas or procedures once per command per session. |
 | **Failed command** | Error line in last 2 KiB output + the command entity, or a file entity equal to a file the command names (`python3 src/a.py` matches `src/a.py`, not `a.py`) | Gotchas precede procedures. Matches error signature with ≥ 3 lexemes. |
-| **Prompt recall** | Hybrid search for prompts ≥ 4 words (relevance ≥ 0.60) | Up to 2 memory cards and 1 skill card within 300 bytes total. |
+| **Prompt recall** | Hybrid search for prompts of 4 or more words (relevance at least 0.60). A prompt that starts with `/` is skipped, and so is one whose words are only a short reply such as ok or thanks. A preference or a personal rule whose title or summary is named in the prompt uses that named match. | Up to 2 memory cards and 1 skill card within 300 bytes total. |
 | **Name recall** | A prompt, or a non-Cairn tool result, names another of your projects | One card starting with "Cairn project", once per project, at most 3 per session, never in a chat. This cap is outside the 8-card budget. |
 
 File topics, command recall and prompt recall skip personal applies-here memories of other projects.
+
+Automatic recall checks applies_when before ranking and reserving a card. A missing fact fails a dimension that the memory set. A prompt event carries the agent only, so a path or command selector does not match it. Search and the session brief ignore applies_when.
 
 Entities come from the title, summary, reason and fields, then from `evidence`. An evidence item that is a file (`queue.py`, `src/a.rs:12`) or a command starting with a known program (`python3 violet_latch.py`) adds that file or command entity, so a memory whose command or file appears only in its evidence still gets file topics, command warnings and failed-command recall. The failed-command error line may also match the evidence text of a memory the command or its file already matched. Evidence is not part of the full-text search vector. Memories saved before 0.1.12 get their evidence entities from a one-time backfill that the server runs in batches of 200 after startup. The backfill only inserts entities, skips memories that are not active, and records its progress and completion under `backfill_evidence_entities` in `server_state`.
 

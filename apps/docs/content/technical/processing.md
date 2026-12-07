@@ -27,6 +27,27 @@ Asynchronous background workers manage compute-intensive tasks via a PostgreSQL 
 | `link` | Traverses entity references to establish graph edges between memories | New or revised memory |
 | `consolidate` | Adds `relates` links at cosine 0.75 or higher. Cosine 0.92 promotes across projects when the published text passes the Library guard | When an embedding is written (the embed job queues it) |
 
+```mermaid
+flowchart TD
+  accTitle: Agent save pipeline
+  accDescr: Agent preference and note saves are rejected. A valid save is checked, and a correction inherits omitted detail and applies_when. A global save must pass the Library guard. Hints, a chat, or the Library can mark it candidate. A forgotten identity conflicts. An exact duplicate returns the original id. A new row enqueues embed, and embed enqueues consolidate.
+  IN[Save] --> GUARD{Agent create?}
+  GUARD -->|preference or note| NO[Reject with the fix-it line]
+  GUARD -->|other kind| PREP[Validate fields and text]
+  PREP --> CORR[Inherit omitted detail on a correction]
+  CORR --> LIB{Global agent save?}
+  LIB -->|names a project, path, or id| DENY[Library guard rejects it]
+  LIB -->|ok| HINT[Coaching hints]
+  HINT --> RANK[Candidate if hints, chat, or Library]
+  RANK --> ID{Same identity?}
+  ID -->|forgotten| CONFLICT[Conflict, no new row]
+  ID -->|exact duplicate| OLD[Return the original id]
+  ID -->|new or successor| ROW[Insert row, links, usage]
+  ROW --> JOBS[Enqueue embed and link]
+  JOBS --> EMB[Embed writes the vector]
+  EMB --> CONS[Enqueue consolidate]
+```
+
 - **Nightly pass**: The nightly pass is the Fixes detectors. Consolidation runs when an embedding is written.
 - **Similarity hint**. Each distinct save creates a row. When the supplied embedding has a cosine similarity of at least 0.85 to the closest active memory of the same kind in the same cohort, the reply adds `Similar to <id> '<title>': if this is the same lesson, save again with supersedes=<id>; otherwise keep both.` The personal cohort has the same owner and chat, and the same project except for rules and preferences. The project cohort has the same project. Handoffs, statuses, global and system saves, exact duplicates, and saves with `supersedes` or `contradicts` get no similarity hint. Only exact duplicates can raise `proof_count`. The hint does not affect rank.
 - **Rule terms**: A rule save stores each all-caps acronym of 3 to 12 characters, with at least one capital, as a lowercased `term` entity. Queries look those terms up.

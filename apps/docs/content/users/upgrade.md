@@ -22,4 +22,19 @@ Safely upgrade the Cairn server, console, and client devices across release vers
    - Upgrade the server before the 0.1.16 CLI and hooks. A 0.1.16 client offers the `status` kind, which an older server rejects. `cairn update`, or `cairn setup <agent>`, refreshes the managed instruction block to the one pointer line. For Hermes, update the Cairn plugin and restart Hermes.
 5. **Verify with doctor**: Run `cairn doctor` on each machine. Confirm that project memories appear in the console and resolve in agent search queries.
 
+```mermaid
+flowchart TD
+  accTitle: How a client learns to update
+  accDescr: A terminal command can notice a newer release once a day. cairn update checks the SHA-256 before it replaces the binary. An older non-Hermes hook gets one line on the session instruction. The device page shows Update needed for an older client or the retired hook. F5 queues run_update when the client is older than the fix target.
+  CLI[CLI on a terminal] --> NOTE[Once a day, if a release is newer]
+  UPD[cairn update] --> SUM{SHA-256 matches?}
+  SUM -->|yes| BIN[Replace the binary]
+  SUM -->|no| STOP[Install nothing]
+  HOOK[Older non-Hermes hook] --> LINE[Line on the session instruction]
+  WEB[Older client or retired hook] --> FLAG[Update needed]
+  OLD[Client older than the target] --> F5[F5 queues run_update]
+```
+
+The daily notice is one stderr line, at most once a day, and only when stderr is a terminal. Set `CAIRN_NO_UPDATE_CHECK=1` to skip it. A checksum mismatch installs nothing. The console shows **Update needed** when the device's client is older than the server, or when it still runs the retired Python hook. F5 is the device fix whose action is `run_update`, queued when that client version is older than the fix target. Hermes and MCP-only sessions do not get the session-instruction line.
+
 See [How the client updater works](../technical/release-process.md#how-clients-update).

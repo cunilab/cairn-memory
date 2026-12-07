@@ -44,9 +44,9 @@ cairn import claude-memory --yes
 
 | Claude file type | Cairn kind | Default scope |
 | --- | --- | --- |
-| `user` | `preference` | Personal |
+| `user` | `rule` | Personal |
 | `feedback` | `rule` | Personal |
-| `project` | `note` | Project (if `.cairn/project.json` exists), otherwise Personal |
+| `project` | `fact` | Project (if `.cairn/project.json` exists), otherwise Personal |
 | `reference` | `fact` | Personal |
 
 - **Safe backup**: Backs up existing `MEMORY.md` to `MEMORY.md.pre-cairn` and writes a pointer to Cairn.

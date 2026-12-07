@@ -31,7 +31,7 @@ Plugin hooks manage tool capture:
 
 See [Native tool schemas](../../users/reference/mcp.md#hermes-provider-tools).
 
-The managed block in SOUL.md is the 337-byte pointer. CLI sessions use the current checkout's project instruction for members and the global session instruction otherwise. The system prompt receives that full instruction. Gateway profiles read the global chat instruction and cache it per profile for 60 seconds. A failed lookup omits the block and is cached for five seconds in gateway mode. Hermes reuses the saved prompt on resume and picks up changes only when it builds a new prompt, for example after `/new` or live compression. Independently initialized background providers skip the block. Hermes review and plugin forks can inherit it when they reuse the foreground prompt.
+The pointer sentence in SOUL.md is 337 bytes. The marked block adds the cairn:begin and cairn:end comments around it. MCP initialize instructions are that same 337-byte sentence. CLI sessions use the current checkout's project instruction for members and the global session instruction otherwise. The system prompt receives that full instruction. Gateway profiles read the global chat instruction and cache it per profile for 60 seconds. A failed lookup omits the block and is cached for five seconds in gateway mode. Hermes reuses the saved prompt on resume and picks up changes only when it builds a new prompt, for example after `/new` or live compression. Independently initialized background providers skip the block. Hermes review and plugin forks can inherit it when they reuse the foreground prompt.
 
 ## Gateway routing
 

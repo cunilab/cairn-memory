@@ -56,11 +56,11 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 
 | Endpoint | Method | Auth | Parameters | Description |
 | --- | --- | --- | --- | --- |
-| `/search` | POST | Device | `query`, `kind?`, `limit?` | Hybrid search across accessible memories |
+| `/search` | POST | Device | `query`, `kind?`, `limit?`, `context?`, `recorded_from?`, `recorded_to?`, `branch?`, `version?`, `projects?` (at most 5). `debug`, `vote_coeff`, and `proof_coeff` change this response only when `debug` is true, the server was started with `CAIRN_DEBUG_SCORES=1`, and at least one coefficient is set. Otherwise the coefficients stay 0.05 and 0.02. The agent schema does not advertise them. | Hybrid search across accessible memories |
 | `/get` | POST | Device | `ids`, `detail?` | Fetch records. `detail: true` returns `detail` for one id (up to 8,000 characters). The summary stays short; extra context is in `detail` |
-| `/remember` | POST | Device | `kind`, `title`, `summary`, `reason`, `detail?`, `fields?`, `evidence?` | Save or update a memory. Extra context goes in `detail` (up to 8,000 characters). Global scope must pass the Library guard |
+| `/remember` | POST | Device | `kind`, `title`, `summary`, `reason`, `detail?`, `fields?`, `evidence?`, `applies_when?` (paths, commands, agents; 1 to 8 strings, each at most 128 bytes; object at most 2048 bytes) | Save or update a memory. Extra context goes in `detail` (up to 8,000 characters). Global scope must pass the Library guard |
 | `/feedback` | POST | Device | `id`, `vote` (`helpful` \| `wrong`) | Adjust confidence rating |
-| `/forget` | POST | Device | `id` | Hide owned memory from recall |
+| `/forget` | POST | Device | `id` | Hide an owned memory from normal retrieval. The row keeps its title and embedding |
 
 ## Skills
 

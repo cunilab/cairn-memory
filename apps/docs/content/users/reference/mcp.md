@@ -38,7 +38,7 @@ Upgrade the server before the clients. A 0.1.16 client offers the `status` kind,
 | `memory_get` | `POST /get` | `ids` (list 1–10), `detail` (bool, default false), optional `field`, `timeline` (one id) | Retrieve records. `field` keeps one key. `timeline` is a short supersedes chain. |
 | `memory_save` | `POST /remember` | `kind` (including `status`), `title` (80 characters suggested, 200 maximum), `summary` (240 suggested, 1,000 maximum), `reason`, `detail` (≤8,000 characters), `fields`, `evidence`, `supersedes`, `contradicts`, `scope`, `aliases`, `items` | The description below, exactly |
 | `memory_feedback` | `POST /feedback` | `id` (str), `vote` (`helpful` \| `wrong`) | Vote on memory accuracy to adjust confidence rankings |
-| `memory_forget` | `POST /forget` | `id` (str) | Hide an owned memory from normal recall |
+| `memory_forget` | `POST /forget` | `id` (str) | Hide an owned memory from normal retrieval. The row keeps its title and embedding |
 | `skill_search` | `POST /skills/search` | `query` (str), `limit` (int 1–20), `offset` (int) | Search global shared skill library |
 | `skill_get` | `POST /skills/get` | `name_or_id` (str), `version` (optional int) | Fetch Markdown body and metadata for a skill |
 | `skill_save` | `POST /skills/save` | `name`, `title`, `description`, `body`, `change_note` | Publish or append an immutable revision to a skill |

@@ -35,7 +35,7 @@ Verified information about a project, environment, or system.
 
 ### Preference
 
-A person's working convention, such as how they want an agent to handle a choice.
+An old kind. Save a preference as a rule with personal scope, and put examples in detail. Existing preference rows stay searchable and can still be recalled.
 
 ### Note
 
@@ -90,6 +90,10 @@ Visible to the owning account. Save a preference as a rule with personal scope. 
 ### Applies here
 
 The flag on a personal memory saved inside a project or chat, so that memory applies only in that place. Rules and preferences do not carry it. Existing preference memories remain searchable and eligible for recall.
+
+### Applies when
+
+Optional paths, command prefixes, and agent ids on a memory. Automatic recall requires every supplied dimension to match the event. A missing fact fails a dimension the memory set. Search and the session brief do not use it.
 
 ### Project scope
 
@@ -159,7 +163,7 @@ The usual trust label for a verified record without enough helpful feedback or r
 
 ### Proven
 
-Trust earned through at least two helpful votes or a proof count of at least three from exact repeat saves. Proven records come first in the brief one-liners, ahead of newer ones.
+Trust earned through at least two helpful votes or a proof count of at least three from exact repeat saves. Inside each one-liner group, proven records come first, then the newest. The groups stay status, then rules, then preferences, then other re-learned kinds.
 
 ### Re-learned
 
@@ -187,7 +191,7 @@ A `contradicts` link records disagreement with another memory without replacing 
 
 ### Forgotten
 
-A record hidden from normal recall by its owner. Age alone does not hide a memory.
+A record hidden from normal retrieval by its owner. The row keeps its title and embedding. Age alone does not hide a memory.
 
 ### Feedback
 
@@ -205,7 +209,7 @@ A count of search hits on a memory. It is separate from used (`fetched`), which 
 
 ### Recall
 
-Delivery of relevant stored knowledge to an agent. Recall can happen automatically at session start or during work, or on request through search. [Recall layers](users/memory/layers.md)
+Delivery of relevant stored knowledge to an agent. Recall can arrive on the first prompt, or on Grok's first tool result, and again during work. Search is on request. Startup only records the workspace baseline. [Recall layers](users/memory/layers.md)
 
 ### Session brief
 

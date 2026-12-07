@@ -16,7 +16,7 @@ Download the sample [claude-code-hooks.json](../../../public/examples/claude-cod
 | Claude event | Cairn hook action | Injected context |
 | --- | --- | --- |
 | `SessionStart` | Records the baseline | SessionStart records the baseline. The first UserPromptSubmit returns the brief before prompt and name recall in additionalContext. |
-| `UserPromptSubmit` | Prompt capture and lookup | Matching preferences, project rules, and skill cards, plus name recall when the prompt names another of your projects |
+| `UserPromptSubmit` | Prompt capture and lookup | Matching preferences and personal rules by name, other prompt matches, one skill card, plus name recall when the prompt names another of your projects |
 | `PreToolUse` | Native memory guard & command warnings | Denies writes to `projects/*/memory/`; warns on commands |
 | `PostToolUse` | File edit and command capture | File topic notes on first edit of a file path, and name recall from a non-Cairn tool result |
 | `PostToolUseFailure` | Terminal error interception | Related gotchas and remedies for failed commands |

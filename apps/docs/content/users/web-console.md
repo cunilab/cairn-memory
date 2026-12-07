@@ -40,6 +40,24 @@ Skill history says "by you" or "by another person".
 
 The **Fixes** panel highlights detected issues. It uses the shared filters, loading, error, and time components.
 
+```mermaid
+flowchart TD
+  accTitle: Fix from detection to a result
+  accDescr: A detector opens a pending fix. Apply queues a device fix, or finishes a server fix. The device then reports done or failed. Ignore is available while the fix is pending, queued, or failed. Apply marks it resolved when the problem is already gone.
+  D[Detector] --> P[Pending]
+  P -->|device apply| Q[Queued]
+  P -->|server apply| SD[Done]
+  P -->|server error| FL[Failed]
+  P -->|ignore| IG[Ignored]
+  P -->|already gone| RS[Resolved]
+  Q -->|device succeeds| SD
+  Q -->|device fails| FL
+  Q -->|ignore| IG
+  FL -->|device apply| Q
+  FL -->|server apply works| SD
+  FL -->|ignore| IG
+```
+
 - **Apply or ignore**: Administrators can apply fixes directly or dismiss false positives.
 - **Device fixes**: Apply locally via `cairn fixes apply [id]`, `cairn doctor`, or `cairn init`.
 - **Issue titles**:

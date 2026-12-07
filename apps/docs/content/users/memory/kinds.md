@@ -9,6 +9,8 @@ description: "Select the right record type and supply the fields that help agent
 
 Every authored memory requires a `kind`, `title`, and `summary`. Choose a specific kind, for example fact, and provide a reason. Existing notes can still be read and edited. Save a preference as a rule with personal scope. Put examples in detail. Existing preference memories remain searchable and eligible for recall. Add [`evidence`](../../glossary.md#evidence) (source files/URLs) and kind-specific fields to maximize reuse value.
 
+`applies_when` is optional. It limits automatic recall to matching paths, command prefixes, and agents. Search and the session brief ignore it.
+
 The summary stays short. Extra context goes in optional `detail`, at most 8,000 characters. Agents leave it out of ordinary reads and fetch it with `memory_get` (`detail: true`). The web console shows it on the memory sheet. An administrator can add or edit it there. That save supersedes the previous version, which keeps its own detail. An empty detail clears it on the new version.
 
 ## Memory kinds
