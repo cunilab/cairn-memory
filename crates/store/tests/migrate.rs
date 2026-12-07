@@ -1518,3 +1518,63 @@ async fn migration_0035_refuses_a_stale_row_with_no_cause() {
     assert_eq!(receipts, 0);
     drop_schema(store, &schema).await;
 }
+
+/// D11-UP-3. A null stale cause refuses the whole migration, including a valid sibling.
+/// Repairing that cause and migrating again relabels both rows.
+#[tokio::test]
+async fn migration_0035_retries_after_repairing_the_null_cause() {
+    let Some((store, schema)) = database_before_0035("mix").await else {
+        return;
+    };
+    insert_labelled(
+        &store,
+        "m_ok",
+        "stale",
+        Some("feedback"),
+        "normal",
+        "hash-ok",
+    )
+    .await;
+    insert_labelled(&store, "m_null", "stale", None, "normal", "hash-null").await;
+    let before = memory_snapshot(&store).await;
+    let err = store
+        .migrate()
+        .await
+        .expect_err("a null cause refuses the batch");
+    assert!(err.to_string().contains(GUARD_0035), "{err}");
+    assert_eq!(
+        memory_snapshot(&store).await,
+        before,
+        "refusal relabeled nothing"
+    );
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM schema_version WHERE version = '0035_stale_label'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(receipts, 0);
+    sqlx::query(
+        "UPDATE memories SET stale_cause = 'missing'
+          WHERE memory_id = 'm_null' AND status = 'stale' AND stale_cause IS NULL",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    store.migrate().await.expect("retry after the cause is set");
+    // Snapshot order is memory_id: m_null, then m_ok. Only status changes in the migration;
+    // the repaired cause is the value this test wrote.
+    let mut expected = before;
+    expected[0].1 = "active".into();
+    expected[0].2 = Some("missing".into());
+    expected[1].1 = "active".into();
+    assert_eq!(memory_snapshot(&store).await, expected);
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM schema_version WHERE version = '0035_stale_label'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1);
+    drop_schema(store, &schema).await;
+}

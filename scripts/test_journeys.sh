@@ -22,10 +22,11 @@ cd "$root"
 cases="$root/scripts/journeys_cases.tsv"
 log=$(mktemp)
 drill=$(mktemp)
+restart=$(mktemp)
 status=0
 
 cleanup() {
-  rm -f "$log" "$drill"
+  rm -f "$log" "$drill" "$restart"
 }
 trap cleanup EXIT
 
@@ -38,10 +39,14 @@ if [ "$cargo_status" -ne 0 ]; then
 fi
 
 set +e
+cargo test --locked -p cairn-store --test migrate migration_0035_retries_after_repairing_the_null_cause -- --exact >>"$log" 2>&1
+migrate_status=$?
 bash "$root/scripts/test_restore_drill.sh" >"$drill" 2>>"$log"
 drill_status=$?
+bash "$root/scripts/test_db_restart.sh" >"$restart" 2>>"$log"
+restart_status=$?
 set -e
-if [ "$drill_status" -ne 0 ]; then
+if [ "$migrate_status" -ne 0 ] || [ "$drill_status" -ne 0 ] || [ "$restart_status" -ne 0 ]; then
   status=1
 fi
 
@@ -67,7 +72,7 @@ if [ "$full" -eq 1 ]; then
   fi
 fi
 
-CASES="$cases" LOG="$log" DRILL="$drill" FULL="$full" python3 - <<'PY'
+CASES="$cases" LOG="$log" DRILL="$drill" RESTART="$restart" FULL="$full" python3 - <<'PY'
 import os, re, sys
 
 cases = []
@@ -81,6 +86,7 @@ with open(os.environ["CASES"], encoding="utf-8") as handle:
 
 log = open(os.environ["LOG"], encoding="utf-8", errors="replace").read()
 drill = open(os.environ["DRILL"], encoding="utf-8", errors="replace").read()
+restart = open(os.environ["RESTART"], encoding="utf-8", errors="replace").read()
 full = os.environ["FULL"] == "1"
 
 results = {}
@@ -92,14 +98,17 @@ for match in re.finditer(r"^test (\S+) \.\.\. (ok|FAILED|ignored.*)$", log, re.M
         results[name] = "ignored-BUG" if "BUG" in outcome else "ignored-BUG"
     else:
         results[name] = "fail"
-for match in re.finditer(r"^(d\d+_\S+) (PASS|FAIL)$", drill, re.M):
-    results[match.group(1)] = "pass" if match.group(2) == "PASS" else "fail"
+for source in (drill, restart):
+    for match in re.finditer(r"^(d\d+_\S+) (PASS|FAIL)$", source, re.M):
+        results[match.group(1)] = "pass" if match.group(2) == "PASS" else "fail"
 
-counts = {"pass": 0, "fail": 0, "ignored-BUG": 0, "mapped-existing": 0, "todo": 0}
+counts = {"pass": 0, "fail": 0, "ignored-BUG": 0, "mapped-existing": 0, "manual": 0, "todo": 0}
 for case_id, ref in cases:
     if ref.startswith("TODO-"):
         outcome = "todo"
-    elif ref.startswith("server::") or ref.startswith("client::") or ref.startswith("script::"):
+    elif ref.startswith("manual:"):
+        outcome = "manual"
+    elif ref.startswith(("server::", "client::", "store::", "script::")) or ref.startswith("scripts/test_db_restart.sh::"):
         name = ref.split("::", 1)[1]
         outcome = results.get(name, "fail")
     elif full:
@@ -112,7 +121,7 @@ for case_id, ref in cases:
 
 print(
     "SUMMARY\t"
-    + "\t".join(f"{key}={counts[key]}" for key in ("pass", "fail", "ignored-BUG", "mapped-existing", "todo"))
+    + "\t".join(f"{key}={counts[key]}" for key in ("pass", "fail", "ignored-BUG", "mapped-existing", "manual", "todo"))
 )
 if sum(counts.values()) != len(cases):
     print(f"summary count {sum(counts.values())} != {len(cases)} cases", file=sys.stderr)

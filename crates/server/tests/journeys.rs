@@ -963,3 +963,160 @@ async fn d10_solo_1_relearned_lesson_is_on_the_next_brief() {
     );
     app.finish().await;
 }
+
+fn fact(title: &str, summary: &str) -> Value {
+    json!({
+        "kind": "fact",
+        "scope": "personal",
+        "title": title,
+        "summary": summary,
+        "reason": "The journey needs a reason that is long enough.",
+        "fields": {"source": "the journey note"}
+    })
+}
+
+async fn titled(app: &App, title: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM memories WHERE title = $1")
+        .bind(title)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap()
+}
+
+fn hides(body: &Value, marker: &str) {
+    let text = body.to_string();
+    assert!(!text.contains(marker), "{marker} leaked: {text}");
+}
+
+/// D12-OFF-3. A mixed batch commits the valid rows before the client reads the reply.
+/// Retrying only the corrected item adds that identity once.
+#[tokio::test]
+async fn d12_off_3_partial_batch_keeps_accepted_identities() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("batch").await;
+    let device = app.device(&admin, "laptop").await;
+    let first = "Journey batch first note";
+    let third = "Journey batch third note";
+    let corrected = "Journey batch corrected note";
+    let mixed = app
+        .post(
+            "remember",
+            json!({"items": [
+                fact(first, "The first batch note is valid on its own."),
+                fact("Journey batch invalid note", &"x".repeat(1001)),
+                fact(third, "The third batch note is valid on its own.")
+            ]}),
+            &device,
+        )
+        .await;
+    let statuses: Vec<_> = mixed["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, ["saved", "error", "saved"], "{mixed}");
+    // The in-process router cannot drop the socket. The committed rows are the proof.
+    assert_eq!(titled(&app, first).await, 1);
+    assert_eq!(titled(&app, third).await, 1);
+    assert_eq!(titled(&app, "Journey batch invalid note").await, 0);
+    app.save(
+        &device,
+        fact(corrected, "The corrected batch note is stored once."),
+    )
+    .await;
+    assert_eq!(titled(&app, corrected).await, 1);
+    assert_eq!(titled(&app, first).await, 1);
+    assert_eq!(titled(&app, third).await, 1);
+    app.finish().await;
+}
+
+/// D13-BOUND-2. A synthetic token is redacted in get, search and export.
+#[tokio::test]
+async fn d13_bound_2_synthetic_credential_stays_redacted() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("redact").await;
+    let device = app.device(&admin, "laptop").await;
+    let secret = format!("ghp_{}", "A".repeat(36));
+    let id = app
+        .save(
+            &device,
+            fact(
+                "Journey deploy note",
+                &format!("The deploy note includes {secret} for the fixture only."),
+            ),
+        )
+        .await;
+    let got = app.post("get", json!({"ids": [id]}), &device).await;
+    let found = app
+        .post("search", json!({"query": "journey deploy note"}), &device)
+        .await;
+    let exported = app.get("memories/export", &admin).await;
+    for body in [&got, &found, &exported] {
+        hides(body, &secret);
+        assert!(body.to_string().contains("[REDACTED]"), "{body}");
+    }
+    app.finish().await;
+}
+
+/// D13-BOUND-3. A parent-segment selector is refused and stores nothing.
+#[tokio::test]
+async fn d13_bound_3_parent_selector_is_refused() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("selector").await;
+    let device = app.device(&admin, "laptop").await;
+    let mut body = rule(
+        "Journey parent selector",
+        "A parent segment is not a relative path.",
+    );
+    body["applies_when"] = json!({"paths": ["src/../private"]});
+    let (status, reply) = app.send("POST", "remember", body, Some(&device)).await;
+    assert!((400..500).contains(&status), "{status} {reply}");
+    assert!(
+        reply.to_string().contains("invalid relative path"),
+        "{status} {reply}"
+    );
+    assert_eq!(titled(&app, "Journey parent selector").await, 0);
+    app.finish().await;
+}
+
+/// D13-BOUND-5. A file name outside the checkout is not a file read.
+/// Acceptance of the name is reported; the sentinel bytes are never sent.
+#[tokio::test]
+async fn d13_bound_5_outside_filename_adds_no_sentinel() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("outside-name").await;
+    let device = app.device(&admin, "laptop").await;
+    let sentinel = "OUTSIDE_SENTINEL_QUARTZ_BYTES";
+    let mut body = fact(
+        "Journey outside filename",
+        "The file name is metadata and the bytes stay outside.",
+    );
+    body["context"] = json!({"files": ["../outside.txt"]});
+    let (status, reply) = app.send("POST", "remember", body, Some(&device)).await;
+    println!("D13-BOUND-5 status {status}");
+    hides(&reply, sentinel);
+    assert!(
+        (200..300).contains(&status) || (400..500).contains(&status),
+        "{status} {reply}"
+    );
+    if (200..300).contains(&status) {
+        let id = reply["id"].as_str().unwrap();
+        let got = app.post("get", json!({"ids": [id]}), &device).await;
+        hides(&got, sentinel);
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM entities WHERE memory_id = $1 AND kind = 'file' ORDER BY name",
+        )
+        .bind(id)
+        .fetch_all(app.db.store.pool())
+        .await
+        .unwrap();
+        println!("D13-BOUND-5 stored files {names:?}");
+        assert!(names.iter().all(|name| !name.contains(sentinel)));
+    }
+    app.finish().await;
+}
