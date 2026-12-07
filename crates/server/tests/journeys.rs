@@ -647,3 +647,319 @@ async fn d10_admin_4_reset_cookie_sees_only_visible_stats() {
     );
     app.finish().await;
 }
+
+fn kind_body(kind: &str, title: &str, scope: &str, project: Option<&str>) -> Value {
+    let mut body = json!({
+        "kind": kind,
+        "scope": scope,
+        "title": title,
+        "summary": format!("{title} is recorded for this journey."),
+        "reason": "The journey checks the kind and the scope together."
+    });
+    body["fields"] = match kind {
+        "decision" => {
+            json!({"context": "The review compared the two options.", "alternatives": ["Keep the lease"], "consequences": "The queue waits."})
+        }
+        "rule" => json!({"exceptions": "A one-off drill may skip it."}),
+        "gotcha" => {
+            json!({"symptom": "the build stops", "cause": "a stale lock", "fix": "clear the lock"})
+        }
+        "procedure" => {
+            json!({"steps": ["Stop the workers", "Clear the lock"], "when": "The build stops on the lock."})
+        }
+        "fact" => json!({"source": "the journey note"}),
+        _ => Value::Null,
+    };
+    if body["fields"].is_null() {
+        body.as_object_mut().unwrap().remove("fields");
+    }
+    if let Some(project) = project {
+        body["context"] =
+            json!({"project_id": project, "repository": "local:e2e-journey", "branch": "main"});
+    }
+    body
+}
+
+/// D9-SOLO-2. Each kind keeps its scope; a library save is a candidate; a repo path cannot be global.
+#[tokio::test]
+async fn d9_solo_2_kind_table_keeps_scope_and_rejects_repo_global() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("kinds").await;
+    let device = app.device(&admin, "laptop").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for kind in ["decision", "rule", "gotcha", "procedure", "fact", "status"] {
+        let id = app
+            .save(
+                &device,
+                kind_body(
+                    kind,
+                    &format!("Journey {kind} in the project"),
+                    "project",
+                    Some(&project),
+                ),
+            )
+            .await;
+        let got = app.post("get", json!({"ids": [id]}), &device).await;
+        assert_eq!(got["memories"][0]["kind"], kind, "{got}");
+        assert_eq!(got["memories"][0]["scope"], "project", "{got}");
+    }
+    let (status, body) = app
+        .send(
+            "POST",
+            "remember",
+            json!({
+                "kind": "handoff",
+                "title": "Journey handoff posted directly",
+                "summary": "A handoff is not a direct remember.",
+                "reason": "The route rejects a handoff save.",
+                "context": {"project_id": project}
+            }),
+            Some(&device),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("handoff"),
+        "{body}"
+    );
+
+    let personal = app
+        .device(&app.member(&admin, "kinds-personal").await, "personal")
+        .await;
+    for kind in ["decision", "rule", "gotcha", "procedure", "fact", "status"] {
+        let id = app
+            .save(
+                &personal,
+                kind_body(kind, &format!("Journey personal {kind}"), "personal", None),
+            )
+            .await;
+        let got = app.post("get", json!({"ids": [id]}), &personal).await;
+        assert_eq!(got["memories"][0]["scope"], "personal", "{kind} {got}");
+    }
+
+    let global = app
+        .save(
+            &device,
+            kind_body("fact", "Observatory Thursday tour", "global", None),
+        )
+        .await;
+    let got = app.post("get", json!({"ids": [global]}), &device).await;
+    assert_eq!(got["memories"][0]["scope"], "global", "{got}");
+    assert!(
+        got["memories"][0]["trust"]
+            .as_str()
+            .unwrap()
+            .contains("awaiting confirmation"),
+        "{got}"
+    );
+    let (status, body) = app
+        .send(
+            "POST",
+            "remember",
+            json!({
+                "kind": "fact",
+                "scope": "global",
+                "title": "Read the store test first",
+                "summary": "Run crates/store/tests/memory.rs first",
+                "reason": "The guard must reject a repository path.",
+                "fields": {"source": "the journey note"}
+            }),
+            Some(&device),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Library entries must not name"),
+        "{body}"
+    );
+
+    let context = json!({"project_id": project, "repository": "local:e2e-journey", "branch": "main", "files": ["src/queue.rs"]});
+    app.post("observe", json!({"event_id": "k1", "session_id": "d9-solo-2-day9", "kind": "assistant", "content": "Decision: keep the lease\nReason: one queue", "context": context}), &device).await;
+    app.post("observe", json!({"event_id": "k2", "session_id": "d9-solo-2-day9", "kind": "prompt", "content": "TODO: clear the lock", "context": context}), &device).await;
+    app.post(
+        "session/end",
+        json!({"session_id": "d9-solo-2-day9"}),
+        &device,
+    )
+    .await;
+    app.settle().await;
+    let handoffs = app.get("memories?kind=handoff", &device).await;
+    assert!(
+        handoffs.as_array().is_some_and(|rows| !rows.is_empty()),
+        "session end did not write a handoff: {handoffs}"
+    );
+    app.finish().await;
+}
+
+/// D10-TEAM-2. A wrong vote stays feedback when the file is present; a missing file comes back.
+#[tokio::test]
+async fn d10_team_2_feedback_stays_when_the_file_returns() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("stale").await;
+    let device = app.device(&admin, "laptop").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cited = |title: &str, file: &str| {
+        json!({
+            "kind": "fact",
+            "scope": "project",
+            "title": title,
+            "summary": format!("{title} cites a file in the journey checkout."),
+            "reason": "The file check needs a cited path.",
+            "fields": {"source": "the journey note"},
+            "context": {"project_id": project, "repository": "local:e2e-journey", "branch": "main", "files": [file]}
+        })
+    };
+    let voted = app
+        .save(&device, cited("Journey lease vote", "src/lease.rs"))
+        .await;
+    let marked = app
+        .post(
+            "feedback",
+            json!({"memoryId": voted, "vote": "wrong"}),
+            &device,
+        )
+        .await;
+    assert_eq!(marked["status"], "active", "{marked}");
+    assert_eq!(marked["stale_cause"], "feedback", "{marked}");
+    sqlx::query(
+        "UPDATE memories SET updated_at = updated_at - $1 * interval '1 day' WHERE memory_id = $2",
+    )
+    .bind(1_i32)
+    .bind(&voted)
+    .execute(app.db.store.pool())
+    .await
+    .unwrap();
+    app.post(
+        "session/repo-state",
+        json!({"project_id": project, "branch": "main", "files_present": ["src/lease.rs"]}),
+        &device,
+    )
+    .await;
+    let still = app.get(&format!("memories/{voted}"), &device).await;
+    assert_eq!(still["status"], "active", "{still}");
+    assert_eq!(still["stale_cause"], "feedback", "{still}");
+
+    let missing = app
+        .save(&device, cited("Journey lock file", "src/lock.rs"))
+        .await;
+    app.post(
+        "session/repo-state",
+        json!({"project_id": project, "branch": "main", "files_missing": ["src/lock.rs"]}),
+        &device,
+    )
+    .await;
+    let gone = app.get(&format!("memories/{missing}"), &device).await;
+    assert_eq!(gone["stale_cause"], "missing", "{gone}");
+    sqlx::query(
+        "UPDATE memories SET updated_at = updated_at - $1 * interval '1 day' WHERE memory_id = $2",
+    )
+    .bind(1_i32)
+    .bind(&missing)
+    .execute(app.db.store.pool())
+    .await
+    .unwrap();
+    app.post(
+        "session/repo-state",
+        json!({"project_id": project, "branch": "main", "files_present": ["src/lock.rs"]}),
+        &device,
+    )
+    .await;
+    let back = app.get(&format!("memories/{missing}"), &device).await;
+    assert_eq!(back["status"], "active", "{back}");
+    assert!(back["stale_cause"].is_null(), "{back}");
+    app.finish().await;
+}
+
+/// D10-SOLO-1. Three saves of one lesson make it relearned, and the next brief can show it.
+#[tokio::test]
+async fn d10_solo_1_relearned_lesson_is_on_the_next_brief() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("relearn").await;
+    let device = app.device(&admin, "laptop").await;
+    let person = app.get("auth/me", &admin).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let lesson = json!({
+        "kind": "fact",
+        "scope": "project",
+        "title": "Relearned journey lease lesson",
+        "summary": "Agents keep saving the journey lease lesson again.",
+        "reason": "The same lesson was saved on three days.",
+        "fields": {"source": "the journey note"},
+        "context": {"project_id": project, "repository": "local:e2e-journey", "branch": "main"}
+    });
+    let id = app.save(&device, lesson.clone()).await;
+    assert_eq!(
+        app.post("remember", lesson.clone(), &device).await["id"],
+        id
+    );
+    assert_eq!(app.post("remember", lesson, &device).await["id"], id);
+    assert_eq!(proof(&app, &id).await, 3);
+    app.db.store.fixes_nightly(true, "0.1.17").await.unwrap();
+    let fixes = app.get("admin/fixes", &admin).await;
+    let row = fixes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["detector"] == "F13" && row["subject_id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("no F13 for {id}: {fixes}"));
+    let (owner, scope): (String, String) =
+        sqlx::query_as("SELECT m.owner_id, m.scope FROM memories m WHERE m.memory_id = $1")
+            .bind(&id)
+            .fetch_one(app.db.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(owner, person, "{row}");
+    assert_eq!(scope, "project");
+    let brief = app
+        .post(
+            "session/brief",
+            json!({"session_id": "d10-solo-1-day10", "context": {"project_id": project}}),
+            &device,
+        )
+        .await;
+    assert!(
+        brief["brief"]
+            .as_str()
+            .unwrap()
+            .contains("Relearned journey lease lesson"),
+        "{brief}"
+    );
+    app.finish().await;
+}

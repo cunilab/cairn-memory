@@ -12,7 +12,7 @@ use cairn_store::Store;
 use cairn_store::testing::TestDb;
 use common::{Agent, PASSWORD, checkout, command, device_token, web, with_stdin};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -448,4 +448,420 @@ fn d9_chat_2_restarted_gateway_brief_omits_the_identity_pin() {
         !text.contains("Private identity pin"),
         "identity pin leaked into the chat brief: {text}"
     );
+}
+
+fn injected(output: &Output) -> String {
+    let text = String::from_utf8_lossy(&output.stdout);
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|value| {
+            value["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+fn hook_at(
+    home: &Path,
+    repo: &Path,
+    agent: &str,
+    event: &str,
+    session: &str,
+    extra: Value,
+) -> Output {
+    let mut payload = json!({"session_id": session, "cwd": repo});
+    if agent == "grok" {
+        payload = json!({"sessionId": session, "cwd": repo});
+    }
+    payload
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().cloned().unwrap_or_default());
+    let mut cmd = command(home);
+    cmd.current_dir(repo)
+        .args(["hook", event, "--agent", agent, "--config"])
+        .arg(home.join("cairn/config.json"));
+    let output = with_stdin(&mut cmd, &payload.to_string());
+    assert!(
+        output.status.success(),
+        "{event}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn join_checkout(home: &Path, label: &str, project: &str) -> PathBuf {
+    let repo = checkout(label);
+    std::fs::create_dir_all(repo.join(".cairn")).unwrap();
+    std::fs::write(
+        repo.join(".cairn/project.json"),
+        json!({"project_id": project, "name": "E2E Journey"}).to_string(),
+    )
+    .unwrap();
+    let output = command(home)
+        .current_dir(&repo)
+        .arg("init")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    repo
+}
+
+/// D9-DEVICE-1. Another checkout can read the shared rule and does not wear A's handoff.
+#[test]
+fn d9_device_1_other_checkout_brief_skips_the_handoff() {
+    require_db();
+    let Some(server) = common::Server::start() else {
+        return;
+    };
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "device-handoff@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let session = web(&server.url, boot["token"].as_str().unwrap());
+    let person = session.get("/cairn-memory/auth/me").unwrap()["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let home_a = Agent::setup(
+        "d9-device-a",
+        &server.url,
+        &device_token(&session, "home-a"),
+    );
+    let home_b = Agent::setup(
+        "d9-device-b",
+        &server.url,
+        &device_token(&session, "home-b"),
+    );
+    let repo_a = checkout("d9-device-a-repo");
+    init_project(&home_a.home, &repo_a, &["init", "E2E Journey"]);
+    let project = project_id(&repo_a);
+    cairn_client::Client::new(Config::new(&server.url, &home_a.token).unwrap())
+        .post(
+            "/cairn-memory/remember",
+            &json!({
+                "kind": "rule",
+                "scope": "project",
+                "title": "Shared journey schedule",
+                "summary": "Refresh the shared journey schedule on the first day.",
+                "reason": "Both checkouts read the same project rule.",
+                "context": {"project_id": project}
+            }),
+        )
+        .unwrap();
+    let repo_b = join_checkout(&home_b.home, "d9-device-b-repo", &project);
+    let work = |event, extra: Value| {
+        hook_at(
+            &home_a.home,
+            &repo_a,
+            "claude",
+            event,
+            "d9-device-day9",
+            extra,
+        )
+    };
+    work(
+        "UserPromptSubmit",
+        json!({"prompt": "Publish the journey lease"}),
+    );
+    work(
+        "PostToolUse",
+        json!({"tool_name": "Edit", "tool_input": {"file_path": "src/lease.rs", "old_string": "a", "new_string": "b"}, "tool_response": {"success": true}, "tool_use_id": "lease-edit"}),
+    );
+    work(
+        "Stop",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: publish the journey lease"}),
+    );
+    work("SessionEnd", json!({}));
+    server.distill(&person, "d9-device-day9");
+
+    let brief_b = injected(&hook_at(
+        &home_b.home,
+        &repo_b,
+        "claude",
+        "UserPromptSubmit",
+        "d9-device-day9-b",
+        json!({"prompt": "hello"}),
+    ));
+    assert!(brief_b.contains("Shared journey schedule"), "{brief_b}");
+    assert!(!brief_b.contains("publish the journey lease"), "{brief_b}");
+    let brief_a = injected(&hook_at(
+        &home_a.home,
+        &repo_a,
+        "claude",
+        "UserPromptSubmit",
+        "d9-device-day10",
+        json!({"prompt": "hello"}),
+    ));
+    assert!(brief_a.contains("publish the journey lease"), "{brief_a}");
+}
+
+/// D10-MULTI-1. Grok's first tool result shows the project rule once, not another checkout's handoff.
+#[test]
+fn d10_multi_1_grok_tool_result_skips_the_other_handoff() {
+    require_db();
+    let Some(server) = common::Server::start() else {
+        return;
+    };
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "multi-grok@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let session = web(&server.url, boot["token"].as_str().unwrap());
+    let person = session.get("/cairn-memory/auth/me").unwrap()["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let home = Agent::setup(
+        "d10-multi-grok",
+        &server.url,
+        &device_token(&session, "grok"),
+    );
+    let repo = checkout("d10-multi-grok-repo");
+    init_project(&home.home, &repo, &["init", "E2E Journey"]);
+    let project = project_id(&repo);
+    cairn_client::Client::new(Config::new(&server.url, &home.token).unwrap())
+        .post(
+            "/cairn-memory/remember",
+            &json!({
+                "kind": "rule",
+                "scope": "project",
+                "title": "Journey lantern schedule",
+                "summary": "Refresh the journey lantern schedule every Monday.",
+                "reason": "The Grok session should see this project rule.",
+                "context": {"project_id": project}
+            }),
+        )
+        .unwrap();
+    let other = join_checkout(&home.home, "d10-multi-other", &project);
+    let elsewhere =
+        |event, extra: Value| hook_at(&home.home, &other, "claude", event, "d10-other-day1", extra);
+    elsewhere(
+        "UserPromptSubmit",
+        json!({"prompt": "Note the other checkout"}),
+    );
+    elsewhere(
+        "Stop",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: unrelated checkout step"}),
+    );
+    elsewhere("SessionEnd", json!({}));
+    server.distill(&person, "d10-other-day1");
+    hook_at(
+        &home.home,
+        &repo,
+        "opencode",
+        "UserPromptSubmit",
+        "d10-opencode-day1",
+        json!({"prompt": "hello"}),
+    );
+
+    assert!(
+        hook_at(
+            &home.home,
+            &repo,
+            "grok",
+            "SessionStart",
+            "d10-grok-day2",
+            json!({})
+        )
+        .stdout
+        .is_empty()
+    );
+    assert!(
+        hook_at(
+            &home.home,
+            &repo,
+            "grok",
+            "UserPromptSubmit",
+            "d10-grok-day2",
+            json!({"prompt": "hello"})
+        )
+        .stdout
+        .is_empty()
+    );
+    let tool = json!({
+        "toolName": "run_terminal_command",
+        "toolUseId": "grok-tool-1",
+        "toolInput": {"command": "pwd"},
+        "toolResult": {"exit_code": 0}
+    });
+    let first = injected(&hook_at(
+        &home.home,
+        &repo,
+        "grok",
+        "PostToolUse",
+        "d10-grok-day2",
+        tool.clone(),
+    ));
+    assert!(first.contains("Journey lantern schedule"), "{first}");
+    assert!(!first.contains("unrelated checkout step"), "{first}");
+    assert_eq!(
+        first.matches("Journey lantern schedule").count(),
+        1,
+        "{first}"
+    );
+    assert!(
+        hook_at(
+            &home.home,
+            &repo,
+            "grok",
+            "PostToolUse",
+            "d10-grok-day2",
+            tool
+        )
+        .stdout
+        .is_empty()
+    );
+}
+
+/// D10-MULTI-2. Reordered selectors dedupe, compact keeps the first prompt, and a codex-only row spends no L2.
+#[test]
+fn d10_multi_2_compact_keeps_the_claim_and_reordered_selectors() {
+    require_db();
+    let Some(server) = common::Server::start() else {
+        return;
+    };
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "multi-compact@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let session = web(&server.url, boot["token"].as_str().unwrap());
+    let token = device_token(&session, "laptop");
+    let client = cairn_client::Client::new(Config::new(&server.url, &token).unwrap());
+    let project = client
+        .post(
+            "/cairn-memory/projects/init",
+            &json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+        )
+        .unwrap()["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body = |paths: &[&str], agents: &[&str]| {
+        json!({
+            "kind": "rule",
+            "scope": "project",
+            "title": "Reorder journey selectors",
+            "summary": "The journey selector lists dedupe when reordered.",
+            "reason": "Order is not part of the stored identity.",
+            "applies_when": {"paths": paths, "agents": agents},
+            "context": {"project_id": project}
+        })
+    };
+    let saved = client
+        .post(
+            "/cairn-memory/remember",
+            &body(&["b.rs", "a.rs"], &["grok", "codex"]),
+        )
+        .unwrap();
+    let again = client
+        .post(
+            "/cairn-memory/remember",
+            &body(&["a.rs", "b.rs"], &["codex", "grok"]),
+        )
+        .unwrap();
+    assert_eq!(again["id"], saved["id"]);
+    assert_eq!(again["deduplicated"], true, "{again}");
+    let hidden = client
+        .post(
+            "/cairn-memory/remember",
+            &json!({
+                "kind": "rule",
+                "scope": "project",
+                "title": "Keep violet quartz scheduler",
+                "summary": "Keep violet quartz scheduler isolation for this build.",
+                "reason": "The scheduler shares one queue across services.",
+                "applies_when": {"agents": ["codex"]},
+                "context": {"project_id": project}
+            }),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let home = Agent::setup("d10-multi-compact", &server.url, &token);
+    let repo = checkout("d10-multi-compact-repo");
+    std::fs::create_dir_all(repo.join(".cairn")).unwrap();
+    std::fs::write(
+        repo.join(".cairn/project.json"),
+        json!({"project_id": project, "name": "E2E Journey"}).to_string(),
+    )
+    .unwrap();
+    command(&home.home)
+        .current_dir(&repo)
+        .arg("init")
+        .output()
+        .unwrap();
+    assert!(
+        hook_at(
+            &home.home,
+            &repo,
+            "claude",
+            "SessionStart",
+            "d10-compact",
+            json!({"source": "startup"})
+        )
+        .stdout
+        .is_empty()
+    );
+    let compact = injected(&hook_at(
+        &home.home,
+        &repo,
+        "claude",
+        "SessionStart",
+        "d10-compact",
+        json!({"source": "compact"}),
+    ));
+    assert!(!compact.is_empty(), "compact did not deliver a brief");
+    let prompt = injected(&hook_at(
+        &home.home,
+        &repo,
+        "claude",
+        "UserPromptSubmit",
+        "d10-compact",
+        json!({"prompt": "Please keep violet quartz scheduler"}),
+    ));
+    assert!(
+        !prompt.is_empty(),
+        "compact consumed the first-prompt claim: {prompt}"
+    );
+    assert!(
+        hook_at(
+            &home.home,
+            &repo,
+            "claude",
+            "UserPromptSubmit",
+            "d10-compact",
+            json!({"prompt": "hello"})
+        )
+        .stdout
+        .is_empty(),
+        "a later prompt fetched the brief again"
+    );
+    let shown: i64 = server.block_on({
+        let store = server.store.clone();
+        let hidden = hidden.clone();
+        async move {
+            sqlx::query_scalar(
+                "SELECT count(*) FROM session_shown WHERE session_id = 'd10-compact' AND memory_id = $1 AND source <> 'brief'",
+            )
+            .bind(hidden)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    });
+    assert_eq!(shown, 0, "the codex-only rule spent L2");
 }

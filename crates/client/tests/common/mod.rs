@@ -85,6 +85,11 @@ impl Server {
             .unwrap()
             .notes
     }
+
+    /// Runs `future` on the server runtime that owns the pool.
+    pub fn block_on<T>(&self, future: impl std::future::Future<Output = T>) -> T {
+        self.handle.block_on(future)
+    }
 }
 
 impl Drop for Server {

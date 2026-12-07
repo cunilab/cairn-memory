@@ -130,17 +130,17 @@ D9-TEAM-1	server::d9_team_1_transfer_archive_restore_keeps_the_rule	A
 D9-TEAM-2	server::d9_team_2_widened_decision_hides_private_detail	A
 D9-TEAM-3	server::d9_team_3_same_name_project_search_refuses_the_other_owner	A
 D9-SOLO-1	server::d9_solo_1_selector_replay_survives_export	A
-D9-SOLO-2	TODO-batch-C	C
+D9-SOLO-2	server::d9_solo_2_kind_table_keeps_scope_and_rejects_repo_global	C
 D9-SOLO-3	crates/server/tests/preference.rs::legacy_preference_and_personal_rule_keep_separate_ids	F
 D9-SOLO-4	crates/server/tests/note.rs::note_rejected_regardless_of_reason_and_in_batch	F
 D9-MULTI-1	crates/client/tests/opencode_plugin.test.mjs::a context callback before the first prompt only initializes	F
-D10-MULTI-1	TODO-batch-C	C
-D9-DEVICE-1	TODO-batch-C	C
+D10-MULTI-1	client::d10_multi_1_grok_tool_result_skips_the_other_handoff	C
+D9-DEVICE-1	client::d9_device_1_other_checkout_brief_skips_the_handoff	C
 D10-TEAM-1	crates/store/tests/processing.rs::interrupted_promotion_reuses_unembedded_copy_and_restores_both_links	C
-D10-TEAM-2	TODO-batch-C	C
-D10-MULTI-2	TODO-batch-F	F
+D10-TEAM-2	server::d10_team_2_feedback_stays_when_the_file_returns	C
+D10-MULTI-2	client::d10_multi_2_compact_keeps_the_claim_and_reordered_selectors	F
 D10-ADMIN-4	server::d10_admin_4_reset_cookie_sees_only_visible_stats	A
-D10-SOLO-1	TODO-batch-C	C
+D10-SOLO-1	server::d10_solo_1_relearned_lesson_is_on_the_next_brief	C
 D11-UP-1	crates/store/tests/migrate.rs::migration_0035_relabels_stale_rows_without_rewriting_them	B
 D11-UP-2	crates/store/tests/migrate.rs::migration_0035_refuses_a_stale_row_with_no_cause	B
 D11-UP-3	TODO-batch-A	A
