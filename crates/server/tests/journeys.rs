@@ -1,0 +1,649 @@
+//! Day-by-day journeys over HTTP. Each test is one case from
+//! `refrences-project/cairn-plans/v0117-usecases.md`. Covered cases stay in their
+//! existing files; this binary only joins the seams those files do not.
+
+mod common;
+
+use common::{App, ids};
+use serde_json::{Value, json};
+use std::process::Command;
+
+fn require_db() {
+    assert_eq!(
+        std::env::var("CAIRN_TEST_REQUIRE_DB").ok().as_deref(),
+        Some("1"),
+        "CAIRN_TEST_REQUIRE_DB=1 is required for journey tests"
+    );
+    assert!(
+        std::env::var("CAIRN_TEST_DATABASE_URL").is_ok(),
+        "CAIRN_TEST_DATABASE_URL is required for journey tests"
+    );
+}
+
+fn rule(title: &str, summary: &str) -> Value {
+    json!({
+        "kind": "rule",
+        "title": title,
+        "summary": summary,
+        "reason": "The journey needs a reason that is long enough."
+    })
+}
+
+fn with_project(mut body: Value, project: &str) -> Value {
+    body["context"] =
+        json!({"project_id": project, "repository": "local:e2e-journey", "branch": "main"});
+    body["scope"] = json!("project");
+    body
+}
+
+async fn proof(app: &App, id: &str) -> i32 {
+    sqlx::query_scalar("SELECT proof_count FROM memories WHERE memory_id = $1")
+        .bind(id)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap()
+}
+
+async fn applies_when(app: &App, id: &str) -> Option<Value> {
+    sqlx::query_scalar("SELECT applies_when FROM memories WHERE memory_id = $1")
+        .bind(id)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap()
+}
+
+/// D9-CHAT-1. Group A keeps its sentinel after a reset; group B and a coding session do not.
+#[tokio::test]
+async fn d9_chat_1_group_sentinel_stays_in_its_room() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("chat-journey").await;
+    let token = app.device(&owner, "gateway").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &token,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let chat = |mark: &str| {
+        json!({
+            "platform": "matrix",
+            "kind": "group",
+            "chat_id_hash": mark.repeat(64),
+            "thread_id_hash": "d".repeat(64)
+        })
+    };
+    let group_a = chat("a");
+    let group_b = chat("b");
+    // Day 9, room A. The next searches use fresh session ids, the way a reset does.
+    let sentinel = app
+        .save(
+            &token,
+            json!({
+                "kind": "fact",
+                "scope": "personal",
+                "title": "Kestrel room sentinel",
+                "summary": "The private Kestrel sentinel belongs to group A only.",
+                "reason": "The room keeps this sentinel out of other rooms.",
+                "fields": {"source": "the room note"},
+                "context": {"chat": group_a}
+            }),
+        )
+        .await;
+    // A reset is a new session. Search itself has no session field; the brief calls
+    // are the day boundary, and each search uses the scope that session would send.
+    let session = |mark: char| format!("hchat_{}", mark.to_string().repeat(32));
+    // A reset is a new Hermes session. Search has no session field; the briefs are the day boundary.
+    let _day = app
+        .post(
+            "session/brief",
+            json!({"session_id": session('a'), "context": {"chat": group_a}}),
+            &token,
+        )
+        .await;
+    let _next = app
+        .post(
+            "session/brief",
+            json!({"session_id": session('b'), "context": {"chat": group_b}}),
+            &token,
+        )
+        .await;
+    let search = |context: Value| {
+        let (app, token) = (&app, &token);
+        async move {
+            app.post(
+                "search",
+                json!({"query": "Kestrel sentinel", "context": context}),
+                token,
+            )
+            .await
+        }
+    };
+    let in_a = search(json!({"chat": group_a})).await;
+    assert_eq!(ids(&in_a), vec![sentinel.clone()], "{in_a}");
+    let in_b = search(json!({"chat": group_b})).await;
+    assert!(ids(&in_b).is_empty(), "{in_b}");
+    assert!(
+        !in_b.to_string().contains("Kestrel room sentinel"),
+        "{in_b}"
+    );
+    let _coding_day = app
+        .post(
+            "session/brief",
+            json!({"session_id": "d9-chat-1-coding", "context": {"project_id": project}}),
+            &token,
+        )
+        .await;
+    let coding = search(json!({"project_id": project, "repository": "local:e2e-journey"})).await;
+    assert!(!ids(&coding).contains(&sentinel), "{coding}");
+    assert!(
+        !coding.to_string().contains("Kestrel room sentinel"),
+        "{coding}"
+    );
+    app.finish().await;
+}
+
+/// D9-TEAM-1. Transfer, archive and restore an E2E project: the rule returns, the handoff does not.
+#[tokio::test]
+async fn d9_team_1_transfer_archive_restore_keeps_the_rule() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("team-admin").await;
+    let owner_web = app.member(&admin, "team-owner").await;
+    let next_web = app.member(&admin, "team-next").await;
+    let outsider_web = app.member(&admin, "team-outsider").await;
+    let owner = app.device(&owner_web, "owner-laptop").await;
+    let next = app.device(&next_web, "next-laptop").await;
+    let outsider = app.device(&outsider_web, "outsider-laptop").await;
+    let next_id = app.get("auth/me", &next_web).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &owner,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.post(
+        "projects/init",
+        json!({"project_id": project, "repository": "local:e2e-journey"}),
+        &next,
+    )
+    .await;
+    let context = json!({
+        "project_id": project,
+        "repository": "local:e2e-journey",
+        "branch": "main",
+        "files": ["src/queue.rs"]
+    });
+    let rule_id = app
+        .save(
+            &owner,
+            json!({
+                "kind": "rule",
+                "scope": "project",
+                "title": "Preserve the journey blueprint",
+                "summary": "Keep the journey blueprint for the next owner.",
+                "reason": "The next owner still needs the shared rule.",
+                "context": context
+            }),
+        )
+        .await;
+    let event = |id: &str, content: &str| {
+        json!({
+            "event_id": id,
+            "session_id": "d9-team-1-day9",
+            "kind": if content.starts_with("Decision") { "assistant" } else { "prompt" },
+            "content": content,
+            "context": context
+        })
+    };
+    app.post(
+        "observe",
+        event(
+            "e1",
+            "Decision: use SKIP LOCKED for the queue\nReason: one datastore",
+        ),
+        &owner,
+    )
+    .await;
+    app.post(
+        "observe",
+        event("e2", "TODO: the retry path is untested"),
+        &owner,
+    )
+    .await;
+    app.post(
+        "session/end",
+        json!({"session_id": "d9-team-1-day9"}),
+        &owner,
+    )
+    .await;
+    app.settle().await;
+    let handoffs = app.get("memories?kind=handoff", &owner).await;
+    let handoff_id = handoffs
+        .as_array()
+        .and_then(|rows| rows.first())
+        .and_then(|row| row["id"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    assert!(
+        !handoff_id.is_empty(),
+        "day 9 did not write a handoff: {handoffs}"
+    );
+
+    app.post(
+        &format!("projects/{project}/ownership"),
+        json!({"person_id": next_id}),
+        &owner_web,
+    )
+    .await;
+    app.post(
+        &format!("projects/{project}/archive"),
+        json!(null),
+        &next_web,
+    )
+    .await;
+    app.post(
+        &format!("projects/{project}/restore"),
+        json!(null),
+        &next_web,
+    )
+    .await;
+
+    let restored = app
+        .post("get", json!({"ids": [rule_id], "detail": true}), &next)
+        .await;
+    assert_eq!(
+        restored["memories"][0]["title"], "Preserve the journey blueprint",
+        "{restored}"
+    );
+    let handoff = app.post("get", json!({"ids": [handoff_id]}), &next).await;
+    assert_eq!(
+        handoff["memories"].as_array().unwrap().len(),
+        0,
+        "{handoff}"
+    );
+    assert!(
+        handoff["missing"].to_string().contains(&handoff_id),
+        "{handoff}"
+    );
+    let hidden = app.post("get", json!({"ids": [rule_id]}), &outsider).await;
+    assert!(
+        hidden["memories"].as_array().unwrap().is_empty(),
+        "{hidden}"
+    );
+    assert!(
+        !hidden
+            .to_string()
+            .contains("Preserve the journey blueprint"),
+        "{hidden}"
+    );
+    app.finish().await;
+}
+
+/// D9-TEAM-2. A widened correction is visible to the other member without the private detail.
+#[tokio::test]
+async fn d9_team_2_widened_decision_hides_private_detail() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("widen-admin").await;
+    let owner = app.device(&admin, "owner").await;
+    let member = app
+        .device(&app.member(&admin, "widen-member").await, "member")
+        .await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &owner,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.post(
+        "projects/init",
+        json!({"project_id": project, "repository": "local:e2e-journey"}),
+        &member,
+    )
+    .await;
+    let private_detail = "Payroll evidence src/private/payroll.rs:12";
+    let old = app
+        .save(
+            &owner,
+            json!({
+                "kind": "decision",
+                "scope": "personal",
+                "title": "Keep the payroll note private",
+                "summary": "The short claim is safe to share and names no file.",
+                "reason": "The guard checks this text before a wider save is stored.",
+                "detail": private_detail,
+                "applies_when": {"paths": ["src/payroll.rs"]},
+                "fields": {"context": "The owner compared sharing the note with the team."},
+                "context": {"project_id": project}
+            }),
+        )
+        .await;
+    let successor = app
+        .save(
+            &owner,
+            json!({
+                "kind": "decision",
+                "scope": "project",
+                "title": "Share the payroll claim with the team",
+                "summary": "The short claim is safe to share and names no file.",
+                "reason": "The team can see the claim without the private evidence.",
+                "supersedes": old,
+                "fields": {"context": "The owner compared sharing the note with the team."},
+                "context": {"project_id": project}
+            }),
+        )
+        .await;
+    let got = app
+        .post("get", json!({"ids": [successor], "detail": true}), &member)
+        .await;
+    assert_eq!(got["memories"][0]["id"], successor, "{got}");
+    assert!(!got.to_string().contains(private_detail), "{got}");
+    assert!(!got.to_string().contains(&old), "{got}");
+    let found = app
+        .post(
+            "search",
+            json!({
+                "query": "safe to share",
+                "context": {"project_id": project}
+            }),
+            &member,
+        )
+        .await;
+    assert!(ids(&found).contains(&successor), "{found}");
+    assert!(!ids(&found).contains(&old), "{found}");
+    assert!(!found.to_string().contains(private_detail), "{found}");
+    app.finish().await;
+}
+
+/// D9-TEAM-3. Same project name, two owners: the other owner's id is refused and stays out of the brief.
+#[tokio::test]
+async fn d9_team_3_same_name_project_search_refuses_the_other_owner() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let alice_web = app.admin("alice").await;
+    let bob_web = app.member(&alice_web, "bob").await;
+    let alice = app.device(&alice_web, "alice").await;
+    let bob = app.device(&bob_web, "bob").await;
+    let alice_project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:journey-a", "name": "E2E Journey"}),
+            &alice,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bob_project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:journey-b", "name": "E2E Journey"}),
+            &bob,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.save(
+        &alice,
+        with_project(
+            rule(
+                "Amber lantern policy",
+                "Amber keeps the lantern policy for journey A.",
+            ),
+            &alice_project,
+        ),
+    )
+    .await;
+    let cobalt = app
+        .save(
+            &bob,
+            with_project(
+                rule(
+                    "Cobalt lantern policy",
+                    "Cobalt keeps the lantern policy for journey B.",
+                ),
+                &bob_project,
+            ),
+        )
+        .await;
+    let (status, body) = app
+        .send(
+            "POST",
+            "search",
+            json!({"query": "lantern policy", "projects": [bob_project]}),
+            Some(&alice),
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert!(!body.to_string().contains(&cobalt), "{body}");
+    assert!(
+        !body.to_string().contains("Cobalt lantern policy"),
+        "{body}"
+    );
+    let brief = app
+        .post(
+            "session/brief",
+            json!({
+                "session_id": "d9-team-3-day9",
+                "context": {"project_id": alice_project, "repository": "local:journey-a"}
+            }),
+            &alice,
+        )
+        .await;
+    assert!(!brief.to_string().contains("Cobalt"), "{brief}");
+    assert!(!brief.to_string().contains(&bob_project), "{brief}");
+    app.finish().await;
+}
+
+/// D9-SOLO-1. A rejected selector replay leaves the original, and export/import keeps it.
+#[tokio::test]
+async fn d9_solo_1_selector_replay_survives_export() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("solo").await;
+    let device = app.device(&web, "laptop").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let original = json!({
+        "kind": "rule",
+        "scope": "project",
+        "title": "Read the quartz selector",
+        "summary": "The quartz selector stays on the original paths.",
+        "reason": "The selector is part of the recall contract.",
+        "applies_when": {"paths": ["src/a.rs"]},
+        "context": {"project_id": project}
+    });
+    let id = app.save(&device, original.clone()).await;
+    assert_eq!(proof(&app, &id).await, 1);
+    let selectors = json!({"paths": ["src/a.rs"]});
+    assert_eq!(applies_when(&app, &id).await, Some(selectors.clone()));
+    let replayed = app.post("remember", original, &device).await;
+    assert_eq!(replayed["id"], id, "{replayed}");
+    assert_eq!(replayed["deduplicated"], true, "{replayed}");
+    assert_eq!(proof(&app, &id).await, 2);
+    let changed = json!({
+        "kind": "rule",
+        "scope": "project",
+        "title": "Read the quartz selector",
+        "summary": "The quartz selector stays on the original paths.",
+        "reason": "The selector is part of the recall contract.",
+        "applies_when": {"paths": ["src/b.rs"]},
+        "context": {"project_id": project}
+    });
+    let (status, body) = app.send("POST", "remember", changed, Some(&device)).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"], "applies_when differs from the stored memory",
+        "{body}"
+    );
+    assert_eq!(proof(&app, &id).await, 2);
+    assert_eq!(applies_when(&app, &id).await, Some(selectors.clone()));
+
+    let export = app.get("memories/export", &web).await;
+    let Some(fresh) = App::new().await else {
+        return;
+    };
+    let fresh_web = fresh.admin("solo-import").await;
+    let fresh_device = fresh.device(&fresh_web, "laptop").await;
+    // The export names the source project. Register that id so the import is a member.
+    fresh
+        .post(
+            "projects/init",
+            json!({
+                "project_id": project,
+                "repository": "local:e2e-journey",
+                "name": "E2E Journey",
+                "confirm_register": true
+            }),
+            &fresh_device,
+        )
+        .await;
+    let report = fresh.post("memories/import", export, &fresh_web).await;
+    assert_eq!(report["new"], 1, "{report}");
+    let again = fresh.get("memories/export", &fresh_web).await;
+    let imported = again["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["title"] == "Read the quartz selector")
+        .unwrap();
+    assert_eq!(imported["applies_when"], selectors, "{imported}");
+    fresh.finish().await;
+    app.finish().await;
+}
+
+/// D10-ADMIN-4. Password reset drops the old cookie and the old password; the new cookie's stats stay scoped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn d10_admin_4_reset_cookie_sees_only_visible_stats() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("proxy-admin").await;
+    let member = app.member(&admin, "proxy-member").await;
+    let admin_device = app.device(&admin, "admin").await;
+    let member_device = app.device(&member, "member").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &admin_device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.post(
+        "projects/init",
+        json!({"project_id": project, "repository": "local:e2e-journey"}),
+        &member_device,
+    )
+    .await;
+    app.save(
+        &admin_device,
+        with_project(
+            rule(
+                "Shared journey rule",
+                "Members can read the shared journey rule.",
+            ),
+            &project,
+        ),
+    )
+    .await;
+    app.save(
+        &admin_device,
+        json!({
+            "kind": "rule",
+            "scope": "global",
+            "title": "Observatory Thursday tour",
+            "summary": "The observatory runs a public tour every Thursday.",
+            "reason": "The Thursday tour is the public schedule."
+        }),
+    )
+    .await;
+    app.save(
+        &admin_device,
+        json!({
+            "kind": "rule",
+            "scope": "personal",
+            "title": "Private admin canary",
+            "summary": "The private admin canary stays on that account.",
+            "reason": "Only the admin should retrieve it."
+        }),
+    )
+    .await;
+    app.save(
+        &member_device,
+        json!({
+            "kind": "rule",
+            "scope": "personal",
+            "title": "Private member canary",
+            "summary": "The private member canary stays on that account.",
+            "reason": "Only the member should retrieve it."
+        }),
+    )
+    .await;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = app.router.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let input = json!({
+        "api": format!("http://{addr}"),
+        "adminEmail": "proxy-admin@example.test",
+        "memberEmail": "proxy-member@example.test",
+        "password": common::PASSWORD,
+        "newPassword": "reset horse battery staple",
+        "expectedTotal": 3,
+        "expectedScopes": {"global": 1, "personal": 1, "project": 1},
+        "hiddenTitle": "Private admin canary"
+    });
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/journeys/d10_admin_4_proxy.mjs"
+    );
+    let mut child = Command::new("node")
+        .arg("--experimental-strip-types")
+        .arg(script)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), input.to_string().as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    server.abort();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    app.finish().await;
+}

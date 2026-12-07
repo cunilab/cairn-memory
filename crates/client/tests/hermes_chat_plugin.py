@@ -670,6 +670,25 @@ class Gateway(Hermes):
         self.assertEqual(self.turn(provider), "")
         self.assertEqual(len(self.requests), before)
 
+    def test_d9_chat_1_reset_switches_room_and_drops_the_previous_scope(self):
+        # D9-CHAT-1. Reset, then the other room: a new session and a different chat hash.
+        # Coding (no chat scope) is the server journey; this is the adapter ordering.
+        self.route("telegram", "group-a", "group", session="room-a")
+        provider = self.provider("room-a")
+        self.turn(provider)
+        first = self.requests[-1][1]
+        self.end("room-a")
+        provider.on_session_end([])
+        self.finalize("room-a", new="room-b")
+        self.route("telegram", "group-b", "group", session="room-b")
+        provider = self.provider("room-b")
+        self.turn(provider)
+        second = self.requests[-1][1]
+        self.assertNotEqual(first["chat_context"]["chat_id_hash"], second["chat_context"]["chat_id_hash"])
+        self.assertNotEqual(first["session_id"], second["session_id"])
+        self.assertNotIn("group-a", json.dumps(self.requests))
+        self.assertNotIn("group-b", json.dumps(self.requests))
+
     def test_provider_without_the_plugin_load_keeps_chat_memory_off(self):
         sys.modules.pop("_cairn_memory_hermes", None)
         self.route()
