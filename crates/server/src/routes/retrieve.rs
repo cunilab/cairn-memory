@@ -5,8 +5,9 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::http::header::USER_AGENT;
-use cairn_core::account::{ClientKind, parse_user_agent};
+use cairn_core::account::{ClientKind, parse_user_agent, version_older};
 use cairn_core::capture::{ChatContext, WorkContext, redact_sensitive_content};
+use cairn_core::instructions::MAX_INSTRUCTION_BYTES;
 use cairn_core::memory::{Kind, Relation, Scope};
 use cairn_core::project::model::TEST_PROJECT_ABOUT;
 use cairn_core::retrieve::brief::BriefBudget;
@@ -35,6 +36,34 @@ fn hook_agent(headers: &HeaderMap) -> Option<String> {
         return None;
     }
     info.agent
+}
+
+/// One line for a hook whose Cairn client is older than this server.
+/// Hermes caches the instruction in its system prompt, so it is not reminded here.
+/// The configured text is never cut to make the line fit.
+fn update_reminder(headers: &HeaderMap, instruction: &str) -> Option<String> {
+    if instruction.is_empty() {
+        return None;
+    }
+    let info = headers
+        .get(USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_user_agent)?;
+    if info.kind != Some(ClientKind::Hook) || info.agent.as_deref() == Some("hermes") {
+        return None;
+    }
+    let client = info.version.as_deref()?;
+    if !version_older(client, crate::VERSION) {
+        return None;
+    }
+    let reminder = format!(
+        "Cairn {client} is older than the server {}. Ask the user to run cairn update.",
+        crate::VERSION
+    );
+    if instruction.len() + 1 + reminder.len() > MAX_INSTRUCTION_BYTES {
+        return None;
+    }
+    Some(reminder)
 }
 
 fn five() -> usize {
@@ -321,6 +350,7 @@ async fn chat_project(
 pub async fn brief(
     State(state): State<AppState>,
     Agent(account): Agent,
+    headers: HeaderMap,
     Json(body): Json<Brief>,
 ) -> Result<Json<Value>, ApiError> {
     let mut context = body.context.unwrap_or_default();
@@ -364,8 +394,13 @@ pub async fn brief(
             .store
             .effective_instructions(&account.person_id, context.project_id.as_deref())
             .await?;
+        let mut session_instruction = instructions.session_instruction.text;
+        if let Some(reminder) = update_reminder(&headers, &session_instruction) {
+            session_instruction.push(' ');
+            session_instruction.push_str(&reminder);
+        }
         reply["instructions"] = json!({
-            "session_instruction": instructions.session_instruction.text,
+            "session_instruction": session_instruction,
             "stop_nudge": instructions.stop_nudge.text,
         });
     }

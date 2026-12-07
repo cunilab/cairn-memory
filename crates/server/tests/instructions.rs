@@ -418,3 +418,128 @@ async fn off_disables_the_ask() {
     );
     app.finish().await;
 }
+
+fn update_line(client: &str, server: &str) -> String {
+    format!("Cairn {client} is older than the server {server}. Ask the user to run cairn update.")
+}
+
+async fn brief_as(app: &App, device: &str, body: Value, user_agent: Option<&str>) -> Value {
+    let headers: Vec<(&str, &str)> = user_agent
+        .map(|agent| vec![("user-agent", agent)])
+        .unwrap_or_default();
+    let (status, reply) = app
+        .send_with("POST", "session/brief", body, Some(device), &headers)
+        .await;
+    assert_eq!(status, 200, "{reply}");
+    reply
+}
+
+#[tokio::test]
+async fn an_older_hook_is_told_to_ask_for_cairn_update() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let server = cairn_server::VERSION;
+    let base = cairn_core::instructions::DEFAULT_SESSION_INSTRUCTION;
+    let body = json!({"session_id": "upd"});
+    let line = update_line("0.0.1", server);
+
+    let old = brief_as(
+        &app,
+        &device,
+        body.clone(),
+        Some("cairn/0.0.1 (claude; hook)"),
+    )
+    .await;
+    assert_eq!(
+        old["instructions"]["session_instruction"].as_str().unwrap(),
+        format!("{base} {line}")
+    );
+
+    let same_ua = format!("cairn/{server} (claude; hook)");
+    let same = brief_as(&app, &device, body.clone(), Some(&same_ua)).await;
+    assert_eq!(old["brief"], same["brief"]);
+    assert_eq!(
+        old["instructions"]["stop_nudge"],
+        same["instructions"]["stop_nudge"]
+    );
+    assert_eq!(same["instructions"]["session_instruction"], base);
+
+    let unchanged = [
+        "cairn/999.0.0 (claude; hook)".to_owned(),
+        "cairn/0.0.1 (claude; mcp)".to_owned(),
+        "cairn/0.0.1 (claude; cli)".to_owned(),
+        "cairn/0.0.1 (hermes; hook)".to_owned(),
+        "curl/8.0".to_owned(),
+        "cairn/not.a.version (claude; hook)".to_owned(),
+    ];
+    for ua in &unchanged {
+        let reply = brief_as(&app, &device, body.clone(), Some(ua)).await;
+        assert_eq!(reply["instructions"]["session_instruction"], base, "{ua}");
+    }
+    let missing = brief_as(&app, &device, body.clone(), None).await;
+    assert_eq!(missing["instructions"]["session_instruction"], base);
+
+    let suffix = "0.0.1-dev";
+    let suffix_ua = format!("cairn/{suffix} (claude; hook)");
+    let suffixed = brief_as(&app, &device, body.clone(), Some(&suffix_ua)).await;
+    assert!(
+        cairn_core::account::version_older(suffix, server),
+        "0.0.1-dev must follow version_older against {server}"
+    );
+    assert_eq!(
+        suffixed["instructions"]["session_instruction"]
+            .as_str()
+            .unwrap(),
+        format!("{base} {}", update_line(suffix, server))
+    );
+
+    let chat = brief_as(
+        &app,
+        &device,
+        json!({
+            "session_id": format!("hchat_{}", "c".repeat(32)),
+            "context": {"chat": {"platform": "slack", "kind": "group", "chat_id_hash": "d".repeat(64)}}
+        }),
+        Some("cairn/0.0.1 (claude; hook)"),
+    )
+    .await;
+    assert!(chat["instructions"]["session_instruction"].is_null());
+    assert_eq!(
+        chat["instructions"]["chat_instruction"],
+        cairn_core::instructions::DEFAULT_CHAT_INSTRUCTION
+    );
+
+    let overhead = 1 + line.len();
+    let ascii = "a".repeat(600 - overhead + 1);
+    assert!(ascii.len() <= 600 && ascii.len() + overhead > 600);
+    app.post(
+        "agent-instructions",
+        json!({"session_instruction": ascii}),
+        &admin,
+    )
+    .await;
+    let long = brief_as(
+        &app,
+        &device,
+        body.clone(),
+        Some("cairn/0.0.1 (claude; hook)"),
+    )
+    .await;
+    assert_eq!(long["instructions"]["session_instruction"], ascii);
+
+    let marks = (600 - overhead) / 2 + 1;
+    let multi = "é".repeat(marks);
+    assert!(multi.len() <= 600);
+    assert!(multi.len() + overhead > 600);
+    assert!(multi.chars().count() + overhead <= 600);
+    app.post(
+        "agent-instructions",
+        json!({"session_instruction": multi}),
+        &admin,
+    )
+    .await;
+    let wide = brief_as(&app, &device, body, Some("cairn/0.0.1 (claude; hook)")).await;
+    assert_eq!(wide["instructions"]["session_instruction"], multi);
+    app.finish().await;
+}
