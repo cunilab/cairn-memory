@@ -2273,7 +2273,7 @@ async fn ended_session_writes_handoff_and_no_session_note() {
 }
 
 #[tokio::test]
-async fn digest_is_project_candidate_with_note_ttl() {
+async fn repeated_distillation_creates_no_session_digest() {
     use cairn_core::memory::Kind;
     use cairn_store::memory::ListFilter;
 
@@ -2580,7 +2580,7 @@ async fn system_redistill_does_not_confirm_candidate_or_increment_proof_count() 
 }
 
 #[tokio::test]
-async fn checkpoints_write_only_notes_handoff_and_digest_written_on_end_or_sweep() {
+async fn checkpoints_defer_handoff_until_end_or_idle_and_never_write_digest() {
     let Some(db) = TestDb::new().await else {
         return;
     };

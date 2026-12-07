@@ -1039,7 +1039,7 @@ async fn brief_and_concurrent_topics_share_a_trusted_eight_card_budget() {
 }
 
 #[tokio::test]
-async fn brief_ranks_proven_ahead_of_recency_and_recent_file_matches() {
+async fn brief_includes_proven_gotcha_and_omits_unproven_recent_file_match() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;
     let device = app.device(&admin, "laptop").await;

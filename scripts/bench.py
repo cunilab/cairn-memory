@@ -803,7 +803,7 @@ def main():
         for key in ("dec-queue-postgres", "got-migration-lock", "proc-release", "sess-typst"):
             shaped, wire, text = mcp.tool("memory_get", ids=[ids[key]])
             get.append(wire)
-        calls["memory_get"] = dict(stats(get), note="decision, gotcha, procedure, note; one id per call")
+        calls["memory_get"] = dict(stats(get), note="decision, gotcha, procedure, fact; one id per call")
         mcp.close()
         mcp = None
 
@@ -826,24 +826,36 @@ def main():
             if args.dump_injected:
                 with open(args.dump_injected, "a", encoding="utf-8") as dump:
                     dump.write(f"--- {event} {extra.get('tool_input', {}).get('file_path', '')}\n{injected}\n")
-            return {"event": event, "stdout_bytes": blen(out), "injected_bytes": blen(injected), "injected_tokens_est": est_tokens(blen(injected))}
+            record = {"event": event, "stdout_bytes": blen(out), "injected_bytes": blen(injected), "injected_tokens_est": est_tokens(blen(injected))}
+            return record, injected
 
         fetched_before = int(sql("select coalesce(sum(fetched), 0) from cairn.usage") or 0)
-        events = [hook("SessionStart", source="startup")]
+        start, _start_text = hook("SessionStart", source="startup")
+        # A6 delivers the brief on the first prompt, not on SessionStart.
+        prompt, prompt_text = hook("UserPromptSubmit", prompt="hello")
+        if "Cairn memory data" not in prompt_text:
+            raise RuntimeError("the first UserPromptSubmit did not deliver the brief")
+        events = [start, prompt]
         for path in EDIT_FILES:
-            events.append(dict(hook("PostToolUse", tool_name="Edit",
-                                    tool_input={"file_path": path, "old_string": "a", "new_string": "b"},
-                                    tool_response={"success": True}), file=path))
+            record, _text = hook("PostToolUse", tool_name="Edit",
+                                 tool_input={"file_path": path, "old_string": "a", "new_string": "b"},
+                                 tool_response={"success": True})
+            events.append(dict(record, file=path))
         # A failed `cargo test`, an edit, then it passes: step 6 distills a fail -> fix gotcha from it.
-        bash = lambda exit_code, **response: hook("PostToolUse", tool_name="Bash", tool_input={"command": "cargo test"},
-                                                  tool_response=dict(exit_code=exit_code, **response))
+        def bash(exit_code, **response):
+            record, _text = hook("PostToolUse", tool_name="Bash", tool_input={"command": "cargo test"},
+                                 tool_response=dict(exit_code=exit_code, **response))
+            return record
         events.append(dict(bash(1, stderr="error[E0308]: mismatched types in src/billing/money.rs"), file="cargo test (exit 1)"))
-        events.append(dict(hook("PostToolUse", tool_name="Edit",
-                                tool_input={"file_path": "src/billing/money.rs", "old_string": "b", "new_string": "fixed"},
-                                tool_response={"success": True}), file="src/billing/money.rs"))
+        record, _text = hook("PostToolUse", tool_name="Edit",
+                             tool_input={"file_path": "src/billing/money.rs", "old_string": "b", "new_string": "fixed"},
+                             tool_response={"success": True})
+        events.append(dict(record, file="src/billing/money.rs"))
         events.append(dict(bash(0, stdout="test result: ok"), file="cargo test (exit 0)"))
-        events.append(hook("PreCompact", trigger="auto"))
-        events.append(hook("Stop", stop_hook_active=False))
+        compact, _text = hook("PreCompact", trigger="auto")
+        events.append(compact)
+        stop, _text = hook("Stop", stop_hook_active=False)
+        events.append(stop)
         total = sum(e["injected_bytes"] for e in events)
         usage_delta = int(sql("select coalesce(sum(fetched), 0) from cairn.usage") or 0) - fetched_before
         # SessionEnd injects nothing; it closes the session. Wait for the distill job and the link jobs its
@@ -874,8 +886,9 @@ def main():
             "total_injected_bytes": total,
             "total_injected_tokens_est": est_tokens(total),
             "session_start_bytes": events[0]["injected_bytes"],
-            "post_tool_use_bytes": sum(e["injected_bytes"] for e in events[1:-1]),
-            "note": "SessionStart + 10 Edit PostToolUse on distinct files + a failing and a passing cargo test around one more edit + PreCompact + Stop, bytes of additionalContext",
+            # The first prompt is in total_injected_bytes. This key stays the bytes of the events after it and before Stop.
+            "post_tool_use_bytes": sum(e["injected_bytes"] for e in events if e["event"] not in ("SessionStart", "UserPromptSubmit", "Stop")),
+            "note": "SessionStart + first UserPromptSubmit (the brief) + 10 Edit PostToolUse on distinct files + a failing and a passing cargo test around one more edit + PreCompact + Stop, bytes of additionalContext",
         }
 
         # Fixed per-session cost for an agent that loads the whole MCP surface eagerly vs deferred.

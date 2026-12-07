@@ -64,23 +64,27 @@ async fn login_runs_verify_on_every_path() {
     let mut wrong = Vec::new();
     for i in 0..5 {
         let started = Instant::now();
-        app.send(
-            "POST",
-            "auth/login",
-            json!({"email": format!("nobody{i}@example.test"), "password": "wrong password here"}),
-            None,
-        )
-        .await;
+        let (status, body) = app
+            .send(
+                "POST",
+                "auth/login",
+                json!({"email": format!("nobody{i}@example.test"), "password": "wrong password here"}),
+                None,
+            )
+            .await;
         unknown.push(started.elapsed().as_secs_f64());
+        assert_eq!(status, 401, "unknown email: {body}");
         let started = Instant::now();
-        app.send(
-            "POST",
-            "auth/login",
-            json!({"email": "user@example.test", "password": "wrong password here"}),
-            None,
-        )
-        .await;
+        let (status, body) = app
+            .send(
+                "POST",
+                "auth/login",
+                json!({"email": "user@example.test", "password": "wrong password here"}),
+                None,
+            )
+            .await;
         wrong.push(started.elapsed().as_secs_f64());
+        assert_eq!(status, 401, "wrong password: {body}");
     }
     let (unknown, wrong) = (median(unknown), median(wrong));
     assert!(

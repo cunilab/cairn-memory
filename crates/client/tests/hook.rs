@@ -1349,7 +1349,7 @@ fn skipped_oversized_brief_does_not_hide_a_later_correction() {
 }
 
 #[test]
-fn start_injects_brief_only_and_end_after_work() {
+fn first_prompt_injects_brief_and_session_end_cleans_up() {
     let server = fake();
     let env = Env::new("hook-start", &server.url);
     let startup = env.run(
@@ -1401,7 +1401,7 @@ fn start_injects_brief_only_and_end_after_work() {
 }
 
 #[test]
-fn session_start_reports_repo_state() {
+fn first_prompt_reports_repo_state() {
     let check = json!({"project_id": "prj_demo", "branch": "main",
                        "files": ["keep.txt", "gone.txt", "new.txt"], "symbols": ["keep_symbol", "gone_symbol"]});
     let reply = check.clone();
@@ -3594,7 +3594,7 @@ fn start_appends_one_instruction_line_only_in_an_initialised_repo() {
 }
 
 #[test]
-fn start_gives_the_line_even_when_the_project_has_no_brief_yet() {
+fn first_prompt_delivers_instruction_when_brief_empty() {
     let server = fake_with(|_, request| {
         if request.path.ends_with("/brief") {
             return (200, json!({"brief": ""}).to_string());

@@ -688,7 +688,7 @@ fn unit(index: usize) -> Vec<f32> {
 }
 
 #[tokio::test]
-async fn saving_an_expired_note_again_makes_it_live() {
+async fn legacy_note_with_past_expiry_stays_readable_across_duplicate_save() {
     let Some(db) = TestDb::new().await else {
         return;
     };
