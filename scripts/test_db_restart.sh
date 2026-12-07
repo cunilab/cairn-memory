@@ -49,7 +49,7 @@ docker run -d --name "$container" \
   pgvector/pgvector:pg17 >/dev/null
 
 i=0
-while [ "$i" -lt 80 ]; do
+while [ "$i" -lt 200 ]; do
   if docker exec "$container" pg_isready -U cairn >/dev/null 2>&1; then
     break
   fi
@@ -58,6 +58,7 @@ while [ "$i" -lt 80 ]; do
 done
 if ! docker exec "$container" pg_isready -U cairn >/dev/null 2>&1; then
   printf '%s\n' "container $container did not become ready" >&2
+  docker logs "$container" >&2 || true
   exit 1
 fi
 
@@ -96,7 +97,7 @@ ensure_server() {
 
 wait_db() {
   i=0
-  while [ "$i" -lt 80 ]; do
+  while [ "$i" -lt 200 ]; do
     if docker exec "$container" pg_isready -U cairn >/dev/null 2>&1; then
       return 0
     fi

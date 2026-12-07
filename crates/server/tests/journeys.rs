@@ -1120,3 +1120,671 @@ async fn d13_bound_5_outside_filename_adds_no_sentinel() {
     }
     app.finish().await;
 }
+
+fn room(mark: &str, kind: &str) -> Value {
+    json!({
+        "platform": "matrix",
+        "kind": kind,
+        "chat_id_hash": mark.repeat(64)
+    })
+}
+
+fn gotcha(title: &str, summary: &str) -> Value {
+    json!({
+        "kind": "gotcha",
+        "scope": "personal",
+        "title": title,
+        "summary": summary,
+        "reason": "The journey needs a reason that is long enough.",
+        "fields": {"symptom": "the build stops", "cause": "a stale lock", "fix": "clear the lock"}
+    })
+}
+
+/// D14-AUD-1. The same spelling in a private account, an unjoined project and another chat
+/// is returned only to the principal who may see that row.
+#[tokio::test]
+async fn d14_aud_1_search_keeps_each_marker_in_its_scope() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("search-a").await;
+    let bob = app.member(&admin, "search-b").await;
+    let cara = app.member(&admin, "search-c").await;
+    let a = app.device(&admin, "a").await;
+    let b = app.device(&bob, "b").await;
+    let c = app.device(&cara, "c").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &c,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let spelling = fact(
+        "Quartz search marker",
+        "The quartz search marker is the shared spelling.",
+    );
+    let private_id = app.save(&b, spelling.clone()).await;
+    let mut unjoined = spelling.clone();
+    unjoined["scope"] = json!("project");
+    unjoined["context"] = json!({"project_id": project, "repository": "local:e2e-journey"});
+    let unjoined_id = app.save(&c, unjoined).await;
+    let mut chat_body = spelling;
+    chat_body["context"] = json!({"chat": room("a", "group")});
+    let chat_id = app.save(&a, chat_body).await;
+    let search = |token: &str, context: Value| {
+        let app = &app;
+        let token = token.to_owned();
+        async move {
+            ids(&app
+                .post(
+                    "search",
+                    json!({"query": "quartz search marker", "context": context}),
+                    &token,
+                )
+                .await)
+        }
+    };
+    let other_chat = search(&a, json!({"chat": room("b", "group")})).await;
+    assert!(!other_chat.contains(&chat_id), "{other_chat:?}");
+    assert!(!other_chat.contains(&private_id) && !other_chat.contains(&unjoined_id));
+    assert_eq!(
+        search(&a, json!({"chat": room("a", "group")})).await,
+        vec![chat_id.clone()]
+    );
+    assert_eq!(search(&b, json!({})).await, vec![private_id.clone()]);
+    let cara_hits = search(&c, json!({"project_id": project})).await;
+    assert!(cara_hits.contains(&unjoined_id), "{cara_hits:?}");
+    assert!(!cara_hits.contains(&private_id) && !cara_hits.contains(&chat_id));
+    app.finish().await;
+}
+
+/// D14-AUD-2. Get returns the caller's row only. Missing ids carry no foreign title.
+#[tokio::test]
+async fn d14_aud_2_get_omits_foreign_and_unjoined_titles() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("get-a").await;
+    let bob = app.member(&admin, "get-b").await;
+    let cara = app.member(&admin, "get-c").await;
+    let a = app.device(&admin, "a").await;
+    let b = app.device(&bob, "b").await;
+    let c = app.device(&cara, "c").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &c,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let own = app
+        .save(
+            &a,
+            fact("Own quartz get marker", "The owner can read this row."),
+        )
+        .await;
+    let foreign = app
+        .save(
+            &b,
+            fact(
+                "Foreign quartz get marker",
+                "The other account keeps this row.",
+            ),
+        )
+        .await;
+    let mut unjoined = fact(
+        "Unjoined quartz get marker",
+        "The other project keeps this row.",
+    );
+    unjoined["scope"] = json!("project");
+    unjoined["context"] = json!({"project_id": project});
+    let unjoined = app.save(&c, unjoined).await;
+    let got = app
+        .post(
+            "get",
+            json!({
+                "ids": [own, foreign, unjoined],
+                "context": {"chat": room("a", "group")}
+            }),
+            &a,
+        )
+        .await;
+    let seen = ids(&json!({"results": got["memories"].clone()}));
+    assert_eq!(seen, vec![own.clone()]);
+    hides(&got, "Foreign quartz get marker");
+    hides(&got, "Unjoined quartz get marker");
+    let missing = got["missing"].to_string();
+    assert!(
+        missing.contains(&foreign) && missing.contains(&unjoined),
+        "{got}"
+    );
+    let own_again = app.post("get", json!({"ids": [own]}), &a).await;
+    assert_eq!(own_again["memories"][0]["title"], "Own quartz get marker");
+    app.finish().await;
+}
+
+/// D14-AUD-3. The same session string under two accounts does not deduplicate across them.
+#[tokio::test]
+async fn d14_aud_3_shared_session_string_stays_per_account() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("brief-a").await;
+    let bob = app.member(&admin, "brief-b").await;
+    let a = app.device(&admin, "a-main").await;
+    let a2 = app.device(&admin, "a-other").await;
+    let b = app.device(&bob, "b").await;
+    let own = "Aardvark private brief marker";
+    let other = "Barracuda private brief marker";
+    app.save(&a, rule(own, "The first account keeps this rule."))
+        .await;
+    app.save(&b, rule(other, "The second account keeps this rule."))
+        .await;
+    let brief = |token: &str, session: &str| {
+        let app = &app;
+        let token = token.to_owned();
+        let session = session.to_owned();
+        async move {
+            app.post(
+                "session/brief",
+                json!({"session_id": session, "context": {}}),
+                &token,
+            )
+            .await
+        }
+    };
+    // The same session string under both accounts. A second device uses a fresh session:
+    // the shared string is already spent for A, and a spent card is not a denial.
+    let first = brief(&a, "d14-aud-3-shared").await;
+    let second = brief(&b, "d14-aud-3-shared").await;
+    let again = brief(&a2, "d14-aud-3-device").await;
+    assert!(first["brief"].as_str().unwrap().contains(own), "{first}");
+    hides(&first, other);
+    assert!(
+        second["brief"].as_str().unwrap().contains(other),
+        "{second}"
+    );
+    hides(&second, own);
+    assert!(again["brief"].as_str().unwrap().contains(own), "{again}");
+    hides(&again, other);
+    app.finish().await;
+}
+
+/// D14-AUD-4. The same path in three scopes does not leak a foreign note.
+#[tokio::test]
+async fn d14_aud_4_topic_omits_the_foreign_path_marker() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("topic-a").await;
+    let bob = app.member(&admin, "topic-b").await;
+    let cara = app.member(&admin, "topic-c").await;
+    let a = app.device(&admin, "a").await;
+    let b = app.device(&bob, "b").await;
+    let c = app.device(&cara, "c").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &c,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let note = |title: &str| {
+        let mut body = gotcha(title, "Hold the quartz lock before the nightly build.");
+        body["context"] = json!({"files": ["src/quartz.rs"]});
+        body
+    };
+    app.save(&a, note("Private quartz path marker")).await;
+    app.save(&b, note("Foreign quartz path marker")).await;
+    let mut unjoined = note("Unjoined quartz path marker");
+    unjoined["scope"] = json!("project");
+    unjoined["context"] = json!({"files": ["src/quartz.rs"], "project_id": project});
+    app.save(&c, unjoined).await;
+    let topic = |token: &str, session: &str| {
+        let app = &app;
+        let token = token.to_owned();
+        let session = session.to_owned();
+        async move {
+            app.post(
+                "session/topic",
+                json!({"path": "src/quartz.rs", "session_id": session, "context": {}}),
+                &token,
+            )
+            .await
+        }
+    };
+    let mine = topic(&a, "d14-aud-4-a").await;
+    assert!(
+        mine.to_string().contains("Private quartz path marker"),
+        "{mine}"
+    );
+    hides(&mine, "Foreign quartz path marker");
+    hides(&mine, "Unjoined quartz path marker");
+    let theirs = topic(&b, "d14-aud-4-b").await;
+    assert!(
+        theirs.to_string().contains("Foreign quartz path marker"),
+        "{theirs}"
+    );
+    hides(&theirs, "Private quartz path marker");
+    app.finish().await;
+}
+
+/// D14-AUD-5. Command recall in another room omits the private coding gotcha and that room's note.
+#[tokio::test]
+async fn d14_aud_5_command_recall_omits_the_other_room() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("command-a").await;
+    let device = app.device(&admin, "laptop").await;
+    let private = "Private quartz command warning";
+    let room_title = "Room quartz command warning";
+    let mut coding = gotcha(private, "Error: stale quartz latch cache");
+    coding["context"] = json!({"commands": ["cargo quartz nightly"]});
+    app.save(&device, coding).await;
+    let mut room_note = gotcha(room_title, "The room keeps its own quartz warning.");
+    room_note["context"] = json!({
+        "commands": ["cargo quartz nightly"],
+        "chat": room("a", "group")
+    });
+    app.save(&device, room_note).await;
+    let recall = |session: &str, chat: Option<Value>| {
+        let app = &app;
+        let token = device.clone();
+        let session = session.to_owned();
+        async move {
+            let mut body = json!({
+                "session_id": session,
+                "command": "cargo quartz nightly"
+            });
+            if let Some(chat) = chat {
+                body["chat"] = chat;
+            }
+            app.post("session/command-recall", body, &token).await
+        }
+    };
+    let coding = recall("d14-aud-5-code", None).await;
+    assert!(
+        coding["text"].as_str().unwrap().contains(private),
+        "{coding}"
+    );
+    let other = recall(
+        &format!("hchat_{}", "b".repeat(32)),
+        Some(room("b", "group")),
+    )
+    .await;
+    hides(&other, private);
+    hides(&other, room_title);
+    let found = app
+        .post(
+            "search",
+            json!({"query": "room quartz command warning", "context": {"chat": room("a", "group")}}),
+            &device,
+        )
+        .await;
+    assert!(found.to_string().contains(room_title), "{found}");
+    app.finish().await;
+}
+
+/// D14-AUD-7. Prompt recall in a room or DM omits a private title used in a coding session.
+#[tokio::test]
+async fn d14_aud_7_prompt_recall_omits_the_private_title() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("prompt-a").await;
+    let device = app.device(&admin, "laptop").await;
+    let title = "Keep the quartz prompt marker";
+    app.save(
+        &device,
+        rule(title, "Keep the quartz prompt marker in coding."),
+    )
+    .await;
+    let recall = |session: &str, chat: Option<Value>| {
+        let app = &app;
+        let token = device.clone();
+        let session = session.to_owned();
+        async move {
+            let mut body = json!({
+                "session_id": session,
+                "prompt": "Please keep the quartz prompt marker"
+            });
+            if let Some(chat) = chat {
+                body["context"] = json!({"chat": chat});
+            }
+            app.post("session/prompt-recall", body, &token).await
+        }
+    };
+    let coding = recall("d14-aud-7-code", None).await;
+    assert!(coding["text"].as_str().unwrap().contains(title), "{coding}");
+    for (session, chat) in [
+        (format!("hchat_{}", "a".repeat(32)), room("a", "group")),
+        (format!("hchat_{}", "c".repeat(32)), room("c", "dm")),
+    ] {
+        let reply = recall(&session, Some(chat)).await;
+        hides(&reply, title);
+    }
+    app.finish().await;
+}
+
+/// D14-AUD-9. Another web account's pin summary omits the owner's pin and its counts.
+#[tokio::test]
+async fn d14_aud_9_pins_omit_the_other_owner() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("pin-a").await;
+    let bob = app.member(&admin, "pin-b").await;
+    let device = app.device(&admin, "laptop").await;
+    let title = "Private quartz pin marker";
+    let id = app
+        .save(&device, rule(title, "The owner pins this rule."))
+        .await;
+    app.post(
+        &format!("memories/{id}/pin"),
+        json!({"pinned": true}),
+        &admin,
+    )
+    .await;
+    let mine = app.get("memories/pins", &admin).await;
+    let theirs = app.get("memories/pins", &bob).await;
+    assert!(
+        mine["shown_ids"].to_string().contains(&id)
+            || mine["omitted_ids"].to_string().contains(&id),
+        "{mine}"
+    );
+    assert!(mine["personal_total"].as_u64().unwrap() >= 1, "{mine}");
+    hides(&theirs, title);
+    hides(&theirs, &id);
+    assert_eq!(theirs["personal_total"], 0, "{theirs}");
+    assert_eq!(theirs["personal_shown"], 0, "{theirs}");
+    app.finish().await;
+}
+
+/// D14-AUD-10. A member export omits another account's private rows, including a supersedes chain.
+#[tokio::test]
+async fn d14_aud_10_export_omits_the_private_lineage() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("export-a").await;
+    let bob = app.member(&admin, "export-b").await;
+    let device = app.device(&admin, "laptop").await;
+    let older = app
+        .save(
+            &device,
+            fact(
+                "Private quartz export older",
+                "The older private row stays with the owner.",
+            ),
+        )
+        .await;
+    let mut newer = fact(
+        "Private quartz export newer",
+        "The newer private row replaces the older one.",
+    );
+    newer["supersedes"] = json!(older);
+    let newer = app.save(&device, newer).await;
+    let owner = app.get("memories/export", &admin).await;
+    let member = app.get("memories/export", &bob).await;
+    assert!(
+        owner.to_string().contains(&older) && owner.to_string().contains(&newer),
+        "{owner}"
+    );
+    hides(&member, "Private quartz export older");
+    hides(&member, "Private quartz export newer");
+    hides(&member, &older);
+    hides(&member, &newer);
+    app.finish().await;
+}
+
+/// D14-AUD-11. Console search and memory detail hide another person's private text.
+#[tokio::test]
+async fn d14_aud_11_console_omits_the_foreign_private_text() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("console-a").await;
+    let bob = app.member(&admin, "console-b").await;
+    let device = app.device(&admin, "laptop").await;
+    let title = "Private quartz console marker";
+    let id = app
+        .save(
+            &device,
+            fact(title, "The console marker stays with the owner."),
+        )
+        .await;
+    let own_list = app
+        .get("console/memories?q=quartz%20console%20marker", &admin)
+        .await;
+    let own = app.get(&format!("memories/{id}"), &admin).await;
+    assert!(own_list.to_string().contains(title), "{own_list}");
+    assert_eq!(own["title"], title);
+    let (list_status, list) = app
+        .send(
+            "GET",
+            "console/memories?q=quartz%20console%20marker",
+            json!(null),
+            Some(&bob),
+        )
+        .await;
+    let (detail_status, detail) = app
+        .send("GET", &format!("memories/{id}"), json!(null), Some(&bob))
+        .await;
+    assert_eq!(list_status, 200, "{list}");
+    hides(&list, title);
+    assert_eq!(detail_status, 404, "{detail}");
+    hides(&detail, title);
+    app.finish().await;
+}
+
+/// D14-AUD-12. After settle, the graph omits the other cohort's node and any edge to it.
+#[tokio::test]
+async fn d14_aud_12_graph_omits_the_other_cohort() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("graph-a").await;
+    let bob = app.member(&admin, "graph-b").await;
+    let a = app.device(&admin, "a").await;
+    let b = app.device(&bob, "b").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &b,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut private = fact(
+        "Private quartz graph marker",
+        "The private graph row cites the shared file name.",
+    );
+    private["context"] = json!({"files": ["src/same.rs"]});
+    let private_id = app.save(&a, private).await;
+    let mut foreign = fact(
+        "Foreign quartz graph marker",
+        "The unjoined project cites the same file name.",
+    );
+    foreign["scope"] = json!("project");
+    foreign["context"] = json!({"files": ["src/same.rs"], "project_id": project});
+    let foreign_id = app.save(&b, foreign).await;
+    app.settle().await;
+    let mine = app.get("graph", &a).await;
+    let theirs = app.get("graph", &b).await;
+    assert!(mine.to_string().contains(&private_id), "{mine}");
+    hides(&mine, &foreign_id);
+    hides(&mine, "Foreign quartz graph marker");
+    assert!(theirs.to_string().contains(&foreign_id), "{theirs}");
+    hides(&theirs, &private_id);
+    hides(&theirs, "Private quartz graph marker");
+    app.finish().await;
+}
+
+/// D14-AUD-13. An ordinary member is denied admin fix and search reads, with no private text.
+#[tokio::test]
+async fn d14_aud_13_admin_routes_omit_foreign_evidence() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("fixes-admin").await;
+    let owner_web = app.member(&admin, "fixes-owner").await;
+    let other = app.member(&admin, "fixes-other").await;
+    let device = app.device(&owner_web, "laptop").await;
+    let title = "Private quartz fix marker";
+    let body = fact(title, "Agents keep saving the private quartz fix marker.");
+    let id = app.save(&device, body.clone()).await;
+    assert_eq!(app.post("remember", body.clone(), &device).await["id"], id);
+    assert_eq!(app.post("remember", body, &device).await["id"], id);
+    app.db.store.fixes_nightly(true, "0.1.17").await.unwrap();
+    let fixes = app.get("admin/fixes", &admin).await;
+    let fix_id = fixes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["detector"] == "F13" && row["subject_id"] == id)
+        .and_then(|row| row["fix_id"].as_str())
+        .unwrap_or_else(|| panic!("no F13 for {id}: {fixes}"))
+        .to_owned();
+    let opened = app.get(&format!("admin/fixes/{fix_id}"), &admin).await;
+    assert!(opened.to_string().contains(&id), "{opened}");
+    hides(&opened, title);
+    let own = app.get(&format!("memories/{id}"), &owner_web).await;
+    assert_eq!(own["title"], title);
+    for path in [format!("admin/fixes/{fix_id}"), "admin/searches".to_owned()] {
+        let (status, body) = app.send("GET", &path, json!(null), Some(&other)).await;
+        assert_eq!(status, 403, "{path} {body}");
+        hides(&body, title);
+        hides(&body, "Agents keep saving the private quartz fix marker.");
+    }
+    assert_eq!(
+        app.send("GET", "admin/searches", json!(null), Some(&admin))
+            .await
+            .0,
+        200
+    );
+    app.finish().await;
+}
+
+/// D16-CUR-6. Forgetting the middle of A→B→C hides B. There is no restore route for one memory.
+#[tokio::test]
+async fn d16_cur_6_forgotten_middle_hides_its_text() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("chain").await;
+    let device = app.device(&admin, "laptop").await;
+    let predecessor = "Chain quartz predecessor";
+    let middle = "Chain quartz middle";
+    let successor = "Chain quartz successor";
+    let a = app
+        .save(
+            &device,
+            fact(predecessor, "The predecessor text stays visible."),
+        )
+        .await;
+    let mut b_body = fact(middle, "The middle text must stay hidden after forget.");
+    b_body["supersedes"] = json!(a);
+    let b = app.save(&device, b_body).await;
+    let mut c_body = fact(successor, "The successor text stays visible.");
+    c_body["supersedes"] = json!(b);
+    let c = app.save(&device, c_body).await;
+    app.post("forget", json!({"id": b}), &device).await;
+    let got = app.post("get", json!({"ids": [a, b, c]}), &device).await;
+    let seen = ids(&json!({"results": got["memories"].clone()}));
+    assert!(seen.contains(&a) && seen.contains(&c), "{got}");
+    assert!(!seen.contains(&b), "{got}");
+    hides(&got, middle);
+    hides(&got, "The middle text must stay hidden after forget.");
+    let graph = app.get("graph", &device).await;
+    assert!(
+        graph.to_string().contains(&a) && graph.to_string().contains(&c),
+        "{graph}"
+    );
+    hides(&graph, &b);
+    hides(&graph, middle);
+    let (status, restore) = app
+        .send(
+            "POST",
+            &format!("memories/{b}/restore"),
+            json!({}),
+            Some(&device),
+        )
+        .await;
+    assert_eq!(status, 404, "{restore}");
+    let a_status: String = sqlx::query_scalar("SELECT status FROM memories WHERE memory_id = $1")
+        .bind(&a)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap();
+    let c_status: String = sqlx::query_scalar("SELECT status FROM memories WHERE memory_id = $1")
+        .bind(&c)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap();
+    println!("D16-CUR-6 predecessor {a_status} successor {c_status}");
+    app.finish().await;
+}
+
+/// D18-WEB-8. After a transfer, the previous owner's still-valid web session cannot archive.
+#[tokio::test]
+async fn d18_web_8_old_owner_cannot_archive() {
+    require_db();
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("archive-admin").await;
+    let owner_web = app.member(&admin, "archive-old").await;
+    let next_web = app.member(&admin, "archive-new").await;
+    let owner = app.device(&owner_web, "old-laptop").await;
+    let next = app.device(&next_web, "new-laptop").await;
+    let next_id = app.get("auth/me", &next_web).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-journey", "name": "E2E Journey"}),
+            &owner,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.post(
+        "projects/init",
+        json!({"project_id": project, "repository": "local:e2e-journey"}),
+        &next,
+    )
+    .await;
+    app.post(
+        &format!("projects/{project}/ownership"),
+        json!({"person_id": next_id}),
+        &owner_web,
+    )
+    .await;
+    let (status, reply) = app
+        .send(
+            "POST",
+            &format!("projects/{project}/archive"),
+            json!(null),
+            Some(&owner_web),
+        )
+        .await;
+    println!("D18-WEB-8 status {status} body {reply}");
+    assert!((400..500).contains(&status), "{status} {reply}");
+    let still_open: bool =
+        sqlx::query_scalar("SELECT archived_at IS NULL FROM projects WHERE project_id = $1")
+            .bind(&project)
+            .fetch_one(app.db.store.pool())
+            .await
+            .unwrap();
+    assert!(still_open, "the stale session archived the project");
+    let owner_now: String =
+        sqlx::query_scalar("SELECT owner_id FROM projects WHERE project_id = $1")
+            .bind(&project)
+            .fetch_one(app.db.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(owner_now, next_id);
+    app.finish().await;
+}

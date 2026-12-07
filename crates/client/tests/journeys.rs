@@ -1030,3 +1030,144 @@ fn d13_bound_4_outside_read_is_not_disclosed() {
     let queued = std::fs::read_to_string(home.home.join("cairn/outbox.json")).unwrap_or_default();
     assert!(!queued.contains(sentinel), "{queued}");
 }
+
+/// D14-AUD-6. The same failed command under two people does not inject the other person's gotcha.
+#[test]
+fn d14_aud_6_failed_command_omits_the_foreign_gotcha() {
+    require_db();
+    let Some(server) = common::Server::start() else {
+        return;
+    };
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "aud-command-a@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let admin = web(&server.url, boot["token"].as_str().unwrap());
+    admin
+        .post(
+            "/cairn-memory/auth/register",
+            &json!({"email": "aud-command-b@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let bob = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/login",
+            &json!({"email": "aud-command-b@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let (client_a, token_a) = device_client(&server, boot["token"].as_str().unwrap(), "a");
+    let (client_b, token_b) = device_client(&server, bob["token"].as_str().unwrap(), "b");
+    let save = |client: &cairn_client::Client, title: &str| {
+        client
+            .post(
+                "/cairn-memory/remember",
+                &json!({
+                    "kind": "gotcha",
+                    "scope": "personal",
+                    "title": title,
+                    "summary": "Error: stale quartz latch cache",
+                    "reason": "The latch cache fails the nightly quartz build.",
+                    "fields": {
+                        "symptom": "the build stops",
+                        "cause": "a stale lock",
+                        "fix": "clear the lock"
+                    },
+                    "context": {"commands": ["cargo quartz nightly"]}
+                }),
+            )
+            .unwrap();
+    };
+    save(&client_a, "Private quartz command warning");
+    save(&client_b, "Member quartz command warning");
+    let fail = |home: &std::path::Path, repo: &std::path::Path, session: &str| {
+        injected(&hook_at(
+            home,
+            repo,
+            "claude",
+            "PostToolUseFailure",
+            session,
+            json!({
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo quartz nightly"},
+                "error": "Exit code 1\nError: stale quartz latch cache"
+            }),
+        ))
+    };
+    let home_a = Agent::setup("d14-aud-6-a", &server.url, &token_a);
+    let home_b = Agent::setup("d14-aud-6-b", &server.url, &token_b);
+    let repo_a = checkout("d14-aud-6-a-repo");
+    let repo_b = checkout("d14-aud-6-b-repo");
+    init_project(&home_a.home, &repo_a, &["init", "E2E Journey"]);
+    init_project(&home_b.home, &repo_b, &["init", "Other Journey"]);
+    let own = fail(&home_a.home, &repo_a, "d14-aud-6-a");
+    assert!(own.contains("Private quartz command warning"), "{own}");
+    assert!(!own.contains("Member quartz command warning"), "{own}");
+    let other = fail(&home_b.home, &repo_b, "d14-aud-6-b");
+    assert!(other.contains("Member quartz command warning"), "{other}");
+    assert!(!other.contains("Private quartz command warning"), "{other}");
+}
+
+/// D14-AUD-8. A name-only chat prompt does not inject a project card cached from a coding session.
+#[test]
+fn d14_aud_8_chat_omits_the_cached_project_card() {
+    require_db();
+    let Some(server) = common::Server::start() else {
+        return;
+    };
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "aud-name@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let (_, token) = device_client(&server, boot["token"].as_str().unwrap(), "gateway");
+    let client = cairn_client::Client::new(Config::new(&server.url, &token).unwrap());
+    client
+        .post(
+            "/cairn-memory/projects/init",
+            &json!({
+                "repository": "local:kestrel-harbor",
+                "name": "Kestrel Harbor",
+                "about": "The harbor schedule stays in this project."
+            }),
+        )
+        .unwrap();
+    let home = Agent::setup("d14-aud-8", &server.url, &token);
+    let repo = checkout("d14-aud-8-repo");
+    init_project(&home.home, &repo, &["init", "E2E Journey"]);
+    let coding = injected(&hook_at(
+        &home.home,
+        &repo,
+        "claude",
+        "UserPromptSubmit",
+        "d14-aud-8-code",
+        json!({"prompt": "Please review Kestrel Harbor tonight"}),
+    ));
+    assert!(
+        coding.contains("Cairn project \"Kestrel Harbor\""),
+        "{coding}"
+    );
+    let chat = injected(&hook_at(
+        &home.home,
+        &repo,
+        "hermes",
+        "UserPromptSubmit",
+        &format!("hchat_{}", "a".repeat(32)),
+        json!({
+            "chat_context": {
+                "platform": "matrix",
+                "kind": "group",
+                "chat_id_hash": "b".repeat(64)
+            },
+            "system_prompt_instruction": true,
+            "user_message": "Please review Kestrel Harbor tonight"
+        }),
+    ));
+    assert!(!chat.contains("Cairn project"), "{chat}");
+    assert!(
+        !chat.contains("The harbor schedule stays in this project."),
+        "{chat}"
+    );
+}
