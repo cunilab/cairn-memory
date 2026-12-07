@@ -368,7 +368,7 @@
       "name": "memory_feedback"
     },
     {
-      "description": "Erase a memory you own. To replace outdated knowledge, save with supersedes instead.",
+      "description": "Hide a memory you own. To replace outdated knowledge, save with supersedes instead.",
       "inputSchema": {
         "properties": {
           "id": {

@@ -127,7 +127,7 @@ pub const TOOLS: [Tool; 5] = [
     },
     Tool {
         name: "memory_forget",
-        description: "Erase a memory you own. To replace outdated knowledge, save with supersedes instead.",
+        description: "Hide a memory you own. To replace outdated knowledge, save with supersedes instead.",
         cli: "forget",
         route: "/forget",
         schema: || json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}),
