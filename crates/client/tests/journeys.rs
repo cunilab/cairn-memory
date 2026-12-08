@@ -920,6 +920,122 @@ fn d10_multi_2_compact_keeps_the_claim_and_reordered_selectors() {
     assert_eq!(shown, 0, "the codex-only rule spent L2");
 }
 
+/// D23-COMPACT-1. A session edits a file, fails then passes a command, writes Next:, and
+/// compacts before the distill job runs. The restored brief names that work.
+#[test]
+fn d23_compact_1_restored_brief_names_this_sessions_work() {
+    require_db();
+    let server = common::Server::start().expect("database");
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "compact-journey@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "laptop");
+    let home = Agent::setup("d23-compact", &server.url, &token);
+    let repo = checkout("d23-compact-repo");
+    let init = command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Compact"])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let session = "d23-compact";
+    let hook =
+        |event: &str, extra: Value| hook_at(&home.home, &repo, "claude", event, session, extra);
+    assert!(
+        hook("SessionStart", json!({"source": "startup"}))
+            .stdout
+            .is_empty()
+    );
+    hook(
+        "UserPromptSubmit",
+        json!({"prompt": "Prepare the release notes for the latch"}),
+    );
+    hook(
+        "PostToolUse",
+        json!({"tool_name": "Edit", "tool_input": {"file_path": "src/latch.rs", "old_string": "a", "new_string": "b"},
+            "tool_response": {"success": true}, "tool_use_id": "edit-1"}),
+    );
+    hook(
+        "PostToolUse",
+        json!({"tool_name": "Bash", "tool_input": {"command": "cargo test"},
+            "tool_response": {"exit_code": 101, "stderr": "error[E0308]: mismatched types"},
+            "tool_use_id": "fail"}),
+    );
+    hook(
+        "PostToolUse",
+        json!({"tool_name": "Bash", "tool_input": {"command": "cargo test"},
+            "tool_response": {"exit_code": 0}, "tool_use_id": "pass"}),
+    );
+    hook(
+        "Stop",
+        json!({"last_assistant_message": "Done.\nNext: publish the latch notes"}),
+    );
+    // The test server does not tick jobs, so distill has not written the handoff yet.
+    let compact = injected(&hook("SessionStart", json!({"source": "compact"})));
+    assert!(
+        compact.starts_with("Restored after compaction."),
+        "{compact}"
+    );
+    assert!(
+        compact.contains("Task: Prepare the release notes for the latch"),
+        "{compact}"
+    );
+    assert!(
+        compact.contains("Next: publish the latch notes"),
+        "{compact}"
+    );
+    assert!(compact.contains("Last run:"), "{compact}");
+    assert!(compact.contains("passed"), "{compact}");
+    assert!(compact.contains("src/latch.rs"), "{compact}");
+    println!("D23-COMPACT-1 sample={compact}");
+
+    let client = cairn_client::Client::new(Config::new(&server.url, &token).unwrap());
+    let mut body = json!({
+        "session_id": session,
+        "context": {"repository": "local:repo", "branch": "main"},
+        "extended_brief": true
+    });
+    let mut once = |compact_flag: bool| {
+        body["compact"] = json!(compact_flag);
+        let started = std::time::Instant::now();
+        let reply = client
+            .post("/cairn-memory/session/brief", &body)
+            .expect("brief");
+        let elapsed = started.elapsed().as_micros();
+        if compact_flag {
+            let text = reply["brief"].as_str().unwrap_or("");
+            assert!(text.starts_with("Restored after compaction."), "{text}");
+        }
+        elapsed
+    };
+    for _ in 0..3 {
+        once(false);
+        once(true);
+    }
+    let mut normal = Vec::with_capacity(20);
+    let mut compact_times = Vec::with_capacity(20);
+    for _ in 0..20 {
+        normal.push(once(false));
+        compact_times.push(once(true));
+    }
+    let pct = |samples: &mut [u128], p: f64| {
+        samples.sort();
+        samples[((samples.len() - 1) as f64 * p).round() as usize]
+    };
+    let (normal_p50, normal_p95) = (pct(&mut normal, 0.50), pct(&mut normal, 0.95));
+    let (compact_p50, compact_p95) = (pct(&mut compact_times, 0.50), pct(&mut compact_times, 0.95));
+    println!(
+        "D23-COMPACT-1 brief_us normal_p50={normal_p50} normal_p95={normal_p95} compact_p50={compact_p50} compact_p95={compact_p95}"
+    );
+}
+
 fn device_client(
     server: &common::Server,
     web_token: &str,

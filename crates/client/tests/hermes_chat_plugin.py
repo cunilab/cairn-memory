@@ -158,6 +158,10 @@ class Hermes(unittest.TestCase):
             text = self.prompt_replies.pop(0)
             return types.SimpleNamespace(stdout=json.dumps(
                 {"hookSpecificOutput": {"additionalContext": text}}))
+        if event == "SessionStart" and request.get("source") == "compact":
+            # The restored brief is what prefetch returns after compression.
+            return types.SimpleNamespace(stdout=json.dumps({"hookSpecificOutput": {
+                "additionalContext": "Restored after compaction.\nTask: keep the latch.\nFiles: src/latch.rs"}}))
         if event == "SessionStart":
             return types.SimpleNamespace(stdout="")
         notes = {"UserPromptSubmit": "recall"}
@@ -264,6 +268,7 @@ class CommandLine(Hermes):
         before = len(self.requests)
         provider.on_session_switch("compressed-child", parent_session_id="host-session", reset=False,
                                    reason="compression")
+        # Compression queues the restored brief; the next prefetch is what the model sees.
         provider.on_turn_start(3, "after compression")
         self.assertEqual(self.events()[before:], ["UserPromptSubmit"])
         self.assertEqual(self.requests[-1][1]["session_id"], "compressed-child")
@@ -281,6 +286,23 @@ class CommandLine(Hermes):
             provider.on_session_switch("other-" + switch["reason"], **switch)
             provider.on_turn_start(1, "resumed")
             self.assertEqual(self.events()[-2:], ["SessionStart", "UserPromptSubmit"])
+
+    def test_compression_restores_the_brief_on_the_next_prefetch(self):
+        # After compression, prefetch delivers the restored brief once into the model context.
+        provider = self.provider()
+        provider.on_turn_start(1, "first prompt")
+        self.assertEqual(provider.prefetch("first prompt"), "recall")
+        self.assertEqual(provider.on_pre_compress([{"role": "user", "content": "x"}]), "")
+        provider.on_session_switch(
+            "compressed-child", parent_session_id="host-session", reason="compression")
+        text = provider.prefetch("after compression")
+        self.assertTrue(text.startswith("Restored after compaction."), text)
+        self.assertIn("src/latch.rs", text)
+        event, body = self.requests[-1]
+        self.assertEqual(event, "SessionStart")
+        self.assertEqual(body["source"], "compact")
+        self.assertEqual(body["session_id"], "host-session")
+        self.assertEqual(provider.prefetch("later"), "")
 
     def test_brief_waits_for_the_first_prefetch_after_a_trivial_prompt(self):
         provider = self.provider()

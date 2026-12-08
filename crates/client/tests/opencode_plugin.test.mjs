@@ -36,7 +36,7 @@ process.stdin.on("end", () => {
   const seen = prior.split("\\n").filter(Boolean).map((line) => JSON.parse(line))
   const prompts = seen.filter((row) => row.event === "UserPromptSubmit").length
   let text = ""
-  if (event === "SessionStart" && payload.source === "compact") text = "COMPACT"
+  if (event === "SessionStart" && payload.source === "compact") text = "Restored after compaction.\\nTask: keep the latch.\\nFiles: src/latch.rs"
   else if (event === "UserPromptSubmit") text = prompts === 0 ? "BRIEF" : "recall"
   appendFileSync(log, JSON.stringify({ event, source: payload.source || "", prompt: payload.prompt || "" }) + "\\n")
   if (text) {
@@ -145,7 +145,11 @@ test("compact refreshes without dropping the initialized session", async () => {
     await hooks.context({ sessionID: "s1", system: [] })
     const compacted = { sessionID: "s1", system: [] }
     await hooks.compaction(compacted)
-    assert.equal(compacted.system[0].text, "COMPACT")
+    // Compaction pushes the restored text the compact SessionStart returned.
+    assert.equal(
+      compacted.system[0].text,
+      "Restored after compaction.\nTask: keep the latch.\nFiles: src/latch.rs",
+    )
     const names = calls(log).map((row) => `${row.event}:${row.source}`)
     assert.deepEqual(names, ["SessionStart:startup", "Stop:", "SessionStart:compact"])
     await hooks.context({ sessionID: "s1", system: [] })

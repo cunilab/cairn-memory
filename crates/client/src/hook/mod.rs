@@ -479,7 +479,12 @@ impl Hook<'_> {
                 }
             }
             "PostToolUse" => {
-                let brief = self.claimed_brief();
+                let restored = self.restored_after_compact();
+                let brief = if restored.is_some() {
+                    None
+                } else {
+                    self.claimed_brief()
+                };
                 let topic = self.tool()?;
                 let named = self
                     .payload
@@ -501,7 +506,7 @@ impl Hook<'_> {
                 {
                     self.with_state(|s| s.pending_command_recall.push(text));
                 }
-                let text: Vec<_> = [brief, prompt, topic, named, warning, recall]
+                let text: Vec<_> = [restored, brief, prompt, topic, named, warning, recall]
                     .into_iter()
                     .flatten()
                     .collect();
@@ -541,6 +546,10 @@ impl Hook<'_> {
                 }
             }
             "PreCompact" => {
+                // Grok's fixtures send PreCompact, and it drops SessionStart output.
+                if self.agent == "grok" {
+                    self.with_state(|state| state.restore_after_compact = true);
+                }
                 if let Some(generation) = self
                     .with_state(|s| s.worked.then_some(s.generation))
                     .flatten()
@@ -739,11 +748,41 @@ impl Hook<'_> {
             state.baseline_dirty = dirty;
         });
         // A normal startup records the baseline and does not fetch the brief. Compaction does,
-        // without taking or clearing the first-prompt claim.
-        if self.payload.text("source") == Some("compact") && self.agent != "grok" {
-            return self.brief(false).text;
+        // without taking or clearing the first-prompt claim. Grok drops this output, so the
+        // next tool result carries it.
+        if self.payload.text("source") == Some("compact") {
+            if self.agent == "grok" {
+                self.with_state(|state| state.restore_after_compact = true);
+                return None;
+            }
+            return self.brief(false, true).text;
         }
         None
+    }
+
+    /// The compact brief, once, on the tool result after Grok's compact signal.
+    fn restored_after_compact(&self) -> Option<String> {
+        if self.agent != "grok" {
+            return None;
+        }
+        let pending = self
+            .with_state(|state| {
+                let pending = state.restore_after_compact;
+                if pending {
+                    state.restore_after_compact = false;
+                }
+                pending
+            })
+            .unwrap_or(false);
+        if !pending {
+            return None;
+        }
+        let fetch = self.brief(false, true);
+        if fetch.ok {
+            // The tool after this one stays empty, including when this was the first brief.
+            self.with_state(|state| state.brief_delivered = true);
+        }
+        fetch.text
     }
 
     /// The first non-blank prompt, Antigravity's PreInvocation, or Grok's first tool result.
@@ -767,7 +806,7 @@ impl Hook<'_> {
         {
             return None;
         }
-        let fetch = self.brief(true);
+        let fetch = self.brief(true, false);
         if fetch.ok {
             self.with_state(|state| state.brief_delivered = true);
         } else if fetch.fallback {
@@ -776,15 +815,24 @@ impl Hook<'_> {
         fetch.text
     }
 
-    fn brief(&self, first: bool) -> BriefFetch {
+    fn brief(&self, first: bool, compact: bool) -> BriefFetch {
         let in_system_prompt =
             self.agent == "hermes" && self.payload.flag("system_prompt_instruction");
-        let body = json!({
+        let mut body = json!({
             "session_id": self.session_id,
             "context": self.work_context(),
             "recent_files": if self.chat.is_some() { Vec::new() } else { git::recent_files(&self.cwd) },
             "extended_brief": true,
         });
+        if compact {
+            body["compact"] = json!(true);
+        }
+        let limit = inject::BRIEF_MAX_BYTES
+            + if compact {
+                cairn_core::process::distill::COMPACTION_CARD_MAX_BYTES
+            } else {
+                0
+            };
         let reply = match self.post("/cairn-memory/session/brief", &body) {
             Ok(reply) => reply,
             Err(error) => {
@@ -836,16 +884,13 @@ impl Hook<'_> {
             .filter(|brief| !brief.is_empty())
             .and_then(|brief| {
                 let (rendered, titles) = inject::render_brief(brief);
-                let chosen = if rendered.len() <= inject::BRIEF_MAX_BYTES {
+                let chosen = if rendered.len() <= limit {
                     rendered
                 } else {
                     brief.to_owned()
                 };
-                if chosen.len() > inject::BRIEF_MAX_BYTES {
-                    eprintln!(
-                        "cairn hook: the brief exceeds {} bytes; not injected",
-                        inject::BRIEF_MAX_BYTES
-                    );
+                if chosen.len() > limit {
+                    eprintln!("cairn hook: the brief exceeds {limit} bytes; not injected");
                     return None;
                 }
                 if !titles.is_empty() {

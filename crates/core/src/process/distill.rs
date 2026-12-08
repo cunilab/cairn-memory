@@ -946,6 +946,115 @@ fn fit_summary(parts: &[String], max_chars: usize) -> String {
     join_summary(&kept)
 }
 
+/// Bytes for the compact card, and for the label plus the card together.
+pub const COMPACTION_CARD_MAX_BYTES: usize = 600;
+/// Project paths listed on the card before `+N more`.
+pub const COMPACTION_FILES_SHOWN: usize = 5;
+/// First line of a brief fetched because the host compacted the chat.
+pub const RESTORED_LABEL: &str = "Restored after compaction.";
+
+/// This session's work, from the same handoff summary distill would save. Empty observations,
+/// and observations that would not make a handoff, have no card.
+pub fn compaction_card(observations: &[Observation]) -> Option<String> {
+    if observations.is_empty() {
+        return None;
+    }
+    let save = handoff(observations, &failures(observations))?;
+    let files = card_files(&save);
+    let text = fit_card(&save.summary, &files);
+    (!text.is_empty()).then_some(text)
+}
+
+fn card_files(input: &SaveInput) -> Vec<String> {
+    input
+        .fields
+        .as_ref()
+        .and_then(|value| value.get("files"))
+        .and_then(|value| value.as_array())
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|file| file.as_str().map(str::to_owned))
+                .filter(|file| !file.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Summary, then `Files: a, b, +N more` with at most five paths. The whole card stays within
+/// [`COMPACTION_CARD_MAX_BYTES`].
+fn fit_card(summary: &str, files: &[String]) -> String {
+    let summary = clip_bytes(summary, COMPACTION_CARD_MAX_BYTES);
+    if files.is_empty() {
+        return summary;
+    }
+    let mut shown = files.len().min(COMPACTION_FILES_SHOWN);
+    loop {
+        let line = files_line(files, shown);
+        let card = if summary.is_empty() {
+            line
+        } else if line.is_empty() {
+            summary.clone()
+        } else {
+            format!("{summary}\n{line}")
+        };
+        if card.len() <= COMPACTION_CARD_MAX_BYTES || shown == 0 {
+            return if card.len() <= COMPACTION_CARD_MAX_BYTES {
+                card
+            } else {
+                summary
+            };
+        }
+        shown -= 1;
+    }
+}
+
+fn files_line(files: &[String], shown: usize) -> String {
+    let shown = shown.min(files.len()).min(COMPACTION_FILES_SHOWN);
+    let names = files
+        .iter()
+        .take(shown)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.is_empty() {
+        return String::new();
+    }
+    let rest = files.len().saturating_sub(shown);
+    if rest > 0 {
+        format!("Files: {names}, +{rest} more")
+    } else {
+        format!("Files: {names}")
+    }
+}
+
+fn clip_bytes(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        text.to_owned()
+    } else {
+        text[..text.floor_char_boundary(max)].to_owned()
+    }
+}
+
+/// Label, then the card when there is one, then the brief. The label and card add at most
+/// [`COMPACTION_CARD_MAX_BYTES`] to the brief.
+pub fn restored_text(brief: &str, card: Option<&str>) -> String {
+    let mut head = RESTORED_LABEL.to_owned();
+    if let Some(card) = card.map(str::trim).filter(|card| !card.is_empty()) {
+        head.push('\n');
+        head.push_str(card);
+    }
+    let brief = brief.trim();
+    if brief.is_empty() {
+        return clip_bytes(&head, COMPACTION_CARD_MAX_BYTES);
+    }
+    let room = COMPACTION_CARD_MAX_BYTES.saturating_sub(1);
+    if head.len() > room {
+        head.truncate(head.floor_char_boundary(room));
+    }
+    format!("{head}\n{brief}")
+}
+
 fn push_unique(list: &mut Vec<String>, value: &str) -> bool {
     let value = clip(value, LIST_ITEM_MAX);
     if value.is_empty() || list.len() >= LIST_MAX_ITEMS || list.contains(&value) {
@@ -1906,6 +2015,66 @@ mod tests {
             first_correction(&one_layer, &[known(OBSERVED)]).as_deref(),
             Some("dont drop the evidence"),
             "one layer is not a pasted brief"
+        );
+    }
+
+    // No observations means no card.
+    #[test]
+    fn compaction_card_is_absent_without_observations() {
+        assert_eq!(compaction_card(&[]), None);
+        let brief = restored_text("BRIEF", None);
+        assert_eq!(brief, format!("{RESTORED_LABEL}\nBRIEF"));
+        assert!(!brief.contains("Files:"));
+    }
+
+    // At most five project paths, then +N more.
+    #[test]
+    fn compaction_card_lists_five_files_and_counts_the_rest() {
+        let mut observations = vec![prompt("p", "Prepare the release notes for the latch")];
+        for index in 0..7 {
+            observations.push(edit(&format!("e{index}"), &format!("src/f{index}.rs")));
+        }
+        observations.push(ob(
+            "a",
+            CaptureKind::Assistant,
+            "Next: publish the latch notes",
+            None,
+            &[],
+        ));
+        let card = compaction_card(&observations).expect("card");
+        assert!(
+            card.contains("Task: Prepare the release notes for the latch"),
+            "{card}"
+        );
+        assert!(card.contains("Next: publish the latch notes"), "{card}");
+        let files = card.lines().nth(1).expect("files line");
+        assert!(files.starts_with("Files: "), "{files}");
+        assert_eq!(files.matches("src/f").count(), 5, "{files}");
+        assert!(files.contains("+2 more"), "{files}");
+        assert!(card.len() <= COMPACTION_CARD_MAX_BYTES, "{}", card.len());
+    }
+
+    // The card stays within 600 bytes, and the restored text adds at most that many.
+    #[test]
+    fn compaction_card_stays_within_600_bytes() {
+        let long = "p".repeat(200);
+        let mut observations = vec![prompt("p", &format!("Prepare {long} notes now"))];
+        for index in 0..6 {
+            observations.push(edit(
+                &format!("e{index}"),
+                &format!("src/{long}-{index}.rs"),
+            ));
+        }
+        let card = compaction_card(&observations).expect("card");
+        assert!(card.len() <= COMPACTION_CARD_MAX_BYTES, "{}", card.len());
+        let brief = "b".repeat(crate::retrieve::brief::SESSION_BRIEF_MAX_BYTES);
+        let restored = restored_text(&brief, Some(&card));
+        assert!(restored.starts_with(RESTORED_LABEL), "{restored}");
+        assert!(
+            restored.len()
+                <= crate::retrieve::brief::SESSION_BRIEF_MAX_BYTES + COMPACTION_CARD_MAX_BYTES,
+            "{}",
+            restored.len()
         );
     }
 }

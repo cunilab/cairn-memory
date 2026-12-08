@@ -14,7 +14,7 @@ L0 and L1 form the opening [session brief](../../glossary.md#session-brief). L2 
 | Layer | Content | Budget | Delivery trigger |
 | --- | --- | --- | --- |
 | **[L0 Identity](../../glossary.md#l0-identity)** | Personal pins (max 3) and current project pins (max 4), split 50/50 with spillover, oldest first | 900 UTF-8 bytes (~225 tokens) | First prompt, or Grok's first tool result. Compaction can refresh the brief. |
-| **[L1 Essential](../../glossary.md#l1-essential)** | Checkout handoff, then one-line id and title entries: current status, then rules, then preferences, then re-learned memories (saved 3 or more times) | 900 UTF-8 bytes (~225 tokens) | First prompt, or Grok's first tool result. Compaction can refresh the brief. |
+| **[L1 Essential](../../glossary.md#l1-essential)** | Checkout handoff, then one-line id and title entries: current status, then rules, then preferences, then re-learned memories (saved 3 or more times) | 900 UTF-8 bytes (~225 tokens) | First prompt, or Grok's first tool result. After compaction the brief is restored once. A card of this session's work is added when the session has observations, outside this budget and capped at 600 bytes. |
 | **[L2 Contextual](../../glossary.md#l2-contextual)** | File topics, command warnings, failed-command recall, and prompt cards | 300 UTF-8 bytes per card (max 8 cards/session) | Tool execution, command errors, or prompt match |
 | **[L3 Search](../../glossary.md#l3-search)** | Hybrid retrieval results via `memory_search` | Configured token budget (1,200 default) | Explicit agent tool call |
 

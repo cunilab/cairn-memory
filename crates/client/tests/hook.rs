@@ -1815,6 +1815,7 @@ fn first_prompt_reserves_handoff_before_recall() {
     );
 }
 
+// An early compact leaves the first-prompt claim for the following prompt.
 #[test]
 fn compact_fetch_does_not_consume_the_first_prompt_claim() {
     let server = fake();
@@ -1847,6 +1848,113 @@ fn compact_fetch_does_not_consume_the_first_prompt_claim() {
         &env.payload("s1", json!({"source": "compact"})),
     );
     assert_eq!(server.to("brief").len(), 3);
+}
+
+/// Grok's hook fixtures send PreCompact, and a compact SessionStart is dropped. Either arms
+/// the next tool result once.
+#[test]
+fn grok_compact_arms_the_next_tool_result_once() {
+    let server = fake();
+    let env = Env::new("grok-compact-arm", &server.url);
+    let tool = |id: &str| {
+        json!({"toolName": "run_terminal_command", "toolUseId": id,
+            "toolInput": {"command": "pwd"}, "toolResult": {"exit_code": 0}})
+    };
+    let first = injected(&grok_hook(&env, "PostToolUse", "g1", tool("t0"))).unwrap();
+    assert!(first.contains("BRIEF"), "{first}");
+    let pre = grok_hook(&env, "PreCompact", "g1", json!({}));
+    assert!(pre.stdout.is_empty(), "PreCompact prints nothing");
+    let restored = injected(&grok_hook(&env, "PostToolUse", "g1", tool("t1"))).unwrap();
+    assert!(restored.contains("BRIEF"), "{restored}");
+    let briefs = server.to("brief");
+    assert_eq!(
+        briefs.len(),
+        2,
+        "{:?}",
+        briefs.iter().map(|r| &r.body).collect::<Vec<_>>()
+    );
+    assert_eq!(briefs[1].body["compact"], true);
+    assert!(injected(&grok_hook(&env, "PostToolUse", "g1", tool("t2"))).is_none());
+    assert_eq!(server.to("brief").len(), 2);
+
+    let start = grok_hook(&env, "SessionStart", "g1", json!({"source": "compact"}));
+    assert!(start.stdout.is_empty(), "Grok drops SessionStart output");
+    let again = injected(&grok_hook(&env, "PostToolUse", "g1", tool("t3"))).unwrap();
+    assert!(again.contains("BRIEF"), "{again}");
+    assert_eq!(server.to("brief").len(), 3);
+    assert_eq!(server.to("brief")[2].body["compact"], true);
+    assert!(injected(&grok_hook(&env, "PostToolUse", "g1", tool("t4"))).is_none());
+}
+
+/// Compact output starts with the label and includes this session's card.
+#[test]
+fn compact_output_starts_with_the_label_and_includes_the_card() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "compact-card@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "laptop");
+    let home = Agent::setup("compact-card", &server.url, &token);
+    let repo = checkout("compact-card-repo");
+    let init = command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Compact"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{}", stderr(&init));
+    let run = |event: &str, extra: Value| {
+        let mut payload = json!({"session_id": "compact-card", "cwd": repo});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let output = with_stdin(
+            command(&home.home)
+                .current_dir(&repo)
+                .args(["hook", event, "--agent", "claude", "--config"])
+                .arg(home.home.join("cairn/config.json")),
+            &payload.to_string(),
+        );
+        assert!(output.status.success(), "{event}: {}", stderr(&output));
+        // Stop answers with decision/reason, not additionalContext.
+        if event == "Stop" {
+            return String::new();
+        }
+        injected(&output).unwrap_or_default()
+    };
+    assert_eq!(run("SessionStart", json!({"source": "startup"})), "");
+    run(
+        "UserPromptSubmit",
+        json!({"prompt": "Prepare the release notes for the latch"}),
+    );
+    run(
+        "PostToolUse",
+        json!({"tool_name": "Edit", "tool_input": {"file_path": "src/latch.rs", "old_string": "a", "new_string": "b"},
+            "tool_response": {"success": true}, "tool_use_id": "edit-1"}),
+    );
+    run(
+        "Stop",
+        json!({"last_assistant_message": "Done.\nNext: publish the latch notes"}),
+    );
+    let compact = run("SessionStart", json!({"source": "compact"}));
+    assert!(
+        compact.starts_with("Restored after compaction."),
+        "{compact}"
+    );
+    assert!(
+        compact.contains("Task: Prepare the release notes for the latch"),
+        "{compact}"
+    );
+    assert!(
+        compact.contains("Next: publish the latch notes"),
+        "{compact}"
+    );
+    assert!(compact.contains("Files: src/latch.rs"), "{compact}");
 }
 
 #[test]

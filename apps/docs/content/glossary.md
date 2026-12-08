@@ -289,6 +289,10 @@ Process observations into candidate notes and handoffs at a checkpoint or sessio
 
 A lifecycle boundary, such as a stop event or pre-compaction, at which Cairn can queue distillation before the session ends.
 
+### Restored brief
+
+The brief a host receives once after it compacts the chat. It starts with "Restored after compaction." When the session has observations, a short card follows: the task, the next step, the last run, and up to five file paths. The card is built from those observations and does not wait for distillation. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
+
 ### Job
 
 A persisted background task such as distilling observations, embedding a memory, linking records, or identifying duplicates. [Durable jobs](technical/processing.md#durable-jobs)

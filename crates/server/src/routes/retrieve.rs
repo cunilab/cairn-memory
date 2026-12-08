@@ -117,6 +117,9 @@ pub struct Brief {
     recent_files: Vec<String>,
     #[serde(default)]
     extended_brief: bool,
+    /// The host compacted the chat and is asking for the brief again.
+    #[serde(default)]
+    compact: bool,
 }
 
 #[derive(Deserialize)]
@@ -424,7 +427,13 @@ pub async fn brief(
     }
     let brief = state
         .store
-        .brief(&account.person_id, &brief_context, session_id, budget)
+        .brief_for(
+            &account.person_id,
+            &brief_context,
+            session_id,
+            budget,
+            body.compact,
+        )
         .await?;
     let hit = !brief.text.is_empty();
     reply["brief"] = json!(brief.text);

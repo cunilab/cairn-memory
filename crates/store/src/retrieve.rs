@@ -1077,6 +1077,31 @@ impl Store {
         session_id: Option<&str>,
         budget: BriefBudget,
     ) -> Result<SessionBrief> {
+        self.brief_for(person_id, context, session_id, budget, false)
+            .await
+    }
+
+    /// `compact` prepends the restored label and this session's card. The L0 and L1 budgets
+    /// stay as they are; the card is extra and capped.
+    pub async fn brief_for(
+        &self,
+        person_id: &str,
+        context: &WorkContext,
+        session_id: Option<&str>,
+        budget: BriefBudget,
+        compact: bool,
+    ) -> Result<SessionBrief> {
+        let card = if compact {
+            match session_id {
+                Some(id) => {
+                    let observations = self.session_observations(person_id, id).await?;
+                    cairn_core::process::distill::compaction_card(&observations)
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
         let mut tx = self.pool.begin().await?;
         let mut shown = already_shown(&mut tx, person_id, session_id).await?.ids;
 
@@ -1096,7 +1121,7 @@ impl Store {
         shown.extend(pins.iter().map(|pin| pin.id.clone()));
 
         let unmuted = unmuted("m", "$1");
-        let handoff = if context.repository.is_some() || context.chat.is_some() {
+        let mut handoff = if context.repository.is_some() || context.chat.is_some() {
             let rows = sqlx::query(&format!(
                 "{MEMORY_SELECT}
                   WHERE {visible} AND {PUSH_TRUST} AND {unmuted} AND m.kind = 'handoff' AND m.owner_id = $1
@@ -1123,6 +1148,24 @@ impl Store {
         } else {
             None
         };
+        // A handoff distilled from this same session is the older copy of the card.
+        if compact && let (Some(session_id), Some(id)) = (session_id, handoff.as_deref()) {
+            let same: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1 FROM memory_sessions ms
+                    JOIN memories m ON m.memory_id = ms.memory_id
+                   WHERE ms.person_id = $1 AND ms.session_id = $2 AND ms.memory_id = $3
+                     AND ms.role = 'distilled' AND m.kind = 'handoff')",
+            )
+            .bind(person_id)
+            .bind(session_id)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if same {
+                handoff = None;
+            }
+        }
         // Every visible rule is loaded so the overflow count includes the ones past the byte cap.
         let essentials = sqlx::query(&format!(
             "{MEMORY_SELECT}
@@ -1151,13 +1194,16 @@ impl Store {
             .iter()
             .map(memory_from_row)
             .collect::<Result<Vec<_>>>()?;
-        let brief = session_brief(
+        let mut brief = session_brief(
             &pins,
             &essentials,
             cairn_core::id::now_seconds(),
             usize::MAX,
             budget,
         );
+        if compact {
+            brief.text = cairn_core::process::distill::restored_text(&brief.text, card.as_deref());
+        }
         finish_push(
             tx,
             person_id,

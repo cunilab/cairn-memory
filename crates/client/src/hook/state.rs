@@ -39,6 +39,9 @@ pub struct SessionState {
     /// The first eligible event already delivered the brief. Old files used `grok_brief_shown`.
     #[serde(default, alias = "grok_brief_shown")]
     pub brief_delivered: bool,
+    /// Grok dropped the compact event's own output. The next tool result carries the brief once.
+    #[serde(default)]
+    pub restore_after_compact: bool,
     /// The outage fallback line was already shown, so a later success does not repeat it.
     #[serde(default)]
     pub brief_fallback_emitted: bool,

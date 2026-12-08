@@ -15,13 +15,13 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 
 | Event | Execution action | Context injected |
 | --- | --- | --- |
-| `SessionStart` | Initializes session and repository context | Startup records the workspace baseline. The first user prompt requests the brief before prompt recall. Grok delivers the brief with its first tool result. Compaction refreshes context separately. |
+| `SessionStart` | Initializes session and repository context | Startup records the workspace baseline. The first user prompt requests the brief before prompt recall. Grok delivers the brief with its first tool result. A compact `SessionStart` returns the brief again, once, starting with "Restored after compaction." Grok arms that text for the next tool result instead, because it drops this event's output. |
 | `UserPromptSubmit` | Captures user prompt text | Named matches for preferences and personal rules, other prompt matches, one skill card, plus name recall when the prompt names another of your projects |
 | `PreToolUse` | Command warning lookup before execution | Up to 2 gotchas or procedures for matching commands |
 | `PostToolUse` | Captures file edits and shell commands | File topic note (at most 2 memories in one note of at most 300 bytes; a count line when 3 or more match); name recall from a non-Cairn tool result; recognizes Cairn saves |
 | `PostToolUseFailure` | Intercepts failed tool results (Claude Code) | Related gotchas and procedures from error output |
 | `Stop` | Checkpoints session work | Evaluates Stop reminder to save reusable notes |
-| `PreCompact` | Checkpoints active session before context compaction | None |
+| `PreCompact` | Checkpoints active session before context compaction | None. The hook prints nothing. On Grok this event also arms the restored brief for the next tool result. |
 | `SessionEnd` | Concludes session and enqueues background distillation | None |
 
 - **Automation**: Automated sessions capture and distill without prompting the Stop reminder or overwriting personal handoffs. A session is automated when `CAIRN_SESSION_ORIGIN=automation`, or when its first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.` That sentence is Orca's worker prompt: if Orca changes it, the session is treated like any other.
@@ -30,7 +30,7 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 ```mermaid
 flowchart TD
   accTitle: Hook event dispatch
-  accDescr: Session start records the baseline. A compact SessionStart refreshes the brief, except on Grok. The first prompt, Antigravity PreInvocation, or Grok's first tool result claims the brief. Later prompts recall. Stop asks once. Hermes holds that ask for the next prompt. SubagentStop does not ask. PreCompact checkpoints when the session worked.
+  accDescr: Session start records the baseline. A compact SessionStart returns the restored brief, except on Grok, where the next tool result carries it once. The first prompt, Antigravity PreInvocation, or Grok's first tool result claims the brief. Later prompts recall. Stop asks once. Hermes holds that ask for the next prompt. SubagentStop does not ask. PreCompact checkpoints when the session worked and prints nothing.
   E[Event] --> SS[SessionStart]
   E --> CLAIM[Claim the brief]
   E --> LP[Later prompt]

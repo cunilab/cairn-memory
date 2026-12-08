@@ -426,6 +426,8 @@ class CairnProvider(MemoryProvider):
         self.started = set()
         self.earliest = None
         self.latest = None
+        # Parent session whose observations the next prefetch restores, once, after compression.
+        self.pending_restore = None
 
     def is_available(self):
         return True
@@ -510,7 +512,14 @@ class CairnProvider(MemoryProvider):
             if state is None:
                 return ""
             return self.chat.take_pending(state)
-        parts = [part for part in (self.earliest, self.latest) if part]
+        restored = None
+        if self.pending_restore and self.live() and not GATEWAY:
+            # prefetch is the text Hermes puts in the model context before the next API call.
+            sid = self.pending_restore
+            self.pending_restore = None
+            restored = context(forward(
+                "SessionStart", sid, self.cwd, system_prompt_instruction=True, source="compact"))
+        parts = [part for part in (restored, self.earliest, self.latest) if part]
         self.earliest = self.latest = None
         return "\n".join(parts)
 
@@ -535,6 +544,10 @@ class CairnProvider(MemoryProvider):
                 self.chat.end(self.session_id)
         elif kwargs.get("reason") == "compression":
             self.started.add(new_session_id)  # The same conversation continues: no second SessionStart.
+            # Observations stay on the session that did the work. The next prefetch delivers them.
+            parent = parent_session_id or self.session_id
+            if parent:
+                self.pending_restore = parent
         self.session_id = new_session_id
 
 

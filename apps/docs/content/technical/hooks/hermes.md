@@ -20,9 +20,9 @@ In Hermes Agent, Cairn operates both as the external memory provider and as a st
 | `on_turn_start` | Reads the turn's session directory again, then evaluates `SessionStart` once per session and `UserPromptSubmit`. |
 | `prefetch` | The first user prompt requests the brief. The next prefetch delivers it, including after a skipped turn. |
 | `sync_turn` | Executes `Stop` checkpoint after completed turns. Hermes cannot continue a finished turn, so a coding session's Stop reminder is held and delivered once, phrased as "Last turn you changed N file(s)...", with the next prompt's recall, also after `hermes chat --resume` of the same session; gateway chats get none. |
-| `on_pre_compress` | Runs `PreCompact` checkpoint before context compression. |
+| `on_pre_compress` | Runs `PreCompact` checkpoint before context compression. Its return value stays empty, so nothing is added to the summary prompt. |
 | `on_session_end` | Finalizes session and queues distillation at session boundaries. |
-| `on_session_switch` | Tracks session switches (`/new`, `/reset`, `/resume`, `/branch`, and compression). |
+| `on_session_switch` | Tracks session switches (`/new`, `/reset`, `/resume`, `/branch`, and compression). A compression switch does not send a second `SessionStart`. The next `prefetch` returns the restored brief once, for the session that did the work. Hermes documents `prefetch` as the recall text for the upcoming turn. |
 | `get_tool_schemas`, `handle_tool_call` | Provides native memory and skill tools (`memory_search`, `memory_save`, etc.). |
 
 Plugin hooks manage tool capture:
