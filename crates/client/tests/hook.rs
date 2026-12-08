@@ -4446,7 +4446,10 @@ fn prompt_hook_skips_noise_and_spent_budget_and_fails_silently_on_timeout() {
                 "match" => json!({"text": "Sol preference (why: matches \"sol\" in your prompt)"}),
                 "spent" => json!({"text": "", "budget_spent": true}),
                 "timeout" => {
-                    thread::sleep(Duration::from_millis(1_300));
+                    // Longer than the assertion below, so a hook that waited for
+                    // this reply would fail. The 1s recall deadline, the first-prompt
+                    // brief and process start sit inside the 3s bound.
+                    thread::sleep(Duration::from_secs(4));
                     json!({"text": "This arrived after the deadline"})
                 }
                 _ => json!({"text": ""}),
@@ -4488,7 +4491,11 @@ fn prompt_hook_skips_noise_and_spent_budget_and_fails_silently_on_timeout() {
     let start = Instant::now();
     let secret = format!("ghp_{}", "a".repeat(40));
     let out = run("timeout", &format!("Please continue with sol {secret}"));
-    assert!(start.elapsed() < Duration::from_millis(1_300));
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "prompt recall waited {elapsed:?} for a server that sleeps 4s"
+    );
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
     assert_eq!(injected(&out).as_deref(), Some(brief_and_hint().as_str()));
     let calls = server.to("prompt-recall");
