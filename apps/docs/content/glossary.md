@@ -63,7 +63,7 @@ An alternate question used to express how someone might look for a memory. Alias
 
 ### Link
 
-A typed edge between memories. Cairn uses relations such as `relates`, `causes`, `fixes`, `depends_on`, `supersedes`, and `contradicts` to connect records and preserve history. Consolidation adds a `relates` link when two memories are at least 0.75 similar. Cross-project promotion uses 0.92.
+A typed edge between memories. Cairn uses relations such as `relates`, `causes`, `fixes`, `depends_on`, `supersedes`, and `contradicts` to connect records and preserve history. Consolidation adds a `relates` link when two memories are at least 0.75 similar. Search does not follow that automatic link. The graph and `memory_get` still show it. A `relates` link a person or an agent recorded, and every other relation, still take part in search. Cross-project promotion uses 0.92.
 
 ### Related
 

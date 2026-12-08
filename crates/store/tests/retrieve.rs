@@ -1,7 +1,8 @@
 use cairn_core::capture::WorkContext;
-use cairn_core::memory::{EntityKind, Scope, Status};
+use cairn_core::memory::{EntityKind, Relation, Scope, Status};
 use cairn_core::process::jobs::JobKind;
 use cairn_core::retrieve::brief::BriefBudget;
+use cairn_core::retrieve::graph::GraphFilter;
 use cairn_core::retrieve::hybrid::fuse;
 use cairn_store::retrieve::{ALIASES_IN_SEARCH, Narrow};
 use cairn_store::testing::{TestDb, rule, save_input};
@@ -793,6 +794,88 @@ async fn visibility_matrix_for_all_four_channels() {
         assert_eq!(vector, channel_want, "vector for {person}");
         assert_eq!(neighbours, neighbours_want, "neighbours for {person}");
     }
+    db.finish().await;
+}
+
+/// Neighbour search skips an automatic relates link and keeps every other edge.
+#[tokio::test]
+async fn neighbour_search_skips_automatic_relates_links() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("owner").await;
+    let (project, _) = store
+        .init_project(&owner, "local:e2e-auto-relates", Some("E2E Auto relates"))
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let save = |title: &'static str| {
+        let work = work.clone();
+        let owner = owner.clone();
+        async move {
+            store
+                .save(
+                    &owner,
+                    save_input(serde_json::json!({
+                        "kind": "fact",
+                        "scope": "project",
+                        "title": title,
+                        "summary": format!("{title} stands apart from the other facts"),
+                        "reason": "the test stores a fact so a link has two ends",
+                    })),
+                    &work,
+                )
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let seed = save("Quartz seed for links").await;
+    let off_topic = save("Astronomy stays off topic").await;
+    let manual = save("Manual relates stays linked").await;
+    let fixed = save("Fixes link stays in search").await;
+    for (target, relation, origin) in [
+        (&off_topic, "relates", "auto"),
+        (&manual, "relates", "agent"),
+        (&fixed, "fixes", "auto"),
+    ] {
+        sqlx::query(
+            "INSERT INTO links (source_id, target_id, relation, origin) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(&seed)
+        .bind(target)
+        .bind(relation)
+        .bind(origin)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    let projects = store.member_projects(&owner).await.unwrap();
+    let neighbours: Vec<String> = store
+        .neighbours(&owner, &projects, &[(seed.clone(), 1.0)], &Narrow::NONE)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    // An auto relates link to an off-topic memory is not a neighbour.
+    assert!(!neighbours.contains(&off_topic));
+    // A manual relates link is still a neighbour.
+    assert!(neighbours.contains(&manual));
+    // An automatic fixes link is still a neighbour.
+    assert!(neighbours.contains(&fixed));
+    let graph = store
+        .graph(&owner, &GraphFilter::default(), None, false)
+        .await
+        .unwrap();
+    // The graph endpoint still lists the automatic relates link.
+    assert!(graph.edges.iter().any(|edge| {
+        edge.relation == Relation::Relates && edge.source_id == seed && edge.target_id == off_topic
+    }));
     db.finish().await;
 }
 

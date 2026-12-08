@@ -829,7 +829,8 @@ impl Store {
     }
 
     /// One hop from the fused seeds over `links`: each linked memory the person can search gets
-    /// the summed score of its seeds, as a ranked channel.
+    /// the summed score of its seeds, as a ranked channel. An automatic `relates` link is left
+    /// out. Every other relation stays, and so does a `relates` link a person or an agent recorded.
     pub async fn neighbours(
         &self,
         person_id: &str,
@@ -850,7 +851,8 @@ impl Store {
                 sqlx::query(&format!(
                     "SELECT l.source_id, l.target_id FROM links l
                        JOIN memories n ON n.memory_id = CASE WHEN l.source_id = ANY($2) THEN l.target_id ELSE l.source_id END
-                      WHERE (l.source_id = ANY($2) OR l.target_id = ANY($2)) AND {}{}
+                      WHERE (l.source_id = ANY($2) OR l.target_id = ANY($2))
+                        AND NOT (l.origin = 'auto' AND l.relation = 'relates') AND {}{}
                       ORDER BY n.created_at DESC, n.memory_id, l.source_id, l.target_id",
                     searchable("n", "$1", "$3"),
                     narrow.sql("n", "$1", 4)
