@@ -354,6 +354,7 @@ fn the_handoff_leads_l1_and_keeps_files_last_run_and_next_step() {
             "`python3 violet_latch.py --pin` still failing: RuntimeError".to_owned(),
         ],
         files: vec!["README.md".to_owned()],
+        ..Default::default()
     });
     let essentials = [gotchas, vec![handoff]].concat();
     let brief = session_brief(&[], &essentials, 0, 20, BriefBudget::Extended);
@@ -374,6 +375,29 @@ fn the_handoff_leads_l1_and_keeps_files_last_run_and_next_step() {
     assert_eq!(
         decode_brief(&brief.text)["L1 Essential"][1]["id"],
         "gotcha0"
+    );
+}
+
+#[test]
+fn a_replaced_handoff_adds_one_line_and_keeps_the_summary() {
+    let mut handoff = memory("newer", Kind::Handoff, Scope::Personal);
+    handoff.summary = "Task: Prepare the quartz notes. Next: publish them.".to_owned();
+    handoff.fields = Fields::Handoff(crate::memory::fields::Handoff {
+        replaced_handoff: crate::memory::fields::ReplacedHandoff {
+            id: "mem_old".to_owned(),
+            task: "Prepare the amber notes".to_owned(),
+        },
+        ..Default::default()
+    });
+    let brief = session_brief(&[], &[handoff], 0, 20, BriefBudget::Extended);
+    let card = &decode_brief(&brief.text)["L1 Essential"][0];
+    assert_eq!(
+        card["summary"],
+        "Task: Prepare the quartz notes. Next: publish them."
+    );
+    assert_eq!(
+        card["replaced"],
+        "Another session also left a handoff: Prepare the amber notes (mem_old)"
     );
 }
 

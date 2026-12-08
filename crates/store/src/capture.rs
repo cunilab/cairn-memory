@@ -12,6 +12,67 @@ use cairn_core::memory::{Fields, Scope};
 use cairn_core::process::distill::distill;
 
 const HANDOFF_CHAIN_ORIGIN: &str = "system";
+
+/// A pointer when the active handoff was written by another session after this one started.
+async fn replaced_handoff(
+    tx: &mut sqlx::PgConnection,
+    session_id: &str,
+    started: Option<f64>,
+    old_id: &str,
+    created: f64,
+    summary: &str,
+) -> Result<Option<(String, String)>> {
+    let Some(started) = started else {
+        return Ok(None);
+    };
+    if created <= started {
+        return Ok(None);
+    }
+    let writer: Option<String> =
+        sqlx::query_scalar("SELECT session_id FROM memory_sessions WHERE memory_id = $1")
+            .bind(old_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    Ok(match writer {
+        Some(writer) if writer != session_id => Some((old_id.to_owned(), handoff_task(summary))),
+        _ => None,
+    })
+}
+
+/// The task is the `Task:` segment of the summary, at most 100 characters.
+fn handoff_task(summary: &str) -> String {
+    let body = summary.strip_prefix("Task: ").unwrap_or(summary);
+    let task = body
+        .split(". ")
+        .next()
+        .unwrap_or(body)
+        .trim()
+        .trim_end_matches('.');
+    let task = if task.is_empty() {
+        summary.trim()
+    } else {
+        task
+    };
+    task.chars().take(100).collect()
+}
+
+fn point_at_replaced(new: &mut cairn_core::process::NewMemory, id: &str, task: &str) {
+    if let Fields::Handoff(handoff) = &mut new.fields {
+        handoff.replaced_handoff.id = id.to_owned();
+        handoff.replaced_handoff.task = task.to_owned();
+    }
+    let line = format!("Another session also left a handoff: {task} ({id})");
+    new.detail = Some(match new.detail.take().filter(|text| !text.is_empty()) {
+        Some(existing) => format!("{existing}\n{line}"),
+        None => line,
+    });
+    new.identity_hash = cairn_core::memory::identity::identity_hash(
+        new.kind,
+        &new.title,
+        &new.summary,
+        &new.fields.to_json(),
+    );
+}
 use cairn_core::process::jobs::{JOB_DONE_RETENTION_SECONDS, JobKind, distill_key};
 use cairn_core::process::{Origin, prepare_save};
 use sqlx::{PgExecutor, Row};
@@ -358,13 +419,14 @@ impl Store {
             )));
         };
         let mut tx = self.pool.begin().await?;
-        let (session_project, session_device, session_context, session_ended): (
+        let (session_project, session_device, session_context, session_ended, session_started): (
             Option<String>,
             Option<String>,
             serde_json::Value,
             bool,
+            Option<f64>,
         ) = sqlx::query_as(
-            "SELECT context->>'capture_project_id', device_id, context, ended_at IS NOT NULL FROM sessions WHERE person_id = $1 AND session_id = $2",
+            "SELECT context->>'capture_project_id', device_id, context, ended_at IS NOT NULL, EXTRACT(EPOCH FROM started_at)::float8 FROM sessions WHERE person_id = $1 AND session_id = $2",
         )
         .bind(person_id)
         .bind(session_id)
@@ -459,7 +521,7 @@ impl Store {
         let had_handoff = output.handoff.is_some();
         // An automated session keeps its notes and leaves the checkout's handoff alone.
         if let Some(handoff) = output.handoff.filter(|_| session_ended && !automated) {
-            let new = prepare_save(
+            let mut new = prepare_save(
                 handoff,
                 &work,
                 session_project.is_some(),
@@ -469,7 +531,7 @@ impl Store {
             // Each handoff is its own row. The previous one of this checkout (same person, repo,
             // branch, worktree and project) is superseded and linked newer → older.
             let previous = sqlx::query(
-                "SELECT memory_id, status, fields FROM memories
+                "SELECT memory_id, status, fields, summary, EXTRACT(EPOCH FROM created_at)::float8 AS created_at FROM memories
                   WHERE owner_id = $1 AND kind = 'handoff'
                     AND repo IS NOT DISTINCT FROM $2 AND repo_branch IS NOT DISTINCT FROM $3
                     AND repo_worktree IS NOT DISTINCT FROM $4
@@ -495,6 +557,23 @@ impl Store {
                 }
                 None => false,
             };
+            if let Some(row) = &previous {
+                let old_id: String = row.try_get("memory_id")?;
+                let created: f64 = row.try_get("created_at")?;
+                let summary: String = row.try_get("summary")?;
+                if let Some((id, task)) = replaced_handoff(
+                    &mut tx,
+                    session_id,
+                    session_started,
+                    &old_id,
+                    created,
+                    &summary,
+                )
+                .await?
+                {
+                    point_at_replaced(&mut new, &id, &task);
+                }
+            }
             match insert_memory(
                 &mut tx,
                 person_id,

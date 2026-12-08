@@ -3577,6 +3577,219 @@ async fn held_worker_note_stays_out_until_an_agent_saves_it() {
     db.finish().await;
 }
 
+/// Two overlapping sessions mean a pointer. Sequential sessions, and one session's own
+/// checkpoints, do not.
+#[tokio::test]
+async fn a_handoff_points_at_another_sessions_overlapping_handoff() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("pointer").await;
+    let (project, _) = store
+        .init_project(&person, "github.com/acme/pointer", None)
+        .await
+        .unwrap();
+    let pid = project.project_id.clone();
+    let work = WorkContext {
+        project_id: Some(pid.clone()),
+        repository: Some("github.com/acme/one".into()),
+        branch: Some("feat".into()),
+        worktree: Some("wt-1".into()),
+        ..WorkContext::default()
+    };
+
+    // Overlapping: B starts before A writes its handoff.
+    handoff_prompt(
+        store,
+        &person,
+        "over-a",
+        "Prepare the quartz harbor notes",
+        &pid,
+    )
+    .await;
+    handoff_prompt(
+        store,
+        &person,
+        "over-b",
+        "Prepare the amber harbor notes",
+        &pid,
+    )
+    .await;
+    handoff_finish(store, &person, "over-a", "publish the quartz notes", &pid).await;
+    handoff_finish(store, &person, "over-b", "publish the amber notes", &pid).await;
+    let active = active_handoff(store, &person).await;
+    let pointer = handoff_fields(&active);
+    let older = store
+        .get(&person, &pointer.replaced_handoff.id)
+        .await
+        .unwrap();
+    assert!(
+        older.summary.contains("quartz"),
+        "the pointer opens the other handoff: {}",
+        older.summary
+    );
+    assert!(
+        active
+            .detail
+            .contains("Another session also left a handoff")
+    );
+    let brief = store
+        .brief(&person, &work, Some("after-overlap"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(
+        brief.text.contains("Another session also left a handoff")
+            && brief.text.contains(&pointer.replaced_handoff.id),
+        "{}",
+        brief.text
+    );
+
+    // Sequential: the replaced handoff is older than this session.
+    handoff_prompt(
+        store,
+        &person,
+        "seq-a",
+        "Prepare the first harbor notes",
+        &pid,
+    )
+    .await;
+    handoff_finish(store, &person, "seq-a", "publish the first notes", &pid).await;
+    handoff_prompt(
+        store,
+        &person,
+        "seq-b",
+        "Prepare the second harbor notes",
+        &pid,
+    )
+    .await;
+    handoff_finish(store, &person, "seq-b", "publish the second notes", &pid).await;
+    let sequential = handoff_fields(&active_handoff(store, &person).await);
+    assert!(
+        sequential.replaced_handoff.id.is_empty(),
+        "sequential sessions store no pointer: {}",
+        sequential.replaced_handoff.id
+    );
+
+    // A session's own repeated checkpoints mean no pointer.
+    let solo = db.person("solo").await;
+    let (solo_project, _) = store
+        .init_project(&solo, "github.com/acme/solo-pointer", None)
+        .await
+        .unwrap();
+    let solo_pid = solo_project.project_id;
+    handoff_prompt(
+        store,
+        &solo,
+        "solo",
+        "Prepare the solo harbor notes",
+        &solo_pid,
+    )
+    .await;
+    assert!(store.checkpoint_session(&solo, "solo").await.unwrap());
+    handoff_finish(store, &solo, "solo", "publish the solo notes", &solo_pid).await;
+    assert!(
+        handoff_fields(&active_handoff(store, &solo).await)
+            .replaced_handoff
+            .id
+            .is_empty(),
+        "the first checkpoint handoff has no pointer"
+    );
+    let later = capture(
+        "solo-later",
+        "solo",
+        "assistant",
+        "Next: publish the later solo notes",
+        None,
+        Some(&solo_pid),
+        None,
+    );
+    store.capture(&solo, later).await.unwrap();
+    store.end_session(&solo, "solo").await.unwrap();
+    assert!(store.distill_session(&solo, "solo").await.unwrap().handoff);
+    let repeated = handoff_fields(&active_handoff(store, &solo).await);
+    assert!(
+        repeated.replaced_handoff.id.is_empty(),
+        "a session does not point at its own handoff"
+    );
+    db.finish().await;
+}
+
+async fn handoff_prompt(
+    store: &cairn_store::Store,
+    person: &str,
+    session: &str,
+    task: &str,
+    project: &str,
+) {
+    let input = capture(
+        &format!("{session}-prompt"),
+        session,
+        "prompt",
+        task,
+        None,
+        Some(project),
+        Some("src/handoff.rs"),
+    );
+    store.capture(person, input).await.unwrap();
+}
+
+async fn handoff_finish(
+    store: &cairn_store::Store,
+    person: &str,
+    session: &str,
+    next: &str,
+    project: &str,
+) {
+    let assistant = capture(
+        &format!("{session}-assistant"),
+        session,
+        "assistant",
+        &format!("Next: {next}"),
+        None,
+        Some(project),
+        None,
+    );
+    store.capture(person, assistant).await.unwrap();
+    let edit = capture(
+        &format!("{session}-edit"),
+        session,
+        "edit",
+        "Edit src/handoff.rs\nx",
+        None,
+        Some(project),
+        Some("src/handoff.rs"),
+    );
+    store.capture(person, edit).await.unwrap();
+    store.end_session(person, session).await.unwrap();
+    assert!(
+        store
+            .distill_session(person, session)
+            .await
+            .unwrap()
+            .handoff,
+        "{session} wrote no handoff"
+    );
+}
+
+async fn active_handoff(store: &cairn_store::Store, person: &str) -> cairn_core::memory::Memory {
+    let id: String = sqlx::query_scalar(
+        "SELECT memory_id FROM memories WHERE owner_id = $1 AND kind = 'handoff' AND status = 'active'",
+    )
+    .bind(person)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    store.get(person, &id).await.unwrap()
+}
+
+fn handoff_fields(memory: &cairn_core::memory::Memory) -> cairn_core::memory::fields::Handoff {
+    let cairn_core::memory::Fields::Handoff(handoff) = &memory.fields else {
+        panic!("active handoff {}", memory.id);
+    };
+    handoff.clone()
+}
+
 async fn decision_id(store: &cairn_store::Store, person: &str, title: &str) -> String {
     sqlx::query_scalar(
         "SELECT memory_id FROM memories WHERE owner_id = $1 AND title = $2 AND kind = 'decision'",

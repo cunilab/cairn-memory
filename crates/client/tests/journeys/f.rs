@@ -206,3 +206,101 @@ fn held_worker_note_is_found_only_after_the_developer_saves_it() {
         .collect();
     assert!(found_ids.contains(&held_id.as_str()), "{found}");
 }
+
+/// Two overlapping sessions in one checkout. The next brief names the other handoff.
+#[test]
+fn overlapping_sessions_point_at_the_other_handoff() {
+    require_db();
+    let server = super::common::Server::start().expect("database");
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "pointer@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "laptop");
+    let home = Agent::setup("pointer", &server.url, &token);
+    let repo = checkout("pointer-repo");
+    let init = super::command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Journey"])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let person: String = server.block_on(async {
+        sqlx::query_scalar("SELECT person_id FROM accounts LIMIT 1")
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+    });
+    let hook = |event: &str, session: &str, extra| {
+        hook_at(&home.home, &repo, "claude", event, session, extra)
+    };
+    let edit = |session: &str| {
+        hook(
+            "PostToolUse",
+            session,
+            json!({
+                "tool_name": "Edit",
+                "tool_input": {"file_path": "src/harbor.rs", "old_string": "a", "new_string": "b"},
+                "tool_response": {"success": true},
+                "tool_use_id": format!("{session}-edit")
+            }),
+        )
+    };
+    hook(
+        "UserPromptSubmit",
+        "pointer-a",
+        json!({"prompt": "Prepare the quartz harbor notes"}),
+    );
+    hook(
+        "UserPromptSubmit",
+        "pointer-b",
+        json!({"prompt": "Prepare the amber harbor notes"}),
+    );
+    edit("pointer-a");
+    hook(
+        "Stop",
+        "pointer-a",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: publish the quartz notes"}),
+    );
+    hook("SessionEnd", "pointer-a", json!({}));
+    server.distill(&person, "pointer-a");
+    edit("pointer-b");
+    hook(
+        "Stop",
+        "pointer-b",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: publish the amber notes"}),
+    );
+    hook("SessionEnd", "pointer-b", json!({}));
+    server.distill(&person, "pointer-b");
+    let brief = injected(&hook(
+        "UserPromptSubmit",
+        "pointer-next",
+        json!({"prompt": "hello"}),
+    ));
+    assert!(
+        brief.contains("Another session also left a handoff") && brief.contains("quartz"),
+        "{brief}"
+    );
+    let pointed = brief
+        .split("Another session also left a handoff:")
+        .nth(1)
+        .and_then(|rest| rest.split('(').nth(1))
+        .and_then(|rest| rest.split(')').next())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    assert!(pointed.starts_with("mem_"), "{brief}");
+    let mut mcp = home.mcp_in(&repo);
+    let got = mcp.ok("memory_get", json!({"ids": [pointed], "detail": true}));
+    let shown = got.to_string();
+    assert!(
+        shown.contains("quartz") && shown.contains("handoff"),
+        "{got}"
+    );
+}

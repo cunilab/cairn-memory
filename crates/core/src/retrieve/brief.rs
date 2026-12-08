@@ -528,27 +528,43 @@ fn brief_card(memory: &Memory, now: i64, room: usize) -> Option<String> {
         card_text(&memory.title, TITLE_SUGGESTED),
         card_text(&memory.summary, SUMMARY_SUGGESTED),
     );
-    for (title, summary, items) in [(96, 240, 2), (72, 120, 1), (48, 60, 0), (32, 0, 0)] {
-        let mut card = card.clone();
-        card["title"] = json!(bounded(&full_title, title));
-        if summary > 0 {
-            card["summary"] = json!(bounded(&full_summary, summary).into_owned());
+    let pointer = match &memory.fields {
+        Fields::Handoff(handoff) if !handoff.replaced_handoff.id.is_empty() => Some(format!(
+            "Another session also left a handoff: {} ({})",
+            handoff.replaced_handoff.task, handoff.replaced_handoff.id
+        )),
+        _ => None,
+    };
+    // The pointer line stays inside the same card budget. A card that cannot fit it still shows.
+    for with_pointer in [pointer.is_some(), false] {
+        if with_pointer && pointer.is_none() {
+            continue;
         }
-        if items > 0
-            && let Fields::Handoff(handoff) = &memory.fields
-        {
-            let take = |list: &[String]| {
-                list.iter()
-                    .take(items)
-                    .map(|s| bounded(s, 120).into_owned())
-                    .collect::<Vec<_>>()
-            };
-            card["next_steps"] = json!(take(&handoff.next_steps));
-            card["open_questions"] = json!(take(&handoff.open_questions));
-        }
-        let record = card.to_string().replace('`', "\\u0060");
-        if record.len() <= room {
-            return Some(record);
+        for (title, summary, items) in [(96, 240, 2), (72, 120, 1), (48, 60, 0), (32, 0, 0)] {
+            let mut card = card.clone();
+            card["title"] = json!(bounded(&full_title, title));
+            if summary > 0 {
+                card["summary"] = json!(bounded(&full_summary, summary).into_owned());
+            }
+            if items > 0
+                && let Fields::Handoff(handoff) = &memory.fields
+            {
+                let take = |list: &[String]| {
+                    list.iter()
+                        .take(items)
+                        .map(|s| bounded(s, 120).into_owned())
+                        .collect::<Vec<_>>()
+                };
+                card["next_steps"] = json!(take(&handoff.next_steps));
+                card["open_questions"] = json!(take(&handoff.open_questions));
+            }
+            if with_pointer {
+                card["replaced"] = json!(pointer.as_deref().unwrap_or_default());
+            }
+            let record = card.to_string().replace('`', "\\u0060");
+            if record.len() <= room {
+                return Some(record);
+            }
         }
     }
     None

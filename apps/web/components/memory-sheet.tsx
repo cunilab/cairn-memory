@@ -180,6 +180,29 @@ function DetailField({ value, onChange }: { value: string; onChange: (value: str
   );
 }
 
+function FieldValue({ value }: { value: unknown }) {
+  if (Array.isArray(value)) {
+    return (
+      <ol className="list-decimal pl-5">
+        {value.map((item, index) => (
+          <li key={index}>{typeof item === "string" ? item : ""}</li>
+        ))}
+      </ol>
+    );
+  }
+  if (value && typeof value === "object" && "task" in value && "id" in value) {
+    const row = value as { task?: unknown; id?: unknown };
+    if (typeof row.task === "string" && typeof row.id === "string") {
+      return (
+        <>
+          {row.task} ({row.id})
+        </>
+      );
+    }
+  }
+  return <>{typeof value === "string" ? value : ""}</>;
+}
+
 function Body({
   memory,
   open,
@@ -232,15 +255,7 @@ function Body({
             <div key={key} id={`memory-field-${key}`}>
               <dt className="text-xs font-medium text-muted-foreground">{words(key)}</dt>
               <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {Array.isArray(value) ? (
-                  <ol className="list-decimal pl-5">
-                    {value.map((item, index) => (
-                      <li key={index}>{item}</li>
-                    ))}
-                  </ol>
-                ) : (
-                  value
-                )}
+                <FieldValue value={value} />
               </dd>
             </div>
           ))}

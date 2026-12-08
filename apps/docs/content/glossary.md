@@ -47,7 +47,7 @@ A memory kind with no fields. It records the current state of one place: the pro
 
 ### Handoff
 
-A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps the uncut source in detail. The summary leads with the task and the next step, then the open-item count, the last run, a file count and the date, within 240 characters. A delegated Orca worker, whose first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, does not replace it. If Orca changes that text, the session is treated like any other. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps the uncut source in detail. The summary leads with the task and the next step, then the open-item count, the last run, a file count and the date, within 240 characters. A delegated Orca worker, whose first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, does not replace it. If Orca changes that text, the session is treated like any other. When a handoff replaces one that another session wrote after this session started, it points at that handoff by id and task. The brief card adds `Another session also left a handoff: <task> (<id>)`. A session's own checkpoint, and an older handoff, do not. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
 
 ### Evidence
 
