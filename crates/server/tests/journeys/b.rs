@@ -263,21 +263,22 @@ async fn d11_up_5_legacy_preference_keeps_its_id() {
     .execute(app.store.pool())
     .await
     .unwrap();
-    let recall = app
-        .ok(
-            "POST",
-            "session/prompt-recall",
-            json!({
-                "session_id": "d11-up-5",
-                "prompt": "Please run this with quartzsol"
-            }),
-            Some(&app.device),
+    // The route stops at 750ms and reports no note. Parallel migrations on this
+    // database made that deadline miss a hit that was already stored (769ms).
+    let (text, _) = app
+        .store
+        .prompt_recall(
+            "p",
+            "d11-up-5",
+            cairn_core::capture::WorkContext::default(),
+            "Please run this with quartzsol",
+            None,
         )
-        .await;
-    let text = recall["text"].as_str().unwrap_or("");
+        .await
+        .unwrap();
     assert!(
         text.to_ascii_lowercase().contains("quartzsol") || text.contains("m_pref"),
-        "{recall}"
+        "{text}"
     );
     let still = app
         .ok("POST", "get", json!({"ids": ["m_pref"]}), Some(&app.device))
