@@ -270,6 +270,31 @@ def check_recall_latency(http, device, context, repo, env, exe, config, out, sem
         raise SystemExit("Recall latency budget exceeded: " + ", ".join(failed))
 
 
+def check_coding_floors(args):
+    """Exit 1 when a coding-suite CI floor is missed. Explicit search and hook recall are separate."""
+    checks = (
+        ("explicit_search", "mrr_at_5", args.min_mrr5, "--min-mrr5", False),
+        ("hook_recall", "mrr_at_5", args.min_hook_mrr5, "--min-hook-mrr5", False),
+        ("explicit_search", "recall_all_at_5", args.min_recall_all5, "--min-recall-all5", False),
+        ("hook_recall", "recall_all_at_5", args.min_hook_recall_all5, "--min-hook-recall-all5", False),
+        ("explicit_search", "weak_empty_rate", args.min_weak_empty_rate, "--min-weak-empty-rate", False),
+        ("hook_recall", "weak_empty_rate", args.min_hook_weak_empty_rate, "--min-hook-weak-empty-rate", False),
+        ("explicit_search", "unauthorized_shown", args.max_unauthorized_shown, "--max-unauthorized-shown", True),
+        ("hook_recall", "unauthorized_shown", args.max_unauthorized_shown, "--max-unauthorized-shown", True),
+    )
+    if all(bound is None for _, _, bound, _, _ in checks):
+        return
+    result = json.loads(Path(args.out).read_text())
+    for surface, key, bound, flag, upper in checks:
+        if bound is None:
+            continue
+        value = result[surface][key]
+        if value is None or (value > bound if upper else value < bound):
+            side = "above" if upper else "below"
+            print(f"FAIL: {surface} {key} {value} is {side} {flag} {bound}", file=sys.stderr)
+            sys.exit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", required=True, help="JSON result path")
@@ -285,6 +310,13 @@ def main():
     parser.add_argument("--min-hit5", type=float, help="exit 1 when memory_search hit@5 is below this (a CI gate)")
     parser.add_argument("--min-link-ratio", type=float, help="exit 1 when the share of fixture durable memories with a link is below this (a CI gate)")
     parser.add_argument("--max-weak-hits", type=int, help="exit 1 when the main-set weak queries return more than this many cards in total (a CI gate)")
+    parser.add_argument("--min-mrr5", type=float, help="exit 1 when coding explicit_search MRR@5 is below this (a CI gate)")
+    parser.add_argument("--min-hook-mrr5", type=float, help="exit 1 when coding hook_recall MRR@5 is below this (a CI gate)")
+    parser.add_argument("--min-recall-all5", type=float, help="exit 1 when coding explicit_search recall-all@5 is below this (a CI gate)")
+    parser.add_argument("--min-hook-recall-all5", type=float, help="exit 1 when coding hook_recall recall-all@5 is below this (a CI gate)")
+    parser.add_argument("--min-weak-empty-rate", type=float, help="exit 1 when coding explicit_search weak-empty rate is below this (a CI gate)")
+    parser.add_argument("--min-hook-weak-empty-rate", type=float, help="exit 1 when coding hook_recall weak-empty rate is below this (a CI gate)")
+    parser.add_argument("--max-unauthorized-shown", type=int, help="exit 1 when coding explicit_search or hook_recall unauthorized_shown is above this (a CI gate)")
     parser.add_argument("--dump-scores", help="write gold cosine and coverage per main question and the top candidate cosines per weak query "
                         "(calibration input; starts the server with CAIRN_DEBUG_SCORES=1)")
     parser.add_argument("--no-aliases", action="store_true",
@@ -621,6 +653,7 @@ def main():
             import bench_coding
             bench_coding.run(http, session, device, repo, env, git_env, cairn_exe, config_file,
                              sql, bool(model_dir), semantic, args.label, args.out)
+            check_coding_floors(args)
             return
         if args.check_recall_latency:
             check_recall_latency(http, device, context, repo, env, cairn_exe, config_file,

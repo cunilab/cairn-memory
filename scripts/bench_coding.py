@@ -489,23 +489,31 @@ def _explicit(mcp, repo, git_env, question, ids, key_of, weak):
     return _row(question, ranked, text_bytes, elapsed, weak)
 
 
-def _hook_case(exe, config, repo, env, git_env, question, ids, titles, weak):
-    hook = question.get("hook") or {"event": "UserPromptSubmit", "prompt": question["query"]}
-    _checkout(repo, git_env, question.get("branch"))
-    payload = {"hook_event_name": hook["event"], "session_id": f"coding-{question['id']}", "cwd": str(repo)}
+def _run_hook(exe, config, repo, env, session, hook):
+    payload = {"hook_event_name": hook["event"], "session_id": session, "cwd": str(repo)}
     payload.update({key: value for key, value in hook.items() if key != "event"})
     started = time.perf_counter()
     done = subprocess.run([exe, "hook", hook["event"], "--agent", "claude", "--config", str(config)],
                           input=json.dumps(payload), text=True, capture_output=True, env=env, cwd=repo, timeout=30)
     elapsed = (time.perf_counter() - started) * 1000
     if done.returncode != 0:
-        raise RuntimeError(f"hook {question['id']} failed: {done.stderr}")
+        raise RuntimeError(f"hook {session} {hook['event']} failed: {done.stderr}")
     injected = ""
     if done.stdout.strip():
         try:
             injected = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
         except (ValueError, KeyError, TypeError):
             injected = ""
+    return injected, elapsed
+
+
+def _hook_case(exe, config, repo, env, git_env, question, ids, titles, weak):
+    hook = question.get("hook") or {"event": "UserPromptSubmit", "prompt": question["query"]}
+    _checkout(repo, git_env, question.get("branch"))
+    session = f"coding-{question['id']}"
+    # The first prompt takes the brief. Score only the next event, so the brief is not a hit.
+    _run_hook(exe, config, repo, env, session, {"event": "UserPromptSubmit", "prompt": "hello"})
+    injected, elapsed = _run_hook(exe, config, repo, env, session, hook)
     order = titles_in_order(injected, list(titles.values()))
     title_of = {title: key for key, title in titles.items()}
     ranked = [title_of[title] for title in order if title in title_of]

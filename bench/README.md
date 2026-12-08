@@ -2,7 +2,7 @@
 
 `scripts/bench.py` drives the real server and measures retrieval, weak-query results, latency and agent-context size. Fixtures are under `bench/fixtures/`. The script reads the sample aliases in `bench/aliases-0.1.9.md`; keep the markers and file in place. `scripts/bench_write.py` exercises capture, handoffs, digests and the save ask.
 
-CI runs v2 with 2,000 distractors, a hit@5 floor of 0.65 and no weak-query hits. It also runs v1 with a hit@5 floor of 0.88. These are fixture measurements, not a guarantee of performance on other data.
+CI runs v2 with 2,000 distractors, a hit@5 floor of 0.65 and no weak-query hits. It also runs v1 with a hit@5 floor of 0.88. Coding suite floors: explicit MRR@5 0.75, recall-all@5 0.75, weak-empty 0.6667; hook MRR@5 0.30, recall-all@5 0.35, weak-empty 0.6667; unauthorized_shown 0. These are fixture measurements, not a guarantee of performance on other data.
 
 ## Model and gate
 
@@ -35,4 +35,4 @@ python3 scripts/bench.py --coding --label before-0.1.12 \
   --out bench/fixtures/before-0.1.12-search.json
 ```
 
-The run uses a disposable database and the same server binary as the other benches. It reports hit@5, MRR@5, strict recall-all@5, weak-query empty rate, bytes delivered and p95 separately for explicit `memory_search` and for `cairn hook`. Postgres full text and an in-process grep score the same explicit queries on the memories the caller can see in the current project. A `forbid_win` id above the gold memory scores 0. A `never` id in the delivered list scores 0 and increments `unauthorized_shown`. FTS p95 includes `docker exec psql` and is not a server latency. This suite is not the v2 CI gate.
+The run uses a disposable database and the same server binary as the other benches. It reports hit@5, MRR@5, strict recall-all@5, weak-query empty rate, bytes delivered and p95 separately for explicit `memory_search` and for `cairn hook`. A neutral first prompt takes the session brief, and the hook score is only the next event. Postgres full text and an in-process grep score the same explicit queries on the memories the caller can see in the current project. A `forbid_win` id above the gold memory scores 0. A `never` id in the delivered list scores 0 and increments `unauthorized_shown`. FTS p95 includes `docker exec psql` and is not a server latency. Three runs on 3c83ca8 agreed: explicit search MRR@5 0.80, recall-all@5 0.80, weak-empty rate 0.6667; hook recall MRR@5 0.35, recall-all@5 0.40, weak-empty rate 0.6667; unauthorized_shown 0. CI floors are explicit MRR@5 0.75, recall-all@5 0.75, weak-empty 0.6667, and hook MRR@5 0.30, recall-all@5 0.35, weak-empty 0.6667. unauthorized_shown must be 0. Weak-empty stays at the measured rate. Each other floor is the measured rate minus 0.05, rounded down to two decimals. This suite gates CI.
