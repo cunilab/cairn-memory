@@ -691,7 +691,7 @@ fn hermes_stop_ask_arrives_with_the_next_prompt_once() {
         ))
         .unwrap_or_default()
     };
-    let ask = "Last turn you changed 1 file(s). If you learned something reusable, call memory_save once with items: 0-3 decision/gotcha/rule/fact notes with reasons. Act on save hints. If unfinished, end with a Next: line.";
+    let ask = "Last turn you changed 1 file(s). If you learned something reusable, call memory_save once with items: 0-3 decision/gotcha/rule/fact notes with reasons. Act on save hints. If unfinished, end with a Next: line. A dead end is `Dead end: what - why`.";
 
     prompt("h1", "Edit the widget");
     invoke("h1", "PostToolUse", edit.clone());
@@ -1487,7 +1487,7 @@ fn recent_files_list_status_then_commits_without_duplicates() {
 fn stop_sends_only_next_and_open_lines_of_the_final_message() {
     let server = fake();
     let env = Env::new("hook-agent-lines", &server.url);
-    let message = "I changed the lock order.\n- Next: rerun the soak test\nOpen: is api_key=sk-abcdefghijklmnopqrstuvwx still used?\nNext:";
+    let message = "I changed the lock order.\n- Next: rerun the soak test\nOpen: is api_key=sk-abcdefghijklmnopqrstuvwx still used?\nDead end: retry the soak - the lock timed out\nNext:";
     env.run(
         "SubagentStop",
         &env.payload("s1", json!({"last_assistant_message": message})),
@@ -1512,7 +1512,11 @@ fn stop_sends_only_next_and_open_lines_of_the_final_message() {
         !content.contains("lock order") && !content.contains("sk-abc"),
         "{content}"
     );
-    assert_eq!(content.lines().count(), 2, "{content}");
+    assert!(
+        content.contains("Dead end: retry the soak - the lock timed out"),
+        "{content}"
+    );
+    assert_eq!(content.lines().count(), 3, "{content}");
 }
 
 #[test]
@@ -3255,7 +3259,7 @@ fn the_next_session_brief_carries_the_task_and_the_agents_next_step() {
     );
     let nudge = blocked(&run("Stop", "work", json!({}))).expect("one reminder");
     assert!(
-        nudge.ends_with("If unfinished, end with a Next: line."),
+        nudge.ends_with("A dead end is `Dead end: what - why`."),
         "{nudge}"
     );
     run(

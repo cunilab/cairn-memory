@@ -25,7 +25,7 @@ The summary stays short. Extra context goes in optional `detail`, at most 8,000 
 | **[Preference](../../glossary.md#preference)** | Save a preference as a rule with personal scope. Put examples in detail. Existing preference memories remain searchable and eligible for recall. | *Ask before replacing a provider* | `example` (text) |
 | **[Note](../../glossary.md#note)** | Choose a specific kind, for example fact, and provide a reason. Existing notes can still be read and edited. | *Notes from a migration review* | None |
 | **[Status](../../glossary.md#status-kind)** | Current state of one place (the project, or your own personal or chat place). A newer status supersedes the older ones of that place. In a repository it defaults to project scope. Two saves of one place at the same moment leave one active. | *Release branch is frozen* | None |
-| **[Handoff](../../glossary.md#handoff)** | Distillation writes this continuity record and keeps the uncut source in `detail` | *Resume after the last test run* | None (system-managed) |
+| **[Handoff](../../glossary.md#handoff)** | Distillation writes this continuity record and keeps the uncut source in `detail` | *Resume after the last test run* | `next_steps`, `open_questions`, `files`, `dead_ends`, `replaced_handoff` (system-managed) |
 
 Send only that kind’s keys. `alternatives` and `steps` are lists of texts. Put anything else in `detail`. A wrong shape is rejected. See [MCP tools](../reference/mcp.md#tools).
 

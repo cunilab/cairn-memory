@@ -76,6 +76,7 @@ fields_struct!(Handoff {
     next_steps: Vec<String>,
     open_questions: Vec<String>,
     files: Vec<String>,
+    dead_ends: Vec<String>,
     replaced_handoff: ReplacedHandoff
 });
 fields_struct!(StatusFields {});
@@ -108,6 +109,7 @@ const HANDOFF_FIELDS: &[(&str, FieldKind)] = &[
     ("next_steps", FieldKind::List),
     ("open_questions", FieldKind::List),
     ("files", FieldKind::List),
+    ("dead_ends", FieldKind::List),
     ("replaced_handoff", FieldKind::Object),
 ];
 const STATUS_FIELDS_SPEC: &[(&str, FieldKind)] = &[];
@@ -312,6 +314,9 @@ impl Fields {
                 }
                 for item in &value.files {
                     label(&mut out, "files", "Files", item);
+                }
+                for item in &value.dead_ends {
+                    label(&mut out, "dead_ends", "Dead ends", item);
                 }
                 if !value.replaced_handoff.id.is_empty() {
                     label(

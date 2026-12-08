@@ -353,20 +353,24 @@ async fn distill_writes_system_gotcha_fact_and_one_handoff_per_checkout() {
     store.end_session(&a, "s1").await.unwrap();
     let first = store.distill_session(&a, "s1").await.unwrap();
     assert_eq!((first.notes, first.handoff), (2, true), "gotcha + fact");
-    // another session of the same checkout: the same notes and the same handoff dedupe
+    // s2 started before s1 wrote the handoff, so the same text is a new row with a pointer.
     store.end_session(&a, "s2").await.unwrap();
     let second = store.distill_session(&a, "s2").await.unwrap();
-    assert!(!second.handoff);
+    assert!(second.handoff);
     let all = store
         .list(&a, &ListFilter::default())
         .await
         .unwrap()
         .memories;
     let of = |kind| all.iter().filter(|m| m.kind == kind).collect::<Vec<_>>();
+    let handoffs = of(Kind::Handoff);
+    assert_eq!(handoffs.len(), 2, "the pointer keeps the replaced handoff");
     assert_eq!(
-        of(Kind::Handoff).len(),
-        1,
-        "one handoff per repo+branch+worktree"
+        handoffs
+            .iter()
+            .filter(|memory| memory.status == Status::Active)
+            .count(),
+        1
     );
     assert!(of(Kind::Handoff)[0].title.starts_with("Handoff: feat"));
     assert!(
@@ -406,7 +410,7 @@ async fn distill_writes_system_gotcha_fact_and_one_handoff_per_checkout() {
         .into_iter()
         .filter(|m| m.kind == Kind::Handoff)
         .count();
-    assert_eq!(handoffs, 2);
+    assert_eq!(handoffs, 3);
     db.finish().await;
 }
 

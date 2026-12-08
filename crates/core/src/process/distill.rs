@@ -507,6 +507,10 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
             if fenced {
                 continue;
             }
+            // A dead end is its own list. It is not a request, a next step or an open question.
+            if agent_label(&line) == Some(AgentLabel::DeadEnd) {
+                continue;
+            }
             // A request may name a command with its --flags; only the markers skip such lines.
             if request.is_none() && !is_next_step(&line) && is_request(&line) {
                 request = Some(clip(line.trim_end_matches(['.', ':', ' ']), TASK_MAX));
@@ -544,7 +548,7 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
             last_request = Some(request);
         }
     }
-    let (agent_next, agent_open, agent_event) = agent_lines(observations);
+    let (agent_next, agent_open, agent_dead, agent_event) = agent_lines(observations);
     let mut still_failing = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     for failure in failures {
@@ -622,14 +626,25 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
     );
     let summary_source = join_summary(&summary_parts);
     let summary = fit_summary(&summary_parts, SUMMARY_SUGGESTED);
-    let detail = kept_detail(&summary_source, &summary);
+    let mut detail = kept_detail(&summary_source, &summary);
+    if !agent_dead.is_empty() {
+        let block = agent_dead.join("\n");
+        detail = Some(match detail.filter(|text| !text.is_empty()) {
+            Some(existing) => format!("{existing}\n{block}"),
+            None => block,
+        });
+    }
+    let mut fields = json!({ "next_steps": next_steps, "open_questions": open, "files": files });
+    if !agent_dead.is_empty() {
+        fields["dead_ends"] = json!(agent_dead);
+    }
     Some(SaveInput {
         kind: Kind::Handoff,
         title: clip(&format!("Handoff: {place}"), TITLE_SUGGESTED),
         summary,
         reason: "Derived from the captures of one session.".to_owned(),
         detail,
-        fields: Some(json!({ "next_steps": next_steps, "open_questions": open, "files": files })),
+        fields: Some(fields),
         evidence,
         supersedes: None,
         contradicts: None,
@@ -639,13 +654,15 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
     })
 }
 
-/// The `Next:` and `Open:` lines of the latest assistant capture that has any, and its event.
-fn agent_lines(observations: &[Observation]) -> (Vec<String>, Vec<String>, Option<String>) {
+/// The `Next:`, `Open:` and `Dead end:` lines of the latest assistant capture that has any.
+fn agent_lines(
+    observations: &[Observation],
+) -> (Vec<String>, Vec<String>, Vec<String>, Option<String>) {
     for observation in observations.iter().rev() {
         if observation.kind != CaptureKind::Assistant {
             continue;
         }
-        let (mut next, mut open) = (Vec::new(), Vec::new());
+        let (mut next, mut open, mut dead) = (Vec::new(), Vec::new(), Vec::new());
         for line in observation.content.lines() {
             let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
             match agent_label(&line) {
@@ -655,23 +672,27 @@ fn agent_lines(observations: &[Observation]) -> (Vec<String>, Vec<String>, Optio
                 Some(AgentLabel::Open) => {
                     push_unique(&mut open, &line);
                 }
+                Some(AgentLabel::DeadEnd) => {
+                    push_unique(&mut dead, &line);
+                }
                 None => {}
             }
         }
-        if !next.is_empty() || !open.is_empty() {
-            return (next, open, Some(observation.event_id.clone()));
+        if !next.is_empty() || !open.is_empty() || !dead.is_empty() {
+            return (next, open, dead, Some(observation.event_id.clone()));
         }
     }
-    (Vec::new(), Vec::new(), None)
+    (Vec::new(), Vec::new(), Vec::new(), None)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentLabel {
     Next,
     Open,
+    DeadEnd,
 }
 
-/// `Next: ...` or `Open: ...` with text after it, after an optional `- ` or `* `.
+/// `Next: ...`, `Open: ...` or `Dead end: ...` with text after it, after an optional `- ` or `* `.
 pub fn agent_label(line: &str) -> Option<AgentLabel> {
     let line = line.trim();
     let line = line
@@ -685,6 +706,7 @@ pub fn agent_label(line: &str) -> Option<AgentLabel> {
     match label.trim().to_ascii_lowercase().as_str() {
         "next" => Some(AgentLabel::Next),
         "open" => Some(AgentLabel::Open),
+        "dead end" => Some(AgentLabel::DeadEnd),
         _ => None,
     }
 }
@@ -1552,6 +1574,52 @@ mod tests {
         assert_eq!(agent_label("Next:"), None);
         assert_eq!(agent_label("Nextly: x"), None);
         assert_eq!(agent_label("* open: why"), Some(AgentLabel::Open));
+    }
+
+    #[test]
+    fn dead_end_lines_are_parsed_capped_and_clipped() {
+        let long = format!("Dead end: {} - the lock timed out", "n".repeat(400));
+        let mut lines = vec![
+            long,
+            "Next: publish the latch".to_owned(),
+            "Open: keep the old column?".to_owned(),
+            "Dead end: blocked the queue - the lock timed out".to_owned(),
+        ];
+        for index in 0..25 {
+            lines.push(format!("Dead end: attempt {index} - it failed"));
+        }
+        let distilled = distill(&[
+            edit("e1", "src/latch.rs"),
+            assistant("a1", &lines.join("\n")),
+        ]);
+        let handoff = distilled.handoff.expect("handoff");
+        assert!(!handoff.summary.contains("Dead end"), "{}", handoff.summary);
+        let fields = handoff.fields.unwrap();
+        let dead = fields["dead_ends"].as_array().unwrap();
+        assert_eq!(dead.len(), LIST_MAX_ITEMS);
+        assert!(
+            dead.iter()
+                .all(|item| { item.as_str().unwrap().chars().count() <= LIST_ITEM_MAX })
+        );
+        assert_eq!(dead[0].as_str().unwrap().chars().count(), LIST_ITEM_MAX);
+        let next = fields["next_steps"].to_string();
+        let open = fields["open_questions"].to_string();
+        assert!(!next.to_lowercase().contains("dead end"), "{next}");
+        assert!(!open.to_lowercase().contains("dead end"), "{open}");
+        assert!(next.contains("publish the latch"), "{next}");
+        assert!(open.contains("keep the old column"), "{open}");
+        let detail = handoff.detail.unwrap();
+        assert!(detail.contains("Dead end: blocked the queue - the lock timed out"));
+    }
+
+    #[test]
+    fn no_dead_end_line_means_no_field() {
+        let distilled = distill(&[
+            edit("e1", "src/latch.rs"),
+            assistant("a1", "Next: publish the latch\nOpen: keep the old column?"),
+        ]);
+        let fields = distilled.handoff.expect("handoff").fields.unwrap();
+        assert!(fields.get("dead_ends").is_none(), "{fields}");
     }
 
     #[test]

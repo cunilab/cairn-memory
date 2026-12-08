@@ -10,7 +10,7 @@ const PROMPT_MAX_BYTES: usize = 8 * 1024;
 const EXCERPT_MAX_BYTES: usize = 1024;
 const COMMAND_MAX_BYTES: usize = 1024;
 const ERROR_LINE_MAX_BYTES: usize = 200;
-/// `Next:`/`Open:` lines kept from one final message.
+/// `Next:`, `Open:` and `Dead end:` lines kept from one final message.
 const AGENT_LINES_MAX: usize = 10;
 const MARKER: &str = "\n[truncated]";
 const WORK_TOOLS: [&str; 5] = ["Bash", "Edit", "Write", "MultiEdit", "apply_patch"];
@@ -198,8 +198,8 @@ impl Payload {
         ))
     }
 
-    /// `kind=assistant` with only the final message's `Next:`/`Open:` lines (redacted), which
-    /// the handoff reads; the rest of the message is not sent.
+    /// `kind=assistant` with only the final message's `Next:`, `Open:` and `Dead end:` lines
+    /// (redacted), which the handoff reads; the rest of the message is not sent.
     pub fn agent_lines(&self) -> Option<Capture> {
         let message = self.assistant()?;
         let lines: Vec<&str> = message

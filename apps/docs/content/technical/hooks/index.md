@@ -25,7 +25,7 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 | `SessionEnd` | Concludes session and enqueues background distillation | None |
 
 - **Automation**: Automated sessions capture and distill without prompting the Stop reminder or overwriting personal handoffs. A session is automated when `CAIRN_SESSION_ORIGIN=automation`, or when its first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.` That sentence is Orca's worker prompt: if Orca changes it, the session is treated like any other.
-- **Assistant text**: Captured only when explicitly opted in via `CAIRN_CAPTURE_ASSISTANT=1`. Without it, `Stop` sends only the `Next:` and `Open:` lines of the final message (redacted, at most 10 lines and 1 KiB) for the handoff.
+- **Assistant text**: Captured only when explicitly opted in via `CAIRN_CAPTURE_ASSISTANT=1`. Without it, `Stop` sends only the `Next:`, `Open:` and `Dead end:` lines of the final message (redacted, at most 10 lines and 1 KiB) for the handoff. A dead end is one line, `Dead end: what - why`.
 
 ```mermaid
 flowchart TD
@@ -53,7 +53,7 @@ flowchart TD
 ## Reminders (agent nudges)
 
 - **Session instruction**: The hook appends the web-editable session instruction, the one full copy (the default is 276 bytes). It tells the agent to use Cairn as its memory and to put extra context in `detail`. The pointer sentence is 337 bytes. MCP initialize instructions are that sentence. The marked block in CLAUDE.md, AGENTS.md, and SOUL.md wraps it in cairn:begin and cairn:end comments. Update refreshes that block. When the hook's Cairn client is older than the server, the server adds one line to the session instruction asking the agent to have the user run cairn update. Hermes and MCP-only sessions do not get this line.
-- **Stop reminder**: Runs once per eligible session after file edits or corrections, asking to save up to 3 reusable notes and, if work is unfinished, to end with a `Next:` line. Suppressed if notes were already saved. Hermes coding sessions get it with the next prompt's recall instead of at Stop. A correction is the first matching line in the prompt. It starts with no, don't, do not, never, always, stop, wrong, that's wrong, or I told you. Ordinary replies such as no problem, no worries, and never mind do not count. Fenced code, boilerplate, a closed pasted block, and a pasted Cairn brief are skipped. A title the brief already showed is skipped wherever it stands, and the overflow line after that brief is skipped too.
+- **Stop reminder**: Runs once per eligible session after file edits or corrections, asking to save up to 3 reusable notes and, if work is unfinished, to end with a `Next:` line. A dead end is one line, `Dead end: what - why`. Suppressed if notes were already saved. Hermes coding sessions get it with the next prompt's recall instead of at Stop. A correction is the first matching line in the prompt. It starts with no, don't, do not, never, always, stop, wrong, that's wrong, or I told you. Ordinary replies such as no problem, no worries, and never mind do not count. Fenced code, boilerplate, a closed pasted block, and a pasted Cairn brief are skipped. A title the brief already showed is skipped wherever it stands, and the overflow line after that brief is skipped too.
 
 ```mermaid
 flowchart TD

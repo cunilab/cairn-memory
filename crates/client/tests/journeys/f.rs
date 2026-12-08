@@ -304,3 +304,76 @@ fn overlapping_sessions_point_at_the_other_handoff() {
         "{got}"
     );
 }
+
+/// A final `Dead end:` line is stored on the handoff.
+#[test]
+fn a_handoff_keeps_the_agents_dead_end() {
+    require_db();
+    let server = super::common::Server::start().expect("database");
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "dead-end@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "laptop");
+    let home = Agent::setup("dead-end", &server.url, &token);
+    let repo = checkout("dead-end-repo");
+    let init = super::command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Journey"])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let person: String = server.block_on(async {
+        sqlx::query_scalar("SELECT person_id FROM accounts LIMIT 1")
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+    });
+    let hook = |event: &str, session: &str, extra| {
+        hook_at(&home.home, &repo, "claude", event, session, extra)
+    };
+    hook(
+        "UserPromptSubmit",
+        "dead-end",
+        json!({"prompt": "Prepare the latch release notes"}),
+    );
+    hook(
+        "PostToolUse",
+        "dead-end",
+        json!({
+            "tool_name": "Edit",
+            "tool_input": {"file_path": "src/latch.rs", "old_string": "a", "new_string": "b"},
+            "tool_response": {"success": true},
+            "tool_use_id": "latch-edit"
+        }),
+    );
+    hook(
+        "Stop",
+        "dead-end",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: publish the latch\nDead end: retry the latch - the lock timed out"}),
+    );
+    hook("SessionEnd", "dead-end", json!({}));
+    server.distill(&person, "dead-end");
+    let id: String = server.block_on(async {
+        sqlx::query_scalar(
+            "SELECT memory_id FROM memories WHERE owner_id = $1 AND kind = 'handoff' AND status = 'active'",
+        )
+        .bind(&person)
+        .fetch_one(server.store.pool())
+        .await
+        .unwrap()
+    });
+    let mut mcp = home.mcp_in(&repo);
+    let got = mcp.ok("memory_get", json!({"ids": [id], "detail": true}));
+    let shown = got.to_string();
+    assert!(
+        shown.contains("dead_ends") && shown.contains("retry the latch - the lock timed out"),
+        "{got}"
+    );
+}

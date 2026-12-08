@@ -253,3 +253,4 @@ D22-HAND-1	client::orca_worker_session_keeps_the_developer_handoff	F
 D23-COMPACT-1	client::d23_compact_1_restored_brief_names_this_sessions_work	F
 D24-HOLD-1	client::held_worker_note_is_found_only_after_the_developer_saves_it	F
 D24-HAND-1	client::overlapping_sessions_point_at_the_other_handoff	F
+D24-HAND-2	client::a_handoff_keeps_the_agents_dead_end	F

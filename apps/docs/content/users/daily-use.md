@@ -47,5 +47,5 @@ Control how Cairn records development activity:
 
 - **[Automatic capture](../glossary.md#capture)**: Hooks capture prompts, code edits, and non-read-only terminal commands.
 - **Opt out**: Add a `.cairnignore` file in a checkout root to disable capture entirely for that directory.
-- **Assistant text**: Disabled by default; enable with `CAIRN_CAPTURE_ASSISTANT=1`. Without it, only the `Next:` and `Open:` lines of the agent's final message are kept, for the handoff. Distillation writes the handoff and candidate notes and keeps the uncut source in `detail`.
+- **Assistant text**: Disabled by default; enable with `CAIRN_CAPTURE_ASSISTANT=1`. Without it, only the `Next:`, `Open:` and `Dead end:` lines of the agent's final message are kept, for the handoff. A dead end is one line, `Dead end: what - why`. Distillation writes the handoff and candidate notes and keeps the uncut source in `detail`.
 - **Automated sessions**: Set `CAIRN_SESSION_ORIGIN=automation` in CI or batch scripts to capture and distill without overriding personal handoffs or triggering Stop reminders ([Hook protocol](../technical/hooks/index.md)). The Stop reminder is unchanged. The hook delivers the full session instruction, which you edit in the web console. The marked block in `CLAUDE.md`, `AGENTS.md`, or `SOUL.md` is one pointer line.
