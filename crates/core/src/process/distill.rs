@@ -11,12 +11,11 @@ use serde_json::{Map, Value, json};
 const MAX_TYPED_NOTES: usize = 64;
 const MAX_GOTCHAS: usize = 3;
 pub const HANDOFF_FILES_MAX: usize = 20;
-/// Edited files named in the handoff summary; the rest are counted.
-const HANDOFF_SUMMARY_FILES: usize = 3;
 /// Characters of the task line and of the last command in the handoff summary.
 const TASK_MAX: usize = 100;
 const RUN_MAX: usize = 60;
-const SUMMARY_FILE_MAX: usize = 48;
+/// The next-step part, including its `Next:` or `Last request:` label.
+const NEXT_SUMMARY_MAX: usize = 90;
 /// Normalised commands starting with one of these are "the test command" (D3).
 const TEST_COMMANDS: [&str; 13] = [
     "cargo test",
@@ -599,7 +598,7 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
             } else {
                 "failed"
             };
-            format!("last run `{command}` {result}")
+            format!("Last run: `{command}` {result}")
         });
     let place = last
         .context
@@ -612,15 +611,17 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
                 .map(|r| basename(r.strip_prefix("local:").unwrap_or(r)).to_owned())
         })
         .unwrap_or_else(|| "workspace".to_owned());
-    let summary_source = handoff_summary(
+    let summary_parts = handoff_parts(
         task.as_deref(),
-        &files,
+        next_steps.first().map(String::as_str),
+        files.len(),
         outside,
         last_run.as_deref(),
         open.len(),
         &date(last.captured_at),
     );
-    let summary = clip(&summary_source, SUMMARY_SUGGESTED);
+    let summary_source = join_summary(&summary_parts);
+    let summary = fit_summary(&summary_parts, SUMMARY_SUGGESTED);
     let detail = kept_detail(&summary_source, &summary);
     Some(SaveInput {
         kind: Kind::Handoff,
@@ -872,44 +873,77 @@ fn is_next_step(line: &str) -> bool {
     lower.starts_with("next:") || lower.starts_with("todo:")
 }
 
-/// `Task: <first request>. Edited a.rs, b.rs, +2 more; last run `cargo test` passed; 1 open item;
-/// last activity <date>.` Every part but the open count and the date is left out when unknown.
-fn handoff_summary(
+/// `Task: … Next: … N open items. Last run: `cmd` passed. N project files. Last activity: date.`
+/// A missing part is left out. The parts are in priority order.
+fn handoff_parts(
     task: Option<&str>,
-    files: &[String],
+    next_step: Option<&str>,
+    files: usize,
     outside: u32,
     last_run: Option<&str>,
     open: usize,
     when: &str,
-) -> String {
-    let named = files
-        .iter()
-        .take(HANDOFF_SUMMARY_FILES)
-        .map(|file| clip(file, SUMMARY_FILE_MAX))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut edited = match files.len() {
-        0 => "No project files edited".to_owned(),
-        n if n > HANDOFF_SUMMARY_FILES => {
-            format!("Edited {named}, +{} more", n - HANDOFF_SUMMARY_FILES)
-        }
-        _ => format!("Edited {named}"),
-    };
-    if outside > 0 {
-        edited.push_str(&format!(" ({outside} outside the project)"));
+) -> Vec<String> {
+    let mut parts = Vec::new();
+    if let Some(task) = task.map(str::trim).filter(|task| !task.is_empty()) {
+        parts.push(format!("Task: {}", clip(task, TASK_MAX)));
+    }
+    if let Some(step) = next_step.map(str::trim).filter(|step| !step.is_empty()) {
+        parts.push(summary_next(step));
     }
     let items = if open == 1 { "item" } else { "items" };
-    let mut parts = vec![edited];
-    parts.extend(last_run.map(str::to_owned));
     parts.push(format!("{open} open {items}"));
-    parts.push(format!("last activity {when}."));
-    let rest = parts.join("; ");
-    // The task takes only the room the rest leaves, so the counts and date always fit.
-    let room = SUMMARY_SUGGESTED.saturating_sub(rest.chars().count() + "Task: . ".len());
-    match task.filter(|_| room >= 12) {
-        Some(task) => format!("Task: {}. {rest}", clip(task, room)),
-        None => rest,
+    if let Some(last_run) = last_run.map(str::trim).filter(|text| !text.is_empty()) {
+        parts.push(last_run.to_owned());
     }
+    if files > 0 {
+        let noun = if files == 1 { "file" } else { "files" };
+        let mut count = format!("{files} project {noun}");
+        if outside > 0 {
+            count.push_str(&format!(" ({outside} outside the project)"));
+        }
+        parts.push(count);
+    }
+    if !when.is_empty() {
+        parts.push(format!("Last activity: {when}"));
+    }
+    parts
+}
+
+/// `Next:` or the existing `Last request:` label, at most 90 characters including the label.
+fn summary_next(step: &str) -> String {
+    let step = step
+        .strip_prefix("- ")
+        .or_else(|| step.strip_prefix("* "))
+        .unwrap_or(step);
+    let lower = step.to_ascii_lowercase();
+    let labelled = if lower.starts_with("last request:") || lower.starts_with("next:") {
+        step.to_owned()
+    } else {
+        format!("Next: {step}")
+    };
+    clip(&labelled, NEXT_SUMMARY_MAX)
+}
+
+fn join_summary(parts: &[String]) -> String {
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{}.", parts.join(". "))
+    }
+}
+
+/// The longest prefix of `parts` that fits in `max_chars`. Later parts are lower priority.
+fn fit_summary(parts: &[String], max_chars: usize) -> String {
+    let mut kept = Vec::new();
+    for part in parts {
+        kept.push(part.clone());
+        if join_summary(&kept).chars().count() > max_chars {
+            kept.pop();
+            break;
+        }
+    }
+    join_summary(&kept)
 }
 
 fn push_unique(list: &mut Vec<String>, value: &str) -> bool {
@@ -1282,11 +1316,9 @@ mod tests {
         let ask = "<user_query>\nRun python3 violet_latch.py --pin once and stop.\n</user_query>";
         let d = distill(&[prompt("p1", ask), edit("e1", "README.md")]);
         let summary = d.handoff.expect("handoff").summary;
-        assert!(
-            summary.starts_with(
-                "Task: Run python3 violet_latch.py --pin once and stop. Edited README.md"
-            ),
-            "{summary}"
+        assert_eq!(
+            summary,
+            "Task: Run python3 violet_latch.py --pin once and stop. 0 open items. 1 project file. Last activity: 2026-09-21."
         );
     }
 
@@ -1301,7 +1333,7 @@ mod tests {
         assert_eq!(h.title, "Handoff: feat/x");
         assert_eq!(
             h.summary,
-            "Edited src/a.rs; last run `cargo test` failed; 2 open items; last activity 2026-09-21."
+            "Next: TODO: wire the worker. 2 open items. Last run: `cargo test` failed. 1 project file. Last activity: 2026-09-21."
         );
         let fields = h.fields.unwrap();
         assert_eq!(fields["next_steps"][0], "TODO: wire the worker");
@@ -1347,12 +1379,12 @@ mod tests {
         let h = d.handoff.expect("handoff");
         assert_eq!(
             h.summary,
-            "Task: Fix queue.py so `python3 queue.py` prints ok. Edited queue.py; last run `python3 queue.py` passed; 0 open items; last activity 2026-09-21."
+            "Task: Fix queue.py so `python3 queue.py` prints ok. 0 open items. Last run: `python3 queue.py` passed. 1 project file. Last activity: 2026-09-21."
         );
         let fields = h.fields.unwrap();
         assert_eq!(fields["next_steps"], json!([]), "one request: no repeat");
 
-        // A later request becomes the next step when nobody wrote one.
+        // A later request becomes `Last request:` when nobody wrote a next step.
         let d = distill(&[
             prompt("p1", "Fix the queue so it prints ok"),
             edit("e1", "a.rs"),
@@ -1362,11 +1394,9 @@ mod tests {
             prompt("p2", "now add a retry test for the queue"),
         ]);
         let h = d.handoff.expect("handoff");
-        assert!(
-            h.summary
-                .starts_with("Task: Fix the queue so it prints ok. Edited a.rs, b.rs, c.rs, +1 more; 0 open items;"),
-            "{}",
-            h.summary
+        assert_eq!(
+            h.summary,
+            "Task: Fix the queue so it prints ok. Last request: now add a retry test for the queue. 0 open items. 4 project files. Last activity: 2026-09-21."
         );
         assert_eq!(
             h.fields.unwrap()["next_steps"],
@@ -1435,12 +1465,77 @@ mod tests {
             h.summary
         );
         assert!(h.summary.starts_with("Task: word"), "{}", h.summary);
+        assert!(h.summary.contains("0 open items"), "{}", h.summary);
+        assert!(h.summary.contains("5 project files"), "{}", h.summary);
         assert!(
-            h.summary
-                .ends_with("+2 more; 0 open items; last activity 2026-09-21."),
+            h.summary.ends_with("Last activity: 2026-09-21."),
             "{}",
             h.summary
         );
+        let task = h
+            .summary
+            .strip_prefix("Task: ")
+            .and_then(|rest| rest.split_once(". "))
+            .map(|(task, _)| task)
+            .unwrap_or("");
+        assert!(task.chars().count() <= 100, "{task}");
+    }
+
+    #[test]
+    fn handoff_summary_fits_task_next_and_unicode_caps() {
+        // No task and no next step: nothing is invented.
+        let bare = distill(&[edit("e1", "src/a.rs")]).handoff.expect("handoff");
+        assert_eq!(
+            bare.summary,
+            "0 open items. 1 project file. Last activity: 2026-09-21."
+        );
+
+        // Unicode characters, not bytes. The task stops at 100 and the next step at 90.
+        // Together they fill the 240-character summary before the date.
+        let request = format!("Prepare the release {}", "é ".repeat(80));
+        let next = format!("Next: {}", "ñ".repeat(200));
+        let handoff = distill(&[
+            prompt("p1", &request),
+            edit("e1", "src/a.rs"),
+            assistant("a1", &next),
+            pass("c1", &format!("cargo test {}", "x".repeat(80))),
+        ])
+        .handoff
+        .expect("handoff");
+        assert!(
+            handoff.summary.chars().count() <= SUMMARY_SUGGESTED,
+            "{}",
+            handoff.summary.chars().count()
+        );
+        let shown_task = handoff
+            .summary
+            .strip_prefix("Task: ")
+            .and_then(|rest| rest.split_once(". "))
+            .map(|(task, _)| task)
+            .expect(&handoff.summary);
+        assert!(
+            (90..=100).contains(&shown_task.chars().count()),
+            "{shown_task}"
+        );
+        assert!(shown_task.contains('é'), "{shown_task}");
+        assert!(
+            !handoff.summary.contains(&"é".repeat(80)),
+            "the task cap did not apply"
+        );
+        let shown_next = handoff.summary.split(". ").nth(1).expect(&handoff.summary);
+        assert!(shown_next.starts_with("Next: "), "{shown_next}");
+        assert_eq!(shown_next.chars().count(), 90, "{shown_next}");
+        assert!(
+            !handoff.summary.contains("Last activity"),
+            "{}",
+            handoff.summary
+        );
+        let fields = handoff.fields.expect("fields");
+        assert!(fields["next_steps"][0].as_str().unwrap().chars().count() > 90);
+        assert_eq!(fields["files"][0], "src/a.rs");
+        let detail = handoff.detail.expect("uncut source");
+        assert!(detail.chars().count() > handoff.summary.chars().count());
+        assert!(detail.contains("Last activity: 2026-09-21"), "{detail}");
     }
 
     #[test]
@@ -1572,10 +1667,23 @@ mod tests {
     #[test]
     fn long_handoff_and_candidate_keep_source_in_detail() {
         let value = "é".repeat(9_000);
-        let mut observations = vec![prompt(
-            "p1",
-            &format!("Decision: {value}\nFact: crates compile on stable"),
-        )];
+        let request = format!("Prepare the release {}", "é ".repeat(30));
+        let task = clip(
+            request
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .trim_end_matches(['.', ':', ' ']),
+            TASK_MAX,
+        );
+        let next = format!("Next: {}", "ñ".repeat(120));
+        let mut observations = vec![
+            prompt("p0", &request),
+            prompt(
+                "p1",
+                &format!("Decision: {value}\nFact: crates compile on stable"),
+            ),
+        ];
         let files: Vec<String> = (0..HANDOFF_FILES_MAX)
             .map(|i| format!("src/module{i:02}_{}.rs", "p".repeat(40)))
             .collect();
@@ -1587,14 +1695,17 @@ mod tests {
             observations.push(edited);
         }
         observations.push(pass("c1", "cargo test"));
-        let source = handoff_summary(
-            None,
-            &files,
+        observations.push(assistant("a1", &next));
+        let parts = handoff_parts(
+            Some(&task),
+            Some(&next),
+            files.len(),
             1,
-            Some("last run `cargo test` passed"),
+            Some("Last run: `cargo test` passed"),
             0,
             &date(1_790_000_000),
         );
+        let source = join_summary(&parts);
         assert!(
             source.chars().count() > SUMMARY_SUGGESTED,
             "fixture must overflow the summary"
@@ -1602,7 +1713,8 @@ mod tests {
         let distilled = distill(&observations);
         let handoff = distilled.handoff.expect("handoff");
         let capped: String = source.chars().take(DETAIL_MAX).collect();
-        assert_eq!(handoff.summary, clip(&source, SUMMARY_SUGGESTED));
+        assert_eq!(handoff.summary, fit_summary(&parts, SUMMARY_SUGGESTED));
+        assert!(source.starts_with(&handoff.summary), "{source}");
         assert_eq!(handoff.detail.as_deref(), Some(capped.as_str()));
         assert!(capped.chars().count() <= DETAIL_MAX);
         assert!(capped.is_char_boundary(capped.len()));

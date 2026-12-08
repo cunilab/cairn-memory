@@ -3162,9 +3162,10 @@ fn the_next_session_brief_carries_the_task_and_the_agents_next_step() {
     assert!(injected(&run("SessionStart", "next", json!({}))).is_none());
     let brief = injected(&run("UserPromptSubmit", "next", json!({"prompt": "hello"}))).unwrap();
     for part in [
-        "Task: Fix the queue so it prints ok. Edited src/queue.rs",
-        "; 1 open item; last activity ",
+        "Task: Fix the queue so it prints ok",
         "Next: add a retry test for the queue",
+        "1 open item",
+        "Last activity:",
         "Open: keep the old timeout?",
     ] {
         assert!(brief.contains(part), "{part}: {brief}");
@@ -3232,7 +3233,7 @@ fn a_grok_task_naming_a_command_flag_reaches_the_handoff() {
     .unwrap();
     assert!(
         brief.contains(
-            "Task: Add a pin note to README.md, then run python3 violet_latch.py --pin once and stop. Edited README.md"
+            "Task: Add a pin note to README.md, then run python3 violet_latch.py --pin once and stop."
         ),
         "{brief}"
     );

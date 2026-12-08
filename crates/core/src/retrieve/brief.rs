@@ -483,7 +483,7 @@ fn render_layer(
             break;
         }
         let comma = usize::from(!text.ends_with('['));
-        // A handoff (rendered first) fits its task, tail and one next step and still leaves a note's room.
+        // A handoff is rendered first. Its card uses the same rungs as any other memory.
         let cap = if memory.kind == Kind::Handoff {
             520
         } else {
@@ -532,12 +532,7 @@ fn brief_card(memory: &Memory, now: i64, room: usize) -> Option<String> {
         let mut card = card.clone();
         card["title"] = json!(bounded(&full_title, title));
         if summary > 0 {
-            // Every rung is within the suggested size, so a handoff cuts its own task instead.
-            card["summary"] = json!(if memory.kind == Kind::Handoff {
-                handoff_summary(&memory.summary, summary)
-            } else {
-                bounded(&full_summary, summary).into_owned()
-            });
+            card["summary"] = json!(bounded(&full_summary, summary).into_owned());
         }
         if items > 0
             && let Fields::Handoff(handoff) = &memory.fields
@@ -557,28 +552,6 @@ fn brief_card(memory: &Memory, now: i64, room: usize) -> Option<String> {
         }
     }
     None
-}
-
-/// A distilled handoff summary (`Task: <request>. Edited ...; last run ...; N open items; last
-/// activity <date>.`) within `bytes`: the task is cut first, so the files, last run and counts stay.
-fn handoff_summary(summary: &str, bytes: usize) -> String {
-    let split = summary.strip_prefix("Task: ").and_then(|rest| {
-        [". Edited ", ". No project files edited"]
-            .iter()
-            .find_map(|tail| rest.rfind(tail))
-            .map(|at| (&rest[..at], &rest[at + 2..]))
-    });
-    match split {
-        Some((task, tail)) if summary.len() > bytes => {
-            let room = bytes.saturating_sub(tail.len() + "Task: . ".len());
-            if room >= 12 {
-                format!("Task: {}. {tail}", bounded(task, room))
-            } else {
-                bounded(tail, bytes).into_owned()
-            }
-        }
-        _ => bounded(summary, bytes).into_owned(),
-    }
 }
 
 #[cfg(test)]
