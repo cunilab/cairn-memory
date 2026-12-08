@@ -24,7 +24,7 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 | `PreCompact` | Checkpoints active session before context compaction | None |
 | `SessionEnd` | Concludes session and enqueues background distillation | None |
 
-- **Automation**: Automated sessions (`CAIRN_SESSION_ORIGIN=automation`) capture and distill without prompting the Stop reminder or overwriting personal handoffs.
+- **Automation**: Automated sessions capture and distill without prompting the Stop reminder or overwriting personal handoffs. A session is automated when `CAIRN_SESSION_ORIGIN=automation`, or when its first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.` That sentence is Orca's worker prompt: if Orca changes it, the session is treated like any other.
 - **Assistant text**: Captured only when explicitly opted in via `CAIRN_CAPTURE_ASSISTANT=1`. Without it, `Stop` sends only the `Next:` and `Open:` lines of the final message (redacted, at most 10 lines and 1 KiB) for the handoff.
 
 ```mermaid

@@ -87,9 +87,13 @@ pub struct SessionState {
     /// The project rename notice was injected.
     #[serde(default)]
     pub rename_noticed: bool,
-    /// Set when `CAIRN_SESSION_ORIGIN=automation`. A subagent payload does not set this.
+    /// Set when `CAIRN_SESSION_ORIGIN=automation`, or when the first user prompt is the Orca
+    /// worker preamble. A subagent payload does not set this.
     #[serde(default)]
     pub automated: bool,
+    /// The first user prompt has been seen. Only that prompt can set `automated`.
+    #[serde(default)]
+    pub saw_prompt: bool,
     /// The first user correction this session, clipped to 95 bytes. Not set for an automated
     /// or subagent session.
     #[serde(default)]

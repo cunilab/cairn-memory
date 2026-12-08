@@ -1,0 +1,99 @@
+//! A developer session and a later Orca worker in the same checkout.
+
+use super::common::{Agent, PASSWORD, checkout, device_token, web};
+use super::{hook_at, injected, require_db};
+use serde_json::json;
+
+const ORCA_WORKER_PROMPT: &str =
+    "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
+
+/// Developer then worker. The next session brief keeps the developer's handoff.
+#[test]
+fn orca_worker_session_keeps_the_developer_handoff() {
+    require_db();
+    let server = super::common::Server::start().expect("database");
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "orca-handoff@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "laptop");
+    let home = Agent::setup("orca-handoff", &server.url, &token);
+    let repo = checkout("orca-handoff-repo");
+    let init = super::command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Journey"])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let person: String = server.block_on(async {
+        sqlx::query_scalar("SELECT person_id FROM accounts LIMIT 1")
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+    });
+    let hook = |event: &str, session: &str, extra| {
+        hook_at(&home.home, &repo, "claude", event, session, extra)
+    };
+    let edit = |session: &str, path: &str, id: &str| {
+        hook(
+            "PostToolUse",
+            session,
+            json!({
+                "tool_name": "Edit",
+                "tool_input": {"file_path": path, "old_string": "a", "new_string": "b"},
+                "tool_response": {"success": true},
+                "tool_use_id": id
+            }),
+        )
+    };
+
+    hook(
+        "UserPromptSubmit",
+        "orca-dev",
+        json!({"prompt": "Prepare the harbor release notes"}),
+    );
+    edit("orca-dev", "src/harbor.rs", "harbor-edit");
+    hook(
+        "Stop",
+        "orca-dev",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: publish the harbor notes"}),
+    );
+    hook("SessionEnd", "orca-dev", json!({}));
+    server.distill(&person, "orca-dev");
+
+    hook(
+        "UserPromptSubmit",
+        "orca-worker",
+        json!({"prompt": format!("{ORCA_WORKER_PROMPT}\nDecision: keep the worker harbor note\nReason: the worker still records what it learned")}),
+    );
+    edit("orca-worker", "src/worker.rs", "worker-edit");
+    hook(
+        "Stop",
+        "orca-worker",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: ship the worker page"}),
+    );
+    hook("SessionEnd", "orca-worker", json!({}));
+    let worker_notes = server.distill(&person, "orca-worker");
+    assert!(worker_notes > 0, "the worker's note was dropped");
+    let handoffs: i64 = server.block_on(async {
+        sqlx::query_scalar("SELECT count(*) FROM memories WHERE kind = 'handoff'")
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+    });
+    assert_eq!(handoffs, 1, "the worker wrote a handoff");
+
+    let brief = injected(&hook(
+        "UserPromptSubmit",
+        "orca-next",
+        json!({"prompt": "hello"}),
+    ));
+    assert!(brief.contains("publish the harbor notes"), "{brief}");
+    assert!(!brief.contains("ship the worker page"), "{brief}");
+}

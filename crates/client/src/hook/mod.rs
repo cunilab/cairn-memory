@@ -35,6 +35,9 @@ use std::time::Duration;
 
 const OBSERVE: &str = "/cairn-memory/observe";
 const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
+/// Orca's dispatched-worker preamble. Leading whitespace is ignored. If Orca changes this text, the session is treated like any other.
+const ORCA_WORKER_PROMPT: &str =
+    "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
 /// `POST /session/command-recall` rejects a command input over this many bytes.
 const COMMAND_RECALL_MAX_BYTES: usize = 800;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
@@ -987,13 +990,32 @@ impl Hook<'_> {
         std::env::var("CAIRN_SESSION_ORIGIN").ok().as_deref() == Some("automation")
     }
 
+    /// The env, or the session's first user prompt when it is the Orca worker preamble.
+    /// A later prompt, or the same words quoted inside a prompt, does not count.
     fn note_automation(&self) {
-        if Self::env_automated() {
-            self.with_state(|state| state.automated = true);
+        let first_prompt = matches!(self.event, "UserPromptSubmit" | "PreInvocation")
+            .then(|| self.payload.prompt_text().map(str::to_owned))
+            .flatten();
+        if !Self::env_automated() && first_prompt.is_none() {
+            return;
         }
+        let worker = first_prompt
+            .as_deref()
+            .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT));
+        self.with_state(|state| {
+            if Self::env_automated() {
+                state.automated = true;
+            }
+            if first_prompt.is_some() && !state.saw_prompt {
+                state.saw_prompt = true;
+                if worker {
+                    state.automated = true;
+                }
+            }
+        });
     }
 
-    /// Stored only from the env, so a later event still counts after `SessionStart`.
+    /// Stored from the env or the first Orca worker prompt, so a later event still counts.
     fn session_automated(&self) -> bool {
         Self::env_automated() || self.with_state(|state| state.automated).unwrap_or(false)
     }
@@ -1419,7 +1441,7 @@ impl Hook<'_> {
         let mut context = self.work_context();
         (context.files, context.commands) = (capture.files, capture.commands);
         context.outside_files = outside_files;
-        // Origin sticks in the jsonb merge, so only an env-marked session may set it.
+        // Origin sticks in the jsonb merge, so only an automated session may set it.
         if self.session_automated() {
             context.origin = Some("automation".to_owned());
         }

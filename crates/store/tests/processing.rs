@@ -2054,6 +2054,225 @@ async fn automated_session_never_overwrites_handoff() {
     db.finish().await;
 }
 
+struct OriginCapture<'a> {
+    event: &'a str,
+    session: &'a str,
+    kind: &'a str,
+    content: &'a str,
+    file: Option<&'a str>,
+    origin: Option<&'a str>,
+}
+
+async fn capture_origin(
+    store: &cairn_store::Store,
+    person: &str,
+    project: &str,
+    worktree: &str,
+    shot: OriginCapture<'_>,
+) {
+    let mut input = capture(
+        shot.event,
+        shot.session,
+        shot.kind,
+        shot.content,
+        None,
+        Some(project),
+        shot.file,
+    );
+    input.context.worktree = Some(worktree.to_owned());
+    input.context.origin = shot.origin.map(str::to_owned);
+    store.capture(person, input).await.unwrap();
+}
+
+/// Developer then worker, and worker then developer. An earlier capture without
+/// `origin` does not beat a later `automation`, and a later capture does not clear it.
+async fn worker_then_or_after_developer(
+    store: &cairn_store::Store,
+    person: &str,
+    project: &str,
+    worktree: &str,
+    worker_first: bool,
+) {
+    let developer = format!("{worktree}-dev");
+    let worker = format!("{worktree}-worker");
+    let run_developer = || async {
+        capture_origin(
+            store,
+            person,
+            project,
+            worktree,
+            OriginCapture {
+                event: &format!("{developer}-p"),
+                session: &developer,
+                kind: "prompt",
+                content: &format!("Prepare the harbor release notes for {worktree}"),
+                file: None,
+                origin: None,
+            },
+        )
+        .await;
+        capture_origin(
+            store,
+            person,
+            project,
+            worktree,
+            OriginCapture {
+                event: &format!("{developer}-e"),
+                session: &developer,
+                kind: "edit",
+                content: "Edit src/harbor.rs\nx",
+                file: Some("src/harbor.rs"),
+                origin: None,
+            },
+        )
+        .await;
+        capture_origin(
+            store,
+            person,
+            project,
+            worktree,
+            OriginCapture {
+                event: &format!("{developer}-a"),
+                session: &developer,
+                kind: "assistant",
+                content: &format!("Next: publish the harbor notes for {worktree}"),
+                file: None,
+                origin: None,
+            },
+        )
+        .await;
+        store.end_session(person, &developer).await.unwrap();
+        store.distill_session(person, &developer).await.unwrap()
+    };
+    let run_worker = || async {
+        // An earlier upload has no mark.
+        capture_origin(
+            store,
+            person,
+            project,
+            worktree,
+            OriginCapture {
+                event: &format!("{worker}-p"),
+                session: &worker,
+                kind: "prompt",
+                content: "Rewrite the harbor page tonight",
+                file: None,
+                origin: None,
+            },
+        )
+        .await;
+        capture_origin(
+            store,
+            person,
+            project,
+            worktree,
+            OriginCapture {
+                event: &format!("{worker}-e"),
+                session: &worker,
+                kind: "edit",
+                content: "Edit src/worker.rs\nx",
+                file: Some("src/worker.rs"),
+                origin: Some("automation"),
+            },
+        )
+        .await;
+        capture_origin(
+            store,
+            person,
+            project,
+            worktree,
+            OriginCapture {
+                event: &format!("{worker}-a"),
+                session: &worker,
+                kind: "assistant",
+                content: &format!("Decision: keep the worker harbor note for {worktree}\nReason: the worker still records what it learned\nNext: ship the worker page for {worktree}"),
+                file: None,
+                origin: None,
+            },
+        )
+        .await;
+        assert_eq!(
+            session_origin(store, person, &worker).await,
+            "automation",
+            "{worktree}"
+        );
+        store.end_session(person, &worker).await.unwrap();
+        store.distill_session(person, &worker).await.unwrap()
+    };
+    if worker_first {
+        let worker_report = run_worker().await;
+        assert!(
+            !worker_report.handoff && worker_report.notes > 0,
+            "{worktree}: {worker_report:?}"
+        );
+        let early: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memories WHERE kind = 'handoff' AND repo_worktree = $1",
+        )
+        .bind(worktree)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(early, 0, "{worktree}");
+        let developer_report = run_developer().await;
+        assert!(developer_report.handoff, "{worktree}");
+    } else {
+        let developer_report = run_developer().await;
+        assert!(developer_report.handoff, "{worktree}");
+        let worker_report = run_worker().await;
+        assert!(
+            !worker_report.handoff && worker_report.notes > 0,
+            "{worktree}: {worker_report:?}"
+        );
+    }
+    let notes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memories WHERE kind = 'decision' AND title = $2 AND repo_worktree = $1",
+    )
+    .bind(worktree)
+    .bind(format!("keep the worker harbor note for {worktree}"))
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(notes, 1, "{worktree}");
+    let work = WorkContext {
+        project_id: Some(project.to_owned()),
+        repository: Some("github.com/acme/one".into()),
+        branch: Some("feat".into()),
+        worktree: Some(worktree.to_owned()),
+        ..WorkContext::default()
+    };
+    let brief = store
+        .brief(person, &work, None, BriefBudget::Extended)
+        .await
+        .unwrap()
+        .text;
+    assert!(
+        brief.contains(&format!("publish the harbor notes for {worktree}")),
+        "{worktree}: {brief}"
+    );
+    assert!(
+        !brief.contains(&format!("ship the worker page for {worktree}")),
+        "{worktree}: {brief}"
+    );
+}
+
+#[tokio::test]
+async fn worker_origin_sticks_and_either_end_order_keeps_the_developer_handoff() {
+    // A marked worker in the same checkout does not replace the developer's handoff, in either end order.
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("a").await;
+    let (project, _) = store
+        .init_project(&person, "github.com/acme/one", None)
+        .await
+        .unwrap();
+    let pid = project.project_id;
+    worker_then_or_after_developer(store, &person, &pid, "wt-dev-first", false).await;
+    worker_then_or_after_developer(store, &person, &pid, "wt-worker-first", true).await;
+    db.finish().await;
+}
+
 #[derive(Debug, PartialEq)]
 struct HandoffRow {
     at: String,

@@ -8,6 +8,8 @@ mod c;
 mod common;
 #[path = "journeys/e.rs"]
 mod e;
+#[path = "journeys/f.rs"]
+mod f;
 
 use axum::extract::Request;
 use axum::middleware::Next;

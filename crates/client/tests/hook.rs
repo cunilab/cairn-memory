@@ -4081,6 +4081,189 @@ fn nudge_flags_sent() {
     assert!(server.to("end")[1].body.get("nudge_asked").is_none());
 }
 
+const ORCA_WORKER_PROMPT: &str =
+    "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
+
+fn host_prompt(env: &Env, agent: &str, event: &str, session: &str, extra: Value) -> Output {
+    let mut payload = match agent {
+        "grok" => json!({"sessionId": session, "cwd": env.repo}),
+        "antigravity" => json!({"conversationId": session, "workspacePaths": [env.repo]}),
+        _ => json!({"session_id": session, "cwd": env.repo}),
+    };
+    payload
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    env.run_with(event, &payload, &["--agent", agent], &[])
+}
+
+fn origins_for(server: &Fake, session: &str) -> Vec<Value> {
+    server
+        .observed()
+        .into_iter()
+        .filter(|body| body["session_id"] == session)
+        .map(|body| body["context"]["origin"].clone())
+        .collect()
+}
+
+#[test]
+fn orca_worker_first_prompt_is_automated_and_still_gets_the_brief() {
+    // The marker on the first prompt marks the session, is sent to the server, and the brief and recall still arrive.
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/prompt-recall") {
+            return (
+                200,
+                json!({"text": "Harbor preference (why: matches the prompt)"}).to_string(),
+            );
+        }
+        default_reply(request)
+    });
+    let env = Env::new("orca-worker-brief", &server.url);
+    let marked = format!("  {ORCA_WORKER_PROMPT}\nPrepare the harbor release notes");
+    let hosts = [
+        ("claude", "UserPromptSubmit", json!({"prompt": marked})),
+        ("codex", "UserPromptSubmit", json!({"prompt": marked})),
+        ("opencode", "UserPromptSubmit", json!({"prompt": marked})),
+        (
+            "hermes",
+            "UserPromptSubmit",
+            json!({"user_message": marked}),
+        ),
+        ("grok", "UserPromptSubmit", json!({"prompt": marked})),
+        (
+            "antigravity",
+            "PreInvocation",
+            json!({"lastUserInput": marked}),
+        ),
+    ];
+    for (agent, event, extra) in hosts {
+        let session = format!("{agent}-marked");
+        let output = host_prompt(&env, agent, event, &session, extra);
+        assert!(output.status.success(), "{agent}: {}", stderr(&output));
+        let shown = delivered(&output);
+        if agent == "grok" {
+            assert!(
+                shown.is_empty(),
+                "{agent} delivers the brief with the tool result"
+            );
+        } else {
+            assert!(shown.contains("BRIEF"), "{agent}: {shown}");
+            assert!(
+                shown.contains("Harbor preference"),
+                "{agent} lost recall: {shown}"
+            );
+        }
+        assert_eq!(
+            origins_for(&server, &session),
+            vec![json!("automation")],
+            "{agent}"
+        );
+        let later = match agent {
+            "hermes" => json!({"user_message": "Please review the harbor notes again"}),
+            "antigravity" => json!({"lastUserInput": "Please review the harbor notes again"}),
+            _ => json!({"prompt": "Please review the harbor notes again"}),
+        };
+        host_prompt(&env, agent, event, &session, later);
+        assert_eq!(
+            origins_for(&server, &session),
+            vec![json!("automation"), json!("automation")],
+            "{agent} dropped the mark"
+        );
+    }
+    let grok = host_prompt(
+        &env,
+        "grok",
+        "PostToolUse",
+        "grok-marked",
+        json!({"toolName": "Bash", "toolUseId": "g1", "toolInput": {"command": "pwd"}, "toolResult": {"exit_code": 0}}),
+    );
+    assert!(
+        delivered(&grok).contains("BRIEF"),
+        "grok tool result: {}",
+        delivered(&grok)
+    );
+}
+
+#[test]
+fn orca_worker_marker_is_only_the_first_prompt() {
+    // A later prompt, a quoted marker, a similar sentence, and an ordinary first prompt stay unmarked.
+    let server = fake();
+    let env = Env::new("orca-worker-shape", &server.url);
+    let hosts = [
+        ("claude", "UserPromptSubmit"),
+        ("codex", "UserPromptSubmit"),
+        ("opencode", "UserPromptSubmit"),
+        ("hermes", "UserPromptSubmit"),
+        ("grok", "UserPromptSubmit"),
+        ("antigravity", "PreInvocation"),
+    ];
+    let text = |agent: &str, prompt: &str| match agent {
+        "hermes" => json!({"user_message": prompt}),
+        "antigravity" => json!({"lastUserInput": prompt}),
+        _ => json!({"prompt": prompt}),
+    };
+    for (agent, event) in hosts {
+        let ordinary = format!("{agent}-plain");
+        host_prompt(
+            &env,
+            agent,
+            event,
+            &ordinary,
+            text(agent, "Please review the harbor notes today"),
+        );
+        assert_eq!(
+            origins_for(&server, &ordinary),
+            vec![Value::Null],
+            "{agent}"
+        );
+
+        let later = format!("{agent}-later");
+        host_prompt(
+            &env,
+            agent,
+            event,
+            &later,
+            text(agent, "Please review the harbor notes today"),
+        );
+        host_prompt(&env, agent, event, &later, text(agent, ORCA_WORKER_PROMPT));
+        assert!(
+            origins_for(&server, &later)
+                .iter()
+                .all(|origin| origin.is_null()),
+            "{agent} marked a later prompt: {:?}",
+            origins_for(&server, &later)
+        );
+
+        let quoted = format!("{agent}-quoted");
+        host_prompt(
+            &env,
+            agent,
+            event,
+            &quoted,
+            text(
+                agent,
+                &format!(
+                    "The advisor quoted \"{ORCA_WORKER_PROMPT}\" in the middle of this prompt"
+                ),
+            ),
+        );
+        assert_eq!(origins_for(&server, &quoted), vec![Value::Null], "{agent}");
+
+        let similar = format!("{agent}-similar");
+        host_prompt(
+            &env,
+            agent,
+            event,
+            &similar,
+            text(
+                agent,
+                "You are working inside Orca, a multi-agent IDE. You are a dispatched helper.",
+            ),
+        );
+        assert_eq!(origins_for(&server, &similar), vec![Value::Null], "{agent}");
+    }
+}
+
 #[test]
 fn failure_health_arrives_on_next_observe() {
     let server = fake_with(|_, request| {
