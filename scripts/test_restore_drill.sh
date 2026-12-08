@@ -176,6 +176,14 @@ forgotten_body = rule("Forgotten journey sentinel", "The forgotten journey senti
 forgotten = save(admin_token, forgotten_body)
 must(*call("POST", "forget", {"id": forgotten}, admin_token), ok=(200,))
 
+chain_a = save(admin_token, rule("Chain quartz predecessor", "The predecessor text stays in the dump.", "project", project))
+chain_b_body = rule("Chain quartz middle", "The middle text is forgotten only after the dump.", "project", project)
+chain_b_body["supersedes"] = chain_a
+chain_b = save(admin_token, chain_b_body)
+chain_c_body = rule("Chain quartz successor", "The successor text stays in the dump.", "project", project)
+chain_c_body["supersedes"] = chain_b
+chain_c = save(admin_token, chain_c_body)
+
 rotated = must(*call("POST", "devices/rotate", {"device_id": laptop_id}, admin_web))
 laptop_now = rotated["token"]
 must(*call("POST", "devices/revoke", {"device_id": phone_id}, admin_web))
@@ -209,6 +217,9 @@ expect = {
     "successor": successor,
     "forgotten": forgotten,
     "forgotten_body": forgotten_body,
+    "chain_a": chain_a,
+    "chain_b": chain_b,
+    "chain_c": chain_c,
     "admin_search": {query: search(admin_token, query) for query in queries},
     "member_search": {query: search(member_token, query) for query in queries},
 }
@@ -235,6 +246,44 @@ snapshot cairn_jrny_src "$work/src.snap"
 stop_server
 
 docker exec "$container" sh -c 'umask 077; pg_dump --format=custom --file=/tmp/cairn-jrny.dump --dbname=cairn_jrny_src -U cairn'
+
+# D16-CUR-7. The dump is the pre-forget chain. Forget B only on the source.
+start_server "$src_url"
+CAIRN_DRILL_URL="http://127.0.0.1:${port}" CAIRN_DRILL_EXPECT="$work/expect.json" python3 - <<'PY'
+import json, os, urllib.error, urllib.request
+
+base = os.environ["CAIRN_DRILL_URL"]
+expect = json.load(open(os.environ["CAIRN_DRILL_EXPECT"], encoding="utf-8"))
+
+def call(method, path, body=None, token=None):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(base + "/cairn-memory/" + path, data=data, method=method)
+    request.add_header("content-type", "application/json")
+    if token:
+        request.add_header("authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(request) as response:
+            raw = response.read()
+            return response.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as error:
+        raw = error.read()
+        parsed = json.loads(raw) if raw else None
+        return error.code, parsed
+
+status, forgot = call("POST", "forget", {"id": expect["chain_b"]}, expect["admin_token"])
+if status != 200:
+    raise SystemExit(f"forget middle {status} {forgot}")
+status, got = call("POST", "get", {"ids": [expect["chain_a"], expect["chain_b"], expect["chain_c"]]}, expect["admin_token"])
+text = json.dumps(got)
+problems = []
+if status != 200 or expect["chain_b"] not in got.get("missing", []) or "Chain quartz middle" in text:
+    problems.append(f"source get {status} {got}")
+if problems:
+    print("d16_cur_7_source_denies_forgotten_middle FAIL")
+    raise SystemExit("\n".join(problems))
+print("d16_cur_7_source_denies_forgotten_middle PASS")
+PY
+stop_server
 docker exec "$container" pg_restore --list /tmp/cairn-jrny.dump >"$work/restore.list"
 if [ ! -s "$work/restore.list" ]; then
   printf '%s\n' "pg_restore --list produced an empty archive listing" >&2
@@ -355,6 +404,24 @@ linked = any(
 if status != 200 or not linked:
     problems.append(f"graph {status} {graph}")
 report("d10_admin_3_forget_and_correction_survive_restore", problems)
+
+problems = []
+status, got = call("POST", "get", {"ids": [expect["chain_a"], expect["chain_b"], expect["chain_c"]]}, expect["admin_token"])
+seen = {row.get("id"): row.get("title") for row in got.get("memories", [])} if isinstance(got, dict) else {}
+if status != 200 or seen.get(expect["chain_b"]) != "Chain quartz middle":
+    problems.append(f"restored middle {status} {got}")
+if seen.get(expect["chain_a"]) != "Chain quartz predecessor" or seen.get(expect["chain_c"]) != "Chain quartz successor":
+    problems.append(f"restored ends {seen}")
+status, graph = call("GET", "graph", token=expect["admin_token"])
+edges = graph.get("edges", []) if isinstance(graph, dict) else []
+linked = [
+    (edge.get("source_id"), edge.get("target_id"))
+    for edge in edges
+    if edge.get("relation") == "supersedes"
+]
+if (expect["chain_b"], expect["chain_a"]) not in linked or (expect["chain_c"], expect["chain_b"]) not in linked:
+    problems.append(f"restored lineage {status} {linked}")
+report("d16_cur_7_restored_chain_matches_pre_forget", problems)
 
 if failures:
     raise SystemExit(1)

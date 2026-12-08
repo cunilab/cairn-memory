@@ -3,6 +3,8 @@
 
 #[path = "journeys/b.rs"]
 mod b;
+#[path = "journeys/c.rs"]
+mod c;
 mod common;
 
 use axum::extract::Request;
