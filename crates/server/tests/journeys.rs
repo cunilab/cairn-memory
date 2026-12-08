@@ -7,6 +7,8 @@ mod b;
 #[path = "journeys/c.rs"]
 mod c;
 mod common;
+#[path = "journeys/e.rs"]
+mod e;
 
 use common::{App, ids};
 use serde_json::{Value, json};
