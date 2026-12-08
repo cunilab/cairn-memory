@@ -328,7 +328,7 @@ async fn d11_up_6_legacy_note_survives_a_reasonless_rewrite() {
     app.finish().await;
 }
 
-/// D11-UP-8. A 0.1.16 check-in is recorded on that device. F5 targets only an older one.
+/// D11-UP-8. A check-in at the server version is recorded on that device. F5 targets only an older one.
 /// Dashboard rendering is whatever `GET devices` returns for that id.
 #[tokio::test]
 async fn d11_up_8_check_in_versions_match_fixes_by_device() {
@@ -368,7 +368,8 @@ async fn d11_up_8_check_in_versions_match_fixes_by_device() {
         }
     };
     let server = cairn_server::VERSION;
-    check_in(&current, "d11-up-8-current", "cairn/0.1.16 (claude; hook)").await;
+    let current_agent = format!("cairn/{server} (claude; hook)");
+    check_in(&current, "d11-up-8-current", &current_agent).await;
     check_in(&older, "d11-up-8-old", "cairn/0.0.1 (claude; hook)").await;
     app.db.store.fixes_nightly(false, server).await.unwrap();
     let fixes = app.get("admin/fixes?detector=F5", &admin).await;
@@ -391,12 +392,12 @@ async fn d11_up_8_check_in_versions_match_fixes_by_device() {
     };
     let current_row = by_id(&sixteen);
     let old_row = by_id(&ancient);
-    assert_eq!(current_row["client_version"], "0.1.16", "{current_row}");
+    assert_eq!(current_row["client_version"], server, "{current_row}");
     assert_eq!(old_row["client_version"], "0.0.1", "{old_row}");
     assert!(f5.contains(&ancient), "F5 devices {f5:?}");
     assert!(
         !f5.contains(&sixteen),
-        "0.1.16 equals server {server}, so it is not an F5 target: {f5:?}"
+        "{server} equals the server, so it is not an F5 target: {f5:?}"
     );
     println!(
         "D11-UP-8 dashboard sixteen health={} reason={} ancient health={} reason={} f5={f5:?}",
