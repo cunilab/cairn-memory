@@ -12,8 +12,8 @@ fi
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 container=${CAIRN_JRNY_RESTART_CONTAINER:-cairn-jrnyA-restart}
-port=55454
-pg_port=55453
+port=${CAIRN_JRNY_RESTART_PORT:-55454}
+pg_port=${CAIRN_JRNY_RESTART_PG_PORT:-55453}
 bin="$root/target/debug/cairn-server"
 work=$(mktemp -d)
 server_pid=
@@ -48,15 +48,22 @@ docker run -d --name "$container" \
   -p "127.0.0.1:${pg_port}:5432" \
   pgvector/pgvector:pg17 >/dev/null
 
+# The image starts Postgres twice during init. One success in that gap is not ready.
 i=0
-while [ "$i" -lt 200 ]; do
-  if docker exec "$container" pg_isready -U cairn >/dev/null 2>&1; then
-    break
+ready=0
+while [ "$i" -lt 400 ]; do
+  if docker exec "$container" pg_isready -U cairn -d postgres >/dev/null 2>&1; then
+    ready=$((ready + 1))
+    if [ "$ready" -ge 5 ]; then
+      break
+    fi
+  else
+    ready=0
   fi
   i=$((i + 1))
   sleep 0.2
 done
-if ! docker exec "$container" pg_isready -U cairn >/dev/null 2>&1; then
+if ! docker exec "$container" pg_isready -U cairn -d postgres >/dev/null 2>&1; then
   printf '%s\n' "container $container did not become ready" >&2
   docker logs "$container" >&2 || true
   exit 1

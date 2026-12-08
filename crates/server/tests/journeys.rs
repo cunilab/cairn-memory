@@ -2,6 +2,8 @@
 //! `refrences-project/cairn-plans/v0117-usecases.md`. Covered cases stay in their
 //! existing files; this binary only joins the seams those files do not.
 
+#[path = "journeys/b.rs"]
+mod b;
 mod common;
 
 use common::{App, ids};

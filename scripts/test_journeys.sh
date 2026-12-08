@@ -110,7 +110,10 @@ for case_id, ref in cases:
         outcome = "manual"
     elif ref.startswith(("server::", "client::", "store::", "script::")) or ref.startswith("scripts/test_db_restart.sh::"):
         name = ref.split("::", 1)[1]
-        outcome = results.get(name, "fail")
+        outcome = results.get(name)
+        if outcome is None:
+            qualified = [value for key, value in results.items() if key.endswith("::" + name)]
+            outcome = qualified[0] if len(qualified) == 1 else "fail"
     elif full:
         name = ref.rsplit("::", 1)[-1]
         outcome = results.get(name, "mapped-existing")

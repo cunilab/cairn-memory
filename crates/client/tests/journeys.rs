@@ -1,6 +1,8 @@
 //! Checkout, outbox and hook journeys. Each test is one case from
 //! `refrences-project/cairn-plans/v0117-usecases.md`.
 
+#[path = "journeys/b.rs"]
+mod b;
 mod common;
 
 use axum::extract::Request;
@@ -31,14 +33,20 @@ fn require_db() {
 }
 
 #[derive(Clone)]
-struct Gate(Arc<AtomicBool>);
+struct Gate {
+    open: Arc<AtomicBool>,
+    /// When closed, `/session/brief` fails with observe. The outage test leaves this off.
+    briefs: bool,
+}
 
 async fn gate_observe(
     axum::extract::State(gate): axum::extract::State<Gate>,
     request: Request,
     next: Next,
 ) -> axum::response::Response {
-    if !gate.0.load(Ordering::SeqCst) && request.uri().path().ends_with("/observe") {
+    let path = request.uri().path();
+    let closed = !gate.open.load(Ordering::SeqCst);
+    if closed && (path.ends_with("/observe") || (gate.briefs && path.ends_with("/brief"))) {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     next.run(request).await
@@ -56,6 +64,11 @@ struct Live {
 
 impl Live {
     fn start() -> Option<Self> {
+        Self::start_gated(false)
+    }
+
+    /// `briefs` also refuses `/session/brief` until `open` is set.
+    fn start_gated(briefs: bool) -> Option<Self> {
         let open = Arc::new(AtomicBool::new(false));
         let flag = open.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -68,7 +81,7 @@ impl Live {
                     return;
                 };
                 let app = router(AppState::new(db.store.clone(), None)).layer(
-                    axum::middleware::from_fn_with_state(Gate(flag), gate_observe),
+                    axum::middleware::from_fn_with_state(Gate { open: flag, briefs }, gate_observe),
                 );
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let up = (

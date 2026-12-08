@@ -13,7 +13,7 @@ fi
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 container=${CAIRN_JRNY_CONTAINER:-cairn-jrny-test}
-port=55448
+port=${CAIRN_JRNY_PORT:-55448}
 bin="$root/target/debug/cairn-server"
 work=$(mktemp -d)
 server_pid=
