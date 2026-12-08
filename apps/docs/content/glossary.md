@@ -193,6 +193,10 @@ A `contradicts` link records disagreement with another memory without replacing 
 
 A record hidden from normal retrieval by its owner. The row keeps its title and embedding. Age alone does not hide a memory.
 
+### Held
+
+A note distilled from an automated session, including an Orca worker. It is saved and stays on that session, and `memory_get` reports the status `held`. Search, the brief, automatic recall, file topics, the neighbour walk, and the counts behind fixes and health leave it out. An agent save of the same note returns this id and makes the row active. Forget hides it and does not delete it.
+
 ### Feedback
 
 A helpful or wrong vote. Memory votes affect confidence, and skill votes apply to a specific skill version.

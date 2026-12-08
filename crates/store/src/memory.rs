@@ -756,6 +756,7 @@ impl Store {
                AND ($10::text IS NULL OR {matches})
                AND ($11::text IS NULL OR ({trust}) = $11)
                AND (NOT $12 OR m.chat_id_hash IS NULL)
+               AND m.status <> 'held'
              ORDER BY m.updated_at DESC, m.memory_id DESC LIMIT $8"
         ))
         .bind(person_id)
@@ -1993,9 +1994,20 @@ async fn resolve_identity_conflict(
     .bind(&new.identity_hash)
     .fetch_one(&mut *tx)
     .await?;
-    let status: Status = parse(&existing, "status")?;
+    let mut status: Status = parse(&existing, "status")?;
     if status == Status::Forgotten {
         return Err(StoreError::Conflict("forgotten".into()));
+    }
+    // An agent save of the same note accepts a held row and keeps its id.
+    if status == Status::Held && new.origin != Origin::System {
+        sqlx::query(
+            "UPDATE memories SET status = 'active', status_changed_at = now(), updated_at = now()
+              WHERE memory_id = $1 AND status = 'held'",
+        )
+        .bind(existing.try_get::<String, _>("memory_id")?)
+        .execute(&mut *tx)
+        .await?;
+        status = Status::Active;
     }
     if new.applies_when.is_explicit() {
         let stored = applies_when_from_row(&existing)?;

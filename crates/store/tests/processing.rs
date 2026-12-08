@@ -3434,3 +3434,195 @@ async fn same_cohort_pair_at_92_relates_and_does_not_supersede() {
     );
     db.finish().await;
 }
+
+/// A worker's distilled note is held. The developer's own candidate stays searchable.
+#[tokio::test]
+async fn held_worker_note_stays_out_until_an_agent_saves_it() {
+    use cairn_core::memory::Status;
+    use cairn_core::retrieve::brief::BriefBudget;
+
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("held").await;
+    let (project, _) = store
+        .init_project(&person, "github.com/acme/held", None)
+        .await
+        .unwrap();
+    let pid = project.project_id;
+    let work = WorkContext {
+        project_id: Some(pid.clone()),
+        repository: Some("github.com/acme/held".into()),
+        branch: Some("feat".into()),
+        worktree: Some("wt-1".into()),
+        ..WorkContext::default()
+    };
+    // A worker session's candidate is absent from search, the brief and recall.
+    distill_phrase(
+        store,
+        &person,
+        "worker",
+        "keep the quartzlatch shut tight",
+        &pid,
+        Some("automation"),
+    )
+    .await;
+    // The developer's own candidate is still there.
+    distill_phrase(
+        store,
+        &person,
+        "developer",
+        "keep the amberlatch shut tight",
+        &pid,
+        None,
+    )
+    .await;
+    let held_id = decision_id(store, &person, "keep the quartzlatch shut tight").await;
+    let own_id = decision_id(store, &person, "keep the amberlatch shut tight").await;
+    let held = store.get(&person, &held_id).await.unwrap();
+    // memory_get shows the held state.
+    assert_eq!(held.status, Status::Held);
+    assert!(held.trust().1.contains("held"), "{}", held.trust().1);
+    assert_eq!(
+        store.get(&person, &own_id).await.unwrap().status,
+        Status::Active
+    );
+    assert!(
+        !search_ids(store, &person, "quartzlatch")
+            .await
+            .contains(&held_id),
+        "a held note is not in search"
+    );
+    assert!(
+        search_ids(store, &person, "amberlatch")
+            .await
+            .contains(&own_id),
+        "the developer's candidate stays in search"
+    );
+    let brief = store
+        .brief(&person, &work, Some("next"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(!brief.text.contains("quartzlatch"), "{}", brief.text);
+    let (recall, _) = store
+        .prompt_recall(&person, "next", work.clone(), "quartzlatch", None)
+        .await
+        .unwrap();
+    assert!(!recall.contains("quartzlatch"), "{recall}");
+    let topic = store
+        .topic(&person, "src/held/quartzlatch.rs", &work, Some("next"))
+        .await
+        .unwrap();
+    assert!(
+        topic.notes.iter().all(|note| note.id != held_id),
+        "file topics skip the held note: {topic:?}"
+    );
+    assert!(!topic.card.unwrap_or_default().contains(&held_id));
+    // An exact duplicate save promotes the held row, keeps the same id, and then it appears in search.
+    let saved = store
+        .save(
+            &person,
+            save_input(serde_json::json!({
+                "kind": "decision",
+                "title": held.title,
+                "summary": held.summary,
+                "reason": held.reason,
+                "scope": "project",
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(saved.deduplicated && saved.id == held_id, "{saved:?}");
+    assert_eq!(
+        store.get(&person, &held_id).await.unwrap().status,
+        Status::Active
+    );
+    assert!(
+        search_ids(store, &person, "quartzlatch")
+            .await
+            .contains(&held_id)
+    );
+    // Forget on a held row hides it and does not delete it.
+    distill_phrase(
+        store,
+        &person,
+        "worker-forget",
+        "keep the forgottenlatch shut tight",
+        &pid,
+        Some("automation"),
+    )
+    .await;
+    let forget_id = decision_id(store, &person, "keep the forgottenlatch shut tight").await;
+    assert_eq!(
+        store.get(&person, &forget_id).await.unwrap().status,
+        Status::Held
+    );
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM memories WHERE memory_id = $1")
+        .bind(&forget_id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert!(store.forget(&person, &forget_id).await.unwrap());
+    assert!(store.get(&person, &forget_id).await.is_err());
+    let after: (i64, String) = sqlx::query_as(
+        "SELECT count(*)::bigint, status FROM memories WHERE memory_id = $1 GROUP BY status",
+    )
+    .bind(&forget_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!((before, after), (1, (1, "forgotten".into())));
+    db.finish().await;
+}
+
+async fn decision_id(store: &cairn_store::Store, person: &str, title: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT memory_id FROM memories WHERE owner_id = $1 AND title = $2 AND kind = 'decision'",
+    )
+    .bind(person)
+    .bind(title)
+    .fetch_one(store.pool())
+    .await
+    .unwrap()
+}
+
+async fn search_ids(store: &cairn_store::Store, person: &str, query: &str) -> Vec<String> {
+    use cairn_core::retrieve::filter::Filter;
+    store
+        .search(person, query, None, 10, 4000, &Filter::default())
+        .await
+        .unwrap()
+        .results
+        .into_iter()
+        .map(|card| card.id)
+        .collect()
+}
+
+async fn distill_phrase(
+    store: &cairn_store::Store,
+    person: &str,
+    session: &str,
+    phrase: &str,
+    project: &str,
+    origin: Option<&str>,
+) {
+    let mut input = capture(
+        &format!("{session}-p"),
+        session,
+        "prompt",
+        &format!("Decision: {phrase}\nReason: the latch stops a second writer"),
+        None,
+        Some(project),
+        Some(&format!(
+            "src/held/{}.rs",
+            phrase.split_whitespace().nth(2).unwrap_or("note")
+        )),
+    );
+    input.context.origin = origin.map(str::to_owned);
+    store.capture(person, input).await.unwrap();
+    store.end_session(person, session).await.unwrap();
+    let report = store.distill_session(person, session).await.unwrap();
+    assert!(report.notes >= 1, "{session} wrote no note");
+}

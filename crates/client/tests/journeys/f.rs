@@ -97,3 +97,112 @@ fn orca_worker_session_keeps_the_developer_handoff() {
     assert!(brief.contains("publish the harbor notes"), "{brief}");
     assert!(!brief.contains("ship the worker page"), "{brief}");
 }
+
+/// An Orca worker's note stays out of search until the developer saves the same text.
+#[test]
+fn held_worker_note_is_found_only_after_the_developer_saves_it() {
+    require_db();
+    let server = super::common::Server::start().expect("database");
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "held-note@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "laptop");
+    let home = Agent::setup("held-note", &server.url, &token);
+    let repo = checkout("held-note-repo");
+    let init = super::command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Journey"])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let person: String = server.block_on(async {
+        sqlx::query_scalar("SELECT person_id FROM accounts LIMIT 1")
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+    });
+    let hook = |event: &str, session: &str, extra| {
+        hook_at(&home.home, &repo, "claude", event, session, extra)
+    };
+    hook(
+        "UserPromptSubmit",
+        "held-worker",
+        json!({"prompt": format!("{ORCA_WORKER_PROMPT}\nDecision: keep the quartzlatch shut tight\nReason: the latch stops a second writer")}),
+    );
+    hook(
+        "PostToolUse",
+        "held-worker",
+        json!({
+            "tool_name": "Edit",
+            "tool_input": {"file_path": "src/quartzlatch.rs", "old_string": "a", "new_string": "b"},
+            "tool_response": {"success": true},
+            "tool_use_id": "quartz-edit"
+        }),
+    );
+    hook(
+        "Stop",
+        "held-worker",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done."}),
+    );
+    hook("SessionEnd", "held-worker", json!({}));
+    assert!(
+        server.distill(&person, "held-worker") > 0,
+        "the worker wrote no note"
+    );
+    let row: (String, String, String, String) = server.block_on(async {
+        sqlx::query_as(
+            "SELECT memory_id, title, summary, reason FROM memories
+              WHERE owner_id = $1 AND kind = 'decision'",
+        )
+        .bind(&person)
+        .fetch_one(server.store.pool())
+        .await
+        .unwrap()
+    });
+    let (held_id, title, summary, reason) = row;
+    let brief = injected(&hook(
+        "UserPromptSubmit",
+        "held-dev",
+        json!({"prompt": "where is the quartzlatch"}),
+    ));
+    assert!(!brief.contains("quartzlatch"), "{brief}");
+    let mut mcp = home.mcp_in(&repo);
+    let missed = mcp.ok("memory_search", json!({"query": "quartzlatch"}));
+    let missed_ids: Vec<&str> = missed["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|card| card["id"].as_str())
+        .collect();
+    assert!(!missed_ids.contains(&held_id.as_str()), "{missed}");
+    let got = mcp.ok("memory_get", json!({"ids": [held_id], "detail": false}));
+    let shown = got.to_string();
+    assert!(shown.contains("held"), "{got}");
+    let saved = mcp.ok(
+        "memory_save",
+        json!({
+            "kind": "decision",
+            "title": title,
+            "summary": summary,
+            "reason": reason,
+            "scope": "project",
+        }),
+    );
+    assert_eq!(saved["id"], held_id);
+    assert_eq!(saved["deduplicated"], true);
+    let found = mcp.ok("memory_search", json!({"query": "quartzlatch"}));
+    let found_ids: Vec<&str> = found["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|card| card["id"].as_str())
+        .collect();
+    assert!(found_ids.contains(&held_id.as_str()), "{found}");
+}

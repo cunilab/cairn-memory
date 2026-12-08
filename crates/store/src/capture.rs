@@ -424,6 +424,16 @@ impl Store {
                     if saved.deduplicated {
                         notes_deduplicated += 1;
                     } else {
+                        // A worker's new note is history until an agent saves the same text.
+                        if automated {
+                            sqlx::query(
+                                "UPDATE memories SET status = 'held', status_changed_at = now()
+                                  WHERE memory_id = $1 AND status = 'active'",
+                            )
+                            .bind(&saved.id)
+                            .execute(&mut *tx)
+                            .await?;
+                        }
                         notes_created += 1;
                         crate::provenance::record_output(
                             &mut tx,

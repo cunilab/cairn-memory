@@ -1609,6 +1609,7 @@ impl Store {
     ) -> Result<Graph> {
         let cap = node_cap(cap)?;
         let mut memories = self.visible_memories(person_id).await?;
+        memories.retain(|memory| memory.status != Status::Held);
         if exclude_chat {
             memories.retain(|memory| memory.chat_id_hash.is_none());
         }

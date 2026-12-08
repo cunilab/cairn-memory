@@ -10,6 +10,9 @@ impl Memory {
         use TrustLevel::{Doubted, New, Normal, Proven};
 
         let usage = &self.usage;
+        if self.status == Status::Held {
+            return (New, "held · system note".to_owned());
+        }
         if (self.status == Status::Active && self.stale_cause.is_some()) || usage.wrong > 0 {
             let reason = if self.status == Status::Active
                 && self.stale_cause.as_deref() == Some("missing")

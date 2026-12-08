@@ -251,3 +251,4 @@ D21-HOST-5	client::d21_host_5_oversize_grok_brief_waits_for_a_fresh_session	C
 D21-HOST-6	crates/client/tests/hermes_chat_plugin.py::test_system_instruction_cache_is_per_profile_and_expires	E
 D22-HAND-1	client::orca_worker_session_keeps_the_developer_handoff	F
 D23-COMPACT-1	client::d23_compact_1_restored_brief_names_this_sessions_work	F
+D24-HOLD-1	client::held_worker_note_is_found_only_after_the_developer_saves_it	F

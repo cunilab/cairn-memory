@@ -38,7 +38,7 @@ text_enum!(Kind {
 });
 text_enum!(Scope { Personal => "personal", Project => "project", Global => "global" });
 text_enum!(Status {
-    Active => "active", Superseded => "superseded", Forgotten => "forgotten",
+    Active => "active", Superseded => "superseded", Forgotten => "forgotten", Held => "held",
 });
 text_enum!(Rank { Candidate => "candidate", Normal => "normal" });
 text_enum!(TrustLevel { Doubted => "doubted", New => "new", Proven => "proven", Normal => "normal" });

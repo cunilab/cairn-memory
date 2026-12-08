@@ -294,7 +294,8 @@ impl Store {
 
     pub async fn stats(&self, input: &StatsInput<'_>) -> Result<Stats> {
         let me = input.person_id;
-        let vis = visible("m", "$1");
+        // Held notes stay out of the counts that drive the dashboard and its health card.
+        let vis = format!("{} AND m.status <> 'held'", visible("m", "$1"));
 
         let mut counts = Counts {
             total: 0,
@@ -327,7 +328,8 @@ impl Store {
         counts.total = counts.by_status.values().sum();
         counts.expired_30d = sqlx::query_scalar(&format!(
             "SELECT count(*) FROM memories m
-              WHERE {} AND m.expires_at <= now() AND m.expires_at > now() - interval '30 days'
+              WHERE {} AND m.status <> 'held'
+                AND m.expires_at <= now() AND m.expires_at > now() - interval '30 days'
                 AND NOT (m.origin = 'system' AND m.scope = 'global')",
             visible_even_if_expired("m", "$1")
         ))
