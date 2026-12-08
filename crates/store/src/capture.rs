@@ -531,7 +531,7 @@ impl Store {
             // Each handoff is its own row. The previous one of this checkout (same person, repo,
             // branch, worktree and project) is superseded and linked newer → older.
             let previous = sqlx::query(
-                "SELECT memory_id, status, fields, summary, EXTRACT(EPOCH FROM created_at)::float8 AS created_at FROM memories
+                "SELECT memory_id, status, fields, summary, identity_hash, EXTRACT(EPOCH FROM created_at)::float8 AS created_at FROM memories
                   WHERE owner_id = $1 AND kind = 'handoff'
                     AND repo IS NOT DISTINCT FROM $2 AND repo_branch IS NOT DISTINCT FROM $3
                     AND repo_worktree IS NOT DISTINCT FROM $4
@@ -559,19 +559,23 @@ impl Store {
             };
             if let Some(row) = &previous {
                 let old_id: String = row.try_get("memory_id")?;
-                let created: f64 = row.try_get("created_at")?;
-                let summary: String = row.try_get("summary")?;
-                if let Some((id, task)) = replaced_handoff(
-                    &mut tx,
-                    session_id,
-                    session_started,
-                    &old_id,
-                    created,
-                    &summary,
-                )
-                .await?
-                {
-                    point_at_replaced(&mut new, &id, &task);
+                let old_hash: String = row.try_get("identity_hash")?;
+                // A pointer changes the identity, so the same handoff must dedupe instead.
+                if old_hash != new.identity_hash {
+                    let created: f64 = row.try_get("created_at")?;
+                    let summary: String = row.try_get("summary")?;
+                    if let Some((id, task)) = replaced_handoff(
+                        &mut tx,
+                        session_id,
+                        session_started,
+                        &old_id,
+                        created,
+                        &summary,
+                    )
+                    .await?
+                    {
+                        point_at_replaced(&mut new, &id, &task);
+                    }
                 }
             }
             match insert_memory(

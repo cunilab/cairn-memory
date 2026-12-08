@@ -3715,6 +3715,82 @@ async fn a_handoff_points_at_another_sessions_overlapping_handoff() {
     db.finish().await;
 }
 
+/// The same notes and the same handoff from an overlapping session dedupe. No new row, no pointer.
+#[tokio::test]
+async fn an_identical_handoff_from_an_overlapping_session_dedupes() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("same").await;
+    let (project, _) = store
+        .init_project(&person, "github.com/acme/same-handoff", None)
+        .await
+        .unwrap();
+    let pid = project.project_id;
+    handoff_prompt(
+        store,
+        &person,
+        "same-a",
+        "Prepare the same harbor notes",
+        &pid,
+    )
+    .await;
+    handoff_prompt(
+        store,
+        &person,
+        "same-b",
+        "Prepare the same harbor notes",
+        &pid,
+    )
+    .await;
+    handoff_finish(store, &person, "same-a", "publish the same notes", &pid).await;
+    let assistant = capture(
+        "same-b-assistant",
+        "same-b",
+        "assistant",
+        "Next: publish the same notes",
+        None,
+        Some(&pid),
+        None,
+    );
+    store.capture(&person, assistant).await.unwrap();
+    let edit = capture(
+        "same-b-edit",
+        "same-b",
+        "edit",
+        "Edit src/handoff.rs\nx",
+        None,
+        Some(&pid),
+        Some("src/handoff.rs"),
+    );
+    store.capture(&person, edit).await.unwrap();
+    store.end_session(&person, "same-b").await.unwrap();
+    let second = store.distill_session(&person, "same-b").await.unwrap();
+    assert!(!second.handoff, "an exact duplicate writes no new handoff");
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memories WHERE owner_id = $1 AND kind = 'handoff'",
+    )
+    .bind(&person)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows, 1, "the overlapping duplicate keeps the one handoff");
+    let active = active_handoff(store, &person).await;
+    assert!(
+        handoff_fields(&active).replaced_handoff.id.is_empty(),
+        "an exact duplicate stores no pointer"
+    );
+    assert!(
+        !active
+            .detail
+            .contains("Another session also left a handoff"),
+        "{}",
+        active.detail
+    );
+    db.finish().await;
+}
+
 async fn handoff_prompt(
     store: &cairn_store::Store,
     person: &str,
