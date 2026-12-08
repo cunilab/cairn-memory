@@ -10,7 +10,7 @@ description: "How Cairn combines evidence, filters visibility, ranks records and
 ```mermaid
 flowchart LR
   accTitle: Explicit retrieval pipeline
-  accDescr: Search filters records by visibility, combines evidence from the available channels, gates and ranks results, and packs compact cards into the token budget.
+  accDescr: Search filters records by visibility, combines evidence from the available channels, gates and ranks results, and packs compact cards into the token budget. Neighbour search skips an automatic relates link. A recorded relates link and every other relation still count. A held note stays out.
   Scope[Visibility] --> Evidence[Fusion] --> Rank[Ranking] --> Pack[Packing]
 ```
 

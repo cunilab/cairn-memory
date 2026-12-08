@@ -14,8 +14,26 @@ description: "Follow typed captures through checkpoints, distillation, retrieval
 - **Session boundaries**: Triggered at checkpoints (`Stop`, `PreCompact`) and session termination (`SessionEnd`).
 - **After compaction**: The brief is sent once and starts with "Restored after compaction." When the session has observations, a card follows: the handoff summary, at most 240 characters, then up to five project paths (`Files: a, b, +N more`). The card is read from those observations and does not wait for the distill job. The label and the card add at most 600 bytes. L0 and L1 keep their budgets. If distill has already saved this session's handoff, that handoff is left out and the card is shown instead.
 - **Scope resolution**: Sessions touching multiple projects distill each attachment independently; indeterminate cohorts stay personal.
-- **Handoff generation**: The summary leads with the task (the first line of the session's first request of three or more words, at most 100 characters) and the next step (at most 90 characters, including the label). Then the open-item count, the last command (at most 60 characters) and whether it passed, a file count such as `19 project files (4 outside the project)`, and the date. A missing part is left out. The parts fit in that order, within 240 characters. For example, `Task: Prepare the release. Next: Run one Playwright pass. 0 open items. Last run: `orca orchestration send` passed. 19 project files (4 outside the project). Last activity: 2026-12-08.` The full file list, next steps and open questions stay in the fields, and the uncut summary stays in detail. When this handoff replaces one written by a different session after this session started, it keeps a `replaced_handoff` field with that handoff's id and task (at most 100 characters) and names it in `detail`. The summary line stays the same. A session's own earlier checkpoint, and a handoff older than this session, get no pointer. The replaced handoff stays superseded and can be opened by id. Old summaries are left as they were stored. Next steps are the agent's `Next:` lines from its final message when it wrote any, else explicit `next:` and `todo:` prompt lines, else `Last request: <line>` when a later request differs from the task. Open questions are the agent's `Open:` lines when present, else prompt lines with markers such as `todo` or `blocked`, followed by commands that are still failing. A `Dead end: what - why` line from that same message is kept in `dead_ends` and in `detail`, capped like the next steps, and is not also a next step or an open question. The summary line and the brief card leave dead ends out. Short chats or automated sessions do not overwrite useful developer handoffs. A session is automated when `CAIRN_SESSION_ORIGIN=automation`, or when its first prompt starts with the Orca worker text `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.` That text is Orca-specific: if Orca changes it, the session is treated like any other. Notes distilled from an automated session are saved with status `held`. They stay on that session and are returned by `memory_get`, and they stay out of search, the brief, automatic recall, file topics, and the neighbour walk until an agent saves the same note. That save returns the original id and the row becomes active. Forget hides a held note and does not delete it. An explicit `memory_save` is not held, even when the caller is a worker.
+- **Handoff generation**: The summary leads with the task (the first line of the session's first request of three or more words, at most 100 characters) and the next step (at most 90 characters, including the label). Then the open-item count, the last command (at most 60 characters) and whether it passed, a file count such as `19 project files (4 outside the project)`, and the date. A missing part is left out. The parts fit in that order, within 240 characters. For example, `Task: Prepare the release. Next: Run one Playwright pass. 0 open items. Last run: `orca orchestration send` passed. 19 project files (4 outside the project). Last activity: 2026-12-08.` The full file list, next steps and open questions stay in the fields, and the uncut summary stays in detail. When this handoff replaces one written by a different session after this session started, it keeps a `replaced_handoff` field with that handoff's id and task (at most 100 characters) and names it in `detail`. The summary line stays the same. A session's own earlier checkpoint, a handoff older than this session, and a handoff with the same identity ([replaced handoff](../glossary.md#replaced-handoff)) get no pointer. That one stays the one row. The replaced handoff stays superseded and can be opened by id. Old summaries are left as they were stored. Next steps are the agent's `Next:` lines from its final message when it wrote any, else explicit `next:` and `todo:` prompt lines, else `Last request: <line>` when a later request differs from the task. Open questions are the agent's `Open:` lines when present, else prompt lines with markers such as `todo` or `blocked`, followed by commands that are still failing. A `Dead end: what - why` line from that same message is kept in `dead_ends` and in `detail`, capped like the next steps, and is not also a next step or an open question. The summary line and the brief card leave dead ends out. Short chats or automated sessions do not overwrite useful developer handoffs. A session is automated when `CAIRN_SESSION_ORIGIN=automation`, or when its first prompt starts with the Orca worker text `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.` That text is Orca-specific: if Orca changes it, the session is treated like any other. Notes distilled from an automated session are saved with status `held`. They stay on that session and are returned by `memory_get`, and they stay out of search, the brief, automatic recall, file topics, and the neighbour walk until an agent saves the same note. That save returns the original id and the row becomes active. Forget hides a held note and does not delete it. An explicit `memory_save` is not held, even when the caller is a worker.
 - **Observation privacy**: Raw observations expire after 30 days and are never exposed to memory search. Captures of ended, distilled sessions are removed after 7 days. That sweep does not delete sessions.
+
+```mermaid
+flowchart TD
+  accTitle: Distill a session
+  accDescr: Distill writes a handoff and notes. The summary leads with the task and the next step. Dead end lines go to dead_ends and detail, and stay out of the summary and the brief card. A handoff that replaces another session's later handoff stores replaced_handoff. A handoff with the same identity stays the one row and stores no pointer. An automated session does not replace the developer handoff, and its new notes are held until an agent saves the same note.
+  OBS[Observations] --> DIST[Distill]
+  DIST --> AUTO{Automated session?}
+  AUTO -->|yes| HELD[New notes stay held]
+  AUTO -->|yes| KEEP[Leave the developer handoff]
+  AUTO -->|no| NOTES[Candidate notes]
+  AUTO -->|no| HAND[Handoff]
+  HAND --> SUM[Summary leads with the task and the next step]
+  HAND --> DEAD[Dead end lines in dead_ends and detail]
+  HAND --> WHO{Which handoff is active?}
+  WHO -->|other session and different text| PTR[Store replaced_handoff]
+  WHO -->|same identity| ONE[Keep that one row]
+  WHO -->|this session or older| NOP[No pointer]
+```
 
 ## Durable jobs
 
@@ -23,7 +41,7 @@ Asynchronous background workers manage compute-intensive tasks via a PostgreSQL 
 
 | Job name | Responsibility | Trigger |
 | --- | --- | --- |
-| `distill` | Writes candidate notes and handoffs, and keeps their uncut source in `detail` | Checkpoint or SessionEnd |
+| `distill` | Writes candidate notes, held notes from an automated session, and handoffs, and keeps their uncut source in `detail` | Checkpoint or SessionEnd |
 | `embed` | Computes 384-dimensional vector embeddings with local MiniLM | Memory save or update |
 | `link` | Traverses entity references to establish graph edges between memories | New or revised memory |
 | `consolidate` | Adds `relates` links at cosine 0.75 or higher. Cosine 0.92 promotes across projects when the published text passes the Library guard | When an embedding is written (the embed job queues it) |
@@ -31,7 +49,7 @@ Asynchronous background workers manage compute-intensive tasks via a PostgreSQL 
 ```mermaid
 flowchart TD
   accTitle: Agent save pipeline
-  accDescr: Agent preference and note saves are rejected. A valid save is checked, and a correction inherits omitted detail and applies_when. A global save must pass the Library guard. Hints, a chat, or the Library can mark it candidate. A forgotten identity conflicts. An exact duplicate returns the original id. A new row enqueues embed, and embed enqueues consolidate.
+  accDescr: Agent preference and note saves are rejected. A valid save is checked, and a correction inherits omitted detail and applies_when. A global save must pass the Library guard. Hints, a chat, or the Library can mark it candidate. A forgotten identity conflicts. An exact duplicate returns the original id, and a held note becomes active. A new row enqueues embed, and embed enqueues consolidate.
   IN[Save] --> GUARD{Agent create?}
   GUARD -->|preference or note| NO[Reject with the fix-it line]
   GUARD -->|other kind| PREP[Validate fields and text]
@@ -42,7 +60,7 @@ flowchart TD
   HINT --> RANK[Candidate if hints, chat, or Library]
   RANK --> ID{Same identity?}
   ID -->|forgotten| CONFLICT[Conflict, no new row]
-  ID -->|exact duplicate| OLD[Return the original id]
+  ID -->|exact duplicate| OLD[Return the original id. A held note becomes active]
   ID -->|new or successor| ROW[Insert row, links, usage]
   ROW --> JOBS[Enqueue embed and link]
   JOBS --> EMB[Embed writes the vector]

@@ -7,7 +7,7 @@ description: "Pin an owned memory so it leads the session brief."
 
 # Pins
 
-A [pin](../../glossary.md#pin) puts an owned personal or project memory at the front of the opening [session brief](../../glossary.md#session-brief). The pins list shows every memory you own, including a personal memory that applies only in another project.
+A [pin](../../glossary.md#pin) puts an owned personal or project memory at the front of the opening [session brief](../../glossary.md#session-brief). The pins list shows your own memories from every project, including a personal memory that applies only in another project. A held note is not listed.
 
 ## Pin management
 

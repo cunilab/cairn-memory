@@ -13,7 +13,7 @@ The benchmark runner drives a real Cairn server with [fixture records](../../../
 
 ## CI gates
 
-CI runs both question sets. Each must return zero hits on off-topic weak queries.
+CI runs both question sets and the coding-memory suite. Each question set must return zero hits on off-topic weak queries.
 
 | Run | Questions | Distractors | Minimum hit@5 | Allowed weak-query hits |
 | --- | ---: | ---: | ---: | ---: |
@@ -21,6 +21,8 @@ CI runs both question sets. Each must return zero hits on off-topic weak queries
 | v2 | 43 | 2,000 | 65% | 0 of 14 |
 
 The v1 gate also requires at least 60% of durable fixture memories to have a link.
+
+The [coding gate](../glossary.md#coding-gate) runs on every change. A neutral first prompt takes the brief, and the hook score is only the next event. Floors are explicit MRR@5 0.75, recall-all@5 0.75, and weak-empty 0.6667, and hook MRR@5 0.30, recall-all@5 0.35, and weak-empty 0.6667. `unauthorized_shown` must be 0.
 
 ## Decision harness
 

@@ -13,7 +13,7 @@ L0 and L1 form the opening [session brief](../../glossary.md#session-brief). L2 
 
 | Layer | Content | Budget | Delivery trigger |
 | --- | --- | --- | --- |
-| **[L0 Identity](../../glossary.md#l0-identity)** | Personal pins (max 3) and current project pins (max 4), split 50/50 with spillover, oldest first | 900 UTF-8 bytes (~225 tokens) | First prompt, or Grok's first tool result. Compaction can refresh the brief. |
+| **[L0 Identity](../../glossary.md#l0-identity)** | Personal pins (max 3) and current project pins (max 4), split 50/50 with spillover, oldest first | 900 UTF-8 bytes (~225 tokens) | First prompt, or Grok's first tool result. After compaction the [restored brief](../../glossary.md#restored-brief) is sent once. |
 | **[L1 Essential](../../glossary.md#l1-essential)** | Checkout handoff, then one-line id and title entries: current status, then rules, then preferences, then re-learned memories (saved 3 or more times) | 900 UTF-8 bytes (~225 tokens) | First prompt, or Grok's first tool result. After compaction the brief is restored once. A card of this session's work is added when the session has observations, outside this budget and capped at 600 bytes. |
 | **[L2 Contextual](../../glossary.md#l2-contextual)** | File topics, command warnings, failed-command recall, and prompt cards | 300 UTF-8 bytes per card (max 8 cards/session) | Tool execution, command errors, or prompt match |
 | **[L3 Search](../../glossary.md#l3-search)** | Hybrid retrieval results via `memory_search` | Configured token budget (1,200 default) | Explicit agent tool call |
@@ -21,12 +21,19 @@ L0 and L1 form the opening [session brief](../../glossary.md#session-brief). L2 
 ```mermaid
 flowchart TD
   accTitle: Brief and automatic recall
-  accDescr: The brief is pins, the handoff, and one-liners. It ignores applies_when. Automatic recall checks applies_when before it reserves a card. One wrong vote, a stale label, or candidate rank skips the push.
+  accDescr: The brief is pins, the handoff, and one-liners. After compaction it is restored once and starts with Restored after compaction. When the session has observations, a work card follows, at most 600 bytes, outside the L0 and L1 budgets. When the handoff replaced another session's later handoff, L1 adds one pointer line inside the 900 bytes. The brief ignores applies_when. Automatic recall checks applies_when before it reserves a card. One wrong vote, a stale label, or candidate rank skips the push. A held note stays out.
   EV[Event] --> BRIEF[Brief on first prompt]
+  EV --> REST[Restored brief after compaction]
   EV --> L2[L2 during work]
   EV --> L3[Search on request]
   BRIEF --> L0[L0 pins, 900 bytes]
+  REST --> L0
   BRIEF --> L1[L1 handoff then one-liners, 900 bytes]
+  REST --> WORK[Work card, at most 600 bytes]
+  L1 --> PTR{Replaced another session's handoff?}
+  PTR -->|yes| LINE[Pointer line inside the 900 bytes]
+  PTR -->|no| LINES[One-liners]
+  LINE --> LINES
   L2 --> AW{applies_when matches?}
   AW -->|no| SKIP[Do not reserve a card]
   AW -->|yes| PUSH{Wrong vote, stale label, or candidate?}

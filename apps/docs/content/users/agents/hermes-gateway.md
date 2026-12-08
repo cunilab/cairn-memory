@@ -25,7 +25,7 @@ HERMES_HOME=/path/to/gateway/profile cairn setup hermes --gateway
 
 ## Hermes chat recall
 
-- **Chat boundary**: Memories saved without an explicit project are stored as personal records tagged with the chat thread ID. Only that specific chat and the gateway account's web session can read them. A personal memory saved in the chat stays in that chat, whatever its kind. Search and pins still show all of your own memories.
+- **Chat boundary**: Memories saved without an explicit project are stored as personal records tagged with the chat thread ID. Only that specific chat and the gateway account's web session can read them. A personal memory saved in the chat stays in that chat, whatever its kind. Search and pins still show your own memories from every project. A held note stays out of search.
 - **Project sharing**: Explicit searches and saves can target a project by exact name or ID if the gateway account is a member. Project saves are shared across all project members without chat tags.
 - **Candidates**: All memories saved from group chats default to candidate status (`new`).
 - **Chat instruction**: Hermes includes the global chat instruction in the system prompt for every turn. The managed block in `SOUL.md` is the 337-byte pointer line. The hook delivers the full session instruction. After an edit, allow up to 60 seconds for the lookup cache to expire, then send `/new`. Existing conversations can keep the prior instruction until Hermes rebuilds their prompts. Background reviews and plugin forks that reuse the prompt can see the same instruction.

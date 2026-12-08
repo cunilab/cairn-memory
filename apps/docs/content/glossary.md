@@ -47,7 +47,15 @@ A memory kind with no fields. It records the current state of one place: the pro
 
 ### Handoff
 
-A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps the uncut source in detail. The summary leads with the task and the next step, then the open-item count, the last run, a file count and the date, within 240 characters. A delegated Orca worker, whose first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, does not replace it. If Orca changes that text, the session is treated like any other. When a handoff replaces one that another session wrote after this session started, it points at that handoff by id and task. The brief card adds `Another session also left a handoff: <task> (<id>)`. A session's own checkpoint, and an older handoff, do not. A final message can also leave `Dead end: what - why` lines. Those are stored in `dead_ends` and in `detail`. The summary and the brief card do not include them. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps the uncut source in detail. The summary leads with the task and the next step, then the open-item count, the last run, a file count and the date, within 240 characters. A delegated Orca worker, whose first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, does not replace it. If Orca changes that text, the session is treated like any other. When a handoff replaces one that another session wrote after this session started, it stores a [replaced handoff](#replaced-handoff). The brief card adds `Another session also left a handoff: <task> (<id>)`. A session's own checkpoint, an older handoff, and a handoff with the same identity do not. That one stays the one row. A final message can also leave [dead end](#dead-end) lines, `Dead end: what - why`. Those are stored in `dead_ends` and in `detail`. The summary and the brief card do not include them. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+
+### Dead end
+
+A line in the agent's final message, `Dead end: what - why`. Distill stores it in `dead_ends` and in `detail`, capped like next steps. It is not a next step or an open question. The summary and the brief card leave it out. The Stop reminder tells the agent the line. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+
+### Replaced handoff
+
+The handoff a different session wrote after this session started, when this session's handoff replaces it. The new handoff keeps `replaced_handoff` with that id and task, at most 100 characters, and names it in `detail`. The brief card adds `Another session also left a handoff: <task> (<id>)` inside the L1 budget. The summary stays the same. This session's own checkpoint, a handoff older than this session, and a handoff with the same identity store no pointer. That one stays the one row. The replaced row stays superseded and opens by id. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
 
 ### Evidence
 
@@ -85,7 +93,7 @@ The visibility boundary on a memory: personal, project, or global (the Library).
 
 ### Personal scope
 
-Visible to the owning account. Save a preference as a rule with personal scope. Put examples in detail. Existing preference memories remain searchable and eligible for recall. A personal memory saved inside a project applies only there, except a rule or a preference, which applies everywhere. A personal memory saved in a chat stays in that chat, whatever its kind. Search and pins still show all of your own memories. A personal memory tagged to a Hermes chat also has a [chat boundary](#chat-tag).
+Visible to the owning account. Save a preference as a rule with personal scope. Put examples in detail. Existing preference memories remain searchable and eligible for recall. A personal memory saved inside a project applies only there, except a rule or a preference, which applies everywhere. A personal memory saved in a chat stays in that chat, whatever its kind. Search and pins still show your own memories from every project. A held note stays out of search. A personal memory tagged to a Hermes chat also has a [chat boundary](#chat-tag).
 
 ### Applies here
 
@@ -195,7 +203,7 @@ A record hidden from normal retrieval by its owner. The row keeps its title and 
 
 ### Held
 
-A note distilled from an automated session, including an Orca worker. It is saved and stays on that session, and `memory_get` reports the status `held`. Search, the brief, automatic recall, file topics, the neighbour walk, and the counts behind fixes and health leave it out. An agent save of the same note returns this id and makes the row active. Forget hides it and does not delete it.
+A note distilled from an automated session, including an Orca worker. It is saved and stays on that session. `memory_get` reports the status `held` and the trust line `held · system note`. Search, the brief, automatic recall, file topics, the neighbour walk, the console list, the graph, and the dashboard and health counts leave it out. The session page still lists it. An agent save of the same note returns this id and makes the row active. A later distill of the same note leaves it held. An explicit `memory_save` is not held. Forget hides it and does not delete it.
 
 ### Feedback
 
@@ -217,7 +225,7 @@ Delivery of relevant stored knowledge to an agent. Recall can arrive on the firs
 
 ### Session brief
 
-Opening context supplied to a supported agent. Pins (L0) lead. After the checkout handoff, one-line `{id, title}` entries (L1) list the current status, then rules, preferences and re-learned memories. Proven records come first, then the newest. Ceilings are 1,800 bytes and 1,200 bytes. Text is cut at a word boundary with `...`. A hidden project list feeds name recall and is not injected.
+Opening context supplied to a supported agent. Pins (L0) lead. After the checkout handoff, one-line `{id, title}` entries (L1) list the current status, then rules, preferences and re-learned memories. Proven records come first, then the newest. Ceilings are 1,800 bytes and 1,200 bytes. Text is cut at a word boundary with `...`. A hidden project list feeds name recall and is not injected. After compaction the host receives the [restored brief](#restored-brief) once.
 
 ### L0 Identity
 
@@ -225,7 +233,7 @@ Personal and current-project pins, the first part of the brief. They are split e
 
 ### L1 Essential
 
-The second part of the brief: the checkout handoff, then one-line titles for the current status, rules, preferences and re-learned memories (saved at least three times). Proven records come first, then the newest. Plain project decisions and gotchas are not in this list. Many rules can push preferences into the overflow line, `N more rules and preferences (memory_search kind=rule or kind=preference)`.
+The second part of the brief: the checkout handoff, then one-line titles for the current status, rules, preferences and re-learned memories (saved at least three times). Proven records come first, then the newest. When that handoff replaced another session's later handoff, the card adds one line, `Another session also left a handoff: <task> (<id>)`, inside the same budget. Plain project decisions and gotchas are not in this list. Many rules can push preferences into the overflow line, `N more rules and preferences (memory_search kind=rule or kind=preference)`.
 
 ### L2 Contextual
 
@@ -295,7 +303,7 @@ A lifecycle boundary, such as a stop event or pre-compaction, at which Cairn can
 
 ### Restored brief
 
-The brief a host receives once after it compacts the chat. It starts with "Restored after compaction." When the session has observations, a short card follows: the task, the next step, the last run, and up to five file paths. The card is built from those observations and does not wait for distillation. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
+The brief a host receives once after it compacts the chat. It starts with "Restored after compaction." When the session has observations, the handoff summary follows, then up to five project paths (`Files: a, b, +N more`). The card is built from those observations and does not wait for distillation. The label and the card add at most 600 bytes. L0 and L1 keep their budgets. If distill has already saved this session's handoff, that handoff is left out of L1 and the card is shown instead. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
 
 ### Job
 
@@ -304,6 +312,10 @@ A persisted background task such as distilling observations, embedding a memory,
 ### Outbox
 
 A bounded queue on a device that retries delivery of captured events after transient failures. PostgreSQL on the server remains the authoritative store. [Offline outbox](technical/hooks/index.md#outbox)
+
+### Coding gate
+
+The coding-memory bench that CI runs on every change. A neutral first prompt takes the brief, and the hook score is only the next event. Floors are explicit MRR@5 0.75, recall-all@5 0.75, and weak-empty 0.6667, and hook MRR@5 0.30, recall-all@5 0.35, and weak-empty 0.6667. `unauthorized_shown` must be 0. [Benchmarks](technical/benchmarks.mdx)
 
 ## Skills and integrations
 

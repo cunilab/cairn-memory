@@ -14,6 +14,6 @@ Lifecycle hook integration and deferred context injection for Google's Antigravi
 - **`PreToolUse`**: For `run_command`, returns `allow` with a warning reason on matching commands.
 - **`PostToolUse`**: Captures tool results; adds name recall from a non-Cairn tool result; queues failed-command cards for system injection in the subsequent `PreInvocation`.
 - **`Stop`**: Checkpoints session work.
-- **Limits**: Compact and session-end events are not available in Antigravity.
+- **Limits**: Compact and session-end events are not available in Antigravity, so there is no restored brief.
 
 See [Host delivery matrix](index.md#command-recall-by-host) and [Antigravity CLI setup](../../users/agents/antigravity.md).

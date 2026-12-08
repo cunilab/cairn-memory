@@ -26,7 +26,7 @@ The [glossary](../glossary.md#web-console) defines the records and tools you see
 
 Search matches the exact phrase in one field and highlights it. Pinned shows personal and project quotas (3 and 4). Every list uses the same numbered pager, with 25, 50, or 100 rows. Phones show `2 / 5`. Row links share one look. The list does not append with Load more.
 
-The memories "where" label is the project name, Global, Personal, or `Personal · only in <project>`. The memory sheet shows usage as "seen in search". Audit Subject shows a visible memory’s title and links project ids.
+The memories "where" label is the project name, Global, Personal, or `Personal · only in <project>`. The memory sheet shows usage as "seen in search". Audit Subject shows a visible memory’s title and links project ids. A [held](../glossary.md#held) note stays out of Memories, Relationships, and the overview counts. The session page still lists it.
 
 *Session save counts track new records created during a session window. The summary reads `N sessions, M with a handoff, K with saves`. A session is "open" or "not processed". A project Overview shows the 5 newest sessions. The session page has a header, URL tabs, and an empty state. Project owners edit the project session instruction on the project page. That instruction is the full copy the hook delivers. The marked block in an agent file is only the pointer line.*
 

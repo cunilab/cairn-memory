@@ -11,9 +11,12 @@ The [trust label](../../glossary.md#trust-level) reflects a record’s status, r
 
 ```mermaid
 stateDiagram-v2
-  accTitle: Active, stale label, superseded, forgotten
-  accDescr: Stale is a label on an active memory. Superseding or forgetting clears the label. Forgetting the newer memory can restore the one it replaced. Forgotten leaves normal retrieval. The row keeps its title and embedding.
+  accTitle: Active, held, stale label, superseded, forgotten
+  accDescr: An automated session's note starts held. An agent save of the same note makes it active. A later distill leaves it held. Forget hides it and keeps the row. Stale is a label on an active memory. Superseding or forgetting clears the label. Forgetting the newer memory can restore the one it replaced. Forgotten leaves normal retrieval. The row keeps its title and embedding.
   [*] --> Active
+  [*] --> Held: automated distill
+  Held --> Active: agent saves the same note
+  Held --> Forgotten: forget
   Active --> Active: stale label feedback or missing
   Active --> Superseded: supersede
   Active --> Forgotten: forget
@@ -29,7 +32,7 @@ Wrong votes flag a record as doubted. Superseding and forgetting change its stat
 Cairn evaluates confidence in order:
 
 1. **[Doubted](../../glossary.md#doubted)**: Displayed after a wrong vote or when the record is stale. One wrong vote marks the record doubted and removes it from automatic push. Wrong votes from two people, or one from the owner, set the stale label feedback on the active record and lower its rank. A missing label stays, and votes do not change lifecycle status.
-2. **[New](../../glossary.md#new)**: A distilled candidate note, an unverified group-chat save, or a new Library entry. Ranks lower and stays out of L1. Distillation writes handoffs and candidate notes and keeps the uncut source in `detail`. A note from an automated session is [held](../../glossary.md#held): `memory_get` says so, and search, the brief, and automatic recall leave it out until an agent saves the same note. That save returns the original id.
+2. **[New](../../glossary.md#new)**: A distilled candidate note, an unverified group-chat save, or a new Library entry. Ranks lower and stays out of L1. Distillation writes handoffs and candidate notes and keeps the uncut source in `detail`. A note from an automated session is [held](../../glossary.md#held). `memory_get` reports status `held` and the trust line `held · system note`. Search, the brief, and automatic recall leave it out until an agent saves the same note. That save returns the original id and the row becomes active.
 3. **[Proven](../../glossary.md#proven)**: Validated with at least two helpful votes or a proof count of at least three from exact repeat saves. Proven one-liners come first in L1, then the newest. A memory saved 3 or more times is [re-learned](../../glossary.md#re-learned).
 4. **[Normal](../../glossary.md#normal)**: Standard verified memory.
 

@@ -24,7 +24,7 @@ Supply the device token on stdin. On a previously configured device, run `cairn 
 ## Integration details
 
 - **Plugin**: Registers Cairn's OpenCode server plugin to capture events and checkpoint work on `Stop`.
-- **Instructions**: Writes the 337-byte pointer line to `AGENTS.md`. The hook delivers the full session instruction. The Stop reminder is unchanged.
+- **Instructions**: Writes the 337-byte pointer line to `AGENTS.md`. The hook delivers the full session instruction. The Stop reminder asks for a `Dead end: what - why` line. OpenCode puts the restored brief in the compaction context.
 - **Turn continuation**: Note that OpenCode does not support continuing the model turn from a Stop reminder.
 - **MCP server**: Registers standard Cairn memory and skill tools. Restart OpenCode to activate.
 - **Recall**: Name recall can add one "Cairn project" card, once per project and at most 3 per session, outside the 8-card budget. A personal memory saved in the project applies only there, except a rule or a preference.
