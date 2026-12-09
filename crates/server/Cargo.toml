@@ -17,7 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 ts-rs = { workspace = true, optional = true }
 tokio.workspace = true
-fastembed = { version = "=7.7.1", default-features = false, features = ["ort-download-binaries-rustls-tls"] }
+fastembed = { version = "=7.8.0", default-features = false, features = ["ort-download-binaries-rustls-tls"] }
 sha2.workspace = true
 
 [dev-dependencies]
