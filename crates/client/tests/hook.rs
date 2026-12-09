@@ -4507,6 +4507,149 @@ fn orca_worker_marker_is_only_the_first_prompt() {
     }
 }
 
+/// The worker mark stays on the same session id after SessionEnd. A normal session still drops its file.
+#[test]
+fn automated_mark_survives_session_end() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            let brief = if request.body["compact"] == true {
+                "Restored after compaction.\nBRIEF"
+            } else {
+                "BRIEF"
+            };
+            return (200, json!({"brief": brief}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("worker-mark", &server.url);
+    let preamble = format!("{ORCA_WORKER_PROMPT}\nPrepare the harbor release notes");
+    let later = "Please review the harbor notes again";
+
+    let added = |before: &[std::path::PathBuf]| {
+        hook_state_json(&env)
+            .into_iter()
+            .filter(|path| !before.contains(path))
+            .collect::<Vec<_>>()
+    };
+    let read = |path: &std::path::Path| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+
+    let before = hook_state_json(&env);
+    let claude = "claude-resume";
+    host_prompt(
+        &env,
+        "claude",
+        "UserPromptSubmit",
+        claude,
+        json!({"prompt": preamble}),
+    );
+    env.edit(claude, "src/a.rs", "x");
+    env.run("SessionEnd", &env.payload(claude, json!({})));
+    let kept = added(&before);
+    assert_eq!(kept.len(), 1, "the worker file stays");
+    let state = read(&kept[0]);
+    assert_eq!(state["automated"], true, "{state}");
+    assert_eq!(state["saw_prompt"], true, "{state}");
+    assert_eq!(state["worked"], false, "{state}");
+    assert_eq!(state["restore_after_compact"], false, "{state}");
+    assert!(state["edited"].as_array().unwrap().is_empty(), "{state}");
+    assert!(state.get("pending_stop_nudge").is_none(), "{state}");
+    host_prompt(
+        &env,
+        "claude",
+        "UserPromptSubmit",
+        claude,
+        json!({"prompt": later}),
+    );
+    let origins = origins_for(&server, claude);
+    assert!(
+        origins.len() >= 2 && origins.iter().all(|origin| origin == &json!("automation")),
+        "{origins:?}"
+    );
+
+    let before = hook_state_json(&env);
+    let grok = "grok-resume";
+    grok_hook(&env, "UserPromptSubmit", grok, json!({"prompt": preamble}));
+    grok_hook(&env, "PostToolUse", grok, grok_shell("before-compact"));
+    grok_hook(&env, "PreCompact", grok, json!({"source": "manual"}));
+    grok_hook(&env, "SessionEnd", grok, json!({"reason": "shutdown"}));
+    let kept = added(&before);
+    assert_eq!(kept.len(), 1, "the grok worker file stays");
+    let state = read(&kept[0]);
+    assert_eq!(state["automated"], true, "{state}");
+    assert_eq!(state["saw_prompt"], true, "{state}");
+    assert_eq!(state["restore_after_compact"], true, "{state}");
+    assert_eq!(state["brief_delivered"], false, "{state}");
+    grok_hook(&env, "SessionStart", grok, json!({"source": "load"}));
+    grok_hook(&env, "UserPromptSubmit", grok, json!({"prompt": later}));
+    let restored = injected(&grok_hook(
+        &env,
+        "PostToolUse",
+        grok,
+        grok_shell("after-compact"),
+    ))
+    .unwrap_or_default();
+    assert!(
+        restored.contains("Restored after compaction."),
+        "{restored}"
+    );
+    let origins = origins_for(&server, grok);
+    assert!(
+        origins.last() == Some(&json!("automation"))
+            && origins.iter().all(|origin| origin == &json!("automation")),
+        "{origins:?}"
+    );
+
+    let before = hook_state_json(&env);
+    let hermes = "hermes-resume";
+    host_prompt(
+        &env,
+        "hermes",
+        "UserPromptSubmit",
+        hermes,
+        json!({"user_message": preamble}),
+    );
+    host_prompt(&env, "hermes", "SessionEnd", hermes, json!({}));
+    let kept = added(&before);
+    assert_eq!(kept.len(), 1, "the hermes worker file stays");
+    let state = read(&kept[0]);
+    assert_eq!(state["automated"], true, "{state}");
+    assert_eq!(state["saw_prompt"], true, "{state}");
+    assert!(state.get("pending_stop_nudge").is_none(), "{state}");
+    host_prompt(&env, "hermes", "SessionStart", hermes, json!({}));
+    host_prompt(
+        &env,
+        "hermes",
+        "UserPromptSubmit",
+        hermes,
+        json!({"user_message": later}),
+    );
+    let origins = origins_for(&server, hermes);
+    assert!(
+        origins.last() == Some(&json!("automation"))
+            && origins.iter().all(|origin| origin == &json!("automation")),
+        "{origins:?}"
+    );
+
+    let before = hook_state_json(&env).len();
+    let plain = "plain-end";
+    host_prompt(
+        &env,
+        "claude",
+        "UserPromptSubmit",
+        plain,
+        json!({"prompt": "Please review the harbor notes today"}),
+    );
+    assert_eq!(hook_state_json(&env).len(), before + 1);
+    env.run("SessionEnd", &env.payload(plain, json!({})));
+    assert_eq!(
+        hook_state_json(&env).len(),
+        before,
+        "a normal session's SessionEnd deletes the state"
+    );
+}
+
 #[test]
 fn failure_health_arrives_on_next_observe() {
     let server = fake_with(|_, request| {

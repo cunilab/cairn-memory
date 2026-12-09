@@ -1612,15 +1612,27 @@ impl Hook<'_> {
         if let Ok(mut locked) = Locked::open(&self.state_dir(), &self.key) {
             // Hermes ends the session at every CLI exit: a held Stop ask waits for `--resume`.
             // Grok's headless `/compact` exits here too; the next tool result still needs the flag.
+            // An automated session keeps the worker mark for this session id. `sweep` drops it.
+            let worker = locked.state.automated;
             let keep = if let Some(ask) = locked.state.pending_stop_nudge.take() {
                 Some(SessionState {
                     nudged: true,
                     pending_stop_nudge: Some(ask),
+                    automated: worker,
+                    saw_prompt: worker,
                     ..SessionState::default()
                 })
             } else if self.agent == "grok" && locked.state.restore_after_compact {
                 Some(SessionState {
                     restore_after_compact: true,
+                    automated: worker,
+                    saw_prompt: worker,
+                    ..SessionState::default()
+                })
+            } else if worker {
+                Some(SessionState {
+                    automated: true,
+                    saw_prompt: true,
                     ..SessionState::default()
                 })
             } else {

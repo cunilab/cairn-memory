@@ -92,7 +92,8 @@ pub struct SessionState {
     #[serde(default)]
     pub rename_noticed: bool,
     /// Set when `CAIRN_SESSION_ORIGIN=automation`, or when the first user prompt is the Orca
-    /// worker preamble. A subagent payload does not set this.
+    /// worker preamble. A subagent payload does not set this. Session end keeps it for this
+    /// session id; `sweep` removes the file after seven days.
     #[serde(default)]
     pub automated: bool,
     /// The first user prompt has been seen. Only that prompt can set `automated`.

@@ -24,7 +24,7 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 | `PreCompact` | Checkpoints active session before context compaction | None. The hook prints nothing. On Grok this event arms the restored brief. The flag survives the compact process's `SessionEnd`, and the next tool result in that session delivers it once. |
 | `SessionEnd` | Concludes session and enqueues background distillation | None |
 
-- **Automation**: Automated sessions capture and distill without prompting the Stop reminder or overwriting personal handoffs. A session is automated when `CAIRN_SESSION_ORIGIN=automation`, or when its first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.` That sentence is Orca's worker prompt: if Orca changes it, the session is treated like any other.
+- **Automation**: Automated sessions capture and distill without prompting the Stop reminder or overwriting personal handoffs. A session is automated when `CAIRN_SESSION_ORIGIN=automation`, or when its first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.` That sentence is Orca's worker prompt: if Orca changes it, the session is treated like any other. The mark survives a session end for the same session id. Sweep removes it after seven days.
 - **Assistant text**: Captured only when explicitly opted in via `CAIRN_CAPTURE_ASSISTANT=1`. Without it, `Stop` sends only the `Next:`, `Open:` and `Dead end:` lines of the final message (redacted, at most 10 lines and 1 KiB) for the handoff. A dead end is one line, `Dead end: what - why`.
 
 ```mermaid

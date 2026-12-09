@@ -377,3 +377,138 @@ fn a_handoff_keeps_the_agents_dead_end() {
         "{got}"
     );
 }
+
+/// The same session id, after SessionEnd, is still a worker. Its notes stay held.
+#[test]
+fn resumed_worker_keeps_the_mark_and_the_developer_handoff() {
+    require_db();
+    let server = super::common::Server::start().expect("database");
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "resumed-worker@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "laptop");
+    let home = Agent::setup("resumed-worker", &server.url, &token);
+    let repo = checkout("resumed-worker-repo");
+    let init = super::command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Journey"])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let person: String = server.block_on(async {
+        sqlx::query_scalar("SELECT person_id FROM accounts LIMIT 1")
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+    });
+    let hook = |agent: &str, event: &str, session: &str, extra| {
+        hook_at(&home.home, &repo, agent, event, session, extra)
+    };
+    hook(
+        "claude",
+        "UserPromptSubmit",
+        "harbor-dev",
+        json!({"prompt": "Prepare the harbor release notes"}),
+    );
+    hook(
+        "claude",
+        "PostToolUse",
+        "harbor-dev",
+        json!({
+            "tool_name": "Edit",
+            "tool_input": {"file_path": "src/harbor.rs", "old_string": "a", "new_string": "b"},
+            "tool_response": {"success": true},
+            "tool_use_id": "harbor-edit"
+        }),
+    );
+    hook(
+        "claude",
+        "Stop",
+        "harbor-dev",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: publish the harbor notes"}),
+    );
+    hook("claude", "SessionEnd", "harbor-dev", json!({}));
+    server.distill(&person, "harbor-dev");
+
+    let cases = [
+        ("claude", "claude-worker", "violetlatch", false),
+        ("grok", "grok-worker", "amberlatch", true),
+        ("hermes", "hermes-worker", "cobaltlatch", false),
+    ];
+    for (agent, session, token, compact) in cases {
+        let preamble = format!("{ORCA_WORKER_PROMPT}\nPrepare the {token} notes");
+        let first = if agent == "hermes" {
+            json!({"user_message": preamble})
+        } else {
+            json!({"prompt": preamble})
+        };
+        hook(agent, "UserPromptSubmit", session, first);
+        if compact {
+            hook(agent, "PreCompact", session, json!({"source": "manual"}));
+            hook(agent, "SessionEnd", session, json!({"reason": "shutdown"}));
+        } else {
+            hook(agent, "SessionEnd", session, json!({}));
+        }
+        if agent == "hermes" {
+            hook(agent, "SessionStart", session, json!({}));
+        }
+        if agent == "claude" {
+            hook(agent, "SessionStart", session, json!({"source": "resume"}));
+        }
+        let decision = format!(
+            "Decision: keep the {token} shut tight\nReason: the latch stops a second writer"
+        );
+        let again = if agent == "hermes" {
+            json!({"user_message": decision})
+        } else {
+            json!({"prompt": decision})
+        };
+        hook(agent, "UserPromptSubmit", session, again);
+        let stop = if agent == "hermes" {
+            json!({"assistant_response": format!("Done.\nNext: ship the {token}")})
+        } else {
+            json!({"stop_hook_active": true, "last_assistant_message": format!("Done.\nNext: ship the {token}")})
+        };
+        hook(agent, "Stop", session, stop);
+        hook(agent, "SessionEnd", session, json!({}));
+        assert!(
+            server.distill(&person, session) > 0,
+            "{agent} wrote no note"
+        );
+        let status: String = server.block_on(async {
+            sqlx::query_scalar(
+                "SELECT status FROM memories WHERE owner_id = $1 AND kind = 'decision' AND title ILIKE $2",
+            )
+            .bind(&person)
+            .bind(format!("%{token}%"))
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+        });
+        assert_eq!(status, "held", "{agent}");
+    }
+    let handoffs: Vec<String> = server.block_on(async {
+        sqlx::query_scalar("SELECT summary FROM memories WHERE kind = 'handoff'")
+            .fetch_all(server.store.pool())
+            .await
+            .unwrap()
+    });
+    assert_eq!(handoffs.len(), 1, "{handoffs:?}");
+    assert!(
+        handoffs[0].contains("publish the harbor notes"),
+        "{handoffs:?}"
+    );
+    assert!(
+        !handoffs[0].contains("violetlatch")
+            && !handoffs[0].contains("amberlatch")
+            && !handoffs[0].contains("cobaltlatch"),
+        "{handoffs:?}"
+    );
+}
