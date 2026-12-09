@@ -6,15 +6,15 @@ use cairn_core::id::{new_id, now_seconds};
 use cairn_core::memory::coaching::save_hints;
 use cairn_core::memory::model::Rank;
 use cairn_core::memory::{
-    Context, Entity, EntityKind, Fields, Kind, Link, Memory, Relation, SaveInput, Scope, Status,
-    TrustLevel, Usage,
+    AppliesWhen, AppliesWhenField, Context, Entity, EntityKind, Fields, Kind, Link, Memory,
+    Relation, SaveInput, Scope, Status, TrustLevel, Usage,
 };
 use cairn_core::process::consolidate::SIMILAR_AT;
 use cairn_core::process::jobs::JobKind;
 use cairn_core::process::prepare::prepare_coached_save;
 use cairn_core::process::{NewMemory, Origin, prepare_save};
 use cairn_core::retrieve::brief::pin_limit;
-use cairn_core::retrieve::rank::status_after_votes;
+use cairn_core::retrieve::rank::cause_after_votes;
 use sqlx::postgres::PgRow;
 use sqlx::{Executor, PgConnection, PgExecutor, Postgres, Row};
 use std::collections::{HashMap, HashSet};
@@ -83,7 +83,7 @@ pub(crate) fn visible_with_archive(alias: &str, me: &str, include_archived: bool
 pub(crate) fn searchable(alias: &str, me: &str, projects: &str) -> String {
     let active = active_project_memory(alias);
     format!(
-        "({a}.status IN ('active','stale','superseded')
+        "({a}.status IN ('active','superseded')
           AND {active}
           AND ({a}.owner_id = {me} OR {a}.scope = 'global'
                OR ({a}.scope = 'project' AND {a}.project_id = ANY({projects}))))",
@@ -101,7 +101,7 @@ macro_rules! memory_columns {
         concat!(
             "SELECT m.memory_id, m.owner_id, m.project_id, m.scope, m.kind,
     m.title, m.summary, m.reason, ", $detail, " AS detail, m.fields, m.evidence, m.evidence_count, m.evidence_hash,
-    m.identity_hash, m.chat_id_hash, m.applies_here, m.repo, m.repo_branch, m.repo_worktree, m.repo_commit, m.status, m.rank,
+    m.identity_hash, m.chat_id_hash, m.applies_here, m.applies_when, m.repo, m.repo_branch, m.repo_worktree, m.repo_commit, m.status, m.rank,
     m.proof_count, EXTRACT(EPOCH FROM m.faded_at)::bigint AS faded_at, (m.edited_by IS NOT NULL) AS edited_by,
     m.origin, m.stale_cause,
     EXTRACT(EPOCH FROM m.pinned_at)::bigint AS pinned_at, m.pin_position,
@@ -214,6 +214,7 @@ pub(crate) fn memory_from_row(row: &PgRow) -> Result<Memory> {
             .transpose()
             .map_err(|error| StoreError::Validation(error.into()))?,
         applies_here: row.try_get("applies_here")?,
+        applies_when: applies_when_from_row(row)?,
         usage: Usage {
             fetched: row.try_get::<i32, _>("fetched")?.max(0) as u32,
             shown: row.try_get::<i32, _>("shown")?.max(0) as u32,
@@ -328,13 +329,57 @@ pub enum Vote {
     Wrong,
 }
 
+/// A list or console status token. `Stale` is the label `active` plus a cause, not a lifecycle status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusFilter {
+    Active,
+    Stale,
+    Superseded,
+    Forgotten,
+    Held,
+}
+
+impl StatusFilter {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Stale => "stale",
+            Self::Superseded => "superseded",
+            Self::Forgotten => "forgotten",
+            Self::Held => "held",
+        }
+    }
+}
+
+impl std::str::FromStr for StatusFilter {
+    type Err = String;
+    fn from_str(value: &str) -> std::result::Result<Self, String> {
+        match value {
+            "active" => Ok(Self::Active),
+            "stale" => Ok(Self::Stale),
+            "superseded" => Ok(Self::Superseded),
+            "forgotten" => Ok(Self::Forgotten),
+            "held" => Ok(Self::Held),
+            other => Err(format!("unknown status `{other}`")),
+        }
+    }
+}
+
+/// Empty status list: every visible status except held. A chosen status, including held, matches
+/// that token. Stale is the label on an active row.
+pub(crate) fn status_match_sql(param: &str) -> String {
+    format!(
+        "(CASE WHEN cardinality({param}::text[]) = 0 THEN m.status <> 'held' ELSE (CASE WHEN m.status = 'active' AND m.stale_cause IS NOT NULL THEN 'stale' ELSE m.status END) = ANY({param}) END)"
+    )
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ListFilter {
     pub project_id: Option<String>,
     pub scope: Option<Scope>,
     pub kind: Option<Kind>,
-    /// Empty means every visible status.
-    pub statuses: Vec<Status>,
+    /// Empty means every visible status except held. Held is included only when chosen.
+    pub statuses: Vec<StatusFilter>,
     pub trust: Option<TrustLevel>,
     /// 1..=500, default 100.
     pub limit: Option<i64>,
@@ -705,9 +750,10 @@ impl Store {
         };
         let q = filter.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
         let matches = search_matches("websearch_to_tsquery('english', $10)");
+        let status_sql = status_match_sql("$5");
         // Match Memory::trust before LIMIT so the filter covers every page.
         let trust = "CASE
-            WHEN m.status = 'stale' OR u.wrong > 0 THEN 'doubted'
+            WHEN (m.status = 'active' AND m.stale_cause IS NOT NULL) OR u.wrong > 0 THEN 'doubted'
             WHEN m.rank = 'candidate' THEN 'new'
             WHEN u.helpful >= 2 OR m.proof_count >= 3 THEN 'proven'
             ELSE 'normal'
@@ -716,7 +762,7 @@ impl Store {
             "{MEMORY_SELECT}
              WHERE {scope} AND ($2::text IS NULL OR m.project_id = $2)
                AND ($3::text IS NULL OR m.scope = $3) AND ($4::text IS NULL OR m.kind = $4)
-               AND (cardinality($5::text[]) = 0 OR m.status = ANY($5))
+               AND {status_sql}
                AND ($6::text IS NULL OR (m.updated_at, m.memory_id) < ($6::timestamptz, $7::text))
                AND ($9::text IS NULL OR m.repo_branch = $9)
                AND ($10::text IS NULL OR {matches})
@@ -840,10 +886,15 @@ impl Store {
         Ok(())
     }
 
-    /// `helpful` or `wrong`. Feeds ranking and the stale rule. A person has one vote per memory: a
+    /// `helpful` or `wrong`. Feeds ranking and the stale label. A person has one vote per memory: a
     /// new vote replaces their earlier one, so a `helpful` after a `wrong` takes the `wrong` back
-    /// (and a memory it had made stale is active again).
-    pub async fn feedback(&self, person_id: &str, memory_id: &str, vote: Vote) -> Result<Status> {
+    /// (and clears a feedback label). Returns the lifecycle status and the cause from this transaction.
+    pub async fn feedback(
+        &self,
+        person_id: &str,
+        memory_id: &str,
+        vote: Vote,
+    ) -> Result<(Status, Option<String>)> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(&format!(
             "SELECT m.owner_id, m.status, m.stale_cause, m.scope, m.project_id FROM memories m WHERE m.memory_id = $2 AND {} FOR UPDATE OF m",
@@ -857,8 +908,7 @@ impl Store {
         lock_project_memory(&mut tx, parse(&row, "scope")?, row.try_get("project_id")?).await?;
         let owner: String = row.try_get("owner_id")?;
         let status: Status = parse(&row, "status")?;
-        let by_feedback =
-            row.try_get::<Option<String>, _>("stale_cause")?.as_deref() == Some("feedback");
+        let prior: Option<String> = row.try_get("stale_cause")?;
         let vote_text = if vote == Vote::Helpful {
             "helpful"
         } else {
@@ -894,29 +944,31 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?;
         let wrong = counts.try_get::<i32, _>("wrong")?.max(0) as u32;
-        let new_status =
-            status_after_votes(status, by_feedback, wrong, counts.try_get("owner_wrong")?);
-        if new_status != status {
+        let next = cause_after_votes(
+            status,
+            prior.as_deref(),
+            wrong,
+            counts.try_get("owner_wrong")?,
+        )
+        .map(str::to_owned);
+        if next.as_deref() != prior.as_deref() {
             sqlx::query(
-                "UPDATE memories SET status = $2, stale_cause = CASE WHEN $2 = 'stale' THEN 'feedback' END,
-                        status_changed_at = now(), updated_at = now() WHERE memory_id = $1",
+                "UPDATE memories SET stale_cause = $2, status_changed_at = now(), updated_at = now()
+                  WHERE memory_id = $1",
             )
-                .bind(memory_id)
-                .bind(new_status.as_str())
-                .execute(&mut *tx)
-                .await?;
+            .bind(memory_id)
+            .bind(next.as_deref())
+            .execute(&mut *tx)
+            .await?;
         }
         if vote == Vote::Helpful {
             let ids = [memory_id.to_owned()];
             promote_candidates(&mut *tx, &ids, true).await?;
         }
         tx.commit().await?;
-        Ok(new_status)
+        Ok((status, next))
     }
 
-    /// Owner only. The row stays as `forgotten` with its text, fields, embedding, entities and
-    /// links kept, so saving the same thing again is a 409. Pending jobs are cancelled. A memory
-    /// this one superseded comes back unless another non-forgotten memory also supersedes it.
     /// Pin or unpin. Personal pins are owner-only. A project pin may be changed by the memory
     /// owner, the project owner, or the server admin. The bucket advisory lock covers quota and order.
     pub async fn set_pinned(
@@ -1178,6 +1230,9 @@ impl Store {
         ))
     }
 
+    /// Owner only. The row stays `forgotten` with its text, fields, embedding, entities and
+    /// links kept, so saving the same thing again is a 409. Pending jobs are cancelled.
+    /// A memory it replaced becomes active again only when every newer version above it is forgotten.
     /// True when this call forgot it, false when it already was forgotten.
     pub async fn forget(&self, person_id: &str, memory_id: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
@@ -1200,7 +1255,7 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         sqlx::query(
-            "UPDATE memories SET status = 'forgotten', pinned_at = NULL, pin_position = NULL, status_changed_at = now(), updated_at = now()
+            "UPDATE memories SET status = 'forgotten', stale_cause = NULL, pinned_at = NULL, pin_position = NULL, status_changed_at = now(), updated_at = now()
               WHERE memory_id = $1",
         )
         .bind(memory_id)
@@ -1219,16 +1274,49 @@ impl Store {
     }
 }
 
-/// Back to `active` when no remaining non-forgotten memory supersedes it.
+/// A superseded row becomes active when every newer version above it is forgotten.
+/// From a forgotten row the walk continues to older versions. `UNION` stops a cycle.
 pub(crate) async fn restore_if_unsuperseded(tx: &mut PgConnection, memory_id: &str) -> Result<()> {
-    sqlx::query(
-        "UPDATE memories SET status = 'active', status_changed_at = now(), updated_at = now()
-          WHERE memory_id = $1 AND status = 'superseded'
-            AND NOT EXISTS (SELECT 1 FROM links l JOIN memories s ON s.memory_id = l.source_id
-                             WHERE l.target_id = $1 AND l.relation = 'supersedes' AND s.status <> 'forgotten')",
+    let ids: Vec<String> = sqlx::query_scalar(
+        "WITH RECURSIVE down(id) AS (
+             SELECT $1::text
+             UNION
+             SELECT l.target_id
+               FROM links l
+               JOIN down d ON l.source_id = d.id
+               JOIN memories cur ON cur.memory_id = d.id
+              WHERE l.relation = 'supersedes' AND cur.status = 'forgotten')
+         SELECT id FROM down",
     )
     .bind(memory_id)
-    .execute(tx)
+    .fetch_all(&mut *tx)
+    .await?;
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    crate::project::lock_memory_projects(tx, &refs).await?;
+    // Active and superseded versions above count as not forgotten.
+    sqlx::query(
+        "WITH RECURSIVE up(id, origin) AS (
+             SELECT l.source_id, u.id
+               FROM links l
+               JOIN unnest($1::text[]) AS u(id) ON l.target_id = u.id
+              WHERE l.relation = 'supersedes'
+             UNION
+             SELECT l.source_id, up.origin
+               FROM links l
+               JOIN up ON l.target_id = up.id
+              WHERE l.relation = 'supersedes')
+         UPDATE memories AS m
+            SET status = 'active', stale_cause = NULL, status_changed_at = now(), updated_at = now()
+           FROM unnest($1::text[]) AS d(id)
+          WHERE m.memory_id = d.id
+            AND m.status = 'superseded'
+            AND NOT EXISTS (
+                  SELECT 1 FROM up
+                    JOIN memories s ON s.memory_id = up.id
+                   WHERE up.origin = m.memory_id AND s.status <> 'forgotten')",
+    )
+    .bind(&ids)
+    .execute(&mut *tx)
     .await?;
     Ok(())
 }
@@ -1294,12 +1382,19 @@ pub(crate) async fn link_tx(
     .execute(&mut *tx)
     .await?;
     if relation == Relation::Supersedes {
-        sqlx::query("UPDATE memories SET status = 'superseded', stale_cause = NULL, status_changed_at = now(), updated_at = now() WHERE memory_id = $1 AND status IN ('active','stale')")
+        sqlx::query("UPDATE memories SET status = 'superseded', stale_cause = NULL, status_changed_at = now(), updated_at = now() WHERE memory_id = $1 AND status = 'active'")
             .bind(target)
             .execute(tx)
             .await?;
     }
     Ok(())
+}
+
+fn applies_when_from_row(row: &PgRow) -> Result<Option<AppliesWhen>> {
+    row.try_get::<Option<serde_json::Value>, _>("applies_when")?
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| StoreError::Validation(error.to_string()))
 }
 
 struct Target {
@@ -1308,6 +1403,7 @@ struct Target {
     status: Status,
     identity_hash: String,
     detail: String,
+    applies_when: Option<AppliesWhen>,
 }
 
 /// One correction-target read. `for_update` holds the row until the transaction ends.
@@ -1320,7 +1416,7 @@ async fn correction_row(
 ) -> Result<Option<PgRow>> {
     let lock = if for_update { " FOR UPDATE" } else { "" };
     Ok(sqlx::query(&format!(
-        "SELECT m.owner_id, m.scope, m.project_id, m.status, m.identity_hash, m.detail
+        "SELECT m.owner_id, m.scope, m.project_id, m.status, m.identity_hash, m.detail, m.applies_when
            FROM memories m WHERE m.memory_id = $2 AND {}
             AND m.chat_id_hash IS NOT DISTINCT FROM $3{lock}",
         visible("m", "$1")
@@ -1386,7 +1482,7 @@ async fn correction_target(
         .await?
         .ok_or_else(|| StoreError::NotFound(format!("memory {target}")))?;
     let status: Status = parse(&row, "status")?;
-    if status != Status::Active && status != Status::Stale {
+    if status != Status::Active {
         return Err(StoreError::Conflict(format!(
             "{target} is no longer the current version; get its current version and save again with supersedes set to it."
         )));
@@ -1397,6 +1493,7 @@ async fn correction_target(
         status,
         identity_hash: row.try_get("identity_hash")?,
         detail: row.try_get("detail")?,
+        applies_when: applies_when_from_row(&row)?,
     }))
 }
 
@@ -1439,6 +1536,16 @@ pub(crate) async fn save_in_tx(
     input.aliases = aliases.clone();
     let mut new = match &source {
         SaveSource::Agent => {
+            if input.kind == Kind::Preference {
+                return Err(StoreError::Validation(
+                    "Use kind=rule and scope=personal. Put an example in detail.".into(),
+                ));
+            }
+            if input.kind == Kind::Note {
+                return Err(StoreError::Validation(
+                    "Choose a specific kind, for example fact, and provide a reason.".into(),
+                ));
+            }
             prepare_coached_save(input, work, project_id.is_some(), now_seconds())?
         }
         SaveSource::StrictAgent | SaveSource::ImportedChat(_) => prepare_save(
@@ -1477,13 +1584,16 @@ pub(crate) async fn save_in_tx(
     if let Some(target) = correction_target(tx, person_id, &new, effective_project).await? {
         // A reason-only correction keeps the detail, but never carries it into a wider scope.
         if new.detail.is_none()
-            && matches!(target.status, Status::Active | Status::Stale)
+            && target.status == Status::Active
             && target.identity_hash == new.identity_hash
             && target.scope == new.scope
             && target.project_id.as_deref() == effective_project
             && !target.detail.is_empty()
         {
             new.detail = Some(target.detail);
+        }
+        if new.applies_when.is_missing() {
+            new.applies_when = AppliesWhenField::inherited(target.applies_when);
         }
     }
     if new.scope == Scope::Global
@@ -1572,8 +1682,8 @@ async fn insert_memory_row(
     Ok(sqlx::query_scalar(
         "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary, reason, fields,
                                evidence, evidence_count, evidence_hash, identity_hash,
-                               repo, repo_branch, repo_worktree, repo_commit, expires_at, origin, device_id, rank, detail, chat_id_hash, applies_here)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, to_timestamp($18), $19, $20, $21, $22, $23, $24)
+                               repo, repo_branch, repo_worktree, repo_commit, expires_at, origin, device_id, rank, detail, chat_id_hash, applies_here, applies_when)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, to_timestamp($18), $19, $20, $21, $22, $23, $24, $25)
          ON CONFLICT (owner_id, scope, (coalesce(project_id, '')), identity_hash) DO NOTHING
          RETURNING memory_id",
     )
@@ -1601,6 +1711,7 @@ async fn insert_memory_row(
     .bind(new.detail.as_deref().unwrap_or_default())
     .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
     .bind(new.applies_here)
+    .bind(new.applies_when.stored_value())
     .fetch_optional(&mut *tx)
     .await?)
 }
@@ -1611,6 +1722,8 @@ const RELATED_AT: f32 = 0.60;
 /// The closest active neighbour at cosine >= `SIMILAR_AT` in this save's cohort, if the caller
 /// supplied a vector. Exact-identity rows are left for the conflict path. Global, system, handoff,
 /// status, `supersedes` and `contradicts` saves get no similar hint.
+/// An eligible vector lookup can append an advisory ID and title. On its own it never merges,
+/// supersedes, or changes rank.
 async fn nearest_similar(
     tx: &mut PgConnection,
     person_id: &str,
@@ -1634,7 +1747,7 @@ async fn nearest_similar(
             sqlx::query_as(
                 "WITH cohort AS MATERIALIZED (
                     SELECT m.memory_id, m.title, m.embedding FROM memories m
-                     WHERE m.embedding IS NOT NULL AND m.status = 'active'
+                     WHERE m.embedding IS NOT NULL AND m.status = 'active' AND m.stale_cause IS NULL
                        AND m.kind = $4 AND m.scope = 'personal' AND m.owner_id = $2
                        AND m.chat_id_hash IS NOT DISTINCT FROM $7
                        -- rules and preferences apply everywhere; other personal kinds stay in the place they were saved
@@ -1663,7 +1776,7 @@ async fn nearest_similar(
             sqlx::query_as(
                 "WITH cohort AS MATERIALIZED (
                     SELECT m.memory_id, m.title, m.embedding FROM memories m
-                     WHERE m.embedding IS NOT NULL AND m.status = 'active'
+                     WHERE m.embedding IS NOT NULL AND m.status = 'active' AND m.stale_cause IS NULL
                        AND m.kind = $4 AND m.scope = 'project' AND m.project_id = $3
                        AND EXISTS (SELECT 1 FROM project_members pm
                                     WHERE pm.project_id = m.project_id AND pm.person_id = m.owner_id)
@@ -1701,7 +1814,7 @@ async fn related_lines(
     let rows = sqlx::query(
         "SELECT m.memory_id, m.kind, m.title
            FROM memories m
-          WHERE m.status = 'active' AND m.kind IN ('rule','decision') AND m.memory_id <> $1
+          WHERE m.status = 'active' AND m.stale_cause IS NULL AND m.kind IN ('rule','decision') AND m.memory_id <> $1
             AND m.embedding IS NOT NULL
             AND ((m.scope = 'personal' AND m.owner_id = $2 AND m.chat_id_hash IS NULL
                   AND (NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $3))
@@ -1818,7 +1931,7 @@ pub(crate) async fn insert_memory(
     } else {
         Rank::Normal
     };
-    let mut inserted = insert_memory_row(
+    if insert_memory_row(
         tx,
         &id,
         person_id,
@@ -1827,123 +1940,22 @@ pub(crate) async fn insert_memory(
         device_id,
         rank.as_str(),
     )
-    .await?;
-    if inserted.is_none() {
-        let existing = sqlx::query(
-            "SELECT memory_id, status, origin, rank, reason, detail FROM memories
-              WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '') AND identity_hash = $4",
+    .await?
+    .is_none()
+        && let Some(saved) = resolve_identity_conflict(
+            tx,
+            &id,
+            person_id,
+            project_id,
+            new,
+            device_id,
+            rank.as_str(),
+            coach,
+            &mut hints,
         )
-        .bind(person_id)
-        .bind(new.scope.as_str())
-        .bind(project_id)
-        .bind(&new.identity_hash)
-        .fetch_one(&mut *tx)
-        .await?;
-        let status: Status = parse(&existing, "status")?;
-        if status == Status::Forgotten {
-            return Err(StoreError::Conflict("forgotten".into()));
-        }
-        let existing_id: String = existing.try_get("memory_id")?;
-        let coached = parse::<Origin>(&existing, "origin")? == Origin::Agent
-            && parse::<Rank>(&existing, "rank")? == Rank::Candidate;
-        if status == Status::Superseded && new.supersedes.is_some() {
-            return Err(StoreError::Validation(format!(
-                "This text matches {existing_id}, an older version that was already replaced; change the text to save a new version."
-            )));
-        }
-        let self_correction = new.supersedes.as_deref() == Some(existing_id.as_str());
-        // Reason and detail are not identity. A supersede that changes either is a new version.
-        if self_correction {
-            let old_reason: String = existing.try_get("reason")?;
-            let old_detail: String = existing.try_get("detail")?;
-            let detail_changed = new
-                .detail
-                .as_deref()
-                .is_some_and(|detail| detail != old_detail);
-            if new.reason != old_reason || detail_changed {
-                if retire_identity_holder(
-                    tx,
-                    person_id,
-                    new.scope.as_str(),
-                    project_id,
-                    &new.identity_hash,
-                    &existing_id,
-                )
-                .await?
-                {
-                    inserted = if new.detail.is_none() {
-                        let mut successor = new.clone();
-                        successor.detail = Some(old_detail.clone());
-                        insert_memory_row(
-                            tx,
-                            &id,
-                            person_id,
-                            project_id,
-                            &successor,
-                            device_id,
-                            rank.as_str(),
-                        )
-                        .await?
-                    } else {
-                        insert_memory_row(
-                            tx,
-                            &id,
-                            person_id,
-                            project_id,
-                            new,
-                            device_id,
-                            rank.as_str(),
-                        )
-                        .await?
-                    };
-                } else {
-                    return Err(StoreError::Conflict(format!(
-                        "{existing_id} was changed at the same time; get its current version and save again."
-                    )));
-                }
-            }
-        }
-        if inserted.is_none() {
-            if !new.chat_candidate
-                && new.origin != Origin::System
-                && (!coached || (self_correction && coach && hints.is_empty()))
-            {
-                promote_candidates(&mut *tx, std::slice::from_ref(&existing_id), true).await?;
-                sqlx::query(
-                    "UPDATE memories SET proof_count = proof_count + 1 WHERE memory_id = $1",
-                )
-                .bind(&existing_id)
-                .execute(&mut *tx)
-                .await?;
-            }
-            // Same reason and detail: the named row already is this save.
-            if self_correction {
-                sqlx::query("UPDATE memories SET reason = $2, detail = coalesce($3, detail), updated_at = now() WHERE memory_id = $1")
-                    .bind(&existing_id)
-                    .bind(&new.reason)
-                    .bind(&new.detail)
-                    .execute(&mut *tx)
-                    .await?;
-            } else if let Some(detail) = new.detail.as_deref().filter(|detail| !detail.is_empty()) {
-                sqlx::query("UPDATE memories SET detail = $2 WHERE memory_id = $1 AND detail = ''")
-                    .bind(&existing_id)
-                    .bind(detail)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            if !coached {
-                hints.clear();
-            }
-            save_links(tx, person_id, &existing_id, project_id, new).await?;
-            return Ok(Saved {
-                id: existing_id,
-                status,
-                deduplicated: true,
-                hints,
-                related: Vec::new(),
-                suggest: None,
-            });
-        }
+        .await?
+    {
+        return Ok(saved);
     }
     let (kinds, names): (Vec<&str>, Vec<&str>) = new
         .entities
@@ -1966,41 +1978,7 @@ pub(crate) async fn insert_memory(
         enqueue_tx(tx, JobKind::Link, &id).await?;
     }
     if new.kind == Kind::Status {
-        // The newest status of a place replaces the older ones.
-        let older: Vec<String> = sqlx::query_scalar(
-            "SELECT memory_id FROM memories
-              WHERE kind = 'status' AND memory_id <> $1 AND status IN ('active','stale')
-                AND scope = $2 AND project_id IS NOT DISTINCT FROM $3
-                AND chat_id_hash IS NOT DISTINCT FROM $4
-                AND ($2 = 'project' OR owner_id = $5)
-              FOR UPDATE",
-        )
-        .bind(&id)
-        .bind(new.scope.as_str())
-        .bind(project_id)
-        .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
-        .bind(person_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        for old in older {
-            sqlx::query(
-                "INSERT INTO links (source_id, target_id, relation, origin)
-                 VALUES ($1, $2, 'supersedes', 'system')
-                 ON CONFLICT (source_id, target_id, relation) DO NOTHING",
-            )
-            .bind(&id)
-            .bind(&old)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "UPDATE memories SET status = 'superseded', stale_cause = NULL,
-                        status_changed_at = now(), updated_at = now()
-                  WHERE memory_id = $1 AND status IN ('active','stale')",
-            )
-            .bind(&old)
-            .execute(&mut *tx)
-            .await?;
-        }
+        supersede_older_statuses(tx, &id, new, project_id, person_id).await?;
     }
     if let Some(vector) = embedding
         && let Some((similar_id, title)) =
@@ -2032,6 +2010,221 @@ pub(crate) async fn insert_memory(
         related,
         suggest,
     })
+}
+
+/// The same owner, scope, effective project, and chat-hash identity returns the original ID.
+/// Forgotten rows conflict. No new row and no new job.
+///
+/// `None` means a successor was re-inserted and the caller finishes that row.
+#[allow(clippy::too_many_arguments)] // the save path threads its context through; a struct would only rename it
+async fn resolve_identity_conflict(
+    tx: &mut PgConnection,
+    id: &str,
+    person_id: &str,
+    project_id: Option<&str>,
+    new: &NewMemory,
+    device_id: Option<&str>,
+    rank: &str,
+    coach: bool,
+    hints: &mut Vec<String>,
+) -> Result<Option<Saved>> {
+    let existing = sqlx::query(
+        "SELECT memory_id, status, origin, rank, reason, detail, applies_when FROM memories
+          WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '') AND identity_hash = $4",
+    )
+    .bind(person_id)
+    .bind(new.scope.as_str())
+    .bind(project_id)
+    .bind(&new.identity_hash)
+    .fetch_one(&mut *tx)
+    .await?;
+    let mut status: Status = parse(&existing, "status")?;
+    if status == Status::Forgotten {
+        return Err(StoreError::Conflict("forgotten".into()));
+    }
+    // An agent save of the same note accepts a held row and keeps its id.
+    if status == Status::Held && new.origin != Origin::System {
+        sqlx::query(
+            "UPDATE memories SET status = 'active', status_changed_at = now(), updated_at = now()
+              WHERE memory_id = $1 AND status = 'held'",
+        )
+        .bind(existing.try_get::<String, _>("memory_id")?)
+        .execute(&mut *tx)
+        .await?;
+        status = Status::Active;
+    }
+    if new.applies_when.is_explicit() {
+        let stored = applies_when_from_row(&existing)?;
+        if stored != new.applies_when.stored() {
+            return Err(StoreError::Conflict(
+                "applies_when differs from the stored memory".into(),
+            ));
+        }
+    }
+    let existing_id: String = existing.try_get("memory_id")?;
+    let coached = parse::<Origin>(&existing, "origin")? == Origin::Agent
+        && parse::<Rank>(&existing, "rank")? == Rank::Candidate;
+    if status == Status::Superseded && new.supersedes.is_some() {
+        return Err(StoreError::Validation(format!(
+            "This text matches {existing_id}, an older version that was already replaced; change the text to save a new version."
+        )));
+    }
+    let self_correction = new.supersedes.as_deref() == Some(existing_id.as_str());
+    let reinserted = if self_correction {
+        let old_reason: String = existing.try_get("reason")?;
+        let old_detail: String = existing.try_get("detail")?;
+        reinsert_changed_correction(
+            tx,
+            id,
+            person_id,
+            project_id,
+            new,
+            device_id,
+            rank,
+            &existing_id,
+            &old_reason,
+            &old_detail,
+        )
+        .await?
+    } else {
+        None
+    };
+    if reinserted.is_some() {
+        return Ok(None);
+    }
+    if !new.chat_candidate
+        && new.origin != Origin::System
+        && (!coached || (self_correction && coach && hints.is_empty()))
+    {
+        promote_candidates(&mut *tx, std::slice::from_ref(&existing_id), true).await?;
+        sqlx::query("UPDATE memories SET proof_count = proof_count + 1 WHERE memory_id = $1")
+            .bind(&existing_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    // Same reason and detail: the named row already is this save.
+    if self_correction {
+        sqlx::query("UPDATE memories SET reason = $2, detail = coalesce($3, detail), updated_at = now() WHERE memory_id = $1")
+            .bind(&existing_id)
+            .bind(&new.reason)
+            .bind(&new.detail)
+            .execute(&mut *tx)
+            .await?;
+    } else if let Some(detail) = new.detail.as_deref().filter(|detail| !detail.is_empty()) {
+        sqlx::query("UPDATE memories SET detail = $2 WHERE memory_id = $1 AND detail = ''")
+            .bind(&existing_id)
+            .bind(detail)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if !coached {
+        hints.clear();
+    }
+    save_links(tx, person_id, &existing_id, project_id, new).await?;
+    Ok(Some(Saved {
+        id: existing_id,
+        status,
+        deduplicated: true,
+        hints: std::mem::take(hints),
+        related: Vec::new(),
+        suggest: None,
+    }))
+}
+
+/// An explicit `supersedes` follows the permission, target, and link rules.
+/// An identical self-correction can return the original.
+/// A changed reason or detail creates a successor and keeps any old detail that was omitted.
+/// The retired holder and the links change atomically.
+#[allow(clippy::too_many_arguments)] // the save path threads its context through; a struct would only rename it
+async fn reinsert_changed_correction(
+    tx: &mut PgConnection,
+    id: &str,
+    person_id: &str,
+    project_id: Option<&str>,
+    new: &NewMemory,
+    device_id: Option<&str>,
+    rank: &str,
+    existing_id: &str,
+    old_reason: &str,
+    old_detail: &str,
+) -> Result<Option<String>> {
+    // Reason and detail are not identity. A supersede that changes either is a new version.
+    let detail_changed = new
+        .detail
+        .as_deref()
+        .is_some_and(|detail| detail != old_detail);
+    if new.reason == old_reason && !detail_changed {
+        return Ok(None);
+    }
+    if !retire_identity_holder(
+        tx,
+        person_id,
+        new.scope.as_str(),
+        project_id,
+        &new.identity_hash,
+        existing_id,
+    )
+    .await?
+    {
+        return Err(StoreError::Conflict(format!(
+            "{existing_id} was changed at the same time; get its current version and save again."
+        )));
+    }
+    if new.detail.is_none() {
+        let mut successor = new.clone();
+        successor.detail = Some(old_detail.to_owned());
+        insert_memory_row(tx, id, person_id, project_id, &successor, device_id, rank).await
+    } else {
+        insert_memory_row(tx, id, person_id, project_id, new, device_id, rank).await
+    }
+}
+
+/// Saves to the same place are serialized, even the first two.
+/// There is one new active status, with system `supersedes` links to the older active ones, including labelled.
+/// An exact duplicate does not replace itself.
+async fn supersede_older_statuses(
+    tx: &mut PgConnection,
+    id: &str,
+    new: &NewMemory,
+    project_id: Option<&str>,
+    person_id: &str,
+) -> Result<()> {
+    // The newest status of a place replaces the older ones.
+    let older: Vec<String> = sqlx::query_scalar(
+        "SELECT memory_id FROM memories
+          WHERE kind = 'status' AND memory_id <> $1 AND status = 'active'
+            AND scope = $2 AND project_id IS NOT DISTINCT FROM $3
+            AND chat_id_hash IS NOT DISTINCT FROM $4
+            AND ($2 = 'project' OR owner_id = $5)
+          FOR UPDATE",
+    )
+    .bind(id)
+    .bind(new.scope.as_str())
+    .bind(project_id)
+    .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
+    .bind(person_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for old in older {
+        sqlx::query(
+            "INSERT INTO links (source_id, target_id, relation, origin)
+             VALUES ($1, $2, 'supersedes', 'system')
+             ON CONFLICT (source_id, target_id, relation) DO NOTHING",
+        )
+        .bind(id)
+        .bind(&old)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE memories SET status = 'superseded', stale_cause = NULL,
+                    status_changed_at = now(), updated_at = now()
+              WHERE memory_id = $1 AND status = 'active'",
+        )
+        .bind(&old)
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
 }
 
 /// The Library guard over a new memory's text, checked against the caller's own projects only:
@@ -2140,7 +2333,7 @@ async fn current_head(tx: &mut PgConnection, id: &str) -> Result<Option<String>>
                JOIN memories s ON s.memory_id = l.source_id
               WHERE l.relation = 'supersedes' AND s.status <> 'forgotten')
          SELECT m.memory_id FROM chain JOIN memories m ON m.memory_id = chain.id
-          WHERE m.status IN ('active','stale') ORDER BY m.created_at DESC LIMIT 1",
+          WHERE m.status = 'active' ORDER BY m.created_at DESC LIMIT 1",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -2252,7 +2445,7 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
             old = memory_from_row(&row)?;
-            if !matches!(old.status, Status::Active | Status::Stale) {
+            if old.status != Status::Active {
                 return Err(StoreError::Conflict("rewrite the current version".into()));
             }
         }
@@ -2293,6 +2486,7 @@ impl Store {
             contradicts: None,
             scope: Some(old.scope),
             aliases: Vec::new(),
+            applies_when: Default::default(),
         };
         let mut prepared = prepare_save(
             input,

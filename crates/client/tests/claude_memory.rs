@@ -184,8 +184,8 @@ fn import_preserves_sources_and_deduplicates_across_retries() {
     let read = memories();
     assert_eq!(read.len(), 5);
     for (title, kind, scope) in [
-        ("Project release cadence", "note", "project"),
-        ("Review presentation", "preference", "personal"),
+        ("Project release cadence", "fact", "project"),
+        ("Review presentation", "rule", "personal"),
         ("Preserve stable fixtures", "rule", "personal"),
         ("Deployment guide", "fact", "personal"),
     ] {
@@ -206,7 +206,7 @@ fn import_preserves_sources_and_deduplicates_across_retries() {
                 body.chars().count()
             );
             assert!(ordinary["memories"][0].get("detail").is_none());
-        } else if kind == "rule" {
+        } else if title == "Preserve stable fixtures" {
             let detail = full["detail"].as_str().unwrap();
             assert_eq!(detail.chars().count(), 8_000);
             assert!(detail.ends_with(&format!(

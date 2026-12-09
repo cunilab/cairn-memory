@@ -29,7 +29,7 @@ use cairn_core::retrieve::graph::{Graph, GraphFilter, build, node_cap};
 use cairn_core::retrieve::hybrid::{CANDIDATES_PER_CHANNEL, POOL, fuse};
 use cairn_core::retrieve::pack::{Cards, Hit, pack, sort_best_first};
 use cairn_core::retrieve::prompt::{matching_word, named_preference};
-use cairn_core::retrieve::rank::adjust;
+use cairn_core::retrieve::rank::{adjust, adjust_with};
 use serde::Serialize;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
@@ -42,7 +42,7 @@ const NEIGHBOUR_SEEDS: usize = 32;
 const PROMPT_RELEVANCE_MIN: f32 = 0.60;
 /// The proven and normal cases of Memory::trust, applied before any SQL limit.
 const PUSH_TRUST: &str =
-    "m.status <> 'stale' AND m.rank <> 'candidate' AND coalesce(u.wrong, 0) = 0";
+    "m.stale_cause IS NULL AND m.rank <> 'candidate' AND coalesce(u.wrong, 0) = 0";
 
 /// L1 order: kind (rule, then preference, then the rest), then proven, then newest.
 fn essential_order() -> String {
@@ -93,6 +93,22 @@ fn chat_key(chat: Option<&ChatContext>) -> Option<&str> {
     chat.map(|chat| chat.chat_id_hash.as_str())
 }
 
+/// Facts from the current hook event. An absent fact fails a selector dimension that needs it.
+/// A null `applies_when` still matches.
+#[derive(Clone, Debug, Default)]
+pub struct RecallFacts {
+    pub path: Option<String>,
+    pub command: Option<String>,
+    pub agent: Option<String>,
+}
+
+/// Whitespace-normalized command fact. Empty input is an absent fact.
+fn normalize_command_fact(command: Option<&str>) -> Option<String> {
+    let command = command?;
+    let normalized = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!normalized.is_empty()).then_some(normalized)
+}
+
 /// The request's project and kind, applied inside every channel's `WHERE` so the candidate pool
 /// holds only memories the filter would keep. `cairn_core::retrieve::filter::matches` still runs
 /// afterwards and is exact (it also reads a handoff's session, branch and worktree).
@@ -109,6 +125,10 @@ pub struct Narrow {
     branch: Option<String>,
     version: Option<String>,
     projects: Vec<String>,
+    /// Prompt recall only. Search leaves these empty, and its SQL does not bind them.
+    fact_path: Option<String>,
+    fact_command: Option<String>,
+    fact_agent: Option<String>,
 }
 
 impl Narrow {
@@ -123,6 +143,9 @@ impl Narrow {
         branch: None,
         version: None,
         projects: Vec::new(),
+        fact_path: None,
+        fact_command: None,
+        fact_agent: None,
     };
 
     /// ` AND ...` over `alias`, numbering its binds from `$first`; empty when nothing narrows.
@@ -137,17 +160,21 @@ impl Narrow {
     fn sql(&self, alias: &str, person: &str, first: usize) -> String {
         if self.prompt_session.is_some() {
             let session = first + 1;
+            let fact_path = first + 2 + usize::from(self.chat.is_some());
+            let fact_command = fact_path + 1;
+            let fact_agent = fact_path + 2;
             return format!(
                 " AND (({alias}.scope = 'personal' AND {alias}.kind IN ('preference','rule'))
                        OR ({alias}.scope = 'project' AND {alias}.project_id = ${first}
                            AND {alias}.kind IN ('rule','decision','gotcha','procedure')))
-                  AND {alias}.status = 'active' AND {alias}.rank <> 'candidate'
+                  AND {alias}.status = 'active' AND {alias}.stale_cause IS NULL AND {alias}.rank <> 'candidate'
                   AND ({alias}.scope <> 'personal' OR NOT {alias}.applies_here OR {alias}.project_id IS NOT DISTINCT FROM ${first})
                   AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.memory_id = {alias}.memory_id AND u.wrong > 0)
                   AND {}
                   AND NOT EXISTS (SELECT 1 FROM session_shown s
                        WHERE s.person_id = {person} AND s.session_id = ${session}
-                         AND s.memory_id = {alias}.memory_id){}",
+                         AND s.memory_id = {alias}.memory_id){}
+                  AND cairn_applies_when({alias}.applies_when, ${fact_path}, ${fact_command}, ${fact_agent})",
                 unmuted(alias, person), self.chat_sql(alias, session + 1)
             );
         }
@@ -232,7 +259,20 @@ impl Narrow {
         if let Some(key) = chat_key(self.chat.as_ref()) {
             q = q.bind(key);
         }
+        if self.prompt_session.is_some() {
+            q = q
+                .bind(self.fact_path.as_deref())
+                .bind(normalize_command_fact(self.fact_command.as_deref()))
+                .bind(self.fact_agent.as_deref());
+        }
         q
+    }
+
+    fn for_prompt(&mut self, session_id: &str, facts: &RecallFacts) {
+        self.prompt_session = Some(session_id.to_owned());
+        self.fact_path.clone_from(&facts.path);
+        self.fact_command.clone_from(&facts.command);
+        self.fact_agent.clone_from(&facts.agent);
     }
 }
 
@@ -249,6 +289,9 @@ impl From<&Filter> for Narrow {
             branch: f.branch.clone(),
             version: f.version.clone(),
             projects: f.projects.clone(),
+            fact_path: None,
+            fact_command: None,
+            fact_agent: None,
         }
     }
 }
@@ -543,17 +586,36 @@ impl Store {
         budget: usize,
         filter: &Filter,
     ) -> Result<Cards> {
+        self.search_weighted(person_id, query, vector, limit, budget, filter, None)
+            .await
+    }
+
+    /// The live search when `weights` is `None`. `Some((vote, proof))` recomputes that one order
+    /// with those coefficients and does not mark the cards seen.
+    #[allow(clippy::too_many_arguments)] // weights is the debug pair; a struct would only rename it
+    pub async fn search_weighted(
+        &self,
+        person_id: &str,
+        query: &str,
+        vector: Option<&[f32]>,
+        limit: usize,
+        budget: usize,
+        filter: &Filter,
+        weights: Option<(f32, f32)>,
+    ) -> Result<Cards> {
         let pool = self
             .candidate_pool(person_id, query, vector, filter, None, true)
             .await?;
-        let mut hits = rank(&pool, filter, cairn_core::id::now_seconds(), query);
+        let mut hits = rank(&pool, filter, cairn_core::id::now_seconds(), query, weights);
         hits = current_project_first(hits, filter);
         if filter.kind == Some(Kind::Handoff) {
             hits = one_handoff_per_checkout(hits);
         }
         let cards = pack(&hits, limit, budget);
-        let ids: Vec<String> = cards.results.iter().map(|c| c.id.clone()).collect();
-        self.mark_seen(&ids).await?;
+        if weights.is_none() {
+            let ids: Vec<String> = cards.results.iter().map(|c| c.id.clone()).collect();
+            self.mark_seen(&ids).await?;
+        }
         Ok(cards)
     }
 
@@ -593,7 +655,7 @@ impl Store {
         query: &str,
         vector: Option<&[f32]>,
         filter: &Filter,
-        prompt_session: Option<&str>,
+        prompt_session: Option<(&str, &RecallFacts)>,
         expand_lexical: bool,
     ) -> Result<Pool> {
         if query.trim().is_empty() {
@@ -609,7 +671,9 @@ impl Store {
         }
         let per_channel = CANDIDATES_PER_CHANNEL as i64;
         let mut narrow = Narrow::from(filter);
-        narrow.prompt_session = prompt_session.map(str::to_owned);
+        if let Some((session, facts)) = prompt_session {
+            narrow.for_prompt(session, facts);
+        }
         let lexical = self
             .lexical_candidates_in(
                 person_id,
@@ -765,7 +829,8 @@ impl Store {
     }
 
     /// One hop from the fused seeds over `links`: each linked memory the person can search gets
-    /// the summed score of its seeds, as a ranked channel.
+    /// the summed score of its seeds, as a ranked channel. An automatic `relates` link is left
+    /// out. Every other relation stays, and so does a `relates` link a person or an agent recorded.
     pub async fn neighbours(
         &self,
         person_id: &str,
@@ -786,7 +851,8 @@ impl Store {
                 sqlx::query(&format!(
                     "SELECT l.source_id, l.target_id FROM links l
                        JOIN memories n ON n.memory_id = CASE WHEN l.source_id = ANY($2) THEN l.target_id ELSE l.source_id END
-                      WHERE (l.source_id = ANY($2) OR l.target_id = ANY($2)) AND {}{}
+                      WHERE (l.source_id = ANY($2) OR l.target_id = ANY($2))
+                        AND NOT (l.origin = 'auto' AND l.relation = 'relates') AND {}{}
                       ORDER BY n.created_at DESC, n.memory_id, l.source_id, l.target_id",
                     searchable("n", "$1", "$3"),
                     narrow.sql("n", "$1", 4)
@@ -838,6 +904,7 @@ impl Store {
     }
 
     /// Automatic prompt recall shares the hybrid candidates and scoring, without marking a fetch.
+    /// A prompt event carries the agent only.
     pub async fn prompt_recall(
         &self,
         person_id: &str,
@@ -846,12 +913,36 @@ impl Store {
         prompt: &str,
         vector: Option<&[f32]>,
     ) -> Result<(String, bool)> {
+        self.prompt_recall_in(person_id, session_id, context, prompt, vector, None)
+            .await
+    }
+
+    pub async fn prompt_recall_in(
+        &self,
+        person_id: &str,
+        session_id: &str,
+        context: WorkContext,
+        prompt: &str,
+        vector: Option<&[f32]>,
+        agent: Option<&str>,
+    ) -> Result<(String, bool)> {
+        let facts = RecallFacts {
+            agent: agent.map(str::to_owned),
+            ..RecallFacts::default()
+        };
         let filter = Filter {
             context: Some(context.clone()),
             ..Filter::default()
         };
         let pool = self
-            .candidate_pool(person_id, prompt, vector, &filter, Some(session_id), false)
+            .candidate_pool(
+                person_id,
+                prompt,
+                vector,
+                &filter,
+                Some((session_id, &facts)),
+                false,
+            )
             .await?;
         let now = cairn_core::id::now_seconds();
         let mut ranked = Vec::new();
@@ -861,12 +952,14 @@ impl Store {
             };
             let memory = &candidate.memory;
             if memory.status != Status::Active
+                || memory.stale_cause.is_some()
                 || !matches!(memory.trust().0, TrustLevel::Normal | TrustLevel::Proven)
             {
                 continue;
             }
             let input = gate_input(&pool, id, candidate);
-            let named = (memory.kind == Kind::Preference)
+            let named = (memory.kind == Kind::Preference
+                || (memory.kind == Kind::Rule && memory.scope == Scope::Personal))
                 .then(|| named_preference(prompt, &memory.title, &memory.summary))
                 .flatten();
             let relevance = if named.is_some() {
@@ -909,23 +1002,20 @@ impl Store {
         }
         let ids: Vec<_> = ranked.iter().map(|(_, memory, _)| &memory.id).collect();
         let mut narrow = Narrow::from(&filter);
-        narrow.prompt_session = Some(session_id.to_owned());
+        narrow.for_prompt(session_id, &facts);
         let statement = format!(
             "SELECT m.memory_id FROM memories m WHERE m.memory_id = ANY($2) AND {}{}",
             visible("m", "$1"),
             narrow.sql("m", "$1", 3)
         );
-        let query = sqlx::query_scalar(&statement)
-            .bind(person_id)
-            .bind(ids)
-            .bind(&narrow.project)
-            .bind(session_id);
-        let query = if let Some(key) = chat_key(narrow.chat.as_ref()) {
-            query.bind(key)
-        } else {
-            query
-        };
-        let eligible: HashSet<String> = query.fetch_all(&mut *tx).await?.into_iter().collect();
+        let rows = narrow
+            .bind(sqlx::query(&statement).bind(person_id).bind(ids))
+            .fetch_all(&mut *tx)
+            .await?;
+        let eligible: HashSet<String> = rows
+            .iter()
+            .map(|row| row.try_get("memory_id"))
+            .collect::<std::result::Result<_, sqlx::Error>>()?;
         let chosen: Vec<_> = ranked
             .into_iter()
             .filter(|(_, memory, _)| eligible.contains(&memory.id))
@@ -989,6 +1079,31 @@ impl Store {
         session_id: Option<&str>,
         budget: BriefBudget,
     ) -> Result<SessionBrief> {
+        self.brief_for(person_id, context, session_id, budget, false)
+            .await
+    }
+
+    /// `compact` prepends the restored label and this session's card. The L0 and L1 budgets
+    /// stay as they are; the card is extra and capped.
+    pub async fn brief_for(
+        &self,
+        person_id: &str,
+        context: &WorkContext,
+        session_id: Option<&str>,
+        budget: BriefBudget,
+        compact: bool,
+    ) -> Result<SessionBrief> {
+        let card = if compact {
+            match session_id {
+                Some(id) => {
+                    let observations = self.session_observations(person_id, id).await?;
+                    cairn_core::process::distill::compaction_card(&observations)
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
         let mut tx = self.pool.begin().await?;
         let mut shown = already_shown(&mut tx, person_id, session_id).await?.ids;
 
@@ -1008,7 +1123,7 @@ impl Store {
         shown.extend(pins.iter().map(|pin| pin.id.clone()));
 
         let unmuted = unmuted("m", "$1");
-        let handoff = if context.repository.is_some() || context.chat.is_some() {
+        let mut handoff = if context.repository.is_some() || context.chat.is_some() {
             let rows = sqlx::query(&format!(
                 "{MEMORY_SELECT}
                   WHERE {visible} AND {PUSH_TRUST} AND {unmuted} AND m.kind = 'handoff' AND m.owner_id = $1
@@ -1035,6 +1150,24 @@ impl Store {
         } else {
             None
         };
+        // A handoff distilled from this same session is the older copy of the card.
+        if compact && let (Some(session_id), Some(id)) = (session_id, handoff.as_deref()) {
+            let same: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1 FROM memory_sessions ms
+                    JOIN memories m ON m.memory_id = ms.memory_id
+                   WHERE ms.person_id = $1 AND ms.session_id = $2 AND ms.memory_id = $3
+                     AND ms.role = 'distilled' AND m.kind = 'handoff')",
+            )
+            .bind(person_id)
+            .bind(session_id)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if same {
+                handoff = None;
+            }
+        }
         // Every visible rule is loaded so the overflow count includes the ones past the byte cap.
         let essentials = sqlx::query(&format!(
             "{MEMORY_SELECT}
@@ -1063,13 +1196,16 @@ impl Store {
             .iter()
             .map(memory_from_row)
             .collect::<Result<Vec<_>>>()?;
-        let brief = session_brief(
+        let mut brief = session_brief(
             &pins,
             &essentials,
             cairn_core::id::now_seconds(),
             usize::MAX,
             budget,
         );
+        if compact {
+            brief.text = cairn_core::process::distill::restored_text(&brief.text, card.as_deref());
+        }
         finish_push(
             tx,
             person_id,
@@ -1144,10 +1280,19 @@ impl Store {
         command: &str,
         failure: Option<&str>,
     ) -> Result<String> {
-        self.command_recall_in(person_id, session_id, project_id, command, failure, None)
-            .await
+        self.command_recall_in(
+            person_id,
+            session_id,
+            project_id,
+            command,
+            failure,
+            None,
+            &RecallFacts::default(),
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)] // the recall path threads the event through; a struct would only rename it
     pub async fn command_recall_in(
         &self,
         person_id: &str,
@@ -1156,6 +1301,7 @@ impl Store {
         command: &str,
         failure: Option<&str>,
         chat: Option<&ChatContext>,
+        facts: &RecallFacts,
     ) -> Result<String> {
         let command = entities::normalize_command(&redact_sensitive_content(command));
         if command.is_empty() || command.contains('\0') || command.chars().count() > 200 {
@@ -1230,6 +1376,12 @@ impl Store {
                 search_matches(terms)
             )
         });
+        let fact_path = if phrase.is_some() { 9 } else { 7 };
+        let fact_command = fact_path + 1;
+        let fact_agent = fact_path + 2;
+        let applies = format!(
+            "AND cairn_applies_when(m.applies_when, ${fact_path}, ${fact_command}, ${fact_agent})"
+        );
         let sql = format!(
             "SELECT m.memory_id, m.kind, m.title, m.summary, EXTRACT(EPOCH FROM m.created_at)::bigint
                FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
@@ -1238,6 +1390,7 @@ impl Store {
                 AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $2)
                 AND m.kind IN ('gotcha', 'procedure') AND m.memory_id <> ALL($4)
                 AND {candidates} {} {error_match}
+                {applies}
               ORDER BY (m.kind = 'gotcha') DESC, coalesce(u.helpful, 0) DESC,
                        m.updated_at DESC, m.memory_id
               LIMIT $5",
@@ -1255,7 +1408,14 @@ impl Store {
         } else {
             query
         };
-        let rows: Vec<(String, String, String, String, i64)> = query.fetch_all(&mut *tx).await?;
+        // A command event has no path fact. Never infer one from the command text.
+        let fact_command = normalize_command_fact(facts.command.as_deref());
+        let rows: Vec<(String, String, String, String, i64)> = query
+            .bind(None::<&str>)
+            .bind(fact_command.as_deref())
+            .bind(facts.agent.as_deref())
+            .fetch_all(&mut *tx)
+            .await?;
 
         let now = cairn_core::id::now_seconds();
         let notes: Vec<_> = rows
@@ -1298,6 +1458,19 @@ impl Store {
         context: &WorkContext,
         session_id: Option<&str>,
     ) -> Result<Topic> {
+        self.topic_in(person_id, path, context, session_id, None)
+            .await
+    }
+
+    /// `path` is the repo-relative topic path. A topic event has no command fact.
+    pub async fn topic_in(
+        &self,
+        person_id: &str,
+        path: &str,
+        context: &WorkContext,
+        session_id: Option<&str>,
+        agent: Option<&str>,
+    ) -> Result<Topic> {
         let unmuted = unmuted("m", "$1");
         let mut tx = self.pool.begin().await?;
         let shown = already_shown(&mut tx, person_id, session_id).await?;
@@ -1329,6 +1502,7 @@ impl Store {
                 AND ((e.kind = 'file' AND e.name = $2) OR (e.kind = 'module' AND e.name = $4)
                      OR (e.kind = 'symbol' AND e.name = ANY($5)
                          AND (m.scope <> 'project' OR m.project_id = $3)))
+                AND cairn_applies_when(m.applies_when, $9, $10, $11)
               GROUP BY m.memory_id
               ORDER BY CASE WHEN m.kind IN ('rule', 'gotcha') THEN 0
                             WHEN m.kind = 'decision' THEN 1
@@ -1348,6 +1522,9 @@ impl Store {
         .bind(&shown.ids)
         .bind(limit as i64)
         .bind(chat_key(context.chat.as_ref()))
+        .bind(path)
+        .bind(None::<&str>)
+        .bind(agent)
         .fetch_all(&mut *tx)
         .await?;
 
@@ -1432,6 +1609,7 @@ impl Store {
     ) -> Result<Graph> {
         let cap = node_cap(cap)?;
         let mut memories = self.visible_memories(person_id).await?;
+        memories.retain(|memory| memory.status != Status::Held);
         if exclude_chat {
             memories.retain(|memory| memory.chat_id_hash.is_none());
         }
@@ -1454,7 +1632,7 @@ async fn fetch_brief_pins<'e>(
     let rows = sqlx::query(&format!(
         "{MEMORY_SELECT}
           WHERE {visible} AND ({personal} OR {project})
-            AND m.status IN ('active','stale') AND m.pinned_at IS NOT NULL
+            AND m.status = 'active' AND m.pinned_at IS NOT NULL
             AND m.memory_id <> ALL($3){}
           ORDER BY m.pin_position, m.memory_id",
         chat_visibility("m", 4)
@@ -1580,7 +1758,13 @@ fn current_project_first(hits: Vec<Hit>, filter: &Filter) -> Vec<Hit> {
     here
 }
 
-fn rank(pool: &Pool, filter: &Filter, now: i64, query: &str) -> Vec<Hit> {
+fn rank(
+    pool: &Pool,
+    filter: &Filter,
+    now: i64,
+    query: &str,
+    weights: Option<(f32, f32)>,
+) -> Vec<Hit> {
     let ctx = filter.context.clone().unwrap_or_default();
     let anchors = cairn_core::retrieve::query::exact_anchors(query);
     let mut hits: Vec<Hit> = pool
@@ -1604,8 +1788,12 @@ fn rank(pool: &Pool, filter: &Filter, now: i64, query: &str) -> Vec<Hit> {
                         .is_some_and(|bits| bits & 4 != 0),
                     anchor_label(&memory, &anchors).as_deref(),
                 );
+                let adjusted = match weights {
+                    Some((vote, proof)) => adjust_with(&memory, &ctx, now, vote, proof),
+                    None => adjust(&memory, &ctx, now),
+                };
                 Hit {
-                    score: gate::relevance(&input) * (1.0 + adjust(&memory, &ctx, now)),
+                    score: gate::relevance(&input) * (1.0 + adjusted),
                     memory,
                     why,
                 }

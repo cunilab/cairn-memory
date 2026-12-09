@@ -85,7 +85,7 @@ GENRES = ["crime", "science fiction", "historical", "travel", "romance", "classi
 
 
 def make(n, seed=20261121):
-    """`n` distinct `/remember` bodies (no scope or context) with `key`s `dis-0001`...; every other
+    """`n` distinct `/remember` bodies (no context; scope only when a body sets it) with `key`s `dis-0001`...; every other
     one is an engineering note, the rest everyday notes."""
     rng = random.Random(seed)
     out, seen = [], set()
@@ -131,9 +131,10 @@ def engineering(rng):
                 "fields": {"context": f"The {c} needed a durable choice.", "alternatives": [o for o in options if o != x][:2], "consequences": "Revisit when volume grows tenfold."}}
     n, unit = rng.randint(2, 900), rng.choice(UNITS)
     if form == "note":
-        return {"kind": "note", "title": f"Session: {c} tuning",
+        return {"kind": "fact", "title": f"Session: {c} tuning",
                 "summary": f"Raised the {c} limit to {n} {unit} and watched it for a day.",
-                "reason": f"Next: compare with the {team} dashboard and write down the result.", "fields": {}}
+                "reason": f"Next: compare with the {team} dashboard and write down the result.", "fields": {},
+                "scope": "project"}
     return {"kind": "fact", "title": f"{c[0].upper() + c[1:]} limit {n} {unit}",
             "summary": f"The {c} is configured for {n} {unit}. The {team} team owns the setting.",
             "reason": "Reference for reviews.", "fields": {"source": f"{team} runbook"}}

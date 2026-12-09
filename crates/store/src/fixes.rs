@@ -50,7 +50,7 @@ pub fn f12_candidates_sql() -> String {
          )
          SELECT m.memory_id, m.owner_id, m.project_id, ps.searches
            FROM memories m LEFT JOIN usage u USING (memory_id) JOIN ps ON ps.project_id = m.project_id
-          WHERE m.status IN ('active','stale') AND m.scope <> 'global' AND m.origin <> 'system'
+          WHERE m.status = 'active' AND m.scope <> 'global' AND m.origin <> 'system'
             AND m.kind NOT IN ('decision','rule','procedure','gotcha','preference','handoff')
             AND m.faded_at IS NULL AND m.created_at < now() - interval '90 days'
             AND (u.last_used_at IS NULL OR u.last_used_at <= now() - interval '90 days')
@@ -118,7 +118,7 @@ async fn detect_candidates(
     let mut candidates = Vec::new();
     let active = crate::memory::active_project_memory("m");
     if scope.is_none_or(|(detector, _, _, _)| detector == "F2" || detector == "F3") {
-        let rows = sqlx::query(&format!("SELECT m.memory_id,m.owner_id,m.project_id,m.stale_cause, floor(EXTRACT(EPOCH FROM now()-m.status_changed_at)/86400)::bigint AS days, u.last_used_at > m.status_changed_at AS fetched, m.checked_at > m.status_changed_at AS checked FROM memories m LEFT JOIN usage u USING(memory_id) WHERE m.status='stale' AND m.scope <> 'global' AND m.origin <> 'system' AND m.stale_cause IN ('feedback','missing') AND {active}"))
+        let rows = sqlx::query(&format!("SELECT m.memory_id,m.owner_id,m.project_id,m.stale_cause, floor(EXTRACT(EPOCH FROM now()-m.status_changed_at)/86400)::bigint AS days, u.last_used_at > m.status_changed_at AS fetched, m.checked_at > m.status_changed_at AS checked FROM memories m LEFT JOIN usage u USING(memory_id) WHERE m.status='active' AND m.stale_cause IS NOT NULL AND m.scope <> 'global' AND m.origin <> 'system' AND m.stale_cause IN ('feedback','missing') AND {active}"))
             .fetch_all(&mut **tx).await?;
         for row in rows {
             let id: String = row.try_get("memory_id")?;
@@ -208,7 +208,7 @@ async fn detect_candidates(
         }
     }
     if scope.is_none_or(|(detector, _, _, _)| detector == "F8") {
-        let row = sqlx::query("SELECT count(*) FILTER (WHERE embedding IS NULL AND created_at < now()-interval '1 hour')::bigint AS missing, count(*) FILTER (WHERE embedding IS NOT NULL AND embedding_model IS DISTINCT FROM $1)::bigint AS foreign_count FROM memories WHERE status='active' AND scope <> 'global' AND origin <> 'system'")
+        let row = sqlx::query("SELECT count(*) FILTER (WHERE embedding IS NULL AND created_at < now()-interval '1 hour')::bigint AS missing, count(*) FILTER (WHERE embedding IS NOT NULL AND embedding_model IS DISTINCT FROM $1)::bigint AS foreign_count FROM memories WHERE status='active' AND stale_cause IS NULL AND scope <> 'global' AND origin <> 'system'")
             .bind(cairn_core::process::embed::model_label()).fetch_one(&mut **tx).await?;
         if let Some(data) = fixes::f8(
             semantic,
@@ -229,7 +229,7 @@ async fn detect_candidates(
     }
     if scope.is_none_or(|(detector, _, _, _)| detector == "F9") {
         use cairn_core::memory::validate::{REASON_MAX, SUMMARY_MAX, TITLE_MAX};
-        let rows = sqlx::query("WITH RECURSIVE chain(id) AS (SELECT $1::text WHERE $1::text IS NOT NULL UNION SELECT CASE WHEN l.source_id=c.id THEN l.target_id ELSE l.source_id END FROM links l JOIN chain c ON l.source_id=c.id OR l.target_id=c.id WHERE l.relation='supersedes') SELECT memory_id,kind,title,summary,reason,fields FROM memories WHERE status IN ('active','stale','superseded') AND scope <> 'global' AND origin <> 'system' AND ($1::text IS NULL OR memory_id IN (SELECT id FROM chain)) ORDER BY memory_id").bind(scope.map(|(_, subject, _, _)| subject)).fetch_all(&mut **tx).await?;
+        let rows = sqlx::query("WITH RECURSIVE chain(id) AS (SELECT $1::text WHERE $1::text IS NOT NULL UNION SELECT CASE WHEN l.source_id=c.id THEN l.target_id ELSE l.source_id END FROM links l JOIN chain c ON l.source_id=c.id OR l.target_id=c.id WHERE l.relation='supersedes') SELECT memory_id,kind,title,summary,reason,fields FROM memories WHERE status IN ('active','superseded') AND scope <> 'global' AND origin <> 'system' AND ($1::text IS NULL OR memory_id IN (SELECT id FROM chain)) ORDER BY memory_id").bind(scope.map(|(_, subject, _, _)| subject)).fetch_all(&mut **tx).await?;
         let mut chain_fixes = std::collections::BTreeMap::<String, Candidate>::new();
         for row in rows {
             let id: String = row.try_get("memory_id")?;
@@ -255,7 +255,7 @@ async fn detect_candidates(
                 if text == redacted {
                     continue;
                 }
-                let head = sqlx::query("WITH RECURSIVE chain(id) AS (SELECT $1::text UNION SELECT CASE WHEN l.source_id=c.id THEN l.target_id ELSE l.source_id END FROM links l JOIN chain c ON l.source_id=c.id OR l.target_id=c.id WHERE l.relation='supersedes') SELECT m.memory_id,m.owner_id,m.project_id FROM memories m JOIN chain c ON c.id=m.memory_id WHERE m.status IN ('active','stale') AND m.scope <> 'global' AND m.origin <> 'system' ORDER BY m.memory_id LIMIT 1")
+                let head = sqlx::query("WITH RECURSIVE chain(id) AS (SELECT $1::text UNION SELECT CASE WHEN l.source_id=c.id THEN l.target_id ELSE l.source_id END FROM links l JOIN chain c ON l.source_id=c.id OR l.target_id=c.id WHERE l.relation='supersedes') SELECT m.memory_id,m.owner_id,m.project_id FROM memories m JOIN chain c ON c.id=m.memory_id WHERE m.status = 'active' AND m.scope <> 'global' AND m.origin <> 'system' ORDER BY m.memory_id LIMIT 1")
                 .bind(&id).fetch_optional(&mut **tx).await?;
                 if let Some(head) = head {
                     let head_id: String = head.try_get("memory_id")?;
@@ -363,7 +363,7 @@ async fn detect_candidates(
         }
     }
     if scope.is_none_or(|(detector, _, _, _)| detector == "F7") {
-        let rows = sqlx::query("SELECT l.source_id,l.target_id,a.owner_id,a.project_id,a.title||' '||a.summary AS newer,b.title||' '||b.summary AS older FROM links l JOIN memories a ON a.memory_id=l.source_id JOIN memories b ON b.memory_id=l.target_id WHERE l.relation='supersedes' AND l.origin='auto' AND a.status IN ('active','stale') AND a.scope <> 'global' AND a.origin <> 'system' AND b.scope <> 'global' AND b.origin <> 'system' AND ($1::text IS NULL OR l.source_id=$1)")
+        let rows = sqlx::query("SELECT l.source_id,l.target_id,a.owner_id,a.project_id,a.title||' '||a.summary AS newer,b.title||' '||b.summary AS older FROM links l JOIN memories a ON a.memory_id=l.source_id JOIN memories b ON b.memory_id=l.target_id WHERE l.relation='supersedes' AND l.origin='auto' AND a.status = 'active' AND a.scope <> 'global' AND a.origin <> 'system' AND b.scope <> 'global' AND b.origin <> 'system' AND ($1::text IS NULL OR l.source_id=$1)")
             .bind(scope.map(|(_, subject, _, _)| subject)).fetch_all(&mut **tx).await?;
         for row in rows {
             let source: String = row.try_get("source_id")?;
@@ -436,7 +436,7 @@ async fn detect_candidates(
         }
     }
     if scope.is_none_or(|(detector, _, _, _)| detector == "F13") {
-        let rows = sqlx::query(&format!("SELECT m.memory_id,m.owner_id,m.project_id,m.proof_count FROM memories m WHERE m.status='active' AND m.scope <> 'global' AND m.origin <> 'system' AND m.kind <> 'handoff' AND m.proof_count >= {PROVEN_SAVES} AND {active}"))
+        let rows = sqlx::query(&format!("SELECT m.memory_id,m.owner_id,m.project_id,m.proof_count FROM memories m WHERE m.status='active' AND m.stale_cause IS NULL AND m.scope <> 'global' AND m.origin <> 'system' AND m.kind <> 'handoff' AND m.proof_count >= {PROVEN_SAVES} AND {active}"))
             .fetch_all(&mut **tx).await?;
         for row in rows {
             let id: String = row.try_get("memory_id")?;
@@ -459,7 +459,7 @@ async fn detect_candidates(
     {
         for (phrase, vector) in vectors {
             cairn_core::process::embed::validate_vector(vector)?;
-            let rows = sqlx::query("SELECT m.memory_id,m.owner_id,m.project_id,count(DISTINCT (a.person_id,a.session_id))::bigint AS sessions, (SELECT count(*) FROM memory_aliases x WHERE x.memory_id=m.memory_id)::bigint AS aliases, (1-(m.embedding <=> $2::vector))::float4 AS cosine FROM lookup_log a JOIN lookup_log b ON b.person_id=a.person_id AND b.session_id=a.session_id AND b.kind='search' AND b.at>a.at AND b.hit=true JOIN lookup_log g ON g.person_id=b.person_id AND g.session_id=b.session_id AND g.kind='get' AND g.at>b.at AND g.hit=true JOIN memories m ON m.memory_id=ANY(b.result_ids) AND m.memory_id=ANY(g.result_ids) WHERE a.kind='search' AND a.hit=false AND a.query=$1 AND m.scope <> 'global' AND m.origin <> 'system' AND (m.owner_id=a.person_id OR (m.scope='project' AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id=m.project_id AND pm.person_id=a.person_id))) AND m.status IN ('active','stale') AND m.embedding IS NOT NULL AND m.embedding_model=$3 AND EXISTS (SELECT 1 FROM lookup_log WHERE at <= now()-interval '14 days') GROUP BY m.memory_id,m.owner_id,m.project_id,m.embedding HAVING count(DISTINCT (a.person_id,a.session_id)) >= 2")
+            let rows = sqlx::query("SELECT m.memory_id,m.owner_id,m.project_id,count(DISTINCT (a.person_id,a.session_id))::bigint AS sessions, (SELECT count(*) FROM memory_aliases x WHERE x.memory_id=m.memory_id)::bigint AS aliases, (1-(m.embedding <=> $2::vector))::float4 AS cosine FROM lookup_log a JOIN lookup_log b ON b.person_id=a.person_id AND b.session_id=a.session_id AND b.kind='search' AND b.at>a.at AND b.hit=true JOIN lookup_log g ON g.person_id=b.person_id AND g.session_id=b.session_id AND g.kind='get' AND g.at>b.at AND g.hit=true JOIN memories m ON m.memory_id=ANY(b.result_ids) AND m.memory_id=ANY(g.result_ids) WHERE a.kind='search' AND a.hit=false AND a.query=$1 AND m.scope <> 'global' AND m.origin <> 'system' AND (m.owner_id=a.person_id OR (m.scope='project' AND EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id=m.project_id AND pm.person_id=a.person_id))) AND m.status = 'active' AND m.embedding IS NOT NULL AND m.embedding_model=$3 AND EXISTS (SELECT 1 FROM lookup_log WHERE at <= now()-interval '14 days') GROUP BY m.memory_id,m.owner_id,m.project_id,m.embedding HAVING count(DISTINCT (a.person_id,a.session_id)) >= 2")
                     .bind(phrase).bind(crate::embed::vector_text(vector)).bind(cairn_core::process::embed::model_label()).fetch_all(&mut **tx).await?;
             for row in rows {
                 let id: String = row.try_get("memory_id")?;
@@ -796,7 +796,7 @@ async fn redact_versions(
     use cairn_core::capture::redact_sensitive_content as redact;
     use cairn_core::memory::validate::{ALIAS_MAX_CHARS, REASON_MAX, SUMMARY_MAX, TITLE_MAX};
     use cairn_core::memory::{Kind, identity::identity_hash};
-    let rows = sqlx::query("WITH RECURSIVE chain(id) AS (SELECT $1::text UNION SELECT CASE WHEN l.source_id=c.id THEN l.target_id ELSE l.source_id END FROM links l JOIN chain c ON l.source_id=c.id OR l.target_id=c.id WHERE l.relation='supersedes') SELECT m.memory_id,m.kind,m.title,m.summary,m.reason,m.fields,m.status FROM memories m JOIN chain c ON c.id=m.memory_id ORDER BY (m.status IN ('active','stale')),m.memory_id FOR UPDATE OF m")
+    let rows = sqlx::query("WITH RECURSIVE chain(id) AS (SELECT $1::text UNION SELECT CASE WHEN l.source_id=c.id THEN l.target_id ELSE l.source_id END FROM links l JOIN chain c ON l.source_id=c.id OR l.target_id=c.id WHERE l.relation='supersedes') SELECT m.memory_id,m.kind,m.title,m.summary,m.reason,m.fields,m.status FROM memories m JOIN chain c ON c.id=m.memory_id ORDER BY (m.status = 'active'),m.memory_id FOR UPDATE OF m")
         .bind(head).fetch_all(&mut **tx).await?;
     let ids = rows
         .iter()

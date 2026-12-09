@@ -63,7 +63,7 @@ async fn memory_list_filters_q_branch_and_expired() {
     sql(
         &app,
         &format!(
-            "UPDATE memories SET status = 'stale', stale_cause = 'feedback' WHERE memory_id = '{d}'"
+            "UPDATE memories SET status = 'active', stale_cause = 'feedback' WHERE memory_id = '{d}'"
         ),
     )
     .await;
@@ -143,6 +143,77 @@ async fn memory_list_filters_q_branch_and_expired() {
         (Some("feedback"), Some(0))
     );
     assert!(row.get("project_name").is_some());
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn stale_label_filters_keep_the_old_urls() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("filters").await;
+    let member = app.member(&admin, "reader").await;
+    let device = app.device(&admin, "filters").await;
+    let clean = app.save(&device, rule("Clean filter rule")).await;
+    let missing = app.save(&device, rule("Missing filter rule")).await;
+    let feedback = app.save(&device, rule("Feedback filter rule")).await;
+    let forgotten = app.save(&device, rule("Forgotten filter rule")).await;
+    sql(
+        &app,
+        &format!("UPDATE memories SET stale_cause = 'missing' WHERE memory_id = '{missing}'"),
+    )
+    .await;
+    sql(
+        &app,
+        &format!("UPDATE memories SET stale_cause = 'feedback' WHERE memory_id = '{feedback}'"),
+    )
+    .await;
+    app.post("forget", json!({"id": forgotten}), &device).await;
+
+    let active = ids(&app.get("memories?status=active", &admin).await);
+    assert!(active.contains(&clean), "{active:?}");
+    assert!(
+        !active.contains(&missing) && !active.contains(&feedback),
+        "{active:?}"
+    );
+    assert!(!active.contains(&forgotten), "{active:?}");
+    let stale = ids(&app.get("memories?status=stale", &admin).await);
+    assert_eq!(stale.len(), 2, "{stale:?}");
+    assert!(
+        stale.contains(&missing) && stale.contains(&feedback),
+        "{stale:?}"
+    );
+
+    let console_ids = |page: &Value| {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let active_page = app.get("console/memories?status=active", &admin).await;
+    let active_ids = console_ids(&active_page);
+    assert_eq!(active_page["total"].as_i64(), Some(active_ids.len() as i64));
+    assert!(
+        active_ids.contains(&clean) && !active_ids.contains(&missing),
+        "{active_ids:?}"
+    );
+    let stale_page = app.get("console/memories?status=stale", &admin).await;
+    let stale_ids = console_ids(&stale_page);
+    assert_eq!(stale_page["total"].as_i64(), Some(2));
+    assert_eq!(stale_ids.len(), 2, "{stale_ids:?}");
+    assert!(
+        stale_ids.contains(&missing) && stale_ids.contains(&feedback),
+        "{stale_ids:?}"
+    );
+
+    let member_forgotten = app.get("memories?status=forgotten", &member).await;
+    assert!(ids(&member_forgotten).is_empty(), "{member_forgotten}");
+    assert_eq!(
+        app.get("console/memories?status=forgotten", &member).await["total"].as_i64(),
+        Some(0)
+    );
+    let admin_forgotten = ids(&app.get("memories?status=forgotten", &admin).await);
+    assert_eq!(admin_forgotten, vec![forgotten]);
     app.finish().await;
 }
 
@@ -285,7 +356,7 @@ async fn project_list_counts_branch_handoffs_and_member_activity() {
         in_project(rule("Widget rule three"), &project, "feat/x", &[]),
     )
     .await;
-    sql(&app, &format!("UPDATE memories SET status = 'stale', stale_cause = 'missing' WHERE memory_id = '{one}'")).await;
+    sql(&app, &format!("UPDATE memories SET status = 'active', stale_cause = 'missing' WHERE memory_id = '{one}'")).await;
 
     let list = app.get("projects", &alice).await;
     let entry = |id: &str| {
@@ -912,5 +983,74 @@ async fn a_project_member_imports_a_project_memory_and_export_skips_handoffs() {
     let audit = audit.as_array().unwrap();
     assert_eq!(audit.len(), 1, "{audit:?}");
     assert_eq!(audit[0]["metadata"]["new"], 1);
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn held_notes_stay_off_the_default_list_until_the_held_filter() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("held-list").await;
+    let device = app.device(&admin, "held").await;
+    let shown = app.save(&device, rule("Visible quartz rule")).await;
+    let held = app.save(&device, rule("Held quartz note")).await;
+    let before = app.get("stats", &admin).await["memories"]["total"]
+        .as_i64()
+        .unwrap();
+    sql(
+        &app,
+        &format!("UPDATE memories SET status = 'held' WHERE memory_id = '{held}'"),
+    )
+    .await;
+
+    let console_ids = |page: &Value| {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let default_ids = console_ids(&app.get("console/memories", &admin).await);
+    assert!(
+        default_ids.contains(&shown) && !default_ids.contains(&held),
+        "{default_ids:?}"
+    );
+    let search_ids = console_ids(
+        &app.get("console/memories?match=exact&q=quartz", &admin)
+            .await,
+    );
+    assert!(
+        search_ids.contains(&shown) && !search_ids.contains(&held),
+        "{search_ids:?}"
+    );
+    let held_page = app
+        .get("console/memories?status=held&match=exact&q=quartz", &admin)
+        .await;
+    assert_eq!(console_ids(&held_page), vec![held.clone()]);
+    assert_eq!(held_page["total"].as_i64(), Some(1));
+    let active_ids = console_ids(&app.get("console/memories?status=active", &admin).await);
+    assert!(
+        active_ids.contains(&shown) && !active_ids.contains(&held),
+        "{active_ids:?}"
+    );
+
+    let agent_default = ids(&app.get("memories", &admin).await);
+    assert!(
+        agent_default.contains(&shown) && !agent_default.contains(&held),
+        "{agent_default:?}"
+    );
+    let agent_search = ids(&app.get("memories?q=quartz", &admin).await);
+    assert!(
+        agent_search.contains(&shown) && !agent_search.contains(&held),
+        "{agent_search:?}"
+    );
+    assert_eq!(
+        ids(&app.get("memories?status=held", &admin).await),
+        vec![held]
+    );
+
+    let stats = app.get("stats", &admin).await;
+    assert_eq!(stats["memories"]["total"].as_i64(), Some(before - 1));
+    assert!(stats["memories"]["by_status"].get("held").is_none());
     app.finish().await;
 }

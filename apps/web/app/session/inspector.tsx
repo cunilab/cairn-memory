@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { StatusBadge } from "@/components/badges";
 import { PageHeader } from "@/components/page-header";
 import { RowLink } from "@/components/row-link";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
@@ -100,8 +101,11 @@ function OutputList({ rows, onOpen, empty }: { rows: SessionOutput[]; onOpen: (i
   return (
     <ul className="divide-y rounded-lg border">
       {rows.map((row) => (
-        <li key={row.id} className="flex flex-wrap items-baseline justify-between gap-2 px-3 py-2">
-          <RowLink className="text-sm" onClick={() => onOpen(row.id)}>{row.title}</RowLink>
+        <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+          <span className="flex min-w-0 flex-wrap items-center gap-2">
+            <RowLink className="text-sm" onClick={() => onOpen(row.id)}>{row.title}</RowLink>
+            {row.status === "held" ? <StatusBadge status="held" /> : null}
+          </span>
           <span className="text-xs text-muted-foreground">{row.kind} · {row.role}</span>
         </li>
       ))}

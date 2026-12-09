@@ -34,7 +34,7 @@ cd apps/web && npm run lint
 
 - **Database tests**: Require a running PostgreSQL 17 + pgvector instance (`CAIRN_TEST_DATABASE_URL`).
 - **Local stack**: Use `./scripts/dev_up.sh` to start Compose services and `./scripts/dev_down.sh` (or `--wipe` to reset data) to stop them.
-- **Benchmarks**: Execute `scripts/bench.py` and `scripts/bench_write.py` to evaluate retrieval accuracy ([Benchmarks](../../../../bench/README.md)).
+- **Benchmarks**: Execute `scripts/bench.py` and `scripts/bench_write.py` to evaluate retrieval accuracy ([Benchmarks](../../../../bench/README.md)). CI also runs the [coding gate](../glossary.md#coding-gate). The floors are in [bench/README.md](../../../../bench/README.md) and on the [benchmarks](benchmarks.mdx) page.
 
 ## Migrations
 

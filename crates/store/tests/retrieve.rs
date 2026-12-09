@@ -1,7 +1,8 @@
 use cairn_core::capture::WorkContext;
-use cairn_core::memory::{EntityKind, Scope, Status};
+use cairn_core::memory::{EntityKind, Relation, Scope, Status};
 use cairn_core::process::jobs::JobKind;
 use cairn_core::retrieve::brief::BriefBudget;
+use cairn_core::retrieve::graph::GraphFilter;
 use cairn_core::retrieve::hybrid::fuse;
 use cairn_store::retrieve::{ALIASES_IN_SEARCH, Narrow};
 use cairn_store::testing::{TestDb, rule, save_input};
@@ -667,11 +668,13 @@ async fn forgotten_superseded_and_expired_are_never_searchable() {
         (3, 3, 3),
         "superseded and old rows stay searchable; forgotten does not"
     );
-    sqlx::query("UPDATE memories SET status = 'stale' WHERE memory_id = $1")
-        .bind(&ids[3])
-        .execute(store.pool())
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE memories SET status = 'active', stale_cause = 'missing' WHERE memory_id = $1",
+    )
+    .bind(&ids[3])
+    .execute(store.pool())
+    .await
+    .unwrap();
     assert_eq!(channels().await, (3, 3, 3), "stale stays searchable");
     db.finish().await;
 }
@@ -791,6 +794,88 @@ async fn visibility_matrix_for_all_four_channels() {
         assert_eq!(vector, channel_want, "vector for {person}");
         assert_eq!(neighbours, neighbours_want, "neighbours for {person}");
     }
+    db.finish().await;
+}
+
+/// Neighbour search skips an automatic relates link and keeps every other edge.
+#[tokio::test]
+async fn neighbour_search_skips_automatic_relates_links() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("owner").await;
+    let (project, _) = store
+        .init_project(&owner, "local:e2e-auto-relates", Some("E2E Auto relates"))
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let save = |title: &'static str| {
+        let work = work.clone();
+        let owner = owner.clone();
+        async move {
+            store
+                .save(
+                    &owner,
+                    save_input(serde_json::json!({
+                        "kind": "fact",
+                        "scope": "project",
+                        "title": title,
+                        "summary": format!("{title} stands apart from the other facts"),
+                        "reason": "the test stores a fact so a link has two ends",
+                    })),
+                    &work,
+                )
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let seed = save("Quartz seed for links").await;
+    let off_topic = save("Astronomy stays off topic").await;
+    let manual = save("Manual relates stays linked").await;
+    let fixed = save("Fixes link stays in search").await;
+    for (target, relation, origin) in [
+        (&off_topic, "relates", "auto"),
+        (&manual, "relates", "agent"),
+        (&fixed, "fixes", "auto"),
+    ] {
+        sqlx::query(
+            "INSERT INTO links (source_id, target_id, relation, origin) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(&seed)
+        .bind(target)
+        .bind(relation)
+        .bind(origin)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    let projects = store.member_projects(&owner).await.unwrap();
+    let neighbours: Vec<String> = store
+        .neighbours(&owner, &projects, &[(seed.clone(), 1.0)], &Narrow::NONE)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    // An auto relates link to an off-topic memory is not a neighbour.
+    assert!(!neighbours.contains(&off_topic));
+    // A manual relates link is still a neighbour.
+    assert!(neighbours.contains(&manual));
+    // An automatic fixes link is still a neighbour.
+    assert!(neighbours.contains(&fixed));
+    let graph = store
+        .graph(&owner, &GraphFilter::default(), None, false)
+        .await
+        .unwrap();
+    // The graph endpoint still lists the automatic relates link.
+    assert!(graph.edges.iter().any(|edge| {
+        edge.relation == Relation::Relates && edge.source_id == seed && edge.target_id == off_topic
+    }));
     db.finish().await;
 }
 
@@ -1824,7 +1909,7 @@ async fn stale_labels() {
         .unwrap()
         .id;
     sqlx::query(
-        "UPDATE memories SET status = 'stale', stale_cause = 'feedback' WHERE memory_id = $1",
+        "UPDATE memories SET status = 'active', stale_cause = 'feedback' WHERE memory_id = $1",
     )
     .bind(&voted)
     .execute(db.store.pool())
@@ -1836,7 +1921,7 @@ async fn stale_labels() {
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE memories SET status = 'stale', stale_cause = 'missing' WHERE memory_id = $1",
+        "UPDATE memories SET status = 'active', stale_cause = 'missing' WHERE memory_id = $1",
     )
     .bind(&missing)
     .execute(db.store.pool())
@@ -1948,7 +2033,7 @@ async fn forget_keeps_content_but_hides() {
         .list(
             &me,
             &ListFilter {
-                statuses: vec![Status::Forgotten],
+                statuses: vec![cairn_store::memory::StatusFilter::Forgotten],
                 see_forgotten: true,
                 ..ListFilter::default()
             },
@@ -4393,5 +4478,173 @@ async fn personal_gotcha_stays_in_its_project_topic_and_search_still_finds_it() 
         found.results.iter().any(|card| card.id == gotcha),
         "search from the other project missed the personal gotcha: {found:?}"
     );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_stale_label_stays_searchable_and_out_of_push() {
+    use cairn_core::retrieve::filter::Filter;
+
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("label-push").await;
+    let (project, _) = store
+        .init_project(&me, "local:label-push", Some("Label Push"))
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project.project_id.clone()),
+        ..WorkContext::default()
+    };
+    let phrase =
+        "RuntimeError: the quillspan latch stays shut until the amber queue drains completely.";
+    let gotcha = |title: &str| {
+        save_input(serde_json::json!({
+            "kind": "gotcha",
+            "scope": "project",
+            "title": title,
+            "summary": phrase,
+            "reason": "The test needs the same match terms on four memories.",
+            "fields": {
+                "symptom": "the latch stays shut",
+                "cause": "the amber queue",
+                "fix": "drain the queue"
+            }
+        }))
+    };
+    let pinned = store
+        .save(&me, gotcha("Pinned quillspan latch"), &work)
+        .await
+        .unwrap()
+        .id;
+    let feedback = store
+        .save(&me, gotcha("Feedback quillspan latch"), &work)
+        .await
+        .unwrap()
+        .id;
+    let candidate = store
+        .save(&me, gotcha("Candidate quillspan latch"), &work)
+        .await
+        .unwrap()
+        .id;
+    let clean = store
+        .save(&me, gotcha("Clean quillspan latch"), &work)
+        .await
+        .unwrap()
+        .id;
+    for id in [&pinned, &feedback, &candidate, &clean] {
+        sqlx::query(
+            "INSERT INTO entities (memory_id, kind, name) VALUES
+                ($1, 'file', 'src/quillspan.rs'), ($1, 'command', 'quillspan-check')",
+        )
+        .bind(id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE memories SET stale_cause = 'missing' WHERE memory_id = $1")
+        .bind(&pinned)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE memories SET stale_cause = 'feedback' WHERE memory_id = $1")
+        .bind(&feedback)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
+        .bind(&candidate)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.set_pinned(&me, &pinned, true).await.unwrap();
+
+    let cards = store
+        .search(&me, "quillspan", None, 10, 4000, &Filter::default())
+        .await
+        .unwrap();
+    let ids: Vec<_> = cards.results.iter().map(|card| card.id.as_str()).collect();
+    for id in [&pinned, &feedback, &candidate, &clean] {
+        assert!(ids.contains(&id.as_str()), "search missed {id}: {ids:?}");
+    }
+    let pinned_card = cards.results.iter().find(|card| card.id == pinned).unwrap();
+    assert_eq!(pinned_card.stale_cause.as_deref(), Some("missing"));
+    assert_eq!(pinned_card.label.as_deref(), Some("file deleted"));
+    let brief = store
+        .brief(&me, &work, Some("brief-label"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(brief.memory_ids.contains(&pinned), "{}", brief.text);
+    assert!(
+        brief.text.contains("\"status\":\"stale\""),
+        "{}",
+        brief.text
+    );
+
+    let prompt = store
+        .prompt_recall(&me, "prompt-label", work.clone(), phrase, None)
+        .await
+        .unwrap();
+    assert!(prompt.0.contains("Clean quillspan latch"), "{}", prompt.0);
+    for title in [
+        "Pinned quillspan latch",
+        "Feedback quillspan latch",
+        "Candidate quillspan latch",
+    ] {
+        assert!(
+            !prompt.0.contains(title),
+            "{title} was pushed: {}",
+            prompt.0
+        );
+    }
+    let topic = store
+        .topic(&me, "src/quillspan.rs", &work, Some("topic-label"))
+        .await
+        .unwrap();
+    assert_eq!(topic.memory_ids, vec![clean.clone()], "{topic:?}");
+    let command = store
+        .command_recall(
+            &me,
+            "command-label",
+            Some(&project.project_id),
+            "quillspan-check",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(command.contains("Clean quillspan latch"), "{command}");
+    for title in [
+        "Pinned quillspan latch",
+        "Feedback quillspan latch",
+        "Candidate quillspan latch",
+    ] {
+        assert!(!command.contains(title), "{title} was pushed: {command}");
+    }
+    // Three earlier pushes mute a gotcha. The error session starts from a clean push counter.
+    sqlx::query("DELETE FROM push_usage WHERE person_id = $1")
+        .bind(&me)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let error = store
+        .command_recall(
+            &me,
+            "error-label",
+            Some(&project.project_id),
+            "quillspan-check",
+            Some(phrase),
+        )
+        .await
+        .unwrap();
+    assert!(error.contains("Clean quillspan latch"), "{error}");
+    for title in [
+        "Pinned quillspan latch",
+        "Feedback quillspan latch",
+        "Candidate quillspan latch",
+    ] {
+        assert!(!error.contains(title), "{title} was pushed: {error}");
+    }
     db.finish().await;
 }

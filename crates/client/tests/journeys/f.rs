@@ -1,0 +1,379 @@
+//! A developer session and a later Orca worker in the same checkout.
+
+use super::common::{Agent, PASSWORD, checkout, device_token, web};
+use super::{hook_at, injected, require_db};
+use serde_json::json;
+
+const ORCA_WORKER_PROMPT: &str =
+    "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
+
+/// Developer then worker. The next session brief keeps the developer's handoff.
+#[test]
+fn orca_worker_session_keeps_the_developer_handoff() {
+    require_db();
+    let server = super::common::Server::start().expect("database");
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "orca-handoff@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "laptop");
+    let home = Agent::setup("orca-handoff", &server.url, &token);
+    let repo = checkout("orca-handoff-repo");
+    let init = super::command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Journey"])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let person: String = server.block_on(async {
+        sqlx::query_scalar("SELECT person_id FROM accounts LIMIT 1")
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+    });
+    let hook = |event: &str, session: &str, extra| {
+        hook_at(&home.home, &repo, "claude", event, session, extra)
+    };
+    let edit = |session: &str, path: &str, id: &str| {
+        hook(
+            "PostToolUse",
+            session,
+            json!({
+                "tool_name": "Edit",
+                "tool_input": {"file_path": path, "old_string": "a", "new_string": "b"},
+                "tool_response": {"success": true},
+                "tool_use_id": id
+            }),
+        )
+    };
+
+    hook(
+        "UserPromptSubmit",
+        "orca-dev",
+        json!({"prompt": "Prepare the harbor release notes"}),
+    );
+    edit("orca-dev", "src/harbor.rs", "harbor-edit");
+    hook(
+        "Stop",
+        "orca-dev",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: publish the harbor notes"}),
+    );
+    hook("SessionEnd", "orca-dev", json!({}));
+    server.distill(&person, "orca-dev");
+
+    hook(
+        "UserPromptSubmit",
+        "orca-worker",
+        json!({"prompt": format!("{ORCA_WORKER_PROMPT}\nDecision: keep the worker harbor note\nReason: the worker still records what it learned")}),
+    );
+    edit("orca-worker", "src/worker.rs", "worker-edit");
+    hook(
+        "Stop",
+        "orca-worker",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: ship the worker page"}),
+    );
+    hook("SessionEnd", "orca-worker", json!({}));
+    let worker_notes = server.distill(&person, "orca-worker");
+    assert!(worker_notes > 0, "the worker's note was dropped");
+    let handoffs: i64 = server.block_on(async {
+        sqlx::query_scalar("SELECT count(*) FROM memories WHERE kind = 'handoff'")
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+    });
+    assert_eq!(handoffs, 1, "the worker wrote a handoff");
+
+    let brief = injected(&hook(
+        "UserPromptSubmit",
+        "orca-next",
+        json!({"prompt": "hello"}),
+    ));
+    assert!(brief.contains("publish the harbor notes"), "{brief}");
+    assert!(!brief.contains("ship the worker page"), "{brief}");
+}
+
+/// An Orca worker's note stays out of search until the developer saves the same text.
+#[test]
+fn held_worker_note_is_found_only_after_the_developer_saves_it() {
+    require_db();
+    let server = super::common::Server::start().expect("database");
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "held-note@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "laptop");
+    let home = Agent::setup("held-note", &server.url, &token);
+    let repo = checkout("held-note-repo");
+    let init = super::command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Journey"])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let person: String = server.block_on(async {
+        sqlx::query_scalar("SELECT person_id FROM accounts LIMIT 1")
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+    });
+    let hook = |event: &str, session: &str, extra| {
+        hook_at(&home.home, &repo, "claude", event, session, extra)
+    };
+    hook(
+        "UserPromptSubmit",
+        "held-worker",
+        json!({"prompt": format!("{ORCA_WORKER_PROMPT}\nDecision: keep the quartzlatch shut tight\nReason: the latch stops a second writer")}),
+    );
+    hook(
+        "PostToolUse",
+        "held-worker",
+        json!({
+            "tool_name": "Edit",
+            "tool_input": {"file_path": "src/quartzlatch.rs", "old_string": "a", "new_string": "b"},
+            "tool_response": {"success": true},
+            "tool_use_id": "quartz-edit"
+        }),
+    );
+    hook(
+        "Stop",
+        "held-worker",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done."}),
+    );
+    hook("SessionEnd", "held-worker", json!({}));
+    assert!(
+        server.distill(&person, "held-worker") > 0,
+        "the worker wrote no note"
+    );
+    let row: (String, String, String, String) = server.block_on(async {
+        sqlx::query_as(
+            "SELECT memory_id, title, summary, reason FROM memories
+              WHERE owner_id = $1 AND kind = 'decision'",
+        )
+        .bind(&person)
+        .fetch_one(server.store.pool())
+        .await
+        .unwrap()
+    });
+    let (held_id, title, summary, reason) = row;
+    let brief = injected(&hook(
+        "UserPromptSubmit",
+        "held-dev",
+        json!({"prompt": "where is the quartzlatch"}),
+    ));
+    assert!(!brief.contains("quartzlatch"), "{brief}");
+    let mut mcp = home.mcp_in(&repo);
+    let missed = mcp.ok("memory_search", json!({"query": "quartzlatch"}));
+    let missed_ids: Vec<&str> = missed["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|card| card["id"].as_str())
+        .collect();
+    assert!(!missed_ids.contains(&held_id.as_str()), "{missed}");
+    let got = mcp.ok("memory_get", json!({"ids": [held_id], "detail": false}));
+    let shown = got.to_string();
+    assert!(shown.contains("held"), "{got}");
+    let saved = mcp.ok(
+        "memory_save",
+        json!({
+            "kind": "decision",
+            "title": title,
+            "summary": summary,
+            "reason": reason,
+            "scope": "project",
+        }),
+    );
+    assert_eq!(saved["id"], held_id);
+    assert_eq!(saved["deduplicated"], true);
+    let found = mcp.ok("memory_search", json!({"query": "quartzlatch"}));
+    let found_ids: Vec<&str> = found["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|card| card["id"].as_str())
+        .collect();
+    assert!(found_ids.contains(&held_id.as_str()), "{found}");
+}
+
+/// Two overlapping sessions in one checkout. The next brief names the other handoff.
+#[test]
+fn overlapping_sessions_point_at_the_other_handoff() {
+    require_db();
+    let server = super::common::Server::start().expect("database");
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "pointer@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "laptop");
+    let home = Agent::setup("pointer", &server.url, &token);
+    let repo = checkout("pointer-repo");
+    let init = super::command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Journey"])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let person: String = server.block_on(async {
+        sqlx::query_scalar("SELECT person_id FROM accounts LIMIT 1")
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+    });
+    let hook = |event: &str, session: &str, extra| {
+        hook_at(&home.home, &repo, "claude", event, session, extra)
+    };
+    let edit = |session: &str| {
+        hook(
+            "PostToolUse",
+            session,
+            json!({
+                "tool_name": "Edit",
+                "tool_input": {"file_path": "src/harbor.rs", "old_string": "a", "new_string": "b"},
+                "tool_response": {"success": true},
+                "tool_use_id": format!("{session}-edit")
+            }),
+        )
+    };
+    hook(
+        "UserPromptSubmit",
+        "pointer-a",
+        json!({"prompt": "Prepare the quartz harbor notes"}),
+    );
+    hook(
+        "UserPromptSubmit",
+        "pointer-b",
+        json!({"prompt": "Prepare the amber harbor notes"}),
+    );
+    edit("pointer-a");
+    hook(
+        "Stop",
+        "pointer-a",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: publish the quartz notes"}),
+    );
+    hook("SessionEnd", "pointer-a", json!({}));
+    server.distill(&person, "pointer-a");
+    edit("pointer-b");
+    hook(
+        "Stop",
+        "pointer-b",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: publish the amber notes"}),
+    );
+    hook("SessionEnd", "pointer-b", json!({}));
+    server.distill(&person, "pointer-b");
+    let brief = injected(&hook(
+        "UserPromptSubmit",
+        "pointer-next",
+        json!({"prompt": "hello"}),
+    ));
+    assert!(
+        brief.contains("Another session also left a handoff") && brief.contains("quartz"),
+        "{brief}"
+    );
+    let pointed = brief
+        .split("Another session also left a handoff:")
+        .nth(1)
+        .and_then(|rest| rest.split('(').nth(1))
+        .and_then(|rest| rest.split(')').next())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    assert!(pointed.starts_with("mem_"), "{brief}");
+    let mut mcp = home.mcp_in(&repo);
+    let got = mcp.ok("memory_get", json!({"ids": [pointed], "detail": true}));
+    let shown = got.to_string();
+    assert!(
+        shown.contains("quartz") && shown.contains("handoff"),
+        "{got}"
+    );
+}
+
+/// A final `Dead end:` line is stored on the handoff.
+#[test]
+fn a_handoff_keeps_the_agents_dead_end() {
+    require_db();
+    let server = super::common::Server::start().expect("database");
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "dead-end@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "laptop");
+    let home = Agent::setup("dead-end", &server.url, &token);
+    let repo = checkout("dead-end-repo");
+    let init = super::command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Journey"])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let person: String = server.block_on(async {
+        sqlx::query_scalar("SELECT person_id FROM accounts LIMIT 1")
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+    });
+    let hook = |event: &str, session: &str, extra| {
+        hook_at(&home.home, &repo, "claude", event, session, extra)
+    };
+    hook(
+        "UserPromptSubmit",
+        "dead-end",
+        json!({"prompt": "Prepare the latch release notes"}),
+    );
+    hook(
+        "PostToolUse",
+        "dead-end",
+        json!({
+            "tool_name": "Edit",
+            "tool_input": {"file_path": "src/latch.rs", "old_string": "a", "new_string": "b"},
+            "tool_response": {"success": true},
+            "tool_use_id": "latch-edit"
+        }),
+    );
+    hook(
+        "Stop",
+        "dead-end",
+        json!({"stop_hook_active": true, "last_assistant_message": "Done.\nNext: publish the latch\nDead end: retry the latch - the lock timed out"}),
+    );
+    hook("SessionEnd", "dead-end", json!({}));
+    server.distill(&person, "dead-end");
+    let id: String = server.block_on(async {
+        sqlx::query_scalar(
+            "SELECT memory_id FROM memories WHERE owner_id = $1 AND kind = 'handoff' AND status = 'active'",
+        )
+        .bind(&person)
+        .fetch_one(server.store.pool())
+        .await
+        .unwrap()
+    });
+    let mut mcp = home.mcp_in(&repo);
+    let got = mcp.ok("memory_get", json!({"ids": [id], "detail": true}));
+    let shown = got.to_string();
+    assert!(
+        shown.contains("dead_ends") && shown.contains("retry the latch - the lock timed out"),
+        "{got}"
+    );
+}

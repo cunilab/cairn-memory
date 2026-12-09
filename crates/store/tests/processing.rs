@@ -811,7 +811,7 @@ async fn promotion_revives_with_two_live_sources() {
     assert_eq!(store.reconcile_promoted().await.unwrap(), (0, 0));
     assert!(store.get(&a, &global).await.is_ok());
     // A stale source still counts as live.
-    sqlx::query("UPDATE memories SET status = 'stale' WHERE memory_id = $1")
+    sqlx::query("UPDATE memories SET stale_cause = 'missing' WHERE memory_id = $1")
         .bind(&two)
         .execute(store.pool())
         .await
@@ -1067,6 +1067,79 @@ async fn a_copy_not_yet_linked_is_joined_by_cosine() {
     db.finish().await;
 }
 
+/// The copy commits before its links. Rejecting that link write leaves an unembedded orphan
+/// that the next promotion reuses, restoring both relates edges.
+#[tokio::test]
+async fn interrupted_promotion_reuses_unembedded_copy_and_restores_both_links() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let (_a, _b, one, two, _) = twin_gotchas(&db).await;
+    sqlx::query(
+        "ALTER TABLE links ADD CONSTRAINT test_interrupt_promotion CHECK (relation <> 'relates') NOT VALID",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let interrupted = store
+        .promote_memory(&one)
+        .await
+        .expect_err("the link constraint rejects the first promotion");
+    assert!(
+        interrupted.to_string().contains("test_interrupt_promotion"),
+        "{interrupted}"
+    );
+    let copies = globals(&db).await;
+    assert_eq!(copies.len(), 1, "one orphan global copy: {copies:?}");
+    let orphan = copies[0].clone();
+    let unembedded: bool =
+        sqlx::query_scalar("SELECT embedding IS NULL FROM memories WHERE memory_id = $1")
+            .bind(&orphan)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert!(unembedded, "the orphan has no embedding");
+    let outgoing: Vec<_> = links(&db)
+        .await
+        .into_iter()
+        .filter(|link| link.0 == orphan && link.2 == "relates")
+        .collect();
+    assert!(
+        outgoing.is_empty(),
+        "the orphan has no outgoing relates links: {outgoing:?}"
+    );
+    sqlx::query("ALTER TABLE links DROP CONSTRAINT test_interrupt_promotion")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let recovered = store
+        .promote_memory(&one)
+        .await
+        .expect("retry promotes")
+        .expect("retry returns the copy");
+    assert_eq!(recovered, orphan, "retry reuses the orphan");
+    assert_eq!(globals(&db).await, vec![orphan.clone()]);
+    let restored = links(&db).await;
+    let mut targets: Vec<String> = restored
+        .iter()
+        .filter(|link| link.0 == orphan && link.2 == "relates")
+        .map(|link| link.1.clone())
+        .collect();
+    targets.sort();
+    let mut want = vec![one.clone(), two.clone()];
+    want.sort();
+    assert_eq!(targets, want, "both sources are linked");
+    let again = store
+        .promote_memory(&one)
+        .await
+        .expect("third call")
+        .expect("third call returns the copy");
+    assert_eq!(again, orphan);
+    assert_eq!(links(&db).await, restored);
+    db.finish().await;
+}
+
 /// A twin hides behind more same-project neighbours than the index scan returns by default.
 #[tokio::test]
 async fn twin_search_finds_a_twin_behind_a_crowd_of_nearer_neighbours() {
@@ -1234,7 +1307,7 @@ async fn a_stale_copy_that_lapses_is_not_revived_by_reconcile() {
     store.consolidate_memory(&two).await.unwrap();
     let global = globals(&db).await.remove(0);
     sqlx::query(
-        "UPDATE memories SET status = 'stale', stale_cause = 'feedback',
+        "UPDATE memories SET status = 'active', stale_cause = 'feedback',
                 status_changed_at = now() - interval '100 days' WHERE memory_id = $1",
     )
     .bind(&global)
@@ -1981,6 +2054,225 @@ async fn automated_session_never_overwrites_handoff() {
     db.finish().await;
 }
 
+struct OriginCapture<'a> {
+    event: &'a str,
+    session: &'a str,
+    kind: &'a str,
+    content: &'a str,
+    file: Option<&'a str>,
+    origin: Option<&'a str>,
+}
+
+async fn capture_origin(
+    store: &cairn_store::Store,
+    person: &str,
+    project: &str,
+    worktree: &str,
+    shot: OriginCapture<'_>,
+) {
+    let mut input = capture(
+        shot.event,
+        shot.session,
+        shot.kind,
+        shot.content,
+        None,
+        Some(project),
+        shot.file,
+    );
+    input.context.worktree = Some(worktree.to_owned());
+    input.context.origin = shot.origin.map(str::to_owned);
+    store.capture(person, input).await.unwrap();
+}
+
+/// Developer then worker, and worker then developer. An earlier capture without
+/// `origin` does not beat a later `automation`, and a later capture does not clear it.
+async fn worker_then_or_after_developer(
+    store: &cairn_store::Store,
+    person: &str,
+    project: &str,
+    worktree: &str,
+    worker_first: bool,
+) {
+    let developer = format!("{worktree}-dev");
+    let worker = format!("{worktree}-worker");
+    let run_developer = || async {
+        capture_origin(
+            store,
+            person,
+            project,
+            worktree,
+            OriginCapture {
+                event: &format!("{developer}-p"),
+                session: &developer,
+                kind: "prompt",
+                content: &format!("Prepare the harbor release notes for {worktree}"),
+                file: None,
+                origin: None,
+            },
+        )
+        .await;
+        capture_origin(
+            store,
+            person,
+            project,
+            worktree,
+            OriginCapture {
+                event: &format!("{developer}-e"),
+                session: &developer,
+                kind: "edit",
+                content: "Edit src/harbor.rs\nx",
+                file: Some("src/harbor.rs"),
+                origin: None,
+            },
+        )
+        .await;
+        capture_origin(
+            store,
+            person,
+            project,
+            worktree,
+            OriginCapture {
+                event: &format!("{developer}-a"),
+                session: &developer,
+                kind: "assistant",
+                content: &format!("Next: publish the harbor notes for {worktree}"),
+                file: None,
+                origin: None,
+            },
+        )
+        .await;
+        store.end_session(person, &developer).await.unwrap();
+        store.distill_session(person, &developer).await.unwrap()
+    };
+    let run_worker = || async {
+        // An earlier upload has no mark.
+        capture_origin(
+            store,
+            person,
+            project,
+            worktree,
+            OriginCapture {
+                event: &format!("{worker}-p"),
+                session: &worker,
+                kind: "prompt",
+                content: "Rewrite the harbor page tonight",
+                file: None,
+                origin: None,
+            },
+        )
+        .await;
+        capture_origin(
+            store,
+            person,
+            project,
+            worktree,
+            OriginCapture {
+                event: &format!("{worker}-e"),
+                session: &worker,
+                kind: "edit",
+                content: "Edit src/worker.rs\nx",
+                file: Some("src/worker.rs"),
+                origin: Some("automation"),
+            },
+        )
+        .await;
+        capture_origin(
+            store,
+            person,
+            project,
+            worktree,
+            OriginCapture {
+                event: &format!("{worker}-a"),
+                session: &worker,
+                kind: "assistant",
+                content: &format!("Decision: keep the worker harbor note for {worktree}\nReason: the worker still records what it learned\nNext: ship the worker page for {worktree}"),
+                file: None,
+                origin: None,
+            },
+        )
+        .await;
+        assert_eq!(
+            session_origin(store, person, &worker).await,
+            "automation",
+            "{worktree}"
+        );
+        store.end_session(person, &worker).await.unwrap();
+        store.distill_session(person, &worker).await.unwrap()
+    };
+    if worker_first {
+        let worker_report = run_worker().await;
+        assert!(
+            !worker_report.handoff && worker_report.notes > 0,
+            "{worktree}: {worker_report:?}"
+        );
+        let early: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memories WHERE kind = 'handoff' AND repo_worktree = $1",
+        )
+        .bind(worktree)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(early, 0, "{worktree}");
+        let developer_report = run_developer().await;
+        assert!(developer_report.handoff, "{worktree}");
+    } else {
+        let developer_report = run_developer().await;
+        assert!(developer_report.handoff, "{worktree}");
+        let worker_report = run_worker().await;
+        assert!(
+            !worker_report.handoff && worker_report.notes > 0,
+            "{worktree}: {worker_report:?}"
+        );
+    }
+    let notes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memories WHERE kind = 'decision' AND title = $2 AND repo_worktree = $1",
+    )
+    .bind(worktree)
+    .bind(format!("keep the worker harbor note for {worktree}"))
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(notes, 1, "{worktree}");
+    let work = WorkContext {
+        project_id: Some(project.to_owned()),
+        repository: Some("github.com/acme/one".into()),
+        branch: Some("feat".into()),
+        worktree: Some(worktree.to_owned()),
+        ..WorkContext::default()
+    };
+    let brief = store
+        .brief(person, &work, None, BriefBudget::Extended)
+        .await
+        .unwrap()
+        .text;
+    assert!(
+        brief.contains(&format!("publish the harbor notes for {worktree}")),
+        "{worktree}: {brief}"
+    );
+    assert!(
+        !brief.contains(&format!("ship the worker page for {worktree}")),
+        "{worktree}: {brief}"
+    );
+}
+
+#[tokio::test]
+async fn worker_origin_sticks_and_either_end_order_keeps_the_developer_handoff() {
+    // A marked worker in the same checkout does not replace the developer's handoff, in either end order.
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("a").await;
+    let (project, _) = store
+        .init_project(&person, "github.com/acme/one", None)
+        .await
+        .unwrap();
+    let pid = project.project_id;
+    worker_then_or_after_developer(store, &person, &pid, "wt-dev-first", false).await;
+    worker_then_or_after_developer(store, &person, &pid, "wt-worker-first", true).await;
+    db.finish().await;
+}
+
 #[derive(Debug, PartialEq)]
 struct HandoffRow {
     at: String,
@@ -2200,7 +2492,7 @@ async fn ended_session_writes_handoff_and_no_session_note() {
 }
 
 #[tokio::test]
-async fn digest_is_project_candidate_with_note_ttl() {
+async fn repeated_distillation_creates_no_session_digest() {
     use cairn_core::memory::Kind;
     use cairn_store::memory::ListFilter;
 
@@ -2507,7 +2799,7 @@ async fn system_redistill_does_not_confirm_candidate_or_increment_proof_count() 
 }
 
 #[tokio::test]
-async fn checkpoints_write_only_notes_handoff_and_digest_written_on_end_or_sweep() {
+async fn checkpoints_defer_handoff_until_end_or_idle_and_never_write_digest() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -3141,4 +3433,485 @@ async fn same_cohort_pair_at_92_relates_and_does_not_supersede() {
         cairn_core::memory::Status::Active
     );
     db.finish().await;
+}
+
+/// A worker's distilled note is held. The developer's own candidate stays searchable.
+#[tokio::test]
+async fn held_worker_note_stays_out_until_an_agent_saves_it() {
+    use cairn_core::memory::Status;
+    use cairn_core::retrieve::brief::BriefBudget;
+
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("held").await;
+    let (project, _) = store
+        .init_project(&person, "github.com/acme/held", None)
+        .await
+        .unwrap();
+    let pid = project.project_id;
+    let work = WorkContext {
+        project_id: Some(pid.clone()),
+        repository: Some("github.com/acme/held".into()),
+        branch: Some("feat".into()),
+        worktree: Some("wt-1".into()),
+        ..WorkContext::default()
+    };
+    // A worker session's candidate is absent from search, the brief and recall.
+    distill_phrase(
+        store,
+        &person,
+        "worker",
+        "keep the quartzlatch shut tight",
+        &pid,
+        Some("automation"),
+    )
+    .await;
+    // The developer's own candidate is still there.
+    distill_phrase(
+        store,
+        &person,
+        "developer",
+        "keep the amberlatch shut tight",
+        &pid,
+        None,
+    )
+    .await;
+    let held_id = decision_id(store, &person, "keep the quartzlatch shut tight").await;
+    let own_id = decision_id(store, &person, "keep the amberlatch shut tight").await;
+    let held = store.get(&person, &held_id).await.unwrap();
+    // memory_get shows the held state.
+    assert_eq!(held.status, Status::Held);
+    assert!(held.trust().1.contains("held"), "{}", held.trust().1);
+    assert_eq!(
+        store.get(&person, &own_id).await.unwrap().status,
+        Status::Active
+    );
+    assert!(
+        !search_ids(store, &person, "quartzlatch")
+            .await
+            .contains(&held_id),
+        "a held note is not in search"
+    );
+    assert!(
+        search_ids(store, &person, "amberlatch")
+            .await
+            .contains(&own_id),
+        "the developer's candidate stays in search"
+    );
+    let brief = store
+        .brief(&person, &work, Some("next"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(!brief.text.contains("quartzlatch"), "{}", brief.text);
+    let (recall, _) = store
+        .prompt_recall(&person, "next", work.clone(), "quartzlatch", None)
+        .await
+        .unwrap();
+    assert!(!recall.contains("quartzlatch"), "{recall}");
+    let topic = store
+        .topic(&person, "src/held/quartzlatch.rs", &work, Some("next"))
+        .await
+        .unwrap();
+    assert!(
+        topic.notes.iter().all(|note| note.id != held_id),
+        "file topics skip the held note: {topic:?}"
+    );
+    assert!(!topic.card.unwrap_or_default().contains(&held_id));
+    // An exact duplicate save promotes the held row, keeps the same id, and then it appears in search.
+    let saved = store
+        .save(
+            &person,
+            save_input(serde_json::json!({
+                "kind": "decision",
+                "title": held.title,
+                "summary": held.summary,
+                "reason": held.reason,
+                "scope": "project",
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(saved.deduplicated && saved.id == held_id, "{saved:?}");
+    assert_eq!(
+        store.get(&person, &held_id).await.unwrap().status,
+        Status::Active
+    );
+    assert!(
+        search_ids(store, &person, "quartzlatch")
+            .await
+            .contains(&held_id)
+    );
+    // Forget on a held row hides it and does not delete it.
+    distill_phrase(
+        store,
+        &person,
+        "worker-forget",
+        "keep the forgottenlatch shut tight",
+        &pid,
+        Some("automation"),
+    )
+    .await;
+    let forget_id = decision_id(store, &person, "keep the forgottenlatch shut tight").await;
+    assert_eq!(
+        store.get(&person, &forget_id).await.unwrap().status,
+        Status::Held
+    );
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM memories WHERE memory_id = $1")
+        .bind(&forget_id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert!(store.forget(&person, &forget_id).await.unwrap());
+    assert!(store.get(&person, &forget_id).await.is_err());
+    let after: (i64, String) = sqlx::query_as(
+        "SELECT count(*)::bigint, status FROM memories WHERE memory_id = $1 GROUP BY status",
+    )
+    .bind(&forget_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!((before, after), (1, (1, "forgotten".into())));
+    db.finish().await;
+}
+
+/// Two overlapping sessions mean a pointer. Sequential sessions, and one session's own
+/// checkpoints, do not.
+#[tokio::test]
+async fn a_handoff_points_at_another_sessions_overlapping_handoff() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("pointer").await;
+    let (project, _) = store
+        .init_project(&person, "github.com/acme/pointer", None)
+        .await
+        .unwrap();
+    let pid = project.project_id.clone();
+    let work = WorkContext {
+        project_id: Some(pid.clone()),
+        repository: Some("github.com/acme/one".into()),
+        branch: Some("feat".into()),
+        worktree: Some("wt-1".into()),
+        ..WorkContext::default()
+    };
+
+    // Overlapping: B starts before A writes its handoff.
+    handoff_prompt(
+        store,
+        &person,
+        "over-a",
+        "Prepare the quartz harbor notes",
+        &pid,
+    )
+    .await;
+    handoff_prompt(
+        store,
+        &person,
+        "over-b",
+        "Prepare the amber harbor notes",
+        &pid,
+    )
+    .await;
+    handoff_finish(store, &person, "over-a", "publish the quartz notes", &pid).await;
+    handoff_finish(store, &person, "over-b", "publish the amber notes", &pid).await;
+    let active = active_handoff(store, &person).await;
+    let pointer = handoff_fields(&active);
+    let older = store
+        .get(&person, &pointer.replaced_handoff.id)
+        .await
+        .unwrap();
+    assert!(
+        older.summary.contains("quartz"),
+        "the pointer opens the other handoff: {}",
+        older.summary
+    );
+    assert!(
+        active
+            .detail
+            .contains("Another session also left a handoff")
+    );
+    let brief = store
+        .brief(&person, &work, Some("after-overlap"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(
+        brief.text.contains("Another session also left a handoff")
+            && brief.text.contains(&pointer.replaced_handoff.id),
+        "{}",
+        brief.text
+    );
+
+    // Sequential: the replaced handoff is older than this session.
+    handoff_prompt(
+        store,
+        &person,
+        "seq-a",
+        "Prepare the first harbor notes",
+        &pid,
+    )
+    .await;
+    handoff_finish(store, &person, "seq-a", "publish the first notes", &pid).await;
+    handoff_prompt(
+        store,
+        &person,
+        "seq-b",
+        "Prepare the second harbor notes",
+        &pid,
+    )
+    .await;
+    handoff_finish(store, &person, "seq-b", "publish the second notes", &pid).await;
+    let sequential = handoff_fields(&active_handoff(store, &person).await);
+    assert!(
+        sequential.replaced_handoff.id.is_empty(),
+        "sequential sessions store no pointer: {}",
+        sequential.replaced_handoff.id
+    );
+
+    // A session's own repeated checkpoints mean no pointer.
+    let solo = db.person("solo").await;
+    let (solo_project, _) = store
+        .init_project(&solo, "github.com/acme/solo-pointer", None)
+        .await
+        .unwrap();
+    let solo_pid = solo_project.project_id;
+    handoff_prompt(
+        store,
+        &solo,
+        "solo",
+        "Prepare the solo harbor notes",
+        &solo_pid,
+    )
+    .await;
+    assert!(store.checkpoint_session(&solo, "solo").await.unwrap());
+    handoff_finish(store, &solo, "solo", "publish the solo notes", &solo_pid).await;
+    assert!(
+        handoff_fields(&active_handoff(store, &solo).await)
+            .replaced_handoff
+            .id
+            .is_empty(),
+        "the first checkpoint handoff has no pointer"
+    );
+    let later = capture(
+        "solo-later",
+        "solo",
+        "assistant",
+        "Next: publish the later solo notes",
+        None,
+        Some(&solo_pid),
+        None,
+    );
+    store.capture(&solo, later).await.unwrap();
+    store.end_session(&solo, "solo").await.unwrap();
+    assert!(store.distill_session(&solo, "solo").await.unwrap().handoff);
+    let repeated = handoff_fields(&active_handoff(store, &solo).await);
+    assert!(
+        repeated.replaced_handoff.id.is_empty(),
+        "a session does not point at its own handoff"
+    );
+    db.finish().await;
+}
+
+/// The same notes and the same handoff from an overlapping session dedupe. No new row, no pointer.
+#[tokio::test]
+async fn an_identical_handoff_from_an_overlapping_session_dedupes() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("same").await;
+    let (project, _) = store
+        .init_project(&person, "github.com/acme/same-handoff", None)
+        .await
+        .unwrap();
+    let pid = project.project_id;
+    handoff_prompt(
+        store,
+        &person,
+        "same-a",
+        "Prepare the same harbor notes",
+        &pid,
+    )
+    .await;
+    handoff_prompt(
+        store,
+        &person,
+        "same-b",
+        "Prepare the same harbor notes",
+        &pid,
+    )
+    .await;
+    handoff_finish(store, &person, "same-a", "publish the same notes", &pid).await;
+    let assistant = capture(
+        "same-b-assistant",
+        "same-b",
+        "assistant",
+        "Next: publish the same notes",
+        None,
+        Some(&pid),
+        None,
+    );
+    store.capture(&person, assistant).await.unwrap();
+    let edit = capture(
+        "same-b-edit",
+        "same-b",
+        "edit",
+        "Edit src/handoff.rs\nx",
+        None,
+        Some(&pid),
+        Some("src/handoff.rs"),
+    );
+    store.capture(&person, edit).await.unwrap();
+    store.end_session(&person, "same-b").await.unwrap();
+    let second = store.distill_session(&person, "same-b").await.unwrap();
+    assert!(!second.handoff, "an exact duplicate writes no new handoff");
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memories WHERE owner_id = $1 AND kind = 'handoff'",
+    )
+    .bind(&person)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows, 1, "the overlapping duplicate keeps the one handoff");
+    let active = active_handoff(store, &person).await;
+    assert!(
+        handoff_fields(&active).replaced_handoff.id.is_empty(),
+        "an exact duplicate stores no pointer"
+    );
+    assert!(
+        !active
+            .detail
+            .contains("Another session also left a handoff"),
+        "{}",
+        active.detail
+    );
+    db.finish().await;
+}
+
+async fn handoff_prompt(
+    store: &cairn_store::Store,
+    person: &str,
+    session: &str,
+    task: &str,
+    project: &str,
+) {
+    let input = capture(
+        &format!("{session}-prompt"),
+        session,
+        "prompt",
+        task,
+        None,
+        Some(project),
+        Some("src/handoff.rs"),
+    );
+    store.capture(person, input).await.unwrap();
+}
+
+async fn handoff_finish(
+    store: &cairn_store::Store,
+    person: &str,
+    session: &str,
+    next: &str,
+    project: &str,
+) {
+    let assistant = capture(
+        &format!("{session}-assistant"),
+        session,
+        "assistant",
+        &format!("Next: {next}"),
+        None,
+        Some(project),
+        None,
+    );
+    store.capture(person, assistant).await.unwrap();
+    let edit = capture(
+        &format!("{session}-edit"),
+        session,
+        "edit",
+        "Edit src/handoff.rs\nx",
+        None,
+        Some(project),
+        Some("src/handoff.rs"),
+    );
+    store.capture(person, edit).await.unwrap();
+    store.end_session(person, session).await.unwrap();
+    assert!(
+        store
+            .distill_session(person, session)
+            .await
+            .unwrap()
+            .handoff,
+        "{session} wrote no handoff"
+    );
+}
+
+async fn active_handoff(store: &cairn_store::Store, person: &str) -> cairn_core::memory::Memory {
+    let id: String = sqlx::query_scalar(
+        "SELECT memory_id FROM memories WHERE owner_id = $1 AND kind = 'handoff' AND status = 'active'",
+    )
+    .bind(person)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    store.get(person, &id).await.unwrap()
+}
+
+fn handoff_fields(memory: &cairn_core::memory::Memory) -> cairn_core::memory::fields::Handoff {
+    let cairn_core::memory::Fields::Handoff(handoff) = &memory.fields else {
+        panic!("active handoff {}", memory.id);
+    };
+    handoff.clone()
+}
+
+async fn decision_id(store: &cairn_store::Store, person: &str, title: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT memory_id FROM memories WHERE owner_id = $1 AND title = $2 AND kind = 'decision'",
+    )
+    .bind(person)
+    .bind(title)
+    .fetch_one(store.pool())
+    .await
+    .unwrap()
+}
+
+async fn search_ids(store: &cairn_store::Store, person: &str, query: &str) -> Vec<String> {
+    use cairn_core::retrieve::filter::Filter;
+    store
+        .search(person, query, None, 10, 4000, &Filter::default())
+        .await
+        .unwrap()
+        .results
+        .into_iter()
+        .map(|card| card.id)
+        .collect()
+}
+
+async fn distill_phrase(
+    store: &cairn_store::Store,
+    person: &str,
+    session: &str,
+    phrase: &str,
+    project: &str,
+    origin: Option<&str>,
+) {
+    let mut input = capture(
+        &format!("{session}-p"),
+        session,
+        "prompt",
+        &format!("Decision: {phrase}\nReason: the latch stops a second writer"),
+        None,
+        Some(project),
+        Some(&format!(
+            "src/held/{}.rs",
+            phrase.split_whitespace().nth(2).unwrap_or("note")
+        )),
+    );
+    input.context.origin = origin.map(str::to_owned);
+    store.capture(person, input).await.unwrap();
+    store.end_session(person, session).await.unwrap();
+    let report = store.distill_session(person, session).await.unwrap();
+    assert!(report.notes >= 1, "{session} wrote no note");
 }

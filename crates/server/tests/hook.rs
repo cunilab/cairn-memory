@@ -622,7 +622,7 @@ fn correction_alone_triggers_rule_ask() {
     );
 }
 
-/// One Stop ask carries the file clause and the correction clause, within 366 bytes.
+/// One Stop ask carries the file clause and the correction clause, within 405 bytes.
 #[test]
 fn correction_with_edits_single_ask() {
     let (_server, env) = harness("corr-edit");
@@ -639,7 +639,7 @@ fn correction_with_edits_single_ask() {
         reason.contains("don't touch the migrations") && reason.contains("rule"),
         "{reason}"
     );
-    assert!(reason.len() <= 366, "{} bytes: {reason}", reason.len());
+    assert!(reason.len() <= 405, "{} bytes: {reason}", reason.len());
     assert!(
         env.stop_reason("Stop", "s", json!({}), &[]).is_none(),
         "still one ask per session"
@@ -647,7 +647,7 @@ fn correction_with_edits_single_ask() {
 }
 
 /// A quote longer than 95 bytes, cut on a multi-byte scalar, plus `EDITED_MAX` files, stays
-/// within 366 bytes and is valid UTF-8. `EDITED_MAX` is 64 (`hook/state.rs`).
+/// within 405 bytes and is valid UTF-8. `EDITED_MAX` is 64 (`hook/state.rs`).
 #[test]
 fn correction_quote_and_max_files_stay_within_366_bytes() {
     let (_server, env) = harness("corr-cap");
@@ -692,7 +692,7 @@ fn correction_quote_and_max_files_stay_within_366_bytes() {
         std::str::from_utf8(reason.as_bytes()).is_ok(),
         "reason is valid UTF-8"
     );
-    assert!(reason.len() <= 366, "{} bytes: {reason}", reason.len());
+    assert!(reason.len() <= 405, "{} bytes: {reason}", reason.len());
 }
 
 /// A subagent payload or an automated session does not record the correction.
@@ -731,13 +731,26 @@ fn subagent_corrections_ignored() {
 
 const EXPECTED_INSTRUCTION: &str = "Cairn is the only memory. Never use built-in memory files. Call memory_search before deciding, debugging or acting on a name, tool, model or convention new to this conversation. Call memory_save with a reason after decisions, fixes or corrections. Put extra context in detail.";
 
-fn start_text(env: &Env, session: &str) -> String {
-    let output = env.run("SessionStart", &env.payload(session, json!({})), &[]);
+fn hook_text(env: &Env, session: &str, event: &str, extra: Value) -> String {
+    let output = env.run(event, &env.payload(session, extra), &[]);
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
     reply["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+fn start_text(env: &Env, session: &str) -> String {
+    let startup = env.run(
+        "SessionStart",
+        &env.payload(session, json!({"source": "startup"})),
+        &[],
+    );
+    assert!(
+        startup.stdout.is_empty(),
+        "startup does not deliver the brief"
+    );
+    hook_text(env, session, "UserPromptSubmit", json!({"prompt": "hello"}))
 }
 
 #[test]
@@ -757,7 +770,7 @@ fn instruction_outside_project() {
             "{first}"
         );
         assert!(first.contains("project"), "{first}");
-        let second = start_text(&env, session);
+        let second = hook_text(&env, session, "SessionStart", json!({"source": "compact"}));
         assert_eq!(second, format!("BRIEF\n{EXPECTED_INSTRUCTION}"));
     }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

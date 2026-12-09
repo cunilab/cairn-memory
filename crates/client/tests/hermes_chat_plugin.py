@@ -86,6 +86,7 @@ class Hermes(unittest.TestCase):
         self.config = Path(self.home) / "selected.json"
         self.config.write_text("{}")
         self.instruction_output = '{"instruction":"custom instruction"}'
+        self.prompt_replies = []
         self.instruction_timeouts = []
         env = patch.dict("os.environ", {"HERMES_HOME": home.name})
         env.start()
@@ -151,9 +152,19 @@ class Hermes(unittest.TestCase):
             if self.instruction_output is None:
                 raise self.plugin["subprocess"].TimeoutExpired(command, timeout)
             return types.SimpleNamespace(stdout=self.instruction_output)
-        notes = {"SessionStart": "brief card", "UserPromptSubmit": "recall"}
-        if event == "SessionStart":
+        if event in ("SessionStart", "UserPromptSubmit"):
             self.assertIs(request.get("system_prompt_instruction"), True)
+        if event == "UserPromptSubmit" and self.prompt_replies:
+            text = self.prompt_replies.pop(0)
+            return types.SimpleNamespace(stdout=json.dumps(
+                {"hookSpecificOutput": {"additionalContext": text}}))
+        if event == "SessionStart" and request.get("source") == "compact":
+            # The restored brief is what prefetch returns after compression.
+            return types.SimpleNamespace(stdout=json.dumps({"hookSpecificOutput": {
+                "additionalContext": "Restored after compaction.\nTask: keep the latch.\nFiles: src/latch.rs"}}))
+        if event == "SessionStart":
+            return types.SimpleNamespace(stdout="")
+        notes = {"UserPromptSubmit": "recall"}
         if event in notes:
             return types.SimpleNamespace(stdout=json.dumps({"hookSpecificOutput": {"additionalContext": notes[event]}}))
         if event == "PostToolUse" and request["tool_name"] == "terminal":
@@ -170,6 +181,22 @@ class Hermes(unittest.TestCase):
     def events(self):
         return [event for event, _ in self.requests]
 
+    def test_skipped_prefetch_delivers_the_first_handoff_once(self):
+        if self.gateway:
+            self.route()
+        self.prompt_replies = ["handoff: ship the queue", "latest recall"]
+        provider = self.provider()
+        provider.on_turn_start(1, "hi")  # Hermes skips prefetch for a short prompt.
+        provider.on_turn_start(2, "Explain the queue lock order")
+        delivered = provider.prefetch("Explain the queue lock order")
+        self.assertEqual(delivered, "handoff: ship the queue\nlatest recall")
+        self.assertEqual(delivered.count("handoff: ship the queue"), 1)
+        self.assertNotIn("Cairn is the only memory", delivered)
+        self.assertEqual(provider.prefetch("later"), "")
+        prompts = [body for event, body in self.requests if event == "UserPromptSubmit"]
+        self.assertEqual(len(prompts), 2)
+        self.assertTrue(all(body.get("system_prompt_instruction") is True for body in prompts))
+
 
 class CommandLine(Hermes):
     def test_system_instruction_uses_the_bound_cwd_before_first_turn(self):
@@ -182,7 +209,7 @@ class CommandLine(Hermes):
                                                          "gateway": False})])
         self.assertEqual(self.instruction_timeouts, [2])
         provider.on_turn_start(1, "first prompt")
-        self.assertEqual(provider.prefetch("first prompt"), "brief card\nrecall")
+        self.assertEqual(provider.prefetch("first prompt"), "recall")
         self.instruction_output = '{"instruction":null}'
         self.assertIn("Cairn tools", provider.system_prompt_block())
         self.instruction_output = '{"instruction":404}'
@@ -226,7 +253,7 @@ class CommandLine(Hermes):
         self.assertTrue(all(body["cwd"] == "/repo" and body["session_id"] == "host-session"
                             for _, body in self.requests))
         self.assertEqual(self.requests[-1][1]["user_message"], "first prompt")
-        self.assertEqual(provider.prefetch("first prompt"), "brief card\nrecall")
+        self.assertEqual(provider.prefetch("first prompt"), "recall")
         self.assertEqual(provider.prefetch("again"), "")
         provider.on_turn_start(2, "second prompt")
         self.assertEqual(self.events()[-1], "UserPromptSubmit")
@@ -241,6 +268,7 @@ class CommandLine(Hermes):
         before = len(self.requests)
         provider.on_session_switch("compressed-child", parent_session_id="host-session", reset=False,
                                    reason="compression")
+        # Compression queues the restored brief; the next prefetch is what the model sees.
         provider.on_turn_start(3, "after compression")
         self.assertEqual(self.events()[before:], ["UserPromptSubmit"])
         self.assertEqual(self.requests[-1][1]["session_id"], "compressed-child")
@@ -259,11 +287,28 @@ class CommandLine(Hermes):
             provider.on_turn_start(1, "resumed")
             self.assertEqual(self.events()[-2:], ["SessionStart", "UserPromptSubmit"])
 
+    def test_compression_restores_the_brief_on_the_next_prefetch(self):
+        # After compression, prefetch delivers the restored brief once into the model context.
+        provider = self.provider()
+        provider.on_turn_start(1, "first prompt")
+        self.assertEqual(provider.prefetch("first prompt"), "recall")
+        self.assertEqual(provider.on_pre_compress([{"role": "user", "content": "x"}]), "")
+        provider.on_session_switch(
+            "compressed-child", parent_session_id="host-session", reason="compression")
+        text = provider.prefetch("after compression")
+        self.assertTrue(text.startswith("Restored after compaction."), text)
+        self.assertIn("src/latch.rs", text)
+        event, body = self.requests[-1]
+        self.assertEqual(event, "SessionStart")
+        self.assertEqual(body["source"], "compact")
+        self.assertEqual(body["session_id"], "host-session")
+        self.assertEqual(provider.prefetch("later"), "")
+
     def test_brief_waits_for_the_first_prefetch_after_a_trivial_prompt(self):
         provider = self.provider()
         provider.on_turn_start(1, "hi")  # Hermes skips prefetch for a trivial prompt.
         provider.on_turn_start(2, "real question")
-        self.assertEqual(provider.prefetch("real question"), "brief card\nrecall")
+        self.assertEqual(provider.prefetch("real question"), "recall")
         self.assertEqual(self.events().count("SessionStart"), 1)
 
     def test_tools_mirror_mcp_and_run_through_the_cli(self):
@@ -361,7 +406,7 @@ class CommandLine(Hermes):
         self.bound.clear()
         older_hermes = self.provider("live", agent_context=None)
         older_hermes.on_turn_start(1, "interactive")
-        self.assertEqual(older_hermes.prefetch("interactive"), "brief card\nrecall")
+        self.assertEqual(older_hermes.prefetch("interactive"), "recall")
 
 
 class Gateway(Hermes):
@@ -427,7 +472,7 @@ class Gateway(Hermes):
         self.assertEqual(self.requests, [])
 
         self.route("new_platform-2")
-        self.assertEqual(self.turn(provider), "brief card\nrecall")
+        self.assertEqual(self.turn(provider), "recall")
         self.assertEqual(self.turn(provider), "recall")
         provider.handle_tool_call("memory_search", {"query": "needle", "project": "E2E Hermes", "owner": "sender-id"})
         event, request = self.requests[-1]
@@ -442,19 +487,34 @@ class Gateway(Hermes):
             provider.handle_tool_call(skill["name"], dict(args, project="unwanted", context={"chat": "raw"}))
             event, request = self.requests[-1]
             self.assertEqual((event, request["skill_tool"], request["arguments"]), ("ChatSkill", skill["name"], args))
-        provider.handle_tool_call("memory_save", {"kind": "note", "title": "t", "summary": "s", "sender": "raw"})
+        provider.handle_tool_call("memory_save", {
+            "kind": "fact", "title": "t", "summary": "s", "reason": "holds in this chat", "sender": "raw"})
         self.assertEqual(self.requests[-1][0], "ChatSave")
-        self.assertEqual(self.requests[-1][1]["arguments"], {"kind": "note", "title": "t", "summary": "s"})
+        self.assertEqual(self.requests[-1][1]["arguments"], {
+            "kind": "fact", "title": "t", "summary": "s", "reason": "holds in this chat"})
         save = next(schema for schema in schemas if schema["name"] == "memory_save")
         self.assertIn("Extra context goes in detail.", save["description"])
+        self.assertNotIn("preference", save["parameters"]["properties"]["kind"]["enum"])
+        self.assertNotIn("note", save["parameters"]["properties"]["kind"]["enum"])
+        self.assertIn("reason", save["parameters"]["required"])
+        self.assertNotIn("example", save["parameters"]["properties"]["fields"]["properties"])
+        self.assertIn("exceptions", save["parameters"]["properties"]["fields"]["properties"])
+        self.assertIn("Save a personal rule without a project. Put an example in detail.", save["description"])
         detail = save["parameters"]["properties"]["detail"]
         self.assertEqual(detail["type"], "string")
         self.assertEqual(detail["maxLength"], 8000)
         self.assertNotIn("detail", save["parameters"]["required"])
+        mcp_save = next(tool for tool in TOOLS if tool["name"] == "memory_save")
+        mcp_when = mcp_save["inputSchema"]["properties"]["applies_when"]
+        batch_when = mcp_save["inputSchema"]["properties"]["items"]["items"]["properties"]["applies_when"]
+        self.assertEqual(batch_when, mcp_when)
+        self.assertEqual(save["parameters"]["properties"]["applies_when"], mcp_when)
         provider.handle_tool_call("memory_save", {
-            "kind": "note", "title": "t", "summary": "s", "detail": "extra context", "sender": "raw"})
+            "kind": "fact", "title": "t", "summary": "s", "reason": "holds in this chat",
+            "detail": "extra context", "sender": "raw"})
         self.assertEqual(self.requests[-1][1]["arguments"], {
-            "kind": "note", "title": "t", "summary": "s", "detail": "extra context"})
+            "kind": "fact", "title": "t", "summary": "s", "reason": "holds in this chat",
+            "detail": "extra context"})
         transport = json.dumps(self.requests)
         for value in ["chat-transport-id", "user-owner", "sender-id", "sender_id_hash", "project_id"]:
             self.assertNotIn(value, transport)
@@ -520,7 +580,7 @@ class Gateway(Hermes):
         self.assertEqual(self.requests[-1][1]["session_id"], first["session_id"])
         self.assertEqual(self.requests[-1][1]["chat_context"], same["chat_context"])
         self.route("discord", "raw-thread-1", "thread", "actor1", "raw-thread-1", "raw-channel")
-        self.assertEqual(self.turn(self.provider()), "brief card\nrecall")
+        self.assertEqual(self.turn(self.provider()), "recall")
         self.assertNotEqual(first["session_id"], self.requests[-1][1]["session_id"])
 
     def finalize(self, session="host-session", reason="new_session", new="fresh"):
@@ -555,7 +615,7 @@ class Gateway(Hermes):
         self.assertEqual(self.events().count("SessionEnd"), 1)
         self.route(session="fresh")
         provider = self.provider("fresh")
-        self.assertEqual(self.turn(provider), "brief card\nrecall")
+        self.assertEqual(self.turn(provider), "recall")
         second = self.requests[-1][1]["session_id"]
         self.assertNotEqual(second, first)
         before = len(self.requests)
@@ -579,7 +639,7 @@ class Gateway(Hermes):
         third = self.requests[-1][1]["session_id"]
         self.finalize("third", reason="shutdown", new=None)
         self.route(session="fourth")
-        self.assertEqual(self.turn(self.provider("fourth")), "brief card\nrecall")
+        self.assertEqual(self.turn(self.provider("fourth")), "recall")
         self.assertEqual([(event, body["session_id"]) for event, body in self.requests[-4:-2]],
                          [("Stop", third), ("SessionEnd", third)])
         self.end("third")
@@ -599,7 +659,7 @@ class Gateway(Hermes):
         self.assertEqual(self.events()[-2:], ["Stop", "SessionEnd"])
         self.assertEqual(self.requests[-1][1]["session_id"], first)
         self.route(session="fresh")
-        self.assertEqual(self.turn(provider), "brief card\nrecall")
+        self.assertEqual(self.turn(provider), "recall")
         self.assertNotEqual(self.requests[-1][1]["session_id"], first)
 
     def test_terminal_recall_and_background_turns(self):
@@ -631,6 +691,25 @@ class Gateway(Hermes):
         self.bound["HERMES_CRON_SESSION"] = "1"
         self.assertEqual(self.turn(provider), "")
         self.assertEqual(len(self.requests), before)
+
+    def test_d9_chat_1_reset_switches_room_and_drops_the_previous_scope(self):
+        # D9-CHAT-1. Reset, then the other room: a new session and a different chat hash.
+        # Coding (no chat scope) is the server journey; this is the adapter ordering.
+        self.route("telegram", "group-a", "group", session="room-a")
+        provider = self.provider("room-a")
+        self.turn(provider)
+        first = self.requests[-1][1]
+        self.end("room-a")
+        provider.on_session_end([])
+        self.finalize("room-a", new="room-b")
+        self.route("telegram", "group-b", "group", session="room-b")
+        provider = self.provider("room-b")
+        self.turn(provider)
+        second = self.requests[-1][1]
+        self.assertNotEqual(first["chat_context"]["chat_id_hash"], second["chat_context"]["chat_id_hash"])
+        self.assertNotEqual(first["session_id"], second["session_id"])
+        self.assertNotIn("group-a", json.dumps(self.requests))
+        self.assertNotIn("group-b", json.dumps(self.requests))
 
     def test_provider_without_the_plugin_load_keeps_chat_memory_off(self):
         sys.modules.pop("_cairn_memory_hermes", None)

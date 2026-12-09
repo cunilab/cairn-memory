@@ -3,7 +3,11 @@ use crate::auth::{Agent, Caller};
 use crate::error::{ApiError, ApiResult};
 use axum::Json;
 use axum::extract::{Query, State};
+use axum::http::HeaderMap;
+use axum::http::header::USER_AGENT;
+use cairn_core::account::{ClientKind, parse_user_agent, version_older};
 use cairn_core::capture::{ChatContext, WorkContext, redact_sensitive_content};
+use cairn_core::instructions::MAX_INSTRUCTION_BYTES;
 use cairn_core::memory::{Kind, Relation, Scope};
 use cairn_core::project::model::TEST_PROJECT_ABOUT;
 use cairn_core::retrieve::brief::BriefBudget;
@@ -12,12 +16,55 @@ use cairn_core::retrieve::filter::Filter;
 use cairn_core::retrieve::graph::{Graph, GraphFilter};
 use cairn_core::retrieve::pack::{BUDGET_DEFAULT, Cards};
 use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, should_recall};
+use cairn_store::retrieve::RecallFacts;
 use cairn_store::usage::Lookup;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 const MAX_LIMIT: usize = 20;
 const RECALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
+/// Command-recall input byte bound. A longer command fact is omitted by the hook and refused here.
+const COMMAND_RECALL_MAX_BYTES: usize = 800;
+
+/// The current request's integration, and only when the client says it is the hook.
+fn hook_agent(headers: &HeaderMap) -> Option<String> {
+    let info = headers
+        .get(USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_user_agent)?;
+    if info.kind != Some(ClientKind::Hook) {
+        return None;
+    }
+    info.agent
+}
+
+/// One line for a hook whose Cairn client is older than this server.
+/// Hermes caches the instruction in its system prompt, so it is not reminded here.
+/// The configured text is never cut to make the line fit.
+fn update_reminder(headers: &HeaderMap, instruction: &str) -> Option<String> {
+    if instruction.is_empty() {
+        return None;
+    }
+    let info = headers
+        .get(USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_user_agent)?;
+    if info.kind != Some(ClientKind::Hook) || info.agent.as_deref() == Some("hermes") {
+        return None;
+    }
+    let client = info.version.as_deref()?;
+    if !version_older(client, crate::VERSION) {
+        return None;
+    }
+    let reminder = format!(
+        "Cairn {client} is older than the server {}. Ask the user to run cairn update.",
+        crate::VERSION
+    );
+    if instruction.len() + 1 + reminder.len() > MAX_INSTRUCTION_BYTES {
+        return None;
+    }
+    Some(reminder)
+}
 
 fn five() -> usize {
     5
@@ -39,6 +86,13 @@ pub struct Search {
     /// Calibration only: honoured when the server runs with `CAIRN_DEBUG_SCORES=1`.
     #[serde(default)]
     debug: bool,
+    /// Replaces the 0.05 vote coefficient for this response. Honoured only with `debug` and
+    /// `CAIRN_DEBUG_SCORES=1`. Omitted from the agent tool schema.
+    #[serde(default)]
+    vote_coeff: Option<f32>,
+    /// Replaces the 0.02 proof coefficient for this response. Same gate as `vote_coeff`.
+    #[serde(default)]
+    proof_coeff: Option<f32>,
     /// Inclusive ISO date or timestamp. Not read from the query text.
     #[serde(default)]
     recorded_from: Option<String>,
@@ -63,6 +117,9 @@ pub struct Brief {
     recent_files: Vec<String>,
     #[serde(default)]
     extended_brief: bool,
+    /// The host compacted the chat and is asking for the brief again.
+    #[serde(default)]
+    compact: bool,
 }
 
 #[derive(Deserialize)]
@@ -158,24 +215,62 @@ pub async fn search(
         projects,
         ..Filter::default()
     };
-    if body.debug && state.debug_scores {
+    if let Some(coeff) = body.vote_coeff
+        && !coeff.is_finite()
+    {
+        return Err(ApiError::invalid("vote_coeff must be finite"));
+    }
+    if let Some(coeff) = body.proof_coeff
+        && !coeff.is_finite()
+    {
+        return Err(ApiError::invalid("proof_coeff must be finite"));
+    }
+    // The grid overrides one response. Anything else, including a debug flag with no
+    // coefficients, keeps today's path.
+    let debug_weights = body.debug
+        && state.debug_scores
+        && (body.vote_coeff.is_some() || body.proof_coeff.is_some());
+    if body.debug && state.debug_scores && !debug_weights {
         let trace = state
             .store
             .score_trace(&account.person_id, &body.query, vector.as_deref(), &filter)
             .await?;
         return Ok(Json(json!({"trace": trace})));
     }
-    let cards: Cards = state
-        .store
-        .search(
-            &account.person_id,
-            &body.query,
-            vector.as_deref(),
-            body.limit.clamp(1, MAX_LIMIT),
-            body.budget.unwrap_or(BUDGET_DEFAULT),
-            &filter,
-        )
-        .await?;
+    let limit = body.limit.clamp(1, MAX_LIMIT);
+    let budget = body.budget.unwrap_or(BUDGET_DEFAULT);
+    let cards: Cards = if debug_weights {
+        state
+            .store
+            .search_weighted(
+                &account.person_id,
+                &body.query,
+                vector.as_deref(),
+                limit,
+                budget,
+                &filter,
+                Some((
+                    body.vote_coeff.unwrap_or(0.05),
+                    body.proof_coeff.unwrap_or(0.02),
+                )),
+            )
+            .await?
+    } else {
+        state
+            .store
+            .search(
+                &account.person_id,
+                &body.query,
+                vector.as_deref(),
+                limit,
+                budget,
+                &filter,
+            )
+            .await?
+    };
+    if debug_weights {
+        return Ok(Json(json!(cards)));
+    }
     let reply = json!(cards);
     let hits: Vec<cairn_store::trace::TraceHit> = cards
         .results
@@ -258,6 +353,7 @@ async fn chat_project(
 pub async fn brief(
     State(state): State<AppState>,
     Agent(account): Agent,
+    headers: HeaderMap,
     Json(body): Json<Brief>,
 ) -> Result<Json<Value>, ApiError> {
     let mut context = body.context.unwrap_or_default();
@@ -301,8 +397,13 @@ pub async fn brief(
             .store
             .effective_instructions(&account.person_id, context.project_id.as_deref())
             .await?;
+        let mut session_instruction = instructions.session_instruction.text;
+        if let Some(reminder) = update_reminder(&headers, &session_instruction) {
+            session_instruction.push(' ');
+            session_instruction.push_str(&reminder);
+        }
         reply["instructions"] = json!({
-            "session_instruction": instructions.session_instruction.text,
+            "session_instruction": session_instruction,
             "stop_nudge": instructions.stop_nudge.text,
         });
     }
@@ -326,7 +427,13 @@ pub async fn brief(
     }
     let brief = state
         .store
-        .brief(&account.person_id, &brief_context, session_id, budget)
+        .brief_for(
+            &account.person_id,
+            &brief_context,
+            session_id,
+            budget,
+            body.compact,
+        )
         .await?;
     let hit = !brief.text.is_empty();
     reply["brief"] = json!(brief.text);
@@ -367,6 +474,7 @@ pub async fn brief(
 pub async fn topic(
     State(state): State<AppState>,
     Agent(account): Agent,
+    headers: HeaderMap,
     Json(body): Json<Topic>,
 ) -> Result<Json<Value>, ApiError> {
     if body.path.trim().is_empty() {
@@ -376,11 +484,12 @@ pub async fn topic(
         chat_project(&state, &account.person_id, body.context.unwrap_or_default()).await?;
     let topic = state
         .store
-        .topic(
+        .topic_in(
             &account.person_id,
             &body.path,
             &context,
             push_session_id(body.session_id.as_deref())?,
+            hook_agent(&headers).as_deref(),
         )
         .await?;
     let reply = json!(topic);
@@ -403,16 +512,24 @@ pub struct CommandRecall {
     command: String,
     error_tail: Option<String>,
     chat: Option<ChatContext>,
+    /// Original command, redacted and whitespace-normalized, before entity truncation.
+    #[serde(default)]
+    command_fact: Option<String>,
 }
 
 pub async fn command_recall(
     State(state): State<AppState>,
     Agent(account): Agent,
+    headers: HeaderMap,
     Json(body): Json<CommandRecall>,
 ) -> ApiResult<Value> {
     push_session_id(Some(&body.session_id))?;
     validate_chat_session(&body.session_id, body.chat.as_ref())?;
-    if body.command.len() > 800
+    if body.command.len() > COMMAND_RECALL_MAX_BYTES
+        || body
+            .command_fact
+            .as_ref()
+            .is_some_and(|fact| fact.len() > COMMAND_RECALL_MAX_BYTES)
         || body
             .error_tail
             .as_ref()
@@ -432,6 +549,11 @@ pub async fn command_recall(
         },
     )
     .await?;
+    let facts = RecallFacts {
+        command: body.command_fact.clone(),
+        agent: hook_agent(&headers),
+        ..RecallFacts::default()
+    };
     let recall = state.store.command_recall_in(
         &account.person_id,
         &body.session_id,
@@ -439,6 +561,7 @@ pub async fn command_recall(
         &body.command,
         body.error_tail.as_deref(),
         work.chat.as_ref(),
+        &facts,
     );
     let text = match tokio::time::timeout(RECALL_TIMEOUT, recall).await {
         Ok(result) => result?,
@@ -459,6 +582,7 @@ pub struct PromptRecall {
 pub async fn prompt_recall(
     State(state): State<AppState>,
     Agent(account): Agent,
+    headers: HeaderMap,
     Json(body): Json<PromptRecall>,
 ) -> ApiResult<Value> {
     push_session_id(Some(&body.session_id))?;
@@ -482,12 +606,13 @@ pub async fn prompt_recall(
         let embedding = vector(&state, &prompt).await;
         state
             .store
-            .prompt_recall(
+            .prompt_recall_in(
                 &account.person_id,
                 &body.session_id,
                 context,
                 &prompt,
                 embedding.as_deref(),
+                hook_agent(&headers).as_deref(),
             )
             .await
     };

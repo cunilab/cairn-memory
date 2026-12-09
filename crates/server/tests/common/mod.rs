@@ -29,6 +29,15 @@ impl App {
         Some(Self { db, state, router })
     }
 
+    /// A server started with `CAIRN_DEBUG_SCORES=1`.
+    pub async fn with_debug_scores() -> Option<Self> {
+        let db = TestDb::new().await?;
+        let mut state = AppState::new(db.store.clone(), None);
+        state.debug_scores = true;
+        let router = router(state.clone());
+        Some(Self { db, state, router })
+    }
+
     /// A server started with `CAIRN_PUBLIC_URL` set.
     pub async fn with_public_url(url: &str) -> Option<Self> {
         let db = TestDb::new().await?;

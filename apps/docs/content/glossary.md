@@ -35,11 +35,11 @@ Verified information about a project, environment, or system.
 
 ### Preference
 
-A person's working convention, such as how they want an agent to handle a choice.
+An old kind. Save a preference as a rule with personal scope, and put examples in detail. Existing preference rows stay searchable and can still be recalled.
 
 ### Note
 
-General context that does not require fields specific to another kind. A note can be saved without a reason.
+General context that does not require fields specific to another kind. Choose a specific kind, for example fact, and provide a reason. Existing notes can still be read and edited.
 
 ### Status (kind)
 
@@ -47,7 +47,15 @@ A memory kind with no fields. It records the current state of one place: the pro
 
 ### Handoff
 
-A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps the uncut source in detail. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps the uncut source in detail. The summary leads with the task and the next step, then the open-item count, the last run, a file count and the date, within 240 characters. A delegated Orca worker, whose first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, does not replace it. If Orca changes that text, the session is treated like any other. When a handoff replaces one that another session wrote after this session started, it stores a [replaced handoff](#replaced-handoff). The brief card adds `Another session also left a handoff: <task> (<id>)`. A session's own checkpoint, an older handoff, and a handoff with the same identity do not. That one stays the one row. A final message can also leave [dead end](#dead-end) lines, `Dead end: what - why`. Those are stored in `dead_ends` and in `detail`. The summary and the brief card do not include them. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+
+### Dead end
+
+A line in the agent's final message, `Dead end: what - why`. Distill stores it in `dead_ends` and in `detail`, capped like next steps. It is not a next step or an open question. The summary and the brief card leave it out. The Stop reminder tells the agent the line. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+
+### Replaced handoff
+
+The handoff a different session wrote after this session started, when this session's handoff replaces it. The new handoff keeps `replaced_handoff` with that id and task, at most 100 characters, and names it in `detail`. The brief card adds `Another session also left a handoff: <task> (<id>)` inside the L1 budget. The summary stays the same. This session's own checkpoint, a handoff older than this session, and a handoff with the same identity store no pointer. That one stays the one row. The replaced row stays superseded and opens by id. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
 
 ### Evidence
 
@@ -63,7 +71,7 @@ An alternate question used to express how someone might look for a memory. Alias
 
 ### Link
 
-A typed edge between memories. Cairn uses relations such as `relates`, `causes`, `fixes`, `depends_on`, `supersedes`, and `contradicts` to connect records and preserve history. Consolidation adds a `relates` link when two memories are at least 0.75 similar. Cross-project promotion uses 0.92.
+A typed edge between memories. Cairn uses relations such as `relates`, `causes`, `fixes`, `depends_on`, `supersedes`, and `contradicts` to connect records and preserve history. Consolidation adds a `relates` link when two memories are at least 0.75 similar. Search does not follow that automatic link. The graph and `memory_get` still show it. A `relates` link a person or an agent recorded, and every other relation, still take part in search. Cross-project promotion uses 0.92.
 
 ### Related
 
@@ -85,11 +93,15 @@ The visibility boundary on a memory: personal, project, or global (the Library).
 
 ### Personal scope
 
-Visible to the owning account. A personal memory saved inside a project applies only there, except a rule or a preference, which applies everywhere. A personal memory saved in a chat stays in that chat, whatever its kind. Search and pins still show all of your own memories. A personal memory tagged to a Hermes chat also has a [chat boundary](#chat-tag).
+Visible to the owning account. Save a preference as a rule with personal scope. Put examples in detail. Existing preference memories remain searchable and eligible for recall. A personal memory saved inside a project applies only there, except a rule or a preference, which applies everywhere. A personal memory saved in a chat stays in that chat, whatever its kind. Search and pins still show your own memories from every project. A held note stays out of search. A personal memory tagged to a Hermes chat also has a [chat boundary](#chat-tag).
 
 ### Applies here
 
-The flag on a personal memory saved inside a project or chat, so that memory applies only in that place. Rules and preferences do not carry it.
+The flag on a personal memory saved inside a project or chat, so that memory applies only in that place. Rules and preferences do not carry it. Existing preference memories remain searchable and eligible for recall.
+
+### Applies when
+
+Optional paths, command prefixes, and agent ids on a memory. Automatic recall requires every supplied dimension to match the event. A missing fact fails a dimension the memory set. Search and the session brief do not use it.
 
 ### Project scope
 
@@ -159,7 +171,7 @@ The usual trust label for a verified record without enough helpful feedback or r
 
 ### Proven
 
-Trust earned through at least two helpful votes or a proof count of at least three from exact repeat saves. Proven records come first in the brief one-liners, ahead of newer ones.
+Trust earned through at least two helpful votes or a proof count of at least three from exact repeat saves. Inside each one-liner group, proven records come first, then the newest. The groups stay status, then rules, then preferences, then other re-learned kinds.
 
 ### Re-learned
 
@@ -167,19 +179,19 @@ A memory saved at least three times. It is listed in the brief one-liners. Fixes
 
 ### Doubted
 
-A trust warning shown after a wrong vote or when a record is stale.
+A trust warning shown after a wrong vote or when an active record carries a stale label.
 
 ### Stale
 
-A record status that lowers its rank and labels it in search. Feedback marks a record stale after one wrong vote from the owner or wrong votes from two people.
+A label on an active record, not a separate status. `stale_cause` is `feedback` or `missing`. The label lowers rank. Search keeps the record and names the cause. Feedback sets `feedback` after one wrong vote from the owner or wrong votes from two people. A cited file that is gone sets `missing`.
 
 ### Active
 
-The record status for a memory that has not been marked stale, superseded, or forgotten.
+The record status for a memory that has not been superseded or forgotten. An active memory can still carry a stale label.
 
 ### Superseded
 
-A record replaced by a newer version through a `supersedes` link. Cairn retains the old record and its old text. Saving the same title and summary with a changed reason or detail creates that new version. An exact duplicate does not. A newer status supersedes the older statuses of the same place. Omitting detail on a reason-only correction keeps the stored detail. An empty detail clears it.
+A record replaced by a newer version through a `supersedes` link. Cairn retains the old record and its old text. Saving the same title and summary with a changed reason or detail creates that new version. An exact duplicate does not. A newer status supersedes the older statuses of the same place. Omitting detail on a reason-only correction keeps the stored detail. An empty detail clears it. It stays replaced while any newer version in the chain remains. It becomes active again only when every newer version is forgotten. Forgetting a middle version does not bring it back.
 
 ### Contradiction
 
@@ -187,7 +199,11 @@ A `contradicts` link records disagreement with another memory without replacing 
 
 ### Forgotten
 
-A record hidden from normal recall by its owner. Age alone does not hide a memory.
+A record hidden from normal retrieval by its owner. The row keeps its title and embedding. Age alone does not hide a memory. Forgetting the current version of a chain restores the nearest older version that no newer version still replaces. A forgotten row stays forgotten. Links stay.
+
+### Held
+
+A note distilled from an automated session, including an Orca worker. It is saved and stays on that session. `memory_get` reports the status `held` and the trust line `held · system note`. Search, the brief, automatic recall, file topics, the neighbour walk, the graph, and the dashboard and health counts leave it out. The Memories list and its search box leave it out until you choose the Held filter. The session page still lists it, and the row shows Held. An agent save of the same note returns this id and makes the row active. A later distill of the same note leaves it held. An explicit `memory_save` is not held. Forget hides it and does not delete it.
 
 ### Feedback
 
@@ -205,11 +221,11 @@ A count of search hits on a memory. It is separate from used (`fetched`), which 
 
 ### Recall
 
-Delivery of relevant stored knowledge to an agent. Recall can happen automatically at session start or during work, or on request through search. [Recall layers](users/memory/layers.md)
+Delivery of relevant stored knowledge to an agent. Recall can arrive on the first prompt, or on Grok's first tool result, and again during work. Search is on request. Startup only records the workspace baseline. [Recall layers](users/memory/layers.md)
 
 ### Session brief
 
-Opening context supplied to a supported agent. Pins (L0) lead. After the checkout handoff, one-line `{id, title}` entries (L1) list the current status, then rules, preferences and re-learned memories. Proven records come first, then the newest. Ceilings are 1,800 bytes and 1,200 bytes. Text is cut at a word boundary with `...`. A hidden project list feeds name recall and is not injected.
+Opening context supplied to a supported agent. Pins (L0) lead. After the checkout handoff, one-line `{id, title}` entries (L1) list the current status, then rules, preferences and re-learned memories. Proven records come first, then the newest. Ceilings are 1,800 bytes and 1,200 bytes. Text is cut at a word boundary with `...`. A hidden project list feeds name recall and is not injected. After compaction the host receives the [restored brief](#restored-brief) once.
 
 ### L0 Identity
 
@@ -217,7 +233,7 @@ Personal and current-project pins, the first part of the brief. They are split e
 
 ### L1 Essential
 
-The second part of the brief: the checkout handoff, then one-line titles for the current status, rules, preferences and re-learned memories (saved at least three times). Proven records come first, then the newest. Plain project decisions and gotchas are not in this list. Many rules can push preferences into the overflow line, `N more rules and preferences (memory_search kind=rule or kind=preference)`.
+The second part of the brief: the checkout handoff, then one-line titles for the current status, rules, preferences and re-learned memories (saved at least three times). Proven records come first, then the newest. When that handoff replaced another session's later handoff, the card adds one line, `Another session also left a handoff: <task> (<id>)`, inside the same budget. Plain project decisions and gotchas are not in this list. Many rules can push preferences into the overflow line, `N more rules and preferences (memory_search kind=rule or kind=preference)`.
 
 ### L2 Contextual
 
@@ -285,6 +301,10 @@ Process observations into candidate notes and handoffs at a checkpoint or sessio
 
 A lifecycle boundary, such as a stop event or pre-compaction, at which Cairn can queue distillation before the session ends.
 
+### Restored brief
+
+The brief a host receives once after it compacts the chat. It starts with "Restored after compaction." When the session has observations, the handoff summary follows, then up to five project paths (`Files: a, b, +N more`). The card is built from those observations and does not wait for distillation. The label and the card add at most 600 bytes. L0 and L1 keep their budgets. If distill has already saved this session's handoff, that handoff is left out of L1 and the card is shown instead. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
+
 ### Job
 
 A persisted background task such as distilling observations, embedding a memory, linking records, or identifying duplicates. [Durable jobs](technical/processing.md#durable-jobs)
@@ -292,6 +312,10 @@ A persisted background task such as distilling observations, embedding a memory,
 ### Outbox
 
 A bounded queue on a device that retries delivery of captured events after transient failures. PostgreSQL on the server remains the authoritative store. [Offline outbox](technical/hooks/index.md#outbox)
+
+### Coding gate
+
+The coding-memory bench that CI runs on every change. A neutral first prompt takes the brief, and the hook score is only the next event. Floors are explicit MRR@5 0.75, recall-all@5 0.75, and weak-empty 0.6667, and hook MRR@5 0.30, recall-all@5 0.35, and weak-empty 0.6667. `unauthorized_shown` must be 0. [Benchmarks](technical/benchmarks.mdx)
 
 ## Skills and integrations
 

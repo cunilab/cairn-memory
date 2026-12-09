@@ -550,8 +550,10 @@ mod tests {
             "items schema missing: {schema}"
         );
         // Item 03 used at most 450 bytes. Item 09 adds at most 200 for aliases. 0.1.16 adds 9
-        // for the status kind.
-        assert!(grown <= 659, "schema grew by {grown}: {schema}");
+        // for the status kind. 0.1.17 adds applies_when on the single save and each batch item.
+        // 0.1.17 gives the batch item the same save-kind enum.
+        // 0.1.17 removes note from both save-kind enums and requires a reason on each batch item.
+        assert!(grown <= 2234, "schema grew by {grown}: {schema}");
         assert!(
             save["description"]
                 .as_str()

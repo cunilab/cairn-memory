@@ -300,13 +300,122 @@ async fn supersedes_and_contradicts_become_links_and_a_status_change() {
         "cannot supersede what you cannot see"
     );
 
-    // Forgetting the newer memory brings the older one back.
+    // A ← B, forget B: A is active again.
     db.store.forget(&me, &new_id).await.unwrap();
     assert_eq!(
         db.store.get(&me, &old).await.unwrap().status,
         Status::Active
     );
 
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn forgetting_a_middle_version_keeps_the_older_one_replaced() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let a = db
+        .store
+        .save(&me, rule("Chain rule A"), &work)
+        .await
+        .unwrap()
+        .id;
+    let mut newer = rule("Chain rule B");
+    newer.supersedes = Some(a.clone());
+    let b = db.store.save(&me, newer, &work).await.unwrap().id;
+    let mut newest = rule("Chain rule C");
+    newest.supersedes = Some(b.clone());
+    let c = db.store.save(&me, newest, &work).await.unwrap().id;
+
+    // A ← B ← C. Forgetting B leaves A replaced while C is current.
+    db.store.forget(&me, &b).await.unwrap();
+    assert_eq!(memory_status(&db.store, &a).await, "superseded");
+    assert_eq!(memory_status(&db.store, &b).await, "forgotten");
+    assert_eq!(memory_status(&db.store, &c).await, "active");
+
+    // Forgetting C, with B already forgotten, brings A back. B stays forgotten.
+    db.store.forget(&me, &c).await.unwrap();
+    assert_eq!(memory_status(&db.store, &a).await, "active");
+    assert_eq!(memory_status(&db.store, &b).await, "forgotten");
+    assert_eq!(memory_status(&db.store, &c).await, "forgotten");
+    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM links WHERE relation = 'supersedes'")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(links, 2, "forget keeps the chain links");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn forgetting_one_of_two_superseders_leaves_the_older_one_replaced() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let a = db
+        .store
+        .save(&me, rule("Fork rule A"), &work)
+        .await
+        .unwrap()
+        .id;
+    let mut left = rule("Fork rule B");
+    left.supersedes = Some(a.clone());
+    let b = db.store.save(&me, left, &work).await.unwrap().id;
+    let d = db
+        .store
+        .save(&me, rule("Fork rule D"), &work)
+        .await
+        .unwrap()
+        .id;
+    sqlx::query(
+        "INSERT INTO links (source_id, target_id, relation, origin) VALUES ($1, $2, 'supersedes', 'agent')",
+    )
+    .bind(&d)
+    .bind(&a)
+    .execute(db.store.pool())
+    .await
+    .unwrap();
+
+    // A is replaced by both B and D. Forgetting B leaves A replaced.
+    db.store.forget(&me, &b).await.unwrap();
+    assert_eq!(memory_status(&db.store, &a).await, "superseded");
+    assert_eq!(memory_status(&db.store, &b).await, "forgotten");
+    assert_eq!(memory_status(&db.store, &d).await, "active");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_supersedes_cycle_does_not_loop_on_forget() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let a = db
+        .store
+        .save(&me, rule("Cycle rule A"), &work)
+        .await
+        .unwrap()
+        .id;
+    let mut newer = rule("Cycle rule B");
+    newer.supersedes = Some(a.clone());
+    let b = db.store.save(&me, newer, &work).await.unwrap().id;
+    sqlx::query(
+        "INSERT INTO links (source_id, target_id, relation, origin) VALUES ($1, $2, 'supersedes', 'agent')",
+    )
+    .bind(&a)
+    .bind(&b)
+    .execute(db.store.pool())
+    .await
+    .unwrap();
+    // A bad cycle must finish, and must not make both rows active.
+    db.store.forget(&me, &b).await.unwrap();
+    assert_eq!(memory_status(&db.store, &b).await, "forgotten");
+    assert_ne!(memory_status(&db.store, &a).await, "active");
     db.finish().await;
 }
 
@@ -557,21 +666,26 @@ async fn a_helpful_vote_takes_back_the_same_persons_wrong_vote() {
         .id;
     assert_eq!(
         db.store.feedback(&owner, &id, Vote::Wrong).await.unwrap(),
-        Status::Stale
+        (Status::Active, Some("feedback".into()))
     );
-    // The owner changes their mind: one vote per person, so the wrong is gone and it is active.
+    // The owner changes their mind: one vote per person, so the wrong is gone and the label clears.
     assert_eq!(
         db.store.feedback(&owner, &id, Vote::Helpful).await.unwrap(),
-        Status::Active
+        (Status::Active, None)
     );
     let memory = db.store.get(&owner, &id).await.unwrap();
     assert_eq!(
-        (memory.status, memory.usage.helpful, memory.usage.wrong),
-        (Status::Active, 1, 0)
+        (
+            memory.status,
+            memory.stale_cause,
+            memory.usage.helpful,
+            memory.usage.wrong
+        ),
+        (Status::Active, None, 1, 0)
     );
-    // A memory that is stale for a missing file is not revived by a vote.
+    // A memory labelled missing is not changed by a vote.
     sqlx::query(
-        "UPDATE memories SET status = 'stale', stale_cause = 'missing' WHERE memory_id = $1",
+        "UPDATE memories SET status = 'active', stale_cause = 'missing' WHERE memory_id = $1",
     )
     .bind(&id)
     .execute(db.store.pool())
@@ -579,7 +693,7 @@ async fn a_helpful_vote_takes_back_the_same_persons_wrong_vote() {
     .unwrap();
     assert_eq!(
         db.store.feedback(&owner, &id, Vote::Helpful).await.unwrap(),
-        Status::Stale
+        (Status::Active, Some("missing".into()))
     );
     db.finish().await;
 }
@@ -622,7 +736,7 @@ async fn feedback_moves_status_and_usage() {
 
     assert_eq!(
         db.store.feedback(&member, &a, Vote::Helpful).await.unwrap(),
-        Status::Active
+        (Status::Active, None)
     );
     assert_eq!(db.store.get(&owner, &a).await.unwrap().usage.helpful, 1);
     // Votes count distinct voters: a member repeating a vote changes nothing, a second member's
@@ -630,11 +744,11 @@ async fn feedback_moves_status_and_usage() {
     for _ in 0..3 {
         assert_eq!(
             db.store.feedback(&member, &a, Vote::Helpful).await.unwrap(),
-            Status::Active
+            (Status::Active, None)
         );
         assert_eq!(
             db.store.feedback(&member, &b, Vote::Wrong).await.unwrap(),
-            Status::Active
+            (Status::Active, None)
         );
     }
     let usage = db.store.get(&owner, &b).await.unwrap().usage;
@@ -647,17 +761,18 @@ async fn feedback_moves_status_and_usage() {
         .unwrap();
     assert_eq!(
         db.store.feedback(&second, &b, Vote::Wrong).await.unwrap(),
-        Status::Stale
+        (Status::Active, Some("feedback".into()))
     );
     assert_eq!(db.store.get(&owner, &b).await.unwrap().usage.wrong, 2);
     // One `wrong` from the owner is enough.
     assert_eq!(
         db.store.feedback(&owner, &c, Vote::Wrong).await.unwrap(),
-        Status::Stale
+        (Status::Active, Some("feedback".into()))
     );
+    let labelled = db.store.get(&owner, &c).await.unwrap();
     assert_eq!(
-        db.store.get(&owner, &c).await.unwrap().status,
-        Status::Stale
+        (labelled.status, labelled.stale_cause.as_deref()),
+        (Status::Active, Some("feedback"))
     );
     assert!(
         db.store
@@ -682,7 +797,7 @@ fn unit(index: usize) -> Vec<f32> {
 }
 
 #[tokio::test]
-async fn saving_an_expired_note_again_makes_it_live() {
+async fn legacy_note_with_past_expiry_stays_readable_across_duplicate_save() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -2436,6 +2551,111 @@ async fn a_newer_project_status_supersedes_the_older_one() {
 }
 
 #[tokio::test]
+async fn a_labelled_status_is_superseded_and_its_cause_cleared() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/labelled-status", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let older = db
+        .store
+        .save(
+            &me,
+            status(
+                "Alpha plan still labelled",
+                "The alpha plan is the current project status.",
+                "project",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE memories SET stale_cause = 'missing' WHERE memory_id = $1")
+        .bind(&older.id)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    let newer = db
+        .store
+        .save(
+            &me,
+            status(
+                "Beta plan replaces the label",
+                "The beta plan replaced the labelled alpha status.",
+                "project",
+            ),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert!(!newer.deduplicated);
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memories
+          WHERE project_id = $1 AND kind = 'status' AND status = 'active'",
+    )
+    .bind(&project.project_id)
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(active, 1);
+    assert_eq!(memory_status(&db.store, &newer.id).await, "active");
+    let prior: (String, Option<String>) =
+        sqlx::query_as("SELECT status, stale_cause FROM memories WHERE memory_id = $1")
+            .bind(&older.id)
+            .fetch_one(db.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(prior, ("superseded".into(), None));
+    assert_eq!(
+        supersedes_link(&db.store, &newer.id, &older.id).await,
+        ("supersedes".to_owned(), "system".to_owned())
+    );
+    db.finish().await;
+}
+
+/// Poll `pg_stat_activity` until `blocker` is holding a waiter whose `query` matches, or panic.
+/// The 10-second bound is the observer in `crates/store/tests/fixes.rs`.
+async fn observe_blocked(pool: &sqlx::PgPool, blocker: i32, query: &str, what: &str) -> i32 {
+    match tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let pid: Option<i32> = sqlx::query_scalar(query)
+                .bind(blocker)
+                .fetch_optional(pool)
+                .await
+                .unwrap();
+            if let Some(pid) = pid {
+                break pid;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    {
+        Ok(pid) => pid,
+        Err(_) => panic!("{what}"),
+    }
+}
+
+/// Hold `SHARE` on `usage` so a save blocks at its usage insert, after it has taken earlier locks.
+async fn usage_gate(store: &Store) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
+    let mut gate = store.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE usage IN SHARE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap();
+    (gate, pid)
+}
+
+#[tokio::test]
 async fn two_concurrent_first_statuses_leave_one_active() {
     let Some(db) = TestDb::new().await else {
         return;
@@ -2447,43 +2667,323 @@ async fn two_concurrent_first_statuses_leave_one_active() {
         .await
         .unwrap();
     let work = in_project(&project.project_id);
-    let (first, second) = tokio::join!(
-        db.store.save(
-            &me,
-            status(
-                "Alpha plan for this project",
-                "The alpha plan is the current project status.",
-                "project",
-            ),
-            &work,
-        ),
-        db.store.save(
-            &me,
-            status(
-                "Beta plan for this project",
-                "The beta plan replaced the alpha project status.",
-                "project",
-            ),
-            &work,
-        ),
-    );
-    let first = first.unwrap();
-    let second = second.unwrap();
-    let statuses = [
-        memory_status(&db.store, &first.id).await,
-        memory_status(&db.store, &second.id).await,
-    ];
+    let (gate, gate_pid) = usage_gate(&db.store).await;
+    let store_a = db.store.clone();
+    let me_a = me.clone();
+    let work_a = work.clone();
+    let save_a = tokio::spawn(async move {
+        store_a
+            .save(
+                &me_a,
+                status(
+                    "Alpha plan for this project",
+                    "The alpha plan is the current project status.",
+                    "project",
+                ),
+                &work_a,
+            )
+            .await
+    });
+    let a_pid = observe_blocked(
+        db.store.pool(),
+        gate_pid,
+        "SELECT pid FROM pg_stat_activity \
+          WHERE $1 = ANY(pg_blocking_pids(pid)) \
+            AND query LIKE '%INSERT INTO usage (memory_id) VALUES%' \
+          LIMIT 1",
+        "save A did not reach the usage insert while holding the status lock",
+    )
+    .await;
+    let store_b = db.store.clone();
+    let me_b = me.clone();
+    let work_b = work.clone();
+    let save_b = tokio::spawn(async move {
+        store_b
+            .save(
+                &me_b,
+                status(
+                    "Beta plan for this project",
+                    "The beta plan replaced the alpha project status.",
+                    "project",
+                ),
+                &work_b,
+            )
+            .await
+    });
+    observe_blocked(
+        db.store.pool(),
+        a_pid,
+        "SELECT pid FROM pg_stat_activity \
+          WHERE wait_event_type = 'Lock' AND wait_event = 'advisory' \
+            AND $1 = ANY(pg_blocking_pids(pid)) \
+          LIMIT 1",
+        "save B did not wait on A's status advisory lock",
+    )
+    .await;
+    gate.rollback().await.unwrap();
+    let a = save_a.await.unwrap().unwrap();
+    let b = save_b.await.unwrap().unwrap();
+    assert_eq!(memory_status(&db.store, &b.id).await, "active");
+    assert_eq!(memory_status(&db.store, &a.id).await, "superseded");
     assert_eq!(
-        statuses.iter().filter(|status| *status == "active").count(),
-        1
+        supersedes_link(&db.store, &b.id, &a.id).await,
+        ("supersedes".to_owned(), "system".to_owned())
+    );
+    let edges: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM links WHERE relation = 'supersedes' AND origin = 'system'",
+    )
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(edges, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn concurrent_exact_duplicates_return_one_id() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let fact = || {
+        save_input(serde_json::json!({
+            "kind": "fact",
+            "title": "One shared fact title",
+            "summary": "Both saves name the same personal fact.",
+            "reason": "the overlap test checks one row"
+        }))
+    };
+    let (gate, gate_pid) = usage_gate(&db.store).await;
+    let store_a = db.store.clone();
+    let me_a = me.clone();
+    let work_a = work.clone();
+    let fact_a = fact();
+    let save_a = tokio::spawn(async move { store_a.save(&me_a, fact_a, &work_a).await });
+    let a_pid = observe_blocked(
+        db.store.pool(),
+        gate_pid,
+        "SELECT pid FROM pg_stat_activity \
+          WHERE $1 = ANY(pg_blocking_pids(pid)) \
+            AND query LIKE '%INSERT INTO usage (memory_id) VALUES%' \
+          LIMIT 1",
+        "save A did not reach the usage insert",
+    )
+    .await;
+    let store_b = db.store.clone();
+    let me_b = me.clone();
+    let work_b = work.clone();
+    let fact_b = fact();
+    let save_b = tokio::spawn(async move { store_b.save(&me_b, fact_b, &work_b).await });
+    observe_blocked(
+        db.store.pool(),
+        a_pid,
+        "SELECT pid FROM pg_stat_activity \
+          WHERE $1 = ANY(pg_blocking_pids(pid)) \
+            AND query LIKE '%INSERT INTO memories%' \
+            AND query LIKE '%ON CONFLICT%' \
+          LIMIT 1",
+        "save B did not wait on A's transaction at INSERT ON CONFLICT",
+    )
+    .await;
+    gate.rollback().await.unwrap();
+    let a = save_a.await.unwrap().unwrap();
+    let b = save_b.await.unwrap().unwrap();
+    assert_eq!(a.id, b.id);
+    assert!(
+        !a.deduplicated && b.deduplicated,
+        "the gated insert is new and the waiter is the duplicate: {a:?} {b:?}"
+    );
+    assert_eq!(rows(&db.store).await, 1);
+    let usage: i64 = sqlx::query_scalar("SELECT count(*) FROM usage WHERE memory_id = $1")
+        .bind(&a.id)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(usage, 1);
+    let embed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM jobs WHERE kind = 'embed' AND job_key = $1")
+            .bind(&a.id)
+            .fetch_one(db.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(embed, 1);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn rejected_correction_rolls_back() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = db
+        .store
+        .save(&me, rule("rule a text"), &work)
+        .await
+        .unwrap();
+    let mut next = rule("rule b text");
+    next.supersedes = Some(first.id.clone());
+    let second = db.store.save(&me, next, &work).await.unwrap();
+    let before_rows: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT memory_id, status, identity_hash FROM memories ORDER BY memory_id")
+            .fetch_all(db.store.pool())
+            .await
+            .unwrap();
+    let before_links: i64 = sqlx::query_scalar("SELECT count(*) FROM links")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    let before_jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    let mut back = rule("rule a text");
+    back.supersedes = Some(second.id.clone());
+    let err = db.store.save(&me, back, &work).await.unwrap_err();
+    let StoreError::Validation(message) = err else {
+        panic!("expected validation, got {err}");
+    };
+    assert!(
+        message.contains("older version that was already replaced"),
+        "{message}"
+    );
+    let after_rows: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT memory_id, status, identity_hash FROM memories ORDER BY memory_id")
+            .fetch_all(db.store.pool())
+            .await
+            .unwrap();
+    let after_links: i64 = sqlx::query_scalar("SELECT count(*) FROM links")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    let after_jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(after_rows, before_rows);
+    assert_eq!(after_links, before_links);
+    assert_eq!(after_jobs, before_jobs);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn unchanged_correction_returns_original_and_changed_detail_creates_successor() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let mut first = rule("same rule");
+    first.detail = Some("the stored longer note".into());
+    let old = db.store.save(&me, first, &work).await.unwrap();
+    let mut same = rule("same rule");
+    same.detail = Some("the stored longer note".into());
+    same.supersedes = Some(old.id.clone());
+    let unchanged = db.store.save(&me, same, &work).await.unwrap();
+    assert!(unchanged.deduplicated);
+    assert_eq!(unchanged.id, old.id);
+    assert_eq!(rows(&db.store).await, 1);
+    let kept = db.store.get(&me, &old.id).await.unwrap();
+    assert_eq!(kept.status, Status::Active);
+    assert_eq!(kept.detail, "the stored longer note");
+    assert!(kept.links.is_empty());
+
+    let mut changed = rule("same rule");
+    changed.detail = Some("the longer note is new".into());
+    changed.supersedes = Some(old.id.clone());
+    let successor = db.store.save(&me, changed, &work).await.unwrap();
+    assert!(!successor.deduplicated);
+    assert_ne!(successor.id, old.id);
+    let new_row = db.store.get(&me, &successor.id).await.unwrap();
+    assert_eq!(new_row.status, Status::Active);
+    assert_eq!(new_row.detail, "the longer note is new");
+    let retired = db.store.get(&me, &old.id).await.unwrap();
+    assert_eq!(retired.status, Status::Superseded);
+    assert_eq!(retired.detail, "the stored longer note");
+    assert_eq!(supersedes_links(&db, &successor.id, &old.id).await, 1);
+
+    let mut other = rule("other rule");
+    other.detail = Some("detail that was omitted".into());
+    let kept_detail = db.store.save(&me, other, &work).await.unwrap();
+    let mut reason_only = rule("other rule");
+    reason_only.reason = "the first reason was wrong".into();
+    reason_only.supersedes = Some(kept_detail.id.clone());
+    let omitted = db.store.save(&me, reason_only, &work).await.unwrap();
+    assert!(!omitted.deduplicated);
+    assert_ne!(omitted.id, kept_detail.id);
+    assert_eq!(
+        db.store.get(&me, &omitted.id).await.unwrap().detail,
+        "detail that was omitted"
     );
     assert_eq!(
-        statuses
-            .iter()
-            .filter(|status| *status == "superseded")
-            .count(),
-        1
+        db.store.get(&me, &kept_detail.id).await.unwrap().detail,
+        "detail that was omitted"
     );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_similar_hint_is_advisory_only() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let first = save_near(
+        &db.store,
+        &me,
+        note(
+            "Deploy from the main branch",
+            "Every deploy is cut from main after the checks pass.",
+            "docs/release.md",
+        ),
+        &work,
+        None,
+    )
+    .await;
+    embed(&db.store, &first.id, &basis()).await;
+    let rank_before = rank(&db.store, &first.id).await;
+    let proof_before = db.store.get(&me, &first.id).await.unwrap().proof_count;
+    let again = save_near(
+        &db.store,
+        &me,
+        note(
+            "Ship releases off main",
+            "Deploys are cut from the main branch once checks pass.",
+            "docs/runbook.md",
+        ),
+        &work,
+        Some(near(0.90)),
+    )
+    .await;
+    assert_ne!(again.id, first.id);
+    assert!(!again.deduplicated);
+    let id = &first.id;
+    assert_eq!(
+        again.hints,
+        [format!(
+            "Similar to {id} 'Deploy from the main branch': if this is the same lesson, save again with supersedes={id}; otherwise keep both."
+        )]
+    );
+    assert_eq!(rows(&db.store).await, 2);
+    assert_eq!(memory_status(&db.store, &first.id).await, "active");
+    assert_eq!(memory_status(&db.store, &again.id).await, "active");
+    assert_eq!(rank(&db.store, &first.id).await, rank_before);
+    assert_eq!(rank(&db.store, &again.id).await, "normal");
+    assert_eq!(
+        db.store.get(&me, &first.id).await.unwrap().proof_count,
+        proof_before
+    );
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM links WHERE relation = 'supersedes' AND source_id = ANY($1) AND target_id = ANY($1)",
+    )
+    .bind(vec![first.id.clone(), again.id.clone()])
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(linked, 0);
     db.finish().await;
 }
 

@@ -6,8 +6,9 @@ use crate::error::{ApiError, ApiResult};
 use axum::Json;
 use axum::extract::{Query, State};
 use cairn_core::memory::literal::{self, LiteralMatch};
-use cairn_core::memory::{Kind, Scope, Status, TrustLevel};
+use cairn_core::memory::{Kind, Scope, TrustLevel};
 use cairn_store::console::{ConsoleFilter, ConsoleMatch};
+use cairn_store::memory::StatusFilter;
 use cairn_store::view::{MemoryView, PinQuota};
 use serde::{Deserialize, Serialize};
 
@@ -94,7 +95,7 @@ pub async fn memories(
     let status = query.status.as_deref().filter(|status| !status.is_empty());
     let statuses = match status {
         None => Vec::new(),
-        Some(status) => vec![status.parse::<Status>().map_err(ApiError::invalid)?],
+        Some(status) => vec![status.parse::<StatusFilter>().map_err(ApiError::invalid)?],
     };
     let rows = state
         .store

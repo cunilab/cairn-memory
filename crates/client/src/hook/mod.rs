@@ -35,6 +35,11 @@ use std::time::Duration;
 
 const OBSERVE: &str = "/cairn-memory/observe";
 const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
+/// Orca's dispatched-worker preamble. Leading whitespace is ignored. If Orca changes this text, the session is treated like any other.
+const ORCA_WORKER_PROMPT: &str =
+    "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
+/// `POST /session/command-recall` rejects a command input over this many bytes.
+const COMMAND_RECALL_MAX_BYTES: usize = 800;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// After a request got no answer, further requests are skipped (captures go straight to the
 /// outbox) for this long, so a dead network costs one timeout instead of one per hook call.
@@ -365,6 +370,38 @@ fn names_word(text: &str, name: &str) -> bool {
     })
 }
 
+/// The original shell command, redacted and whitespace-normalized, before entity truncation.
+/// Omitted when redaction would change it or it exceeds the command-recall byte bound.
+fn command_fact(raw: &str) -> Option<String> {
+    let redacted = redact_sensitive_content(raw);
+    if redacted != raw {
+        return None;
+    }
+    let normalized = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() || normalized.len() > COMMAND_RECALL_MAX_BYTES {
+        return None;
+    }
+    Some(normalized)
+}
+
+struct BriefFetch {
+    text: Option<String>,
+    /// The server answered. An empty brief still counts.
+    ok: bool,
+    /// `text` is the configured fallback line, so the caller records that it was shown.
+    fallback: bool,
+}
+
+impl BriefFetch {
+    fn failed(text: Option<String>) -> Self {
+        Self {
+            fallback: text.is_some(),
+            text,
+            ok: false,
+        }
+    }
+}
+
 struct Hook<'a> {
     event: &'a str,
     /// Sent in the user agent so the console knows the device's host.
@@ -402,6 +439,8 @@ impl Hook<'_> {
                     self.note_correction(&capture.content);
                 }
                 let capture_result = self.capture(prompt);
+                // The brief lock is not the session lock, and it covers only this fetch.
+                let brief = self.claimed_brief();
                 let mut recall = self
                     .payload
                     .prompt_text()
@@ -415,13 +454,15 @@ impl Hook<'_> {
                     (recall, name) => recall.or(name),
                 };
                 let mut pending = Vec::new();
+                pending.extend(brief);
                 if self.agent == "grok" && recall.is_some() {
                     self.with_state(|s| s.pending_prompt_recall = recall.take());
                 }
                 if self.event == "PreInvocation" {
-                    pending = self
-                        .with_state(|s| std::mem::take(&mut s.pending_command_recall))
-                        .unwrap_or_default();
+                    pending.extend(
+                        self.with_state(|s| std::mem::take(&mut s.pending_command_recall))
+                            .unwrap_or_default(),
+                    );
                 }
                 pending.extend(recall);
                 if self.agent == "hermes" {
@@ -438,12 +479,12 @@ impl Hook<'_> {
                 }
             }
             "PostToolUse" => {
-                let brief = (self.agent == "grok"
-                    && self
-                        .with_state(|s| !std::mem::replace(&mut s.grok_brief_shown, true))
-                        .unwrap_or(false))
-                .then(|| self.brief())
-                .flatten();
+                let restored = self.restored_after_compact();
+                let brief = if restored.is_some() {
+                    None
+                } else {
+                    self.claimed_brief()
+                };
                 let topic = self.tool()?;
                 let named = self
                     .payload
@@ -465,7 +506,7 @@ impl Hook<'_> {
                 {
                     self.with_state(|s| s.pending_command_recall.push(text));
                 }
-                let text: Vec<_> = [brief, prompt, topic, named, warning, recall]
+                let text: Vec<_> = [restored, brief, prompt, topic, named, warning, recall]
                     .into_iter()
                     .flatten()
                     .collect();
@@ -505,6 +546,10 @@ impl Hook<'_> {
                 }
             }
             "PreCompact" => {
+                // Grok's fixtures send PreCompact, and it drops SessionStart output.
+                if self.agent == "grok" {
+                    self.with_state(|state| state.restore_after_compact = true);
+                }
                 if let Some(generation) = self
                     .with_state(|s| s.worked.then_some(s.generation))
                     .flatten()
@@ -701,21 +746,93 @@ impl Hook<'_> {
         };
         self.with_state(|state| {
             state.baseline_dirty = dirty;
-            state.grok_brief_shown = false;
         });
-        (self.agent != "grok").then(|| self.brief()).flatten()
+        // A normal startup records the baseline and does not fetch the brief. Compaction does,
+        // without taking or clearing the first-prompt claim. Grok drops this output, so the
+        // next tool result carries it.
+        if self.payload.text("source") == Some("compact") {
+            if self.agent == "grok" {
+                self.with_state(|state| state.restore_after_compact = true);
+                return None;
+            }
+            return self.brief(false, true).text;
+        }
+        None
     }
 
-    fn brief(&self) -> Option<String> {
-        let in_system_prompt = self.agent == "hermes"
-            && self.event == "SessionStart"
-            && self.payload.flag("system_prompt_instruction");
-        let body = json!({
+    /// The compact brief, once, on the tool result after Grok's compact signal.
+    fn restored_after_compact(&self) -> Option<String> {
+        if self.agent != "grok" {
+            return None;
+        }
+        let pending = self
+            .with_state(|state| {
+                let pending = state.restore_after_compact;
+                if pending {
+                    state.restore_after_compact = false;
+                }
+                pending
+            })
+            .unwrap_or(false);
+        if !pending {
+            return None;
+        }
+        let fetch = self.brief(false, true);
+        if fetch.ok {
+            // The tool after this one stays empty, including when this was the first brief.
+            self.with_state(|state| state.brief_delivered = true);
+        }
+        fetch.text
+    }
+
+    /// The first non-blank prompt, Antigravity's PreInvocation, or Grok's first tool result.
+    fn claimed_brief(&self) -> Option<String> {
+        let eligible = match (self.agent, self.event) {
+            ("grok", "PostToolUse") => true,
+            ("grok", _) => false,
+            (_, "PreInvocation") => true,
+            (_, "UserPromptSubmit") => self.payload.prompt_text().is_some(),
+            _ => false,
+        };
+        if !eligible {
+            return None;
+        }
+        let Ok(_guard) = state::BriefLock::acquire(&self.state_dir(), &self.key) else {
+            return None;
+        };
+        if self
+            .with_state(|state| state.brief_delivered)
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        let fetch = self.brief(true, false);
+        if fetch.ok {
+            self.with_state(|state| state.brief_delivered = true);
+        } else if fetch.fallback {
+            self.with_state(|state| state.brief_fallback_emitted = true);
+        }
+        fetch.text
+    }
+
+    fn brief(&self, first: bool, compact: bool) -> BriefFetch {
+        let in_system_prompt =
+            self.agent == "hermes" && self.payload.flag("system_prompt_instruction");
+        let mut body = json!({
             "session_id": self.session_id,
             "context": self.work_context(),
             "recent_files": if self.chat.is_some() { Vec::new() } else { git::recent_files(&self.cwd) },
             "extended_brief": true,
         });
+        if compact {
+            body["compact"] = json!(true);
+        }
+        let limit = inject::BRIEF_MAX_BYTES
+            + if compact {
+                cairn_core::process::distill::COMPACTION_CARD_MAX_BYTES
+            } else {
+                0
+            };
         let reply = match self.post("/cairn-memory/session/brief", &body) {
             Ok(reply) => reply,
             Err(error) => {
@@ -724,16 +841,24 @@ impl Hook<'_> {
                     &error,
                 );
                 if in_system_prompt {
-                    return None;
+                    return BriefFetch::failed(None);
                 }
-                if self.chat.is_some() {
-                    return Some(DEFAULT_CHAT_INSTRUCTION.to_owned());
+                let fallback = if self.chat.is_some() {
+                    Some(DEFAULT_CHAT_INSTRUCTION.to_owned())
+                } else {
+                    self.config
+                        .nudge()
+                        .then(|| DEFAULT_SESSION_INSTRUCTION.to_owned())
+                };
+                let already = first
+                    && fallback.is_some()
+                    && self
+                        .with_state(|state| state.brief_fallback_emitted)
+                        .unwrap_or(false);
+                if already {
+                    return BriefFetch::failed(None);
                 }
-                return self
-                    .config
-                    .nudge()
-                    .then_some(DEFAULT_SESSION_INSTRUCTION)
-                    .map(str::to_owned);
+                return BriefFetch::failed(fallback);
             }
         };
         if let Some(check) = reply.get("check").filter(|check| check.is_object()) {
@@ -757,23 +882,21 @@ impl Hook<'_> {
             .get("brief")
             .and_then(Value::as_str)
             .filter(|brief| !brief.is_empty())
-            .map(|brief| {
-                let rendered = inject::render_brief(brief);
-                if rendered.len() <= inject::BRIEF_MAX_BYTES {
+            .and_then(|brief| {
+                let (rendered, titles) = inject::render_brief(brief);
+                let chosen = if rendered.len() <= limit {
                     rendered
                 } else {
                     brief.to_owned()
+                };
+                if chosen.len() > limit {
+                    eprintln!("cairn hook: the brief exceeds {limit} bytes; not injected");
+                    return None;
                 }
-            })
-            .filter(|brief| {
-                let fits = brief.len() <= inject::BRIEF_MAX_BYTES;
-                if !fits {
-                    eprintln!(
-                        "cairn hook: the brief exceeds {} bytes; not injected",
-                        inject::BRIEF_MAX_BYTES
-                    );
+                if !titles.is_empty() {
+                    self.with_state(|state| state.remember_titles(&titles));
                 }
-                fits
+                Some(chosen)
             });
         let resolved = reply
             .get("project_id")
@@ -784,17 +907,24 @@ impl Hook<'_> {
         if let Some(id) = resolved.clone() {
             self.with_state(|s| s.project_id = Some(id));
         }
+        let fallback_shown = first
+            && self
+                .with_state(|state| state.brief_fallback_emitted)
+                .unwrap_or(false);
         let line = if self.chat.is_some() {
             (!in_system_prompt)
                 .then(|| inject::server_text(&reply, "chat_instruction", DEFAULT_CHAT_INSTRUCTION))
+                .filter(|line| !(fallback_shown && line == DEFAULT_CHAT_INSTRUCTION))
         } else if !self.config.nudge() {
             None
         } else {
             let stop = inject::server_text(&reply, "stop_nudge", DEFAULT_STOP_NUDGE);
             self.with_state(|s| s.stop_nudge = Some(stop));
-            let mut instruction = (!in_system_prompt).then(|| {
-                inject::server_text(&reply, "session_instruction", DEFAULT_SESSION_INSTRUCTION)
-            });
+            let mut instruction = (!in_system_prompt)
+                .then(|| {
+                    inject::server_text(&reply, "session_instruction", DEFAULT_SESSION_INSTRUCTION)
+                })
+                .filter(|line| !(fallback_shown && line == DEFAULT_SESSION_INSTRUCTION));
             if resolved.is_none() && !self.file_project() {
                 let first = self
                     .with_state(|state| {
@@ -840,10 +970,16 @@ impl Hook<'_> {
             (None, Some(notice)) => Some(notice),
             (line, None) => line,
         };
-        match (brief, line) {
+        let text = match (brief, line) {
             (Some(brief), Some(line)) => Some(format!("{brief}\n{line}")),
-            (Some(brief), None) => Some(brief.to_owned()),
+            (Some(brief), None) => Some(brief),
             (None, line) => line,
+        };
+        // An empty brief is still a successful fetch: the claim is consumed.
+        BriefFetch {
+            text,
+            ok: true,
+            fallback: false,
         }
     }
 
@@ -899,13 +1035,32 @@ impl Hook<'_> {
         std::env::var("CAIRN_SESSION_ORIGIN").ok().as_deref() == Some("automation")
     }
 
+    /// The env, or the session's first user prompt when it is the Orca worker preamble.
+    /// A later prompt, or the same words quoted inside a prompt, does not count.
     fn note_automation(&self) {
-        if Self::env_automated() {
-            self.with_state(|state| state.automated = true);
+        let first_prompt = matches!(self.event, "UserPromptSubmit" | "PreInvocation")
+            .then(|| self.payload.prompt_text().map(str::to_owned))
+            .flatten();
+        if !Self::env_automated() && first_prompt.is_none() {
+            return;
         }
+        let worker = first_prompt
+            .as_deref()
+            .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT));
+        self.with_state(|state| {
+            if Self::env_automated() {
+                state.automated = true;
+            }
+            if first_prompt.is_some() && !state.saw_prompt {
+                state.saw_prompt = true;
+                if worker {
+                    state.automated = true;
+                }
+            }
+        });
     }
 
-    /// Stored only from the env, so a later event still counts after `SessionStart`.
+    /// Stored from the env or the first Orca worker prompt, so a later event still counts.
     fn session_automated(&self) -> bool {
         Self::env_automated() || self.with_state(|state| state.automated).unwrap_or(false)
     }
@@ -920,17 +1075,19 @@ impl Hook<'_> {
     }
 
     /// Keeps the first correction line. An automated or subagent session records none.
+    /// Delivered brief titles are read under the same state lock that stores the line.
     fn note_correction(&self, content: &str) {
         if self.automated() {
             return;
         }
-        let Some(line) = first_correction(content) else {
-            return;
-        };
         self.with_state(|state| {
-            if state.correction.is_none() {
-                state.correction = Some(event::clip(&line, 95));
+            if state.correction.is_some() {
+                return;
             }
+            let Some(line) = first_correction(content, &state.delivered_titles) else {
+                return;
+            };
+            state.correction = Some(event::clip(&line, 95));
         });
     }
 
@@ -1146,7 +1303,7 @@ impl Hook<'_> {
     /// This lookup has a short independent deadline and never queues observations or logs.
     fn command_recall(&self, failed: bool) -> Option<String> {
         let tool = self.payload.tool()?;
-        let command = tool.shell_command()?;
+        let raw = tool.shell_command()?;
         let error_tail = if failed {
             Some(error_tail(
                 tool.failure_text(self.event == "PostToolUseFailure")?,
@@ -1154,7 +1311,8 @@ impl Hook<'_> {
         } else {
             None
         };
-        let command = normalize_command(&redact_sensitive_content(command));
+        let command_fact = command_fact(raw);
+        let command = normalize_command(&redact_sensitive_content(raw));
         if command.is_empty() || command.chars().count() > 200 || self.server_is_down() {
             return None;
         }
@@ -1169,6 +1327,9 @@ impl Hook<'_> {
             "project_id": project_id,
             "error_tail": error_tail,
         });
+        if let Some(fact) = command_fact {
+            body["command_fact"] = json!(fact);
+        }
         if let Some(chat) = &self.chat {
             body["chat"] = json!(chat);
         }
@@ -1325,7 +1486,7 @@ impl Hook<'_> {
         let mut context = self.work_context();
         (context.files, context.commands) = (capture.files, capture.commands);
         context.outside_files = outside_files;
-        // Origin sticks in the jsonb merge, so only an env-marked session may set it.
+        // Origin sticks in the jsonb merge, so only an automated session may set it.
         if self.session_automated() {
             context.origin = Some("automation".to_owned());
         }

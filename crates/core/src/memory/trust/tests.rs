@@ -25,7 +25,7 @@ fn trust_explains_each_level_in_precedence_order() {
     check(&item, TrustLevel::New, "new · system note");
     item.usage.wrong = 1;
     check(&item, TrustLevel::Doubted, "doubted · 1 wrong vote");
-    item.status = Status::Stale;
+    item.status = Status::Active;
     item.stale_cause = Some("feedback".into());
     item.usage.wrong = 2;
     check(&item, TrustLevel::Doubted, "doubted · 2 wrong votes");

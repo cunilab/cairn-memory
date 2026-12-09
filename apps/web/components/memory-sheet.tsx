@@ -63,6 +63,16 @@ const IN_LABEL: Record<string, string> = {
   contradicts: "Contradicts",
 };
 
+function appliesWhenText(value: MemoryView["applies_when"]): string | null {
+  if (!value) return null;
+  const line = (name: string, items: string[] | undefined) =>
+    items && items.length > 0 ? `${name}: ${items.join(", ")}` : "";
+  const text = [line("paths", value.paths), line("commands", value.commands), line("agents", value.agents)]
+    .filter(Boolean)
+    .join("\n");
+  return text || null;
+}
+
 function words(key: string): string {
   const text = key.replaceAll("_", " ");
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -112,7 +122,9 @@ function Lineage({
                   >
                     {link.other?.title ?? otherId}
                   </button>
-                  {link.other ? <StatusBadge status={link.other.status} /> : null}
+                  {link.other ? (
+                    <StatusBadge status={link.other.status} cause={link.other.stale_cause} />
+                  ) : null}
                   {link.auto ? <Badge variant="outline">auto</Badge> : null}
                 </dd>
               );
@@ -168,6 +180,45 @@ function DetailField({ value, onChange }: { value: string; onChange: (value: str
   );
 }
 
+function FieldValue({ value, openId }: { value: unknown; openId?: (id: string) => void }) {
+  if (Array.isArray(value)) {
+    return (
+      <ol className="list-decimal pl-5">
+        {value.map((item, index) => (
+          <li key={index}>{typeof item === "string" ? item : ""}</li>
+        ))}
+      </ol>
+    );
+  }
+  if (value && typeof value === "object" && "task" in value && "id" in value) {
+    const row = value as { task?: unknown; id?: unknown };
+    const task = row.task;
+    const id = row.id;
+    if (typeof task === "string" && typeof id === "string") {
+      return (
+        <>
+          {task}{" "}
+          (
+          {openId ? (
+            <button
+              type="button"
+              className="rounded-sm font-mono text-xs break-all underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+              aria-label={`Open replaced handoff ${id}`}
+              onClick={() => openId(id)}
+            >
+              {id}
+            </button>
+          ) : (
+            id
+          )}
+          )
+        </>
+      );
+    }
+  }
+  return <>{typeof value === "string" ? value : ""}</>;
+}
+
 function Body({
   memory,
   open,
@@ -181,6 +232,7 @@ function Body({
 }) {
   const fields = Object.entries(memory.fields ?? {});
   const evidence = memory.evidence ?? [];
+  const applies = appliesWhenText(memory.applies_when);
   return (
     <div className="flex flex-col gap-4 px-4 pb-6">
       <p id="memory-field-summary" className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{memory.summary}</p>
@@ -219,21 +271,19 @@ function Body({
             <div key={key} id={`memory-field-${key}`}>
               <dt className="text-xs font-medium text-muted-foreground">{words(key)}</dt>
               <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {Array.isArray(value) ? (
-                  <ol className="list-decimal pl-5">
-                    {value.map((item, index) => (
-                      <li key={index}>{item}</li>
-                    ))}
-                  </ol>
-                ) : (
-                  value
-                )}
+                <FieldValue value={value} openId={key === "replaced_handoff" ? open : undefined} />
               </dd>
             </div>
           ))}
         </dl>
       ) : null}
-      {memory.status === "stale" ? (
+      {applies ? (
+        <div id="memory-field-applies-when">
+          <h3 className="text-xs font-medium text-muted-foreground">Applies when</h3>
+          <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{applies}</p>
+        </div>
+      ) : null}
+      {memory.status === "active" && memory.stale_cause ? (
         <Section title="Why stale">
           <p className="text-sm [overflow-wrap:anywhere]">
             {memory.missing_entities.length > 0

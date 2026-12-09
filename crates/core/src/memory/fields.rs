@@ -33,6 +33,22 @@ fn is_empty<T: Blank>(value: &T) -> bool {
     value.blank()
 }
 
+/// The handoff this one replaced, when that handoff was written by another session after this one started.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacedHandoff {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub task: String,
+}
+
+impl Blank for ReplacedHandoff {
+    fn blank(&self) -> bool {
+        self.id.is_empty()
+    }
+}
+
 fn label(
     out: &mut Vec<(&'static str, &'static str, String)>,
     key: &'static str,
@@ -56,29 +72,49 @@ fields_struct!(Procedure { steps: Vec<String>, when: String });
 fields_struct!(Fact { source: String });
 fields_struct!(Preference { example: String });
 fields_struct!(Note {});
-fields_struct!(Handoff { next_steps: Vec<String>, open_questions: Vec<String>, files: Vec<String> });
+fields_struct!(Handoff {
+    next_steps: Vec<String>,
+    open_questions: Vec<String>,
+    files: Vec<String>,
+    dead_ends: Vec<String>,
+    replaced_handoff: ReplacedHandoff
+});
 fields_struct!(StatusFields {});
 
-/// `(key, true when the value is a list of texts)`.
-const DECISION_FIELDS: &[(&str, bool)] = &[
-    ("context", false),
-    ("alternatives", true),
-    ("consequences", false),
-];
-const RULE_FIELDS: &[(&str, bool)] = &[("exceptions", false)];
-const GOTCHA_FIELDS: &[(&str, bool)] = &[("symptom", false), ("cause", false), ("fix", false)];
-const PROCEDURE_FIELDS: &[(&str, bool)] = &[("steps", true), ("when", false)];
-const FACT_FIELDS: &[(&str, bool)] = &[("source", false)];
-const PREFERENCE_FIELDS: &[(&str, bool)] = &[("example", false)];
-const NOTE_FIELDS: &[(&str, bool)] = &[];
-const HANDOFF_FIELDS: &[(&str, bool)] = &[
-    ("next_steps", true),
-    ("open_questions", true),
-    ("files", true),
-];
-const STATUS_FIELDS_SPEC: &[(&str, bool)] = &[];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldKind {
+    Text,
+    List,
+    Object,
+}
 
-fn field_spec(kind: Kind) -> &'static [(&'static str, bool)] {
+/// `(key, how its value is shaped)`.
+const DECISION_FIELDS: &[(&str, FieldKind)] = &[
+    ("context", FieldKind::Text),
+    ("alternatives", FieldKind::List),
+    ("consequences", FieldKind::Text),
+];
+const RULE_FIELDS: &[(&str, FieldKind)] = &[("exceptions", FieldKind::Text)];
+const GOTCHA_FIELDS: &[(&str, FieldKind)] = &[
+    ("symptom", FieldKind::Text),
+    ("cause", FieldKind::Text),
+    ("fix", FieldKind::Text),
+];
+const PROCEDURE_FIELDS: &[(&str, FieldKind)] =
+    &[("steps", FieldKind::List), ("when", FieldKind::Text)];
+const FACT_FIELDS: &[(&str, FieldKind)] = &[("source", FieldKind::Text)];
+const PREFERENCE_FIELDS: &[(&str, FieldKind)] = &[("example", FieldKind::Text)];
+const NOTE_FIELDS: &[(&str, FieldKind)] = &[];
+const HANDOFF_FIELDS: &[(&str, FieldKind)] = &[
+    ("next_steps", FieldKind::List),
+    ("open_questions", FieldKind::List),
+    ("files", FieldKind::List),
+    ("dead_ends", FieldKind::List),
+    ("replaced_handoff", FieldKind::Object),
+];
+const STATUS_FIELDS_SPEC: &[(&str, FieldKind)] = &[];
+
+fn field_spec(kind: Kind) -> &'static [(&'static str, FieldKind)] {
     match kind {
         Kind::Decision => DECISION_FIELDS,
         Kind::Rule => RULE_FIELDS,
@@ -106,17 +142,15 @@ fn kind_title(kind: Kind) -> &'static str {
     }
 }
 
-fn field_list(spec: &[(&str, bool)]) -> String {
+fn field_list(spec: &[(&str, FieldKind)]) -> String {
     if spec.is_empty() {
         return "none".to_owned();
     }
     spec.iter()
-        .map(|(key, list)| {
-            if *list {
-                format!("{key} (list of texts)")
-            } else {
-                format!("{key} (text)")
-            }
+        .map(|(key, kind)| match kind {
+            FieldKind::List => format!("{key} (list of texts)"),
+            FieldKind::Text => format!("{key} (text)"),
+            FieldKind::Object => format!("{key} (object)"),
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -134,22 +168,27 @@ fn check_field_shape(kind: Kind, value: &Value) -> Result<(), Error> {
     };
     let spec = field_spec(kind);
     for (key, item) in object {
-        let Some((_, list)) = spec.iter().find(|(name, _)| *name == key) else {
+        let Some((_, shape)) = spec.iter().find(|(name, _)| *name == key) else {
             return Err(shape_error(
                 kind,
                 &format!("\"{key}\" is not a {} field", kind.as_str()),
                 true,
             ));
         };
-        if *list && !is_text_list(item) {
-            return Err(shape_error(
-                kind,
-                &format!("{key} must be a list of texts, like [\"first\", \"second\"]"),
-                false,
-            ));
-        }
-        if !*list && !item.is_string() {
-            return Err(shape_error(kind, &format!("{key} must be text"), false));
+        let ok = match shape {
+            FieldKind::List => is_text_list(item),
+            FieldKind::Text => item.is_string(),
+            FieldKind::Object => item.is_object(),
+        };
+        if !ok {
+            let problem = match shape {
+                FieldKind::List => {
+                    format!("{key} must be a list of texts, like [\"first\", \"second\"]")
+                }
+                FieldKind::Text => format!("{key} must be text"),
+                FieldKind::Object => format!("{key} must be an object"),
+            };
+            return Err(shape_error(kind, &problem, false));
         }
     }
     Ok(())
@@ -275,6 +314,20 @@ impl Fields {
                 }
                 for item in &value.files {
                     label(&mut out, "files", "Files", item);
+                }
+                for item in &value.dead_ends {
+                    label(&mut out, "dead_ends", "Dead ends", item);
+                }
+                if !value.replaced_handoff.id.is_empty() {
+                    label(
+                        &mut out,
+                        "replaced_handoff",
+                        "Replaced handoff",
+                        &format!(
+                            "{} ({})",
+                            value.replaced_handoff.task, value.replaced_handoff.id
+                        ),
+                    );
                 }
             }
         }

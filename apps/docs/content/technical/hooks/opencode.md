@@ -13,8 +13,9 @@ The native OpenCode V2 plugin integrates with server lifecycle hooks:
 
 - **`execute.before`**: Looks up command warnings prior to shell execution. Queues results because the hook return is void.
 - **`execute.after`**: Captures execution outcomes; adds name recall from a non-Cairn tool result; queues related gotchas and error remedies when commands fail.
-- **Prompt hook**: Analyzes user prompts and queues matching preference or project cards, plus name recall when the prompt names another of your projects.
+- **Prompt hook**: Analyzes user prompts and queues a named preference or personal rule, or another prompt match, plus name recall when the prompt names another of your projects. The prompt callback queues the first brief for the context callback. A context callback before the first prompt initializes the session.
 - **`session.hook("context")`**: Injects queued warnings, prompt cards, and error context into the subsequent model context.
 - **`Stop`**: Checkpoints active work. OpenCode does not support continuing turns from a Stop reminder.
+- **Compaction**: The compaction hook checkpoints with `Stop`, then sends `SessionStart` with source `compact` and puts the [restored brief](../../glossary.md#restored-brief) in the compaction context. It starts with "Restored after compaction." When the session has observations, the handoff summary and up to five file paths follow.
 
 See [Host delivery matrix](index.md#command-recall-by-host) and [OpenCode setup](../../users/agents/opencode.md).

@@ -209,14 +209,14 @@ async fn stats_usage_stale_expiry_and_jobs() {
     sql(
         &app,
         &format!(
-            "UPDATE memories SET status = 'stale', stale_cause = 'missing' WHERE memory_id = '{c}'"
+            "UPDATE memories SET status = 'active', stale_cause = 'missing' WHERE memory_id = '{c}'"
         ),
     )
     .await;
     sql(
         &app,
         &format!(
-            "UPDATE memories SET status = 'stale', stale_cause = 'feedback' WHERE memory_id = '{d}'"
+            "UPDATE memories SET status = 'active', stale_cause = 'feedback' WHERE memory_id = '{d}'"
         ),
     )
     .await;

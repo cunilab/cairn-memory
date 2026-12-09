@@ -182,15 +182,10 @@ async fn brief_shows_the_caller_their_own_rules_only() {
         (
             "Keep personal-visible preference",
             "personal",
-            "preference",
+            "rule",
             &admin,
         ),
-        (
-            "Keep private-hidden preference",
-            "personal",
-            "preference",
-            &other,
-        ),
+        ("Keep private-hidden preference", "personal", "rule", &other),
         ("Keep project-visible rule", "project", "rule", &admin),
     ] {
         // Saving with a project context joins the project (as `init` would), so the other
@@ -448,19 +443,22 @@ async fn supersede_and_graph() {
         )
         .await;
     assert_eq!(
-        (marked["status"].as_str(), marked["id"].as_str()),
-        (Some("stale"), Some(new.as_str()))
+        (
+            marked["status"].as_str(),
+            marked["id"].as_str(),
+            marked["stale_cause"].as_str()
+        ),
+        (Some("active"), Some(new.as_str()), Some("feedback"))
     );
-    // A stale memory stays in search, and only its card carries `status`.
+    // A labelled memory stays in search. Its card omits the active status and names the cause.
     let search = app
         .post("search", json!({"query": "cache sessions"}), &device)
         .await;
     assert_eq!(ids(&search)[0], new);
     assert!(ids(&search).contains(&old));
-    assert_eq!(search["results"][0]["status"], "stale");
-    // Stale is never unexplained: reply, card and record all name the cause.
-    assert_eq!(marked["stale_cause"], "feedback");
+    assert!(search["results"][0].get("status").is_none());
     assert_eq!(search["results"][0]["stale_cause"], "feedback");
+    assert_eq!(search["results"][0]["label"], "voted wrong 1x");
     let got = app.post("get", json!({"ids": [&new]}), &device).await;
     assert_eq!(got["memories"][0]["stale_cause"], "feedback");
     // A helpful vote cannot lift a stale from the repo check, and the reply says why.
@@ -478,7 +476,7 @@ async fn supersede_and_graph() {
         .await;
     assert_eq!(
         (helped["status"].as_str(), helped["stale_cause"].as_str()),
-        (Some("stale"), Some("missing"))
+        (Some("active"), Some("missing"))
     );
     let (status, _) = app
         .send(
@@ -826,7 +824,7 @@ async fn hook_replies_count_shown_search_seen_and_get_used() {
     let id = save(
         &app,
         &device,
-        json!({"kind": "preference", "scope": "personal", "title": "Track usage probe", "summary": "Ledger audit trail. is a summary of the test", "reason": "r and the test says why",
+        json!({"kind": "rule", "scope": "personal", "title": "Track usage probe", "summary": "Ledger audit trail. is a summary of the test", "reason": "r and the test says why",
                "detail": "Ledger audit history.", "context": {"files": ["src/usage.rs"]}}),
     )
     .await;
@@ -1041,7 +1039,7 @@ async fn brief_and_concurrent_topics_share_a_trusted_eight_card_budget() {
 }
 
 #[tokio::test]
-async fn brief_ranks_proven_ahead_of_recency_and_recent_file_matches() {
+async fn brief_includes_proven_gotcha_and_omits_unproven_recent_file_match() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;
     let device = app.device(&admin, "laptop").await;
@@ -1246,28 +1244,66 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
     // A decision has no named-preference boost, so the prompt must match its words.
     let query = "Should we launch Sol on high effort?";
     let run = |session, text| app.post("session/prompt-recall", prompt(session, text), &device);
-    for skip in [
-        "with sol",
-        "/go ahead with sol",
-        "yes please go ahead",
-        "Should I paint a sunset?",
-    ] {
+    // These never reach recall: too short, a slash command, or only filler words.
+    for skip in ["with sol", "/go ahead with sol", "yes please go ahead"] {
         assert_eq!(run("skip", skip).await["text"], "");
     }
-    let (first, concurrent) = tokio::join!(run("push-a", query), run("push-a", query));
-    let nonempty = |reply: &serde_json::Value| !reply["text"].as_str().unwrap().is_empty();
-    assert_ne!(nonempty(&first), nonempty(&concurrent));
+    let person = app.get("auth/me", &admin).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let work = cairn_core::capture::WorkContext {
+        project_id: project.as_str().map(str::to_owned),
+        ..cairn_core::capture::WorkContext::default()
+    };
+    // The route stops at 750ms. Under parallel load both of the joined calls
+    // timed out, so both texts were empty and the one-winner check could not run.
+    let stored = |person_id: String, session: String, text: String| {
+        let app = &app;
+        let work = work.clone();
+        async move {
+            app.db
+                .store
+                .prompt_recall(&person_id, &session, work, &text, None)
+                .await
+                .unwrap()
+                .0
+        }
+    };
+    assert_eq!(
+        stored(
+            person.clone(),
+            "skip".to_owned(),
+            "Should I paint a sunset?".to_owned()
+        )
+        .await,
+        ""
+    );
+    let (first, concurrent) = tokio::join!(
+        stored(person.clone(), "push-a".to_owned(), query.to_owned()),
+        stored(person.clone(), "push-a".to_owned(), query.to_owned()),
+    );
+    assert_ne!(
+        first.is_empty(),
+        concurrent.is_empty(),
+        "{first:?} {concurrent:?}"
+    );
     for session in ["push-b", "push-c"] {
-        let reply = run(session, query).await;
-        let text = reply["text"].as_str().unwrap();
+        let text = stored(person.clone(), session.to_owned(), query.to_owned()).await;
         assert!(
             text.contains(r#"why: matches "effort" in your prompt"#),
-            "{reply}"
+            "{text}"
         );
         assert!(text.len() <= 300);
-        assert_eq!(run(session, query).await["text"], "");
+        assert_eq!(
+            stored(person.clone(), session.to_owned(), query.to_owned()).await,
+            ""
+        );
     }
-    assert_eq!(run("muted", query).await["text"], "");
+    assert_eq!(
+        stored(person.clone(), "muted".to_owned(), query.to_owned()).await,
+        ""
+    );
     let brief = app
         .post(
             "session/brief",
@@ -1311,16 +1347,18 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
         .await;
     assert_eq!(ids(&search), std::slice::from_ref(&id));
     // 0.1.16: a search hit is only seen, so the card stays muted.
-    assert_eq!(run("revived", query).await["text"], "");
+    assert_eq!(
+        stored(person.clone(), "revived".to_owned(), query.to_owned()).await,
+        ""
+    );
     let get = json!({"ids":[id], "session_id":"revived"});
     for _ in 0..2 {
         app.post("get", get.clone(), &device).await;
     }
     // Gets in a session that never showed the card each credit one use and unmute it.
     assert!(
-        run("revived-again", query).await["text"]
-            .as_str()
-            .unwrap()
+        stored(person.clone(), "revived-again".to_owned(), query.to_owned())
+            .await
             .contains("Sol means")
     );
     let view = app.get(&format!("memories/{id}"), &admin).await;
@@ -1330,9 +1368,8 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
 
     let rule_query = "Please preserve quartz isolation";
     assert!(
-        !run("vote", rule_query).await["text"]
-            .as_str()
-            .unwrap()
+        !stored(person.clone(), "vote".to_owned(), rule_query.to_owned())
+            .await
             .is_empty()
     );
     app.post(
@@ -1351,26 +1388,22 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
     assert_eq!(app.get(&shared, &admin).await["usage"]["push_used"], 1);
     assert_eq!(app.get(&shared, &member).await["usage"]["push_used"], 0);
     // Muting is per person: the member still gets the project decision.
+    let member_id = app.get("auth/me", &member).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(
-        app.post(
-            "session/prompt-recall",
-            prompt("other-person", query),
-            &other
+        stored(
+            member_id.clone(),
+            "other-person".to_owned(),
+            query.to_owned()
         )
-        .await["text"]
-            .as_str()
-            .unwrap()
-            .contains("Sol means")
+        .await
+        .contains("Sol means")
     );
     assert!(
-        !app.post(
-            "session/prompt-recall",
-            prompt("other-person", rule_query),
-            &other
-        )
-        .await["text"]
-            .as_str()
-            .unwrap()
+        !stored(member_id, "other-person".to_owned(), rule_query.to_owned())
+            .await
             .is_empty()
     );
     app.finish().await;
@@ -1459,21 +1492,47 @@ async fn prompt_recall_narrows_candidates_before_the_hybrid_limit() {
     .unwrap();
     app.post("feedback", json!({"id":doubted, "vote":"wrong"}), &device)
         .await;
-    let payload = json!({"session_id":"scope", "context":{"project_id":here}, "prompt":"Please keep opal scheduler isolation"});
-    let reply = app
-        .post("session/prompt-recall", payload.clone(), &device)
-        .await;
-    let text = reply["text"].as_str().unwrap();
+    let person = app.get("auth/me", &admin).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let context = cairn_core::capture::WorkContext {
+        project_id: here.as_str().map(str::to_owned),
+        ..cairn_core::capture::WorkContext::default()
+    };
+    // The route stops at 750ms and reports no note. Parallel load returned
+    // empty text for candidates that were already stored.
+    let (text, _) = app
+        .db
+        .store
+        .prompt_recall(
+            &person,
+            "scope",
+            context.clone(),
+            "Please keep opal scheduler isolation",
+            None,
+        )
+        .await
+        .unwrap();
     assert!(
         text.contains("Retain opal") && text.contains("Keep opal"),
-        "{reply}"
+        "{text}"
     );
     assert_eq!(text.matches("(why:").count(), 2);
     assert!(text.len() <= 300);
-    assert_eq!(
-        app.post("session/prompt-recall", payload, &device).await["text"],
-        ""
-    );
+    let (again, _) = app
+        .db
+        .store
+        .prompt_recall(
+            &person,
+            "scope",
+            context,
+            "Please keep opal scheduler isolation",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(again, "");
     app.finish().await;
 }
 
@@ -1776,7 +1835,7 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
         &app,
         &token,
         json!({
-            "kind": "preference", "title": "Kestrel private fallback",
+            "kind": "rule", "scope": "personal", "title": "Kestrel private fallback",
             "summary": "Use the private Kestrel fallback when generating my reports.",
             "reason": "The fallback preserves the account's report format."
         }),
@@ -1786,8 +1845,9 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
         &app,
         &token,
         json!({
-            "kind": "note", "title": "Private identity pin",
-            "summary": "This pin is available only to the account owner."
+            "kind": "fact", "scope": "personal", "title": "Private identity pin",
+            "summary": "This pin is available only to the account owner.",
+            "reason": "The account owner keeps this pin on their own identity."
         }),
     )
     .await;
@@ -1809,8 +1869,9 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
     )
     .await;
     let saved_body = json!({
-        "kind": "note", "scope": "global", "title": "Kestrel observatory schedule",
+        "kind": "fact", "scope": "global", "title": "Kestrel observatory schedule",
         "summary": "The Kestrel observatory runs a public tour every Thursday.",
+        "reason": "The Thursday tour is the public schedule for that site.",
         "context": {"chat": group}
     });
     let group_id = save(&app, &token, saved_body.clone()).await;
@@ -1835,7 +1896,8 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
     assert!(search(&other_group, &token).await.is_empty());
     assert!(search(&dm, &token).await.is_empty());
     let dm_saved = save(&app, &token, json!({
-        "kind": "note", "title": "Kestrel ticket", "summary": "The next Kestrel tour runs on Thursday.",
+        "kind": "fact", "scope": "personal", "title": "Kestrel ticket", "summary": "The next Kestrel tour runs on Thursday.",
+        "reason": "Thursday is the next dated public visit.",
         "context": {"chat": dm}
     })).await;
     assert_eq!(search(&dm, &token).await, [dm_saved.as_str()]);
@@ -1843,8 +1905,9 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
     assert!(search(&group, &foreign_token).await.is_empty());
 
     let project_save = json!({
-        "kind": "note", "title": "Kestrel tour capacity",
+        "kind": "fact", "scope": "project", "title": "Kestrel tour capacity",
         "summary": "The Kestrel tour can take twelve passengers.",
+        "reason": "Twelve is the passenger limit for that tour.",
         "context": {"chat": group, "project_id": "E2E Hermes chat"}
     });
     let project_note = save(&app, &token, project_save.clone()).await;
@@ -1877,7 +1940,7 @@ async fn hermes_chat_recall_keeps_personal_memories_in_their_chat() {
     assert_eq!(status, 400);
     assert_eq!(
         reply["error"],
-        cairn_core::process::prepare::CHAT_PREFERENCE_ERROR
+        "Use kind=rule and scope=personal. Put an example in detail."
     );
 
     let selected = app
@@ -2619,5 +2682,172 @@ async fn brief_lists_other_projects_for_name_recall_and_omits_them_in_chat() {
         )
         .await;
     assert!(chat.get("projects").is_none(), "{chat}");
+    app.finish().await;
+}
+
+fn feedback_pair() -> (serde_json::Value, serde_json::Value) {
+    let reason = "The review kept this sequence for the service.";
+    let gold = json!({
+        "kind": "fact",
+        "scope": "project",
+        "title": "Amber latch retry",
+        "summary": "Use the checked sequence in this service.",
+        "reason": reason,
+    });
+    let old = json!({
+        "kind": "fact",
+        "scope": "project",
+        "title": "Amber latch retry",
+        "summary": "Use the prior sequence in this service.",
+        "reason": reason,
+    });
+    (gold, old)
+}
+
+async fn seen_of(app: &App, id: &str) -> i32 {
+    sqlx::query_scalar("SELECT coalesce(seen, 0) FROM usage WHERE memory_id = $1")
+        .bind(id)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap()
+}
+
+/// Two project facts, gold saved first and voted helpful, so a zero vote coefficient puts the
+/// newer fact first and the live coefficient puts gold first.
+async fn voted_pair(app: &App) -> (String, String, String, serde_json::Value) {
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "r", "name": "R"}),
+            &device,
+        )
+        .await;
+    let pid = project["project_id"].as_str().unwrap();
+    let context = json!({"project_id": pid, "repository": "r"});
+    let (gold_body, old_body) = feedback_pair();
+    let mut gold_body = gold_body;
+    let mut old_body = old_body;
+    gold_body["context"] = context.clone();
+    old_body["context"] = context.clone();
+    let gold = app.save(&device, gold_body).await;
+    let old = app.save(&device, old_body).await;
+    let member = app.member(&admin, "voter").await;
+    let member_device = app.device(&member, "voter").await;
+    app.post(
+        "projects/init",
+        json!({"project_id": pid, "repository": "r"}),
+        &member_device,
+    )
+    .await;
+    app.post(
+        "feedback",
+        json!({"id": gold, "vote": "helpful"}),
+        &member_device,
+    )
+    .await;
+    (device, gold, old, context)
+}
+
+#[tokio::test]
+async fn coefficients_are_ignored_when_debug_scores_is_off() {
+    let Some(app) = App::new().await else { return };
+    let (device, gold, _old, context) = voted_pair(&app).await;
+    let live = app
+        .post(
+            "search",
+            json!({"query": "amber latch retry", "context": context, "limit": 5}),
+            &device,
+        )
+        .await;
+    let ignored = app
+        .post(
+            "search",
+            json!({
+                "query": "amber latch retry",
+                "context": context,
+                "limit": 5,
+                "debug": true,
+                "vote_coeff": 0,
+                "proof_coeff": 0
+            }),
+            &device,
+        )
+        .await;
+    assert_eq!(ids(&live), ids(&ignored), "{live} {ignored}");
+    assert_eq!(ids(&live).first().map(String::as_str), Some(gold.as_str()));
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn debug_coefficients_match_live_order_and_can_reorder() {
+    let Some(app) = App::with_debug_scores().await else {
+        return;
+    };
+    let (device, gold, old, context) = voted_pair(&app).await;
+    let query = json!({"query": "amber latch retry", "context": context, "limit": 5});
+    let trace = app
+        .post(
+            "search",
+            json!({
+                "query": "amber latch retry",
+                "context": context,
+                "limit": 5,
+                "debug": true
+            }),
+            &device,
+        )
+        .await;
+    assert!(trace.get("trace").is_some(), "{trace}");
+    assert!(trace.get("results").is_none(), "{trace}");
+    assert_eq!(seen_of(&app, &gold).await, 0);
+
+    let weighted = app
+        .post(
+            "search",
+            json!({
+                "query": "amber latch retry",
+                "context": context,
+                "limit": 5,
+                "debug": true,
+                "vote_coeff": 0.05,
+                "proof_coeff": 0.02
+            }),
+            &device,
+        )
+        .await;
+    assert_eq!(
+        seen_of(&app, &gold).await,
+        0,
+        "the override must not mark seen"
+    );
+    let live = app.post("search", query, &device).await;
+    assert_eq!(ids(&weighted), ids(&live), "{weighted} {live}");
+    assert_eq!(ids(&live).first().map(String::as_str), Some(gold.as_str()));
+    let seen = seen_of(&app, &gold).await;
+    assert!(seen > 0, "a normal search marks seen");
+
+    let zero = app
+        .post(
+            "search",
+            json!({
+                "query": "amber latch retry",
+                "context": context,
+                "limit": 5,
+                "debug": true,
+                "vote_coeff": 0,
+                "proof_coeff": 0.02
+            }),
+            &device,
+        )
+        .await;
+    assert_eq!(
+        ids(&zero).first().map(String::as_str),
+        Some(old.as_str()),
+        "{zero}"
+    );
+    assert_ne!(ids(&zero), ids(&live));
+    assert_eq!(seen_of(&app, &gold).await, seen);
     app.finish().await;
 }

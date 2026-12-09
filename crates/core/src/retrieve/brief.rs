@@ -1,7 +1,7 @@
 //! Bounded session-start layers and file, command and prompt recall cards.
 
 use crate::memory::validate::{SUMMARY_SUGGESTED, TITLE_SUGGESTED, card_text};
-use crate::memory::{Fields, Kind, Memory, PROVEN_HELPFUL, PROVEN_SAVES, Scope, Status};
+use crate::memory::{Fields, Kind, Memory, PROVEN_HELPFUL, PROVEN_SAVES, Scope};
 use serde_json::json;
 
 /// UTF-8 bytes, including section labels and the data fence.
@@ -483,7 +483,7 @@ fn render_layer(
             break;
         }
         let comma = usize::from(!text.ends_with('['));
-        // A handoff (rendered first) fits its task, tail and one next step and still leaves a note's room.
+        // A handoff is rendered first. Its card uses the same rungs as any other memory.
         let cap = if memory.kind == Kind::Handoff {
             520
         } else {
@@ -519,8 +519,8 @@ fn brief_card(memory: &Memory, now: i64, room: usize) -> Option<String> {
         "age": card_age(memory.created_at, now),
         "why": why,
     });
-    if memory.status == Status::Stale {
-        card["status"] = json!(memory.status);
+    if memory.stale_cause.is_some() {
+        card["status"] = json!("stale");
     }
     // Fit the next highest-ranked card before falling through to lower-ranked cards.
     // Cards show at most the suggested sizes; the byte ladder then fits them into the brief.
@@ -528,57 +528,46 @@ fn brief_card(memory: &Memory, now: i64, room: usize) -> Option<String> {
         card_text(&memory.title, TITLE_SUGGESTED),
         card_text(&memory.summary, SUMMARY_SUGGESTED),
     );
-    for (title, summary, items) in [(96, 240, 2), (72, 120, 1), (48, 60, 0), (32, 0, 0)] {
-        let mut card = card.clone();
-        card["title"] = json!(bounded(&full_title, title));
-        if summary > 0 {
-            // Every rung is within the suggested size, so a handoff cuts its own task instead.
-            card["summary"] = json!(if memory.kind == Kind::Handoff {
-                handoff_summary(&memory.summary, summary)
-            } else {
-                bounded(&full_summary, summary).into_owned()
-            });
+    let pointer = match &memory.fields {
+        Fields::Handoff(handoff) if !handoff.replaced_handoff.id.is_empty() => Some(format!(
+            "Another session also left a handoff: {} ({})",
+            handoff.replaced_handoff.task, handoff.replaced_handoff.id
+        )),
+        _ => None,
+    };
+    // The pointer line stays inside the same card budget. A card that cannot fit it still shows.
+    for with_pointer in [pointer.is_some(), false] {
+        if with_pointer && pointer.is_none() {
+            continue;
         }
-        if items > 0
-            && let Fields::Handoff(handoff) = &memory.fields
-        {
-            let take = |list: &[String]| {
-                list.iter()
-                    .take(items)
-                    .map(|s| bounded(s, 120).into_owned())
-                    .collect::<Vec<_>>()
-            };
-            card["next_steps"] = json!(take(&handoff.next_steps));
-            card["open_questions"] = json!(take(&handoff.open_questions));
-        }
-        let record = card.to_string().replace('`', "\\u0060");
-        if record.len() <= room {
-            return Some(record);
+        for (title, summary, items) in [(96, 240, 2), (72, 120, 1), (48, 60, 0), (32, 0, 0)] {
+            let mut card = card.clone();
+            card["title"] = json!(bounded(&full_title, title));
+            if summary > 0 {
+                card["summary"] = json!(bounded(&full_summary, summary).into_owned());
+            }
+            if items > 0
+                && let Fields::Handoff(handoff) = &memory.fields
+            {
+                let take = |list: &[String]| {
+                    list.iter()
+                        .take(items)
+                        .map(|s| bounded(s, 120).into_owned())
+                        .collect::<Vec<_>>()
+                };
+                card["next_steps"] = json!(take(&handoff.next_steps));
+                card["open_questions"] = json!(take(&handoff.open_questions));
+            }
+            if with_pointer {
+                card["replaced"] = json!(pointer.as_deref().unwrap_or_default());
+            }
+            let record = card.to_string().replace('`', "\\u0060");
+            if record.len() <= room {
+                return Some(record);
+            }
         }
     }
     None
-}
-
-/// A distilled handoff summary (`Task: <request>. Edited ...; last run ...; N open items; last
-/// activity <date>.`) within `bytes`: the task is cut first, so the files, last run and counts stay.
-fn handoff_summary(summary: &str, bytes: usize) -> String {
-    let split = summary.strip_prefix("Task: ").and_then(|rest| {
-        [". Edited ", ". No project files edited"]
-            .iter()
-            .find_map(|tail| rest.rfind(tail))
-            .map(|at| (&rest[..at], &rest[at + 2..]))
-    });
-    match split {
-        Some((task, tail)) if summary.len() > bytes => {
-            let room = bytes.saturating_sub(tail.len() + "Task: . ".len());
-            if room >= 12 {
-                format!("Task: {}. {tail}", bounded(task, room))
-            } else {
-                bounded(tail, bytes).into_owned()
-            }
-        }
-        _ => bounded(summary, bytes).into_owned(),
-    }
 }
 
 #[cfg(test)]

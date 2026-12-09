@@ -108,9 +108,11 @@ async fn exact_search_is_literal_and_related_still_stems() {
         .save(
             &device,
             json!({
-                "kind": "note",
+                "kind": "fact",
+                "scope": "personal",
                 "title": "Detail only phrase holder",
                 "summary": "The summary does not contain the marker.",
+                "reason": "The marker is stored in detail so exact search can find it.",
                 "detail": "needle lives in the detail field only"
             }),
         )

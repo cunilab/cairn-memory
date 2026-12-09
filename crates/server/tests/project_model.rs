@@ -69,7 +69,7 @@ async fn shared_project_model() {
     let personal = app
         .post(
             "remember",
-            json!({"kind": "note", "title": "My scratch", "summary": "private is a summary of the test", "scope": "personal"}),
+            json!({"kind": "fact", "title": "My scratch", "summary": "private is a summary of the test", "scope": "personal", "reason": "Scratch stays on the author's own account."}),
             &author_device,
         )
         .await;

@@ -200,8 +200,8 @@ async fn skill_card_is_bounded_and_shares_the_session_budget_outside_chats() {
         let id = app
             .save(
                 &device,
-                json!({"kind": "note", "title": format!("E2E budget row {i}"),
-            "summary": "This is an unrelated listing test."}),
+                json!({"kind": "fact", "scope": "personal", "title": format!("E2E budget row {i}"),
+            "summary": "This is an unrelated listing test.", "reason": "These rows fill the shown-memory budget."}),
             )
             .await;
         memories.push(id);

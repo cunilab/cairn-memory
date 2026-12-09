@@ -9,7 +9,7 @@ description: "Back up data, upgrade matching services and clients, then verify t
 
 Safely upgrade the Cairn server, console, and client devices across release versions without data loss.
 
-1. **Review release notes**: Read the [release notes](releases/index.md) for all intermediate versions, including [0.1.16](releases/0.1.16.md). Upgrading from the legacy 0.1.5 store requires a fresh database ([0.1.6 breaking changes](releases/0.1.6.md#breaking-changes)).
+1. **Review release notes**: Read the [release notes](releases/index.md) for all intermediate versions, including [0.1.17](releases/0.1.17.md). Upgrading from the legacy 0.1.5 store requires a fresh database ([0.1.6 breaking changes](releases/0.1.6.md#breaking-changes)).
 2. **Back up database**: Run a [PostgreSQL backup](../technical/backups.md) before updating. Migrations run automatically on server startup; there is no downgrade path.
 3. **Upgrade the server, then the web console**: Upgrade the server first so it can run migrations. Then upgrade `cairn-web` to the same release. Restart containers and verify health endpoints.
 4. **Update client devices** after the server and the web console: Preview updates with `cairn update --check`, then run `cairn update` on each machine.
@@ -20,6 +20,22 @@ Safely upgrade the Cairn server, console, and client devices across release vers
    - The 0.1.15 client works with a 0.1.14 server. Upgrade the web console and server together, since the console uses the new totals.
    - The 0.1.14 client works with a 0.1.13 server. Restart Hermes after the plugin updates and use `/new` to build a prompt with the configured Cairn instruction.
    - Upgrade the server before the 0.1.16 CLI and hooks. A 0.1.16 client offers the `status` kind, which an older server rejects. `cairn update`, or `cairn setup <agent>`, refreshes the managed instruction block to the one pointer line. For Hermes, update the Cairn plugin and restart Hermes.
+   - Stop all 0.1.16 server processes before the 0.1.17 server migrates. From a 0.1.16 database it runs migrations 0034, 0035, and 0036. Migration 0035 refuses a stale row with no `stale_cause`: `0035 refused: a memory is stale without stale_cause. Set stale_cause to missing or feedback on those rows, then migrate again. Cairn will not invent a cause.` Set `stale_cause` to `missing` or `feedback` on those rows and start the server again. Migration 0036 allows status `held` and does not rewrite rows. A 0.1.16 server cannot read a `held` row: `memory_get` returns 400 with unknown status `held`. There is no downgrade to 0.1.16 after these migrations; restore the backup. Then upgrade the web console, then the clients. A 0.1.17 client can save on a 0.1.16 server when the body omits `applies_when`. A body that includes `applies_when` is rejected, because the 0.1.16 save model denies unknown fields. The `memory_save` schema requires `reason` on each batch item. The brief still arrives on the first prompt. A `compact` flag on that brief is ignored by the 0.1.16 server. `cairn update`, or `cairn setup <agent>`, refreshes the managed block. For Hermes, update the plugin and restart Hermes.
 5. **Verify with doctor**: Run `cairn doctor` on each machine. Confirm that project memories appear in the console and resolve in agent search queries.
+
+```mermaid
+flowchart TD
+  accTitle: How a client learns to update
+  accDescr: A terminal command can notice a newer release once a day. cairn update checks the SHA-256 before it replaces the binary. An older non-Hermes hook gets one line on the session instruction. The device page shows Update needed for an older client or the retired hook. F5 queues run_update when the client is older than the fix target.
+  CLI[CLI on a terminal] --> NOTE[Once a day, if a release is newer]
+  UPD[cairn update] --> SUM{SHA-256 matches?}
+  SUM -->|yes| BIN[Replace the binary]
+  SUM -->|no| STOP[Install nothing]
+  HOOK[Older non-Hermes hook] --> LINE[Line on the session instruction]
+  WEB[Older client or retired hook] --> FLAG[Update needed]
+  OLD[Client older than the target] --> F5[F5 queues run_update]
+```
+
+The daily notice is one stderr line, at most once a day, and only when stderr is a terminal. Set `CAIRN_NO_UPDATE_CHECK=1` to skip it. A checksum mismatch installs nothing. The console shows **Update needed** when the device's client is older than the server, or when it still runs the retired Python hook. F5 is the device fix whose action is `run_update`, queued when that client version is older than the fix target. Hermes and MCP-only sessions do not get the session-instruction line.
 
 See [How the client updater works](../technical/release-process.md#how-clients-update).

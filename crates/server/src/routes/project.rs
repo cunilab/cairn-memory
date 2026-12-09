@@ -5,10 +5,10 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use cairn_core::memory::{Scope, Status};
+use cairn_core::memory::Scope;
 use cairn_core::project::Project;
 use cairn_store::StoreError;
-use cairn_store::memory::ListFilter;
+use cairn_store::memory::{ListFilter, StatusFilter};
 use cairn_store::project::{BranchSummary, Conflict, SessionReport};
 use serde::{Deserialize, Serialize};
 
@@ -322,7 +322,11 @@ pub async fn memories(
             &ListFilter {
                 project_id: Some(project_id),
                 scope: Some(Scope::Project),
-                statuses: vec![Status::Active, Status::Stale, Status::Superseded],
+                statuses: vec![
+                    StatusFilter::Active,
+                    StatusFilter::Stale,
+                    StatusFilter::Superseded,
+                ],
                 limit: paging.limit,
                 cursor: paging.cursor,
                 include_archived: caller.device_id.is_none(),

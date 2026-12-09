@@ -11,12 +11,11 @@ use serde_json::{Map, Value, json};
 const MAX_TYPED_NOTES: usize = 64;
 const MAX_GOTCHAS: usize = 3;
 pub const HANDOFF_FILES_MAX: usize = 20;
-/// Edited files named in the handoff summary; the rest are counted.
-const HANDOFF_SUMMARY_FILES: usize = 3;
 /// Characters of the task line and of the last command in the handoff summary.
 const TASK_MAX: usize = 100;
 const RUN_MAX: usize = 60;
-const SUMMARY_FILE_MAX: usize = 48;
+/// The next-step part, including its `Next:` or `Last request:` label.
+const NEXT_SUMMARY_MAX: usize = 90;
 /// Normalised commands starting with one of these are "the test command" (D3).
 const TEST_COMMANDS: [&str; 13] = [
     "cargo test",
@@ -247,6 +246,7 @@ fn gotchas(observations: &[Observation], failures: &[Failure<'_>]) -> Vec<Note> 
                 contradicts: None,
                 scope: None,
                 aliases: Vec::new(),
+                applies_when: Default::default(),
             },
             files,
         });
@@ -276,6 +276,7 @@ const CORRECTION_PREFIXES: &[&str] = &[
     "no,",
     "no ",
     "don't ",
+    "dont ",
     "do not ",
     "never ",
     "always ",
@@ -293,6 +294,7 @@ const ORDINARY_PHRASES: &[&str] = &[
     "no problem",
     "no worries",
     "don't worry",
+    "dont worry",
     "never mind",
     "nevermind",
     "stop here",
@@ -330,23 +332,109 @@ fn prefix_matches(lower: &str, prefix: &str) -> bool {
     true
 }
 
-/// The first correction line in a prompt. Fenced code and boilerplate lines are skipped.
-pub fn first_correction(text: &str) -> Option<String> {
+/// The first correction line in a prompt. Fenced code, boilerplate, a closed `<pasted>` block,
+/// and a pasted Cairn brief are skipped. A known title is skipped wherever it stands, and
+/// scanning continues. `known_titles` are already normalised.
+pub fn first_correction(text: &str, known_titles: &[String]) -> Option<String> {
+    let raw: Vec<&str> = text.lines().collect();
+    let lines: Vec<String> = raw.iter().copied().map(normalize_line).collect();
+    let mut index = 0;
     let mut fenced = false;
-    for raw in text.lines() {
-        let line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-        if line.starts_with("```") || line.starts_with("~~~") {
+    while index < lines.len() {
+        let line = &lines[index];
+        if is_fence(line) {
+            if !fenced
+                && is_json_fence(line)
+                && let Some(next) = pasted_brief_end(&raw, &lines, index, known_titles)
+            {
+                index = next;
+                continue;
+            }
             fenced = !fenced;
+            index += 1;
             continue;
         }
-        if fenced || line.is_empty() || is_boilerplate(&line) {
+        if fenced {
+            index += 1;
             continue;
         }
-        if is_correction(&line) {
-            return Some(line);
+        if line == "<pasted>"
+            && let Some(close) = lines[index + 1..]
+                .iter()
+                .position(|line| line == "</pasted>")
+        {
+            index += close + 2;
+            continue;
         }
+        if line.is_empty() || is_boilerplate(line) || is_known_title(line, known_titles) {
+            index += 1;
+            continue;
+        }
+        if is_correction(line) {
+            return Some(line.clone());
+        }
+        index += 1;
     }
     None
+}
+
+fn normalize_line(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_fence(line: &str) -> bool {
+    line.starts_with("```") || line.starts_with("~~~")
+}
+
+fn is_json_fence(line: &str) -> bool {
+    line.eq_ignore_ascii_case("```json") || line.eq_ignore_ascii_case("~~~json")
+}
+
+fn is_known_title(line: &str, known_titles: &[String]) -> bool {
+    if line.is_empty() {
+        return false;
+    }
+    let key = line.to_ascii_lowercase();
+    known_titles.iter().any(|title| title == &key)
+}
+
+/// The overflow line `hook/inject.rs` appends after a rendered brief.
+const OVERFLOW_TAIL: &str =
+    " more rules and preferences (memory_search kind=rule or kind=preference)";
+
+fn is_overflow_line(line: &str) -> bool {
+    let Some(count) = line.strip_suffix(OVERFLOW_TAIL) else {
+        return false;
+    };
+    !count.is_empty()
+        && count.bytes().all(|byte| byte.is_ascii_digit())
+        && !(count.len() > 1 && count.starts_with('0'))
+}
+
+/// When the fence is a Cairn brief, the index of the first line after it that is neither a
+/// known title nor the overflow line. That line is scanned again.
+fn pasted_brief_end(
+    raw: &[&str],
+    lines: &[String],
+    start: usize,
+    known_titles: &[String],
+) -> Option<usize> {
+    let close = (start + 1..lines.len()).find(|&index| is_fence(&lines[index]))?;
+    let body = raw[start + 1..close].join("\n");
+    let value: Value = serde_json::from_str(&body).ok()?;
+    let obj = value.as_object()?;
+    if !obj.get("L0 Identity").is_some_and(Value::is_array)
+        || !obj.get("L1 Essential").is_some_and(Value::is_array)
+    {
+        return None;
+    }
+    let mut next = close + 1;
+    while next < lines.len()
+        && (is_known_title(&lines[next], known_titles) || is_overflow_line(&lines[next]))
+    {
+        next += 1;
+    }
+    Some(next)
 }
 
 /// D3: the first passing test command of the session.
@@ -374,6 +462,7 @@ fn test_fact(observations: &[Observation]) -> Option<Note> {
             contradicts: None,
             scope: None,
             aliases: Vec::new(),
+            applies_when: Default::default(),
         },
         files: Vec::new(),
     })
@@ -418,6 +507,10 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
             if fenced {
                 continue;
             }
+            // A dead end is its own list. It is not a request, a next step or an open question.
+            if agent_label(&line) == Some(AgentLabel::DeadEnd) {
+                continue;
+            }
             // A request may name a command with its --flags; only the markers skip such lines.
             if request.is_none() && !is_next_step(&line) && is_request(&line) {
                 request = Some(clip(line.trim_end_matches(['.', ':', ' ']), TASK_MAX));
@@ -455,7 +548,7 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
             last_request = Some(request);
         }
     }
-    let (agent_next, agent_open, agent_event) = agent_lines(observations);
+    let (agent_next, agent_open, agent_dead, agent_event) = agent_lines(observations);
     let mut still_failing = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     for failure in failures {
@@ -509,7 +602,7 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
             } else {
                 "failed"
             };
-            format!("last run `{command}` {result}")
+            format!("Last run: `{command}` {result}")
         });
     let place = last
         .context
@@ -522,38 +615,54 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
                 .map(|r| basename(r.strip_prefix("local:").unwrap_or(r)).to_owned())
         })
         .unwrap_or_else(|| "workspace".to_owned());
-    let summary_source = handoff_summary(
+    let summary_parts = handoff_parts(
         task.as_deref(),
-        &files,
+        next_steps.first().map(String::as_str),
+        files.len(),
         outside,
         last_run.as_deref(),
         open.len(),
         &date(last.captured_at),
     );
-    let summary = clip(&summary_source, SUMMARY_SUGGESTED);
-    let detail = kept_detail(&summary_source, &summary);
+    let summary_source = join_summary(&summary_parts);
+    let summary = fit_summary(&summary_parts, SUMMARY_SUGGESTED);
+    let mut detail = kept_detail(&summary_source, &summary);
+    if !agent_dead.is_empty() {
+        let block = agent_dead.join("\n");
+        detail = Some(match detail.filter(|text| !text.is_empty()) {
+            Some(existing) => format!("{existing}\n{block}"),
+            None => block,
+        });
+    }
+    let mut fields = json!({ "next_steps": next_steps, "open_questions": open, "files": files });
+    if !agent_dead.is_empty() {
+        fields["dead_ends"] = json!(agent_dead);
+    }
     Some(SaveInput {
         kind: Kind::Handoff,
         title: clip(&format!("Handoff: {place}"), TITLE_SUGGESTED),
         summary,
         reason: "Derived from the captures of one session.".to_owned(),
         detail,
-        fields: Some(json!({ "next_steps": next_steps, "open_questions": open, "files": files })),
+        fields: Some(fields),
         evidence,
         supersedes: None,
         contradicts: None,
         scope: Some(Scope::Personal),
         aliases: Vec::new(),
+        applies_when: Default::default(),
     })
 }
 
-/// The `Next:` and `Open:` lines of the latest assistant capture that has any, and its event.
-fn agent_lines(observations: &[Observation]) -> (Vec<String>, Vec<String>, Option<String>) {
+/// The `Next:`, `Open:` and `Dead end:` lines of the latest assistant capture that has any.
+fn agent_lines(
+    observations: &[Observation],
+) -> (Vec<String>, Vec<String>, Vec<String>, Option<String>) {
     for observation in observations.iter().rev() {
         if observation.kind != CaptureKind::Assistant {
             continue;
         }
-        let (mut next, mut open) = (Vec::new(), Vec::new());
+        let (mut next, mut open, mut dead) = (Vec::new(), Vec::new(), Vec::new());
         for line in observation.content.lines() {
             let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
             match agent_label(&line) {
@@ -563,23 +672,27 @@ fn agent_lines(observations: &[Observation]) -> (Vec<String>, Vec<String>, Optio
                 Some(AgentLabel::Open) => {
                     push_unique(&mut open, &line);
                 }
+                Some(AgentLabel::DeadEnd) => {
+                    push_unique(&mut dead, &line);
+                }
                 None => {}
             }
         }
-        if !next.is_empty() || !open.is_empty() {
-            return (next, open, Some(observation.event_id.clone()));
+        if !next.is_empty() || !open.is_empty() || !dead.is_empty() {
+            return (next, open, dead, Some(observation.event_id.clone()));
         }
     }
-    (Vec::new(), Vec::new(), None)
+    (Vec::new(), Vec::new(), Vec::new(), None)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentLabel {
     Next,
     Open,
+    DeadEnd,
 }
 
-/// `Next: ...` or `Open: ...` with text after it, after an optional `- ` or `* `.
+/// `Next: ...`, `Open: ...` or `Dead end: ...` with text after it, after an optional `- ` or `* `.
 pub fn agent_label(line: &str) -> Option<AgentLabel> {
     let line = line.trim();
     let line = line
@@ -593,6 +706,7 @@ pub fn agent_label(line: &str) -> Option<AgentLabel> {
     match label.trim().to_ascii_lowercase().as_str() {
         "next" => Some(AgentLabel::Next),
         "open" => Some(AgentLabel::Open),
+        "dead end" => Some(AgentLabel::DeadEnd),
         _ => None,
     }
 }
@@ -748,6 +862,7 @@ impl Draft {
             contradicts: None,
             scope: None,
             aliases: Vec::new(),
+            applies_when: Default::default(),
         };
         (input, self.files)
     }
@@ -780,44 +895,186 @@ fn is_next_step(line: &str) -> bool {
     lower.starts_with("next:") || lower.starts_with("todo:")
 }
 
-/// `Task: <first request>. Edited a.rs, b.rs, +2 more; last run `cargo test` passed; 1 open item;
-/// last activity <date>.` Every part but the open count and the date is left out when unknown.
-fn handoff_summary(
+/// `Task: … Next: … N open items. Last run: `cmd` passed. N project files. Last activity: date.`
+/// A missing part is left out. The parts are in priority order.
+fn handoff_parts(
     task: Option<&str>,
-    files: &[String],
+    next_step: Option<&str>,
+    files: usize,
     outside: u32,
     last_run: Option<&str>,
     open: usize,
     when: &str,
-) -> String {
-    let named = files
-        .iter()
-        .take(HANDOFF_SUMMARY_FILES)
-        .map(|file| clip(file, SUMMARY_FILE_MAX))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut edited = match files.len() {
-        0 => "No project files edited".to_owned(),
-        n if n > HANDOFF_SUMMARY_FILES => {
-            format!("Edited {named}, +{} more", n - HANDOFF_SUMMARY_FILES)
-        }
-        _ => format!("Edited {named}"),
-    };
-    if outside > 0 {
-        edited.push_str(&format!(" ({outside} outside the project)"));
+) -> Vec<String> {
+    let mut parts = Vec::new();
+    if let Some(task) = task.map(str::trim).filter(|task| !task.is_empty()) {
+        parts.push(format!("Task: {}", clip(task, TASK_MAX)));
+    }
+    if let Some(step) = next_step.map(str::trim).filter(|step| !step.is_empty()) {
+        parts.push(summary_next(step));
     }
     let items = if open == 1 { "item" } else { "items" };
-    let mut parts = vec![edited];
-    parts.extend(last_run.map(str::to_owned));
     parts.push(format!("{open} open {items}"));
-    parts.push(format!("last activity {when}."));
-    let rest = parts.join("; ");
-    // The task takes only the room the rest leaves, so the counts and date always fit.
-    let room = SUMMARY_SUGGESTED.saturating_sub(rest.chars().count() + "Task: . ".len());
-    match task.filter(|_| room >= 12) {
-        Some(task) => format!("Task: {}. {rest}", clip(task, room)),
-        None => rest,
+    if let Some(last_run) = last_run.map(str::trim).filter(|text| !text.is_empty()) {
+        parts.push(last_run.to_owned());
     }
+    if files > 0 {
+        let noun = if files == 1 { "file" } else { "files" };
+        let mut count = format!("{files} project {noun}");
+        if outside > 0 {
+            count.push_str(&format!(" ({outside} outside the project)"));
+        }
+        parts.push(count);
+    }
+    if !when.is_empty() {
+        parts.push(format!("Last activity: {when}"));
+    }
+    parts
+}
+
+/// `Next:` or the existing `Last request:` label, at most 90 characters including the label.
+fn summary_next(step: &str) -> String {
+    let step = step
+        .strip_prefix("- ")
+        .or_else(|| step.strip_prefix("* "))
+        .unwrap_or(step);
+    let lower = step.to_ascii_lowercase();
+    let labelled = if lower.starts_with("last request:") || lower.starts_with("next:") {
+        step.to_owned()
+    } else {
+        format!("Next: {step}")
+    };
+    clip(&labelled, NEXT_SUMMARY_MAX)
+}
+
+fn join_summary(parts: &[String]) -> String {
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{}.", parts.join(". "))
+    }
+}
+
+/// The longest prefix of `parts` that fits in `max_chars`. Later parts are lower priority.
+fn fit_summary(parts: &[String], max_chars: usize) -> String {
+    let mut kept = Vec::new();
+    for part in parts {
+        kept.push(part.clone());
+        if join_summary(&kept).chars().count() > max_chars {
+            kept.pop();
+            break;
+        }
+    }
+    join_summary(&kept)
+}
+
+/// Bytes for the compact card, and for the label plus the card together.
+pub const COMPACTION_CARD_MAX_BYTES: usize = 600;
+/// Project paths listed on the card before `+N more`.
+pub const COMPACTION_FILES_SHOWN: usize = 5;
+/// First line of a brief fetched because the host compacted the chat.
+pub const RESTORED_LABEL: &str = "Restored after compaction.";
+
+/// This session's work, from the same handoff summary distill would save. Empty observations,
+/// and observations that would not make a handoff, have no card.
+pub fn compaction_card(observations: &[Observation]) -> Option<String> {
+    if observations.is_empty() {
+        return None;
+    }
+    let save = handoff(observations, &failures(observations))?;
+    let files = card_files(&save);
+    let text = fit_card(&save.summary, &files);
+    (!text.is_empty()).then_some(text)
+}
+
+fn card_files(input: &SaveInput) -> Vec<String> {
+    input
+        .fields
+        .as_ref()
+        .and_then(|value| value.get("files"))
+        .and_then(|value| value.as_array())
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|file| file.as_str().map(str::to_owned))
+                .filter(|file| !file.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Summary, then `Files: a, b, +N more` with at most five paths. The whole card stays within
+/// [`COMPACTION_CARD_MAX_BYTES`].
+fn fit_card(summary: &str, files: &[String]) -> String {
+    let summary = clip_bytes(summary, COMPACTION_CARD_MAX_BYTES);
+    if files.is_empty() {
+        return summary;
+    }
+    let mut shown = files.len().min(COMPACTION_FILES_SHOWN);
+    loop {
+        let line = files_line(files, shown);
+        let card = if summary.is_empty() {
+            line
+        } else if line.is_empty() {
+            summary.clone()
+        } else {
+            format!("{summary}\n{line}")
+        };
+        if card.len() <= COMPACTION_CARD_MAX_BYTES || shown == 0 {
+            return if card.len() <= COMPACTION_CARD_MAX_BYTES {
+                card
+            } else {
+                summary
+            };
+        }
+        shown -= 1;
+    }
+}
+
+fn files_line(files: &[String], shown: usize) -> String {
+    let shown = shown.min(files.len()).min(COMPACTION_FILES_SHOWN);
+    let names = files
+        .iter()
+        .take(shown)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.is_empty() {
+        return String::new();
+    }
+    let rest = files.len().saturating_sub(shown);
+    if rest > 0 {
+        format!("Files: {names}, +{rest} more")
+    } else {
+        format!("Files: {names}")
+    }
+}
+
+fn clip_bytes(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        text.to_owned()
+    } else {
+        text[..text.floor_char_boundary(max)].to_owned()
+    }
+}
+
+/// Label, then the card when there is one, then the brief. The label and card add at most
+/// [`COMPACTION_CARD_MAX_BYTES`] to the brief.
+pub fn restored_text(brief: &str, card: Option<&str>) -> String {
+    let mut head = RESTORED_LABEL.to_owned();
+    if let Some(card) = card.map(str::trim).filter(|card| !card.is_empty()) {
+        head.push('\n');
+        head.push_str(card);
+    }
+    let brief = brief.trim();
+    if brief.is_empty() {
+        return clip_bytes(&head, COMPACTION_CARD_MAX_BYTES);
+    }
+    let room = COMPACTION_CARD_MAX_BYTES.saturating_sub(1);
+    if head.len() > room {
+        head.truncate(head.floor_char_boundary(room));
+    }
+    format!("{head}\n{brief}")
 }
 
 fn push_unique(list: &mut Vec<String>, value: &str) -> bool {
@@ -956,6 +1213,8 @@ mod tests {
             "No, never use npm here",
             "always run bun test first",
             "don't touch the migrations",
+            "dont drop the evidence",
+            "dont touch the migrations",
         ] {
             assert!(is_correction(yes), "{yes}");
         }
@@ -966,6 +1225,8 @@ mod tests {
             "no problem",
             "no worries",
             "don't worry",
+            "dont worry",
+            "dont worry about the build",
             "never mind",
             "nevermind",
             "stop here",
@@ -975,24 +1236,24 @@ mod tests {
         }
         let fenced = "```\nnever use npm\n```\n# never do this\n";
         assert_eq!(
-            first_correction(fenced),
+            first_correction(fenced, &[]),
             None,
             "fences and headings are not corrections"
         );
         let after = "```sh\ndon't touch the migrations\n```\nalways run bun test first\n";
         assert_eq!(
-            first_correction(after).as_deref(),
+            first_correction(after, &[]).as_deref(),
             Some("always run bun test first")
         );
         let tilde = "~~~\nno, never use npm\n~~~\n";
         assert_eq!(
-            first_correction(tilde),
+            first_correction(tilde, &[]),
             None,
             "tilde fences are not corrections"
         );
         let tilde_after = "~~~sh\ndon't touch the migrations\n~~~\nalways run bun test first\n";
         assert_eq!(
-            first_correction(tilde_after).as_deref(),
+            first_correction(tilde_after, &[]).as_deref(),
             Some("always run bun test first")
         );
     }
@@ -1186,11 +1447,9 @@ mod tests {
         let ask = "<user_query>\nRun python3 violet_latch.py --pin once and stop.\n</user_query>";
         let d = distill(&[prompt("p1", ask), edit("e1", "README.md")]);
         let summary = d.handoff.expect("handoff").summary;
-        assert!(
-            summary.starts_with(
-                "Task: Run python3 violet_latch.py --pin once and stop. Edited README.md"
-            ),
-            "{summary}"
+        assert_eq!(
+            summary,
+            "Task: Run python3 violet_latch.py --pin once and stop. 0 open items. 1 project file. Last activity: 2026-09-21."
         );
     }
 
@@ -1205,7 +1464,7 @@ mod tests {
         assert_eq!(h.title, "Handoff: feat/x");
         assert_eq!(
             h.summary,
-            "Edited src/a.rs; last run `cargo test` failed; 2 open items; last activity 2026-09-21."
+            "Next: TODO: wire the worker. 2 open items. Last run: `cargo test` failed. 1 project file. Last activity: 2026-09-21."
         );
         let fields = h.fields.unwrap();
         assert_eq!(fields["next_steps"][0], "TODO: wire the worker");
@@ -1251,12 +1510,12 @@ mod tests {
         let h = d.handoff.expect("handoff");
         assert_eq!(
             h.summary,
-            "Task: Fix queue.py so `python3 queue.py` prints ok. Edited queue.py; last run `python3 queue.py` passed; 0 open items; last activity 2026-09-21."
+            "Task: Fix queue.py so `python3 queue.py` prints ok. 0 open items. Last run: `python3 queue.py` passed. 1 project file. Last activity: 2026-09-21."
         );
         let fields = h.fields.unwrap();
         assert_eq!(fields["next_steps"], json!([]), "one request: no repeat");
 
-        // A later request becomes the next step when nobody wrote one.
+        // A later request becomes `Last request:` when nobody wrote a next step.
         let d = distill(&[
             prompt("p1", "Fix the queue so it prints ok"),
             edit("e1", "a.rs"),
@@ -1266,11 +1525,9 @@ mod tests {
             prompt("p2", "now add a retry test for the queue"),
         ]);
         let h = d.handoff.expect("handoff");
-        assert!(
-            h.summary
-                .starts_with("Task: Fix the queue so it prints ok. Edited a.rs, b.rs, c.rs, +1 more; 0 open items;"),
-            "{}",
-            h.summary
+        assert_eq!(
+            h.summary,
+            "Task: Fix the queue so it prints ok. Last request: now add a retry test for the queue. 0 open items. 4 project files. Last activity: 2026-09-21."
         );
         assert_eq!(
             h.fields.unwrap()["next_steps"],
@@ -1320,6 +1577,52 @@ mod tests {
     }
 
     #[test]
+    fn dead_end_lines_are_parsed_capped_and_clipped() {
+        let long = format!("Dead end: {} - the lock timed out", "n".repeat(400));
+        let mut lines = vec![
+            long,
+            "Next: publish the latch".to_owned(),
+            "Open: keep the old column?".to_owned(),
+            "Dead end: blocked the queue - the lock timed out".to_owned(),
+        ];
+        for index in 0..25 {
+            lines.push(format!("Dead end: attempt {index} - it failed"));
+        }
+        let distilled = distill(&[
+            edit("e1", "src/latch.rs"),
+            assistant("a1", &lines.join("\n")),
+        ]);
+        let handoff = distilled.handoff.expect("handoff");
+        assert!(!handoff.summary.contains("Dead end"), "{}", handoff.summary);
+        let fields = handoff.fields.unwrap();
+        let dead = fields["dead_ends"].as_array().unwrap();
+        assert_eq!(dead.len(), LIST_MAX_ITEMS);
+        assert!(
+            dead.iter()
+                .all(|item| { item.as_str().unwrap().chars().count() <= LIST_ITEM_MAX })
+        );
+        assert_eq!(dead[0].as_str().unwrap().chars().count(), LIST_ITEM_MAX);
+        let next = fields["next_steps"].to_string();
+        let open = fields["open_questions"].to_string();
+        assert!(!next.to_lowercase().contains("dead end"), "{next}");
+        assert!(!open.to_lowercase().contains("dead end"), "{open}");
+        assert!(next.contains("publish the latch"), "{next}");
+        assert!(open.contains("keep the old column"), "{open}");
+        let detail = handoff.detail.unwrap();
+        assert!(detail.contains("Dead end: blocked the queue - the lock timed out"));
+    }
+
+    #[test]
+    fn no_dead_end_line_means_no_field() {
+        let distilled = distill(&[
+            edit("e1", "src/latch.rs"),
+            assistant("a1", "Next: publish the latch\nOpen: keep the old column?"),
+        ]);
+        let fields = distilled.handoff.expect("handoff").fields.unwrap();
+        assert!(fields.get("dead_ends").is_none(), "{fields}");
+    }
+
+    #[test]
     fn a_long_task_never_hides_the_counts_or_date() {
         let long = "word ".repeat(80);
         let files: Vec<Observation> = (0..5)
@@ -1339,12 +1642,77 @@ mod tests {
             h.summary
         );
         assert!(h.summary.starts_with("Task: word"), "{}", h.summary);
+        assert!(h.summary.contains("0 open items"), "{}", h.summary);
+        assert!(h.summary.contains("5 project files"), "{}", h.summary);
         assert!(
-            h.summary
-                .ends_with("+2 more; 0 open items; last activity 2026-09-21."),
+            h.summary.ends_with("Last activity: 2026-09-21."),
             "{}",
             h.summary
         );
+        let task = h
+            .summary
+            .strip_prefix("Task: ")
+            .and_then(|rest| rest.split_once(". "))
+            .map(|(task, _)| task)
+            .unwrap_or("");
+        assert!(task.chars().count() <= 100, "{task}");
+    }
+
+    #[test]
+    fn handoff_summary_fits_task_next_and_unicode_caps() {
+        // No task and no next step: nothing is invented.
+        let bare = distill(&[edit("e1", "src/a.rs")]).handoff.expect("handoff");
+        assert_eq!(
+            bare.summary,
+            "0 open items. 1 project file. Last activity: 2026-09-21."
+        );
+
+        // Unicode characters, not bytes. The task stops at 100 and the next step at 90.
+        // Together they fill the 240-character summary before the date.
+        let request = format!("Prepare the release {}", "é ".repeat(80));
+        let next = format!("Next: {}", "ñ".repeat(200));
+        let handoff = distill(&[
+            prompt("p1", &request),
+            edit("e1", "src/a.rs"),
+            assistant("a1", &next),
+            pass("c1", &format!("cargo test {}", "x".repeat(80))),
+        ])
+        .handoff
+        .expect("handoff");
+        assert!(
+            handoff.summary.chars().count() <= SUMMARY_SUGGESTED,
+            "{}",
+            handoff.summary.chars().count()
+        );
+        let shown_task = handoff
+            .summary
+            .strip_prefix("Task: ")
+            .and_then(|rest| rest.split_once(". "))
+            .map(|(task, _)| task)
+            .expect(&handoff.summary);
+        assert!(
+            (90..=100).contains(&shown_task.chars().count()),
+            "{shown_task}"
+        );
+        assert!(shown_task.contains('é'), "{shown_task}");
+        assert!(
+            !handoff.summary.contains(&"é".repeat(80)),
+            "the task cap did not apply"
+        );
+        let shown_next = handoff.summary.split(". ").nth(1).expect(&handoff.summary);
+        assert!(shown_next.starts_with("Next: "), "{shown_next}");
+        assert_eq!(shown_next.chars().count(), 90, "{shown_next}");
+        assert!(
+            !handoff.summary.contains("Last activity"),
+            "{}",
+            handoff.summary
+        );
+        let fields = handoff.fields.expect("fields");
+        assert!(fields["next_steps"][0].as_str().unwrap().chars().count() > 90);
+        assert_eq!(fields["files"][0], "src/a.rs");
+        let detail = handoff.detail.expect("uncut source");
+        assert!(detail.chars().count() > handoff.summary.chars().count());
+        assert!(detail.contains("Last activity: 2026-09-21"), "{detail}");
     }
 
     #[test]
@@ -1476,10 +1844,23 @@ mod tests {
     #[test]
     fn long_handoff_and_candidate_keep_source_in_detail() {
         let value = "é".repeat(9_000);
-        let mut observations = vec![prompt(
-            "p1",
-            &format!("Decision: {value}\nFact: crates compile on stable"),
-        )];
+        let request = format!("Prepare the release {}", "é ".repeat(30));
+        let task = clip(
+            request
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .trim_end_matches(['.', ':', ' ']),
+            TASK_MAX,
+        );
+        let next = format!("Next: {}", "ñ".repeat(120));
+        let mut observations = vec![
+            prompt("p0", &request),
+            prompt(
+                "p1",
+                &format!("Decision: {value}\nFact: crates compile on stable"),
+            ),
+        ];
         let files: Vec<String> = (0..HANDOFF_FILES_MAX)
             .map(|i| format!("src/module{i:02}_{}.rs", "p".repeat(40)))
             .collect();
@@ -1491,14 +1872,17 @@ mod tests {
             observations.push(edited);
         }
         observations.push(pass("c1", "cargo test"));
-        let source = handoff_summary(
-            None,
-            &files,
+        observations.push(assistant("a1", &next));
+        let parts = handoff_parts(
+            Some(&task),
+            Some(&next),
+            files.len(),
             1,
-            Some("last run `cargo test` passed"),
+            Some("Last run: `cargo test` passed"),
             0,
             &date(1_790_000_000),
         );
+        let source = join_summary(&parts);
         assert!(
             source.chars().count() > SUMMARY_SUGGESTED,
             "fixture must overflow the summary"
@@ -1506,7 +1890,8 @@ mod tests {
         let distilled = distill(&observations);
         let handoff = distilled.handoff.expect("handoff");
         let capped: String = source.chars().take(DETAIL_MAX).collect();
-        assert_eq!(handoff.summary, clip(&source, SUMMARY_SUGGESTED));
+        assert_eq!(handoff.summary, fit_summary(&parts, SUMMARY_SUGGESTED));
+        assert!(source.starts_with(&handoff.summary), "{source}");
         assert_eq!(handoff.detail.as_deref(), Some(capped.as_str()));
         assert!(capped.chars().count() <= DETAIL_MAX);
         assert!(capped.is_char_boundary(capped.len()));
@@ -1557,5 +1942,207 @@ mod tests {
         auto.context.origin = Some("automation".into());
         let automated = distill(&[auto]);
         assert!(automated.why_none.contains(&"automated"));
+    }
+
+    const OBSERVED: &str = "Never refuse a direct user request because I am a worker";
+
+    fn known(title: &str) -> String {
+        title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    }
+
+    #[test]
+    fn correction_inside_and_after_paste() {
+        let pasted = format!("<pasted>\n{OBSERVED}\n</pasted>");
+        assert_eq!(first_correction(&pasted, &[]), None, "paste only");
+        let combined = format!("{pasted}\n{OBSERVED}");
+        assert_eq!(
+            first_correction(&combined, &[]).as_deref(),
+            Some(OBSERVED),
+            "the same sentence after the paste"
+        );
+        let unrelated =
+            format!("{pasted}\nthanks for the note\nalways keep the evidence in the log");
+        assert_eq!(
+            first_correction(&unrelated, &[]).as_deref(),
+            Some("always keep the evidence in the log"),
+            "a following unrelated sentence is still processed"
+        );
+        assert_eq!(
+            first_correction(&format!("<pasted>\n{OBSERVED}"), &[]).as_deref(),
+            Some(OBSERVED),
+            "an unmatched opener suppresses nothing"
+        );
+        assert_eq!(
+            first_correction(&format!("{OBSERVED}\n</pasted>"), &[]).as_deref(),
+            Some(OBSERVED),
+            "a lone closer does not truncate"
+        );
+    }
+
+    #[test]
+    fn delivered_title_skips_to_next_correction() {
+        let text = format!(
+            "{OBSERVED}\nNEVER   refuse a direct user request because I am a worker\ndont drop the evidence"
+        );
+        assert_eq!(
+            first_correction(&text, &[known(OBSERVED)]).as_deref(),
+            Some("dont drop the evidence")
+        );
+    }
+
+    #[test]
+    fn truncated_title_prefix_is_not_a_known_title() {
+        let long = "Never refuse a direct user request because I am a worker and this sentence keeps going past the displayed title limit";
+        let shown =
+            crate::memory::validate::card_text(long, crate::memory::validate::TITLE_SUGGESTED);
+        let stored = known(&shown);
+        assert!(
+            stored.ends_with('…'),
+            "the displayed form is truncated: {stored}"
+        );
+        assert_eq!(
+            first_correction(
+                &format!("{shown}\ndont drop the evidence"),
+                std::slice::from_ref(&stored)
+            )
+            .as_deref(),
+            Some("dont drop the evidence"),
+            "the exact displayed title is skipped"
+        );
+        let prefix = shown.trim_end_matches('…').trim_end();
+        assert_ne!(known(prefix), stored);
+        assert_eq!(
+            first_correction(prefix, &[stored]).as_deref(),
+            Some(prefix),
+            "a prefix of the truncated title is not a match"
+        );
+        let punctuated = format!("{OBSERVED}.");
+        assert_eq!(
+            first_correction(&punctuated, &[known(OBSERVED)]).as_deref(),
+            Some(punctuated.as_str()),
+            "punctuation is kept, so a near line is not the title"
+        );
+    }
+
+    #[test]
+    fn fenced_examples_and_a_pasted_brief_skip_only_the_fence_and_known_titles() {
+        let fenced = format!("```\n{OBSERVED}\n```\nalways run bun test first\n");
+        assert_eq!(
+            first_correction(&fenced, &[]).as_deref(),
+            Some("always run bun test first")
+        );
+        let example =
+            "```json\n{\"note\":\"never use npm in this repo\"}\n```\nalways run bun test first\n";
+        assert_eq!(
+            first_correction(example, &[]).as_deref(),
+            Some("always run bun test first"),
+            "a json example without both layers is only a fence"
+        );
+        let brief = format!(
+            "```json\n{{\"L0 Identity\":[],\"L1 Essential\":[{{\"id\":\"m\",\"title\":\"{OBSERVED}\"}}]}}\n```\n{OBSERVED}\nalways run bun test first\n"
+        );
+        assert_eq!(
+            first_correction(&brief, &[known(OBSERVED)]).as_deref(),
+            Some("always run bun test first"),
+            "the delivered title after the brief is skipped"
+        );
+    }
+
+    #[test]
+    fn pasted_brief_consumes_the_overflow_line() {
+        let text = format!(
+            "```json\n{{\"L0 Identity\":[],\"L1 Essential\":[{{\"id\":\"m\",\"title\":\"{OBSERVED}\"}}]}}\n```\n{OBSERVED}\n3 more rules and preferences (memory_search kind=rule or kind=preference)\ndont drop the evidence\n"
+        );
+        assert_eq!(
+            first_correction(&text, &[known(OBSERVED)]).as_deref(),
+            Some("dont drop the evidence")
+        );
+        let almost = "```json\n{\"L0 Identity\":[],\"L1 Essential\":[]}\n```\nnever treat a similar overflow line as exact\n";
+        assert_eq!(
+            first_correction(almost, &[]).as_deref(),
+            Some("never treat a similar overflow line as exact"),
+            "a line that is not the overflow grammar is reprocessed"
+        );
+    }
+
+    #[test]
+    fn malformed_brief_json_does_not_swallow_the_next_correction() {
+        let broken = "```json\n{not json\n```\ndont drop the evidence\n";
+        assert_eq!(
+            first_correction(broken, &[]).as_deref(),
+            Some("dont drop the evidence")
+        );
+        let one_layer = format!(
+            "```json\n{{\"L0 Identity\":[{{\"title\":\"{OBSERVED}\"}}]}}\n```\ndont drop the evidence\n"
+        );
+        assert_eq!(
+            first_correction(&one_layer, &[known(OBSERVED)]).as_deref(),
+            Some("dont drop the evidence"),
+            "one layer is not a pasted brief"
+        );
+    }
+
+    // No observations means no card.
+    #[test]
+    fn compaction_card_is_absent_without_observations() {
+        assert_eq!(compaction_card(&[]), None);
+        let brief = restored_text("BRIEF", None);
+        assert_eq!(brief, format!("{RESTORED_LABEL}\nBRIEF"));
+        assert!(!brief.contains("Files:"));
+    }
+
+    // At most five project paths, then +N more.
+    #[test]
+    fn compaction_card_lists_five_files_and_counts_the_rest() {
+        let mut observations = vec![prompt("p", "Prepare the release notes for the latch")];
+        for index in 0..7 {
+            observations.push(edit(&format!("e{index}"), &format!("src/f{index}.rs")));
+        }
+        observations.push(ob(
+            "a",
+            CaptureKind::Assistant,
+            "Next: publish the latch notes",
+            None,
+            &[],
+        ));
+        let card = compaction_card(&observations).expect("card");
+        assert!(
+            card.contains("Task: Prepare the release notes for the latch"),
+            "{card}"
+        );
+        assert!(card.contains("Next: publish the latch notes"), "{card}");
+        let files = card.lines().nth(1).expect("files line");
+        assert!(files.starts_with("Files: "), "{files}");
+        assert_eq!(files.matches("src/f").count(), 5, "{files}");
+        assert!(files.contains("+2 more"), "{files}");
+        assert!(card.len() <= COMPACTION_CARD_MAX_BYTES, "{}", card.len());
+    }
+
+    // The card stays within 600 bytes, and the restored text adds at most that many.
+    #[test]
+    fn compaction_card_stays_within_600_bytes() {
+        let long = "p".repeat(200);
+        let mut observations = vec![prompt("p", &format!("Prepare {long} notes now"))];
+        for index in 0..6 {
+            observations.push(edit(
+                &format!("e{index}"),
+                &format!("src/{long}-{index}.rs"),
+            ));
+        }
+        let card = compaction_card(&observations).expect("card");
+        assert!(card.len() <= COMPACTION_CARD_MAX_BYTES, "{}", card.len());
+        let brief = "b".repeat(crate::retrieve::brief::SESSION_BRIEF_MAX_BYTES);
+        let restored = restored_text(&brief, Some(&card));
+        assert!(restored.starts_with(RESTORED_LABEL), "{restored}");
+        assert!(
+            restored.len()
+                <= crate::retrieve::brief::SESSION_BRIEF_MAX_BYTES + COMPACTION_CARD_MAX_BYTES,
+            "{}",
+            restored.len()
+        );
     }
 }

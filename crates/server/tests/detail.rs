@@ -10,7 +10,7 @@ async fn detail_is_saved_and_searchable_but_requires_an_explicit_single_get() {
     let owner = app.admin("detail-owner").await;
     let device = app.device(&owner, "detail-agent").await;
     let mut body = json!({
-        "kind": "preference",
+        "kind": "rule",
         "title": "Prefer a clear catalog",
         "summary": "Use a compact catalog to keep session outputs readable.",
         "reason": "A short catalog is easier to scan.",

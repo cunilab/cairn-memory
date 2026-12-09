@@ -22,10 +22,10 @@ pub struct Card {
     pub kind: Kind,
     pub title: String,
     pub summary: String,
-    /// Only when the memory is not `active` (a stale memory still ranks, lower).
+    /// Only when the memory is not `active`. A stale label stays on `stale_cause`.
     #[serde(default, skip_serializing_if = "is_active")]
     pub status: Status,
-    /// Why a stale card is stale: `feedback` (wrong votes) or `missing` (cited code is gone).
+    /// Why an active card is labelled stale: `feedback` (wrong votes) or `missing` (cited code is gone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_cause: Option<String>,
     /// Why this card ranks below a replacement or a clean one. Omitted when there is nothing to say.
@@ -68,7 +68,7 @@ fn is_active(status: &Status) -> bool {
 }
 
 /// `replaced by <id>` from the newest `supersedes` link aimed at this memory; `voted wrong <n>x`
-/// or `file deleted` for a stale card. Active cards omit it.
+/// or `file deleted` for an active card with a cause. A clean active card omits it.
 fn card_label(memory: &Memory) -> Option<String> {
     match memory.status {
         Status::Superseded => memory
@@ -77,10 +77,10 @@ fn card_label(memory: &Memory) -> Option<String> {
             .rev()
             .find(|link| link.relation == Relation::Supersedes && link.target == memory.id)
             .map(|link| format!("replaced by {}", link.source)),
-        Status::Stale if memory.stale_cause.as_deref() == Some("feedback") => {
+        Status::Active if memory.stale_cause.as_deref() == Some("feedback") => {
             Some(format!("voted wrong {}x", memory.usage.wrong))
         }
-        Status::Stale if memory.stale_cause.as_deref() == Some("missing") => {
+        Status::Active if memory.stale_cause.as_deref() == Some("missing") => {
             Some("file deleted".to_owned())
         }
         _ => None,
@@ -236,15 +236,18 @@ mod tests {
         let keys: Vec<_> = json["results"][0].as_object().unwrap().keys().collect();
         assert_eq!(keys, ["id", "kind", "score", "summary", "title", "trust"]);
         let mut stale = hit("s", 0.3);
-        stale.memory.status = Status::Stale;
+        stale.memory.stale_cause = Some("feedback".into());
+        stale.memory.usage.wrong = 2;
         let json = serde_json::to_value(pack(&[stale], 5, 1200)).expect("json");
-        assert_eq!(json["results"][0]["status"], "stale");
-        assert!(json["results"][0].get("stale_cause").is_none());
+        assert!(json["results"][0].get("status").is_none());
+        assert_eq!(json["results"][0]["stale_cause"], "feedback");
+        assert_eq!(json["results"][0]["label"], "voted wrong 2x");
         let mut missing = hit("m", 0.3);
-        missing.memory.status = Status::Stale;
         missing.memory.stale_cause = Some("missing".into());
         let json = serde_json::to_value(pack(&[missing], 5, 1200)).expect("json");
+        assert!(json["results"][0].get("status").is_none());
         assert_eq!(json["results"][0]["stale_cause"], "missing");
+        assert_eq!(json["results"][0]["label"], "file deleted");
     }
 
     #[test]

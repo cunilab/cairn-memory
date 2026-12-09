@@ -102,8 +102,8 @@ node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON -
 import { forgetMemoryImpact, rotateDeviceImpact } from "./apps/web/lib/action-copy.ts";
 
 const forgotten = forgetMemoryImpact("memory-1");
-if (!forgotten.includes("memory-1") || !forgotten.includes("no longer see it") || !forgotten.includes("cannot be undone")) {
-  throw new Error("forget copy must name the memory and say it cannot be undone");
+if (!forgotten.includes("memory-1") || !forgotten.includes("no longer see it") || !forgotten.includes("Cairn keeps the record as history")) {
+  throw new Error("forget copy must name the memory and say Cairn keeps the record");
 }
 if (/permanently|purged|undo button/i.test(forgotten)) {
   throw new Error("forget copy must not promise an undo control");
@@ -234,7 +234,7 @@ project_id="$(printf '%s' "$project_json" | python3 -c 'import json,sys; print(j
 # A personal note stays on the owner account; a captured session distills in the background.
 private_json="$(curl -fsS -H 'content-type: application/json' \
   -H "authorization: Bearer ${device_token}" \
-  -d '{"kind":"note","scope":"personal","title":"Private note","summary":"private observation stays on the owner account","reason":"web smoke"}' \
+  -d '{"kind":"fact","scope":"personal","title":"Private note","summary":"private observation stays on the owner account","reason":"Web smoke verification"}' \
   "${api}/cairn-memory/remember")"
 private_id="$(printf '%s' "$private_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
@@ -569,8 +569,13 @@ assert doubted == [], doubted
 PY
 owner_ok "pin memory" "memories/${console_promoted}/pin" '{"pinned":true}'
 python3 -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1]))["pinned_at"], int)' "$workdir/owner-post.body"
-curl -fsS -b "$owner_jar" "$memories_url" \
-  | python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin)[0]["pinned_at"], int)'
+curl -fsS -o "$workdir/pinned-list.body" -b "$owner_jar" "$memories_url"
+PINNED_LIST="$workdir/pinned-list.body" PROMOTED="$console_promoted" python3 - <<'PY'
+import json, os
+row = json.load(open(os.environ["PINNED_LIST"]))[0]
+assert row["id"] == os.environ["PROMOTED"], row
+assert isinstance(row["pinned_at"], int), row
+PY
 owner_ok "unpin memory" "memories/${console_promoted}/pin" '{"pinned":false}'
 python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["pinned_at"] is None' "$workdir/owner-post.body"
 branches_body="$workdir/branches.body"
@@ -581,12 +586,19 @@ rows = json.load(open(os.environ["BRANCHES"]))
 assert [row["branch"] for row in rows] == ["feature-merge"], rows
 assert rows[0]["memories"] == 1, rows
 PY
+curl -fsS -H 'content-type: application/json' \
+  -H "authorization: Bearer ${device_token}" \
+  -d "{\"event_id\":\"evt-listed-session\",\"session_id\":\"web-listed-session\",\"kind\":\"prompt\",\"content\":\"listed on the project\",\"context\":{\"project_id\":\"${project_id}\",\"repository\":\"cairn-demo\"}}" \
+  "${api}/cairn-memory/observe" >/dev/null
 sessions_body="$workdir/sessions.body"
 curl -fsS -o "$sessions_body" -b "$owner_jar" "${web}/api/cairn/projects/${project_id}/sessions?days=30"
 SESSIONS="$sessions_body" python3 - <<'PY'
 import json, os
-rows = json.load(open(os.environ["SESSIONS"]))
+text = open(os.environ["SESSIONS"], encoding="utf-8").read()
+rows = json.loads(text)
 assert isinstance(rows, list), rows
+assert text.count("web-listed-session") == 1, text
+assert [row["session_id"] for row in rows].count("web-listed-session") == 1, rows
 PY
 (
   cd apps/web
@@ -648,17 +660,46 @@ for refused in "POST delete" "POST export" "GET diagnose" "GET livez"; do
     exit 1
   fi
 done
-dotdot_code="$(curl -sS -o /dev/null --path-as-is -b "$owner_jar" -w '%{http_code}' "${web}/api/cairn/memories/%2e%2e/%2e%2e/livez")"
-if [ "$dotdot_code" = "200" ]; then
-  printf '%s\n' "a dot segment escaped the allowlist" >&2
+dotdot_body="$workdir/dotdot.body"
+dotdot_code="$(curl -sS -o "$dotdot_body" --path-as-is -b "$owner_jar" -w '%{http_code}' "${web}/api/cairn/memories/%2e%2e/%2e%2e/livez")"
+case "$dotdot_code" in
+  4*) ;;
+  *)
+    printf '%s\n' "dot traversal status ${dotdot_code}" >&2
+    cat "$dotdot_body" >&2
+    exit 1
+    ;;
+esac
+if grep -q '"service":"cairn-server"' "$dotdot_body" || grep -q '"service": "cairn-server"' "$dotdot_body"; then
+  printf '%s\n' "dot traversal returned the livez body" >&2
+  cat "$dotdot_body" >&2
   exit 1
 fi
+page_body="$workdir/page.body"
 for page in dashboard memories skills activity graph projects settings "projects/${project_id}"; do
-  page_code="$(curl -sS -o /dev/null -w '%{http_code}' -b "$owner_jar" "${web}/${page}")"
+  page_code="$(curl -sS -o "$page_body" -w '%{http_code}' -b "$owner_jar" "${web}/${page}")"
   if [ "$page_code" != "200" ]; then
     printf '%s\n' "${page} page status: ${page_code}" >&2
     exit 1
   fi
+  PAGE="$page" PAGE_BODY="$page_body" PROJECT_ID="$project_id" python3 - <<'PY'
+import os
+page = os.environ["PAGE"]
+body = open(os.environ["PAGE_BODY"], encoding="utf-8").read()
+project = os.environ["PROJECT_ID"]
+expected = {
+    "dashboard": ">Overview</h1>",
+    "memories": "Search what Cairn has saved.",
+    "skills": "Procedures agents can reuse.",
+    "activity": "What Cairn and your agents did on their own",
+    "graph": "How memories connect. Select one to read it.",
+    "projects": "Repositories you work on with Cairn.",
+    "settings": "Connect agents, manage access and move your data.",
+    f"projects/{project}": "Loading project\u2026",
+}[page]
+if expected not in body:
+    raise SystemExit(f"{page} did not render {expected!r}")
+PY
 done
 
 skill_api="${web}/api/cairn/skills"
@@ -710,7 +751,7 @@ assert dry["new"] == 0 and dry["invalid"] == [], dry  # everything exported alre
 assert dry["duplicate"] == len(export["memories"]), dry
 PY
 # Forget through the web: the same erase the memory sheet runs.
-owner_ok "save a memory to forget" remember '{"kind":"note","scope":"personal","title":"Forget me from the console","summary":"A throwaway note for the forget smoke.","reason":"Web smoke verification"}'
+owner_ok "save a memory to forget" remember '{"kind":"fact","scope":"personal","title":"Forget me from the console","summary":"A throwaway note for the forget smoke.","reason":"Web smoke verification"}'
 forget_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$workdir/owner-post.body")"
 owner_ok "forget a memory" forget "{\"id\":\"${forget_id}\"}"
 forgotten_code="$(curl -sS -o /dev/null -b "$owner_jar" -w '%{http_code}' "${web}/api/cairn/memories/${forget_id}")"

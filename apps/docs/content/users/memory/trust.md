@@ -10,10 +10,19 @@ description: "Read Cairn’s trust labels, correct outdated knowledge and forget
 The [trust label](../../glossary.md#trust-level) reflects a record’s status, rank, and feedback.
 
 ```mermaid
-flowchart LR
-  accTitle: Memory trust from candidate to proven
-  accDescr: Distillation can produce a new candidate. A verified save records normal trust. Helpful feedback or repeated saves can raise it to proven.
-  New[New] --> Normal[Normal] --> Proven[Proven]
+stateDiagram-v2
+  accTitle: Active, held, stale label, superseded, forgotten
+  accDescr: An automated session's note starts held. An agent save of the same note makes it active. A later distill leaves it held. Forget hides it and keeps the row. Stale is a label on an active memory. Superseding or forgetting clears the label. A replaced memory stays replaced while any newer version in the chain remains. It becomes active again only when every newer version is forgotten. Forgotten leaves normal retrieval. The row keeps its title and embedding.
+  [*] --> Active
+  [*] --> Held: automated distill
+  Held --> Active: agent saves the same note
+  Held --> Forgotten: forget
+  Active --> Active: stale label feedback or missing
+  Active --> Superseded: supersede
+  Active --> Forgotten: forget
+  Superseded --> Forgotten: forget
+  Superseded --> Active: all newer forgotten
+  Forgotten --> [*]
 ```
 
 Wrong votes flag a record as doubted. Superseding and forgetting change its status separately.
@@ -22,17 +31,34 @@ Wrong votes flag a record as doubted. Superseding and forgetting change its stat
 
 Cairn evaluates confidence in order:
 
-1. **[Doubted](../../glossary.md#doubted)**: Displayed after a wrong vote or when the record is stale. Two wrong votes from different users, or one from the owner, mark a record [stale](../../glossary.md#stale) and lower its rank.
-2. **[New](../../glossary.md#new)**: A distilled candidate note, an unverified group-chat save, or a new Library entry. Ranks lower and stays out of L1. Distillation writes handoffs and candidate notes and keeps the uncut source in `detail`.
+1. **[Doubted](../../glossary.md#doubted)**: Displayed after a wrong vote or when the record is stale. One wrong vote marks the record doubted and removes it from automatic push. Wrong votes from two people, or one from the owner, set the stale label feedback on the active record and lower its rank. A missing label stays, and votes do not change lifecycle status.
+2. **[New](../../glossary.md#new)**: A distilled candidate note, an unverified group-chat save, or a new Library entry. Ranks lower and stays out of L1. Distillation writes handoffs and candidate notes and keeps the uncut source in `detail`. A note from an automated session is [held](../../glossary.md#held). `memory_get` reports status `held` and the trust line `held · system note`. Search, the brief, and automatic recall leave it out until an agent saves the same note. That save returns the original id and the row becomes active. The Memories list and its search box leave it out until you choose Held. The session page lists the note, and the row shows Held.
 3. **[Proven](../../glossary.md#proven)**: Validated with at least two helpful votes or a proof count of at least three from exact repeat saves. Proven one-liners come first in L1, then the newest. A memory saved 3 or more times is [re-learned](../../glossary.md#re-learned).
 4. **[Normal](../../glossary.md#normal)**: Standard verified memory.
+
+```mermaid
+flowchart TD
+  accTitle: Wrong votes and automatic push
+  accDescr: One wrong vote blocks push. The feedback label needs the owner or two people. A missing label is unchanged. Status stays active.
+  V[Vote] --> MISS{Cause is missing?}
+  MISS -->|yes| KEEP[Keep missing]
+  MISS -->|no| OWN{Owner voted wrong, or two people did?}
+  OWN -->|yes| FEED[Set feedback on the active row]
+  OWN -->|no| CLEAR[Clear a feedback label]
+  FEED --> OUT[Status stays active]
+  CLEAR --> OUT
+  KEEP --> OUT
+  OUT --> PUSH{Any wrong vote?}
+  PUSH -->|yes| NO[Skip automatic push]
+  PUSH -->|no| OK[Push can include it]
+```
 
 ## Corrections, links and forgetting
 
 - **Supersede**: Pass `supersedes: "<old_id>"` when saving an update. The same title and summary with a changed reason or detail creates a new version (a new id, `deduplicated: false`). The old record stays superseded and keeps its old text. An exact duplicate replies `deduplicated: true`. Omitting `detail` on a reason-only correction keeps the stored detail within the same scope and project, including a correction by another project member. An empty string clears it. A save that widens scope does not carry the detail. Correcting a version that was already replaced is refused: `<target> is no longer the current version; get its current version and save again with supersedes set to it.` A save whose text matches an older, already replaced version cannot supersede anything.
 - **Contradict**: Save a `contradicts: "<id>"` link when disputing a record owned by another person or project.
 - **Similarity hint**. Each distinct save gets its own id. When the closest active memory of the same kind in the same cohort has a cosine similarity of at least 0.85, the reply adds `Similar to <id> '<title>': if this is the same lesson, save again with supersedes=<id>; otherwise keep both.` The personal cohort has the same owner and chat, and the same project except for rules and preferences. The project cohort has the same project. Handoffs, statuses, global and system saves, exact duplicates, and saves with `supersedes` or `contradicts` get no similarity hint. Only exact duplicates can raise the proof count. Consolidation only adds `relates` links at a cosine similarity of at least 0.75. The 0.92 threshold is used only for cross-project promotion.
-- **Forget**: Call `memory_forget` or `cairn forget <id>` to hide an owned memory from normal recall. Age alone never deletes or hides records.
+- **Forget**: Call `memory_forget` or `cairn forget <id>` to hide an owned memory from normal retrieval. The row keeps its title and embedding. A version it replaced stays replaced while any newer version in the chain remains, and becomes active again only when every newer version is forgotten. Forgetting a middle version does not bring the older one back. Age alone never deletes or hides records.
 
 ## Read the counters
 

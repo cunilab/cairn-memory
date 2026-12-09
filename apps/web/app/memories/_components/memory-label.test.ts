@@ -26,14 +26,14 @@ test("a superseded card names the newest replacement", () => {
 test("stale cards name the vote or the missing file", () => {
   const voted = memoryLabel({
     id: "mem_a",
-    status: "stale",
+    status: "active",
     stale_cause: "feedback",
     wrong: 2,
     links: [],
   });
   const missing = memoryLabel({
     id: "mem_a",
-    status: "stale",
+    status: "active",
     stale_cause: "missing",
     links: [],
   });

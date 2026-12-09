@@ -11,7 +11,7 @@ import type { TimelineItem } from "./TimelineItem";
  */
 export type Record = { id: string, kind: Kind, scope: Scope, status: Status, 
 /**
- * Why a stale record is stale: `feedback` (wrong votes) or `missing` (cited code is gone).
+ * Why an active record is labelled stale: `feedback` (wrong votes) or `missing` (cited code is gone).
  */
 stale_cause?: string | null, title: string, summary: string, trust: string, reason?: string, detail_chars?: number, detail?: string, fields?: Fields, evidence?: Array<string>, links?: Array<Link>, branch?: string | null, updated_at: number, 
 /**

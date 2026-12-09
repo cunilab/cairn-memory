@@ -10,10 +10,15 @@ description: "Back up the Cairn PostgreSQL store and practice restoring it into 
 Create consistent PostgreSQL database dumps and verify disaster recovery drills on disposable targets.
 
 ```mermaid
-flowchart LR
-  accTitle: Backup and restore drill
-  accDescr: Dump the source database, restore it into a disposable database, then check record counts and run server smoke tests.
-  Dump[Dump source] --> Restore[Restore] --> Check[Verify restore]
+flowchart TD
+  accTitle: Backup, restore, and verify
+  accDescr: Dump the source database and list the archive. Restore it into an empty disposable database in one transaction. Then check the vector extension, schema version, and record counts, and search from a test server.
+  SRC[Source database] --> DUMP[pg_dump custom format]
+  DUMP --> LIST[pg_restore list]
+  DUMP --> EMPTY[Empty disposable database]
+  EMPTY --> REST[pg_restore, one transaction]
+  REST --> SQL[Extension, schema version, counts]
+  SQL --> SMOKE[Test server search]
 ```
 
 ## Create a backup

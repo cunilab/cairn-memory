@@ -77,12 +77,13 @@ const STATUS = {
 
 /** Memory status: icon and text, never colour alone. `cause` explains a stale memory. */
 export function StatusBadge({ status, cause }: { status: string; cause?: string | null }) {
-  const entry = STATUS[status as keyof typeof STATUS];
+  const shown = status === "active" && cause ? "stale" : status;
+  const entry = STATUS[shown as keyof typeof STATUS];
   if (!entry) {
-    return <Badge variant="outline">{label(status)}</Badge>;
+    return <Badge variant="outline">{label(shown)}</Badge>;
   }
   const Icon = entry.icon;
-  const tip = status === "stale" && cause ? `Cairn doubts this: ${cause}` : entry.tip;
+  const tip = shown === "stale" && cause ? `Cairn doubts this: ${cause}` : entry.tip;
   return (
     <Tooltip>
       <TooltipTrigger render={<span tabIndex={0} className="w-fit rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50" />}>

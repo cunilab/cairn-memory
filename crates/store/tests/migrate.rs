@@ -49,6 +49,9 @@ async fn migrate_twice_is_a_no_op() {
             "0031_rule_acronym_terms",
             "0032_status_kind",
             "0033_applies_here",
+            "0034_applies_when",
+            "0035_stale_label",
+            "0036_held_notes",
         ]
     );
     let tables: i64 = sqlx::query_scalar(
@@ -1050,6 +1053,9 @@ async fn fixes_migration_additive() {
     versions.push("0031_rule_acronym_terms".into());
     versions.push("0032_status_kind".into());
     versions.push("0033_applies_here".into());
+    versions.push("0034_applies_when".into());
+    versions.push("0035_stale_label".into());
+    versions.push("0036_held_notes".into());
     versions.sort();
     let after_versions: Vec<String> =
         sqlx::query_scalar("SELECT version FROM schema_version ORDER BY version")
@@ -1243,4 +1249,334 @@ async fn test_0028_widens_text_caps_on_populated_db() {
         .await
         .unwrap();
     store.pool().close().await;
+}
+
+#[tokio::test]
+async fn migration_0034_applies_cleanly() {
+    let Ok(url) = std::env::var("CAIRN_TEST_DATABASE_URL") else {
+        assert!(
+            std::env::var("CAIRN_TEST_REQUIRE_DB").as_deref() != Ok("1"),
+            "database required"
+        );
+        println!("SKIP (no CAIRN_TEST_DATABASE_URL)");
+        return;
+    };
+    let schema = format!(
+        "t_a11_{}",
+        &cairn_core::id::sha256_hex(&[&cairn_core::id::new_id("t")])[..16]
+    );
+    let store = Store::connect(&url, &schema).await.expect("connect");
+    for sql in [
+        format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
+        format!("CREATE SCHEMA {schema}"),
+        "CREATE EXTENSION IF NOT EXISTS vector SCHEMA public".to_owned(),
+    ] {
+        sqlx::raw_sql(&sql).execute(store.pool()).await.unwrap();
+    }
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".sql") && name.as_str() < "0034")
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 33, "{files:?}");
+    for file in &files {
+        let sql = std::fs::read_to_string(dir.join(file)).unwrap();
+        sqlx::raw_sql(&sql).execute(store.pool()).await.unwrap();
+        sqlx::query("INSERT INTO schema_version (version) VALUES ($1)")
+            .bind(file.trim_end_matches(".sql"))
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO accounts (person_id, email, password_hash)
+         VALUES ('p', 'old@example.test', 'x')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO memories (memory_id, owner_id, scope, kind, title, summary, evidence_hash, identity_hash)
+         VALUES ('m_old', 'p', 'personal', 'fact', 'Old row', 'Old row summary', 'e', 'i')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    store.migrate().await.expect("0034");
+    store.migrate().await.expect("second migrate");
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM schema_version WHERE version = '0034_applies_when'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1);
+    let unrestricted: bool =
+        sqlx::query_scalar("SELECT applies_when IS NULL FROM memories WHERE memory_id = 'm_old'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert!(unrestricted);
+    sqlx::raw_sql(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.pool().close().await;
+}
+
+const GUARD_0035: &str = "0035 refused: a memory is stale without stale_cause. Set stale_cause to missing or feedback on those rows, then migrate again. Cairn will not invent a cause.";
+
+/// A schema with 0001..0034 applied and recorded, so `migrate` runs only 0035.
+async fn database_before_0035(tag: &str) -> Option<(Store, String)> {
+    let Ok(url) = std::env::var("CAIRN_TEST_DATABASE_URL") else {
+        assert!(
+            std::env::var("CAIRN_TEST_REQUIRE_DB").as_deref() != Ok("1"),
+            "database required"
+        );
+        println!("SKIP (no CAIRN_TEST_DATABASE_URL)");
+        return None;
+    };
+    let schema = format!(
+        "t_{tag}_{}",
+        &cairn_core::id::sha256_hex(&[&cairn_core::id::new_id("t")])[..12]
+    );
+    let store = Store::connect(&url, &schema).await.expect("connect");
+    for sql in [
+        format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
+        format!("CREATE SCHEMA {schema}"),
+    ] {
+        sqlx::raw_sql(&sql).execute(store.pool()).await.unwrap();
+    }
+    // CREATE EXTENSION IF NOT EXISTS still races on pg_extension. The migration lock serializes it.
+    let mut tx = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(0x6361_6972_i64)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE EXTENSION IF NOT EXISTS vector SCHEMA public")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".sql") && name.as_str() < "0035")
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 34, "{files:?}");
+    for file in &files {
+        let sql = std::fs::read_to_string(dir.join(file)).unwrap();
+        sqlx::raw_sql(&sql).execute(store.pool()).await.unwrap();
+        sqlx::query("INSERT INTO schema_version (version) VALUES ($1)")
+            .bind(file.trim_end_matches(".sql"))
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO accounts (person_id, email, password_hash) VALUES ('p', 'old@example.test', 'x')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    Some((store, schema))
+}
+
+type Snapshot = (
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    String,
+);
+
+async fn memory_snapshot(store: &Store) -> Vec<Snapshot> {
+    sqlx::query_as(
+        "SELECT memory_id, status, stale_cause, rank, identity_hash,
+                created_at::text, updated_at::text, status_changed_at::text
+           FROM memories ORDER BY memory_id",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap()
+}
+
+async fn insert_labelled(
+    store: &Store,
+    id: &str,
+    status: &str,
+    cause: Option<&str>,
+    rank: &str,
+    hash: &str,
+) {
+    sqlx::query(
+        "INSERT INTO memories (
+            memory_id, owner_id, scope, kind, title, summary, evidence_hash, identity_hash,
+            status, stale_cause, rank, created_at, updated_at, status_changed_at
+         ) VALUES (
+            $1, 'p', 'personal', 'fact', $2, $3, $4, $4,
+            $5, $6, $7, '2020-01-01T00:00:00Z', '2020-01-02T00:00:00Z', '2020-01-03T00:00:00Z'
+         )",
+    )
+    .bind(id)
+    .bind(format!("Title {id}"))
+    .bind(format!("Summary for {id} stays put"))
+    .bind(hash)
+    .bind(status)
+    .bind(cause)
+    .bind(rank)
+    .execute(store.pool())
+    .await
+    .unwrap();
+}
+
+async fn drop_schema(store: Store, schema: &str) {
+    sqlx::raw_sql(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.pool().close().await;
+}
+
+#[tokio::test]
+async fn migration_0035_relabels_stale_rows_without_rewriting_them() {
+    let Some((store, schema)) = database_before_0035("ok").await else {
+        return;
+    };
+    for (id, status, cause, rank, hash) in [
+        ("m_fb", "stale", Some("feedback"), "normal", "hash-fb"),
+        ("m_ms", "stale", Some("missing"), "normal", "hash-ms"),
+        ("m_clean", "active", None, "normal", "hash-clean"),
+        ("m_sup", "superseded", None, "normal", "hash-sup"),
+        ("m_gone", "forgotten", None, "normal", "hash-gone"),
+        ("m_cand", "stale", Some("missing"), "candidate", "hash-cand"),
+    ] {
+        insert_labelled(&store, id, status, cause, rank, hash).await;
+    }
+    let before = memory_snapshot(&store).await;
+    assert_eq!(before.len(), 6);
+    store.migrate().await.expect("0035");
+    store.migrate().await.expect("second migrate");
+    let after = memory_snapshot(&store).await;
+    let mut expected = before.clone();
+    for row in &mut expected {
+        if row.1 == "stale" {
+            row.1 = "active".into();
+        }
+    }
+    assert_eq!(after, expected);
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM schema_version WHERE version = '0035_stale_label'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1);
+    let index: String = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes
+          WHERE schemaname = current_schema() AND indexname = 'memories_stale_label_idx'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(index.contains("status_changed_at"), "{index}");
+    assert!(index.contains("stale_cause"), "{index}");
+    let old_index: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_indexes
+          WHERE schemaname = current_schema() AND indexname = 'memories_stale_idx'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(old_index, 1);
+    drop_schema(store, &schema).await;
+}
+
+#[tokio::test]
+async fn migration_0035_refuses_a_stale_row_with_no_cause() {
+    let Some((store, schema)) = database_before_0035("guard").await else {
+        return;
+    };
+    insert_labelled(&store, "m_null", "stale", None, "normal", "hash-null").await;
+    let before = memory_snapshot(&store).await;
+    let err = store.migrate().await.expect_err("null cause is refused");
+    let text = err.to_string();
+    assert!(text.contains(GUARD_0035), "{text}");
+    assert_eq!(memory_snapshot(&store).await, before);
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM schema_version WHERE version = '0035_stale_label'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(receipts, 0);
+    drop_schema(store, &schema).await;
+}
+
+/// D11-UP-3. A null stale cause refuses the whole migration, including a valid sibling.
+/// Repairing that cause and migrating again relabels both rows.
+#[tokio::test]
+async fn migration_0035_retries_after_repairing_the_null_cause() {
+    let Some((store, schema)) = database_before_0035("mix").await else {
+        return;
+    };
+    insert_labelled(
+        &store,
+        "m_ok",
+        "stale",
+        Some("feedback"),
+        "normal",
+        "hash-ok",
+    )
+    .await;
+    insert_labelled(&store, "m_null", "stale", None, "normal", "hash-null").await;
+    let before = memory_snapshot(&store).await;
+    let err = store
+        .migrate()
+        .await
+        .expect_err("a null cause refuses the batch");
+    assert!(err.to_string().contains(GUARD_0035), "{err}");
+    assert_eq!(
+        memory_snapshot(&store).await,
+        before,
+        "refusal relabeled nothing"
+    );
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM schema_version WHERE version = '0035_stale_label'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(receipts, 0);
+    sqlx::query(
+        "UPDATE memories SET stale_cause = 'missing'
+          WHERE memory_id = 'm_null' AND status = 'stale' AND stale_cause IS NULL",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    store.migrate().await.expect("retry after the cause is set");
+    // Snapshot order is memory_id: m_null, then m_ok. Only status changes in the migration;
+    // the repaired cause is the value this test wrote.
+    let mut expected = before;
+    expected[0].1 = "active".into();
+    expected[0].2 = Some("missing".into());
+    expected[1].1 = "active".into();
+    assert_eq!(memory_snapshot(&store).await, expected);
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM schema_version WHERE version = '0035_stale_label'",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1);
+    drop_schema(store, &schema).await;
 }

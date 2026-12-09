@@ -26,11 +26,11 @@ The [glossary](../glossary.md#web-console) defines the records and tools you see
 
 Search matches the exact phrase in one field and highlights it. Pinned shows personal and project quotas (3 and 4). Every list uses the same numbered pager, with 25, 50, or 100 rows. Phones show `2 / 5`. Row links share one look. The list does not append with Load more.
 
-The memories "where" label is the project name, Global, Personal, or `Personal · only in <project>`. The memory sheet shows usage as "seen in search". Audit Subject shows a visible memory’s title and links project ids.
+The memories "where" label is the project name, Global, Personal, or `Personal · only in <project>`. The status filter lists Active, Stale (label), Superseded, and Held. An administrator also sees Forgotten. The default Memories list and its search box leave out a [held](../glossary.md#held) note. Choosing Held shows those notes. The memory sheet shows usage as "seen in search". Audit Subject shows a visible memory’s title and links project ids. A held note stays out of Relationships and the overview counts. The session page still lists it, and that row shows a Held badge.
 
 *Session save counts track new records created during a session window. The summary reads `N sessions, M with a handoff, K with saves`. A session is "open" or "not processed". A project Overview shows the 5 newest sessions. The session page has a header, URL tabs, and an empty state. Project owners edit the project session instruction on the project page. That instruction is the full copy the hook delivers. The marked block in an agent file is only the pointer line.*
 
-A memory sheet with no detail says "No detail". The summary stays short. Extra context goes in detail. Administrators add or edit that text from **Rewrite memory** (up to 8,000 characters). Saving a rewrite, including a detail-only edit, stores a new version. An empty detail clears it on that version. The previous version keeps the detail it had.
+A memory sheet with no detail says "No detail". The summary stays short. Extra context goes in detail. Administrators add or edit that text from **Rewrite memory** (up to 8,000 characters). Saving a rewrite, including a detail-only edit, stores a new version. An empty detail clears it on that version. The previous version keeps the detail it had. **Forget memory** asks `Forget '<title>'? Agents and search will no longer see it. Cairn keeps the record as history.` The title stays "Forget this memory?" and the button stays "Forget memory". A replaced handoff names the old task and links its id. That link opens the replaced handoff in the same sheet.
 
 The owner uses **Edit about** on the project page. `about` is one line, at most 240 bytes, and Cairn redacts it. A name that starts with `E2E ` marks a test project. It shows like any other project until you archive it. Archiving a test project says that its handoffs are forgotten.
 
@@ -39,6 +39,24 @@ Skill history says "by you" or "by another person".
 ## Fixes
 
 The **Fixes** panel highlights detected issues. It uses the shared filters, loading, error, and time components.
+
+```mermaid
+flowchart TD
+  accTitle: Fix from detection to a result
+  accDescr: A detector opens a pending fix. Apply queues a device fix, or finishes a server fix. The device then reports done or failed. Ignore is available while the fix is pending, queued, or failed. Apply marks it resolved when the problem is already gone.
+  D[Detector] --> P[Pending]
+  P -->|device apply| Q[Queued]
+  P -->|server apply| SD[Done]
+  P -->|server error| FL[Failed]
+  P -->|ignore| IG[Ignored]
+  P -->|already gone| RS[Resolved]
+  Q -->|device succeeds| SD
+  Q -->|device fails| FL
+  Q -->|ignore| IG
+  FL -->|device apply| Q
+  FL -->|server apply works| SD
+  FL -->|ignore| IG
+```
 
 - **Apply or ignore**: Administrators can apply fixes directly or dismiss false positives.
 - **Device fixes**: Apply locally via `cairn fixes apply [id]`, `cairn doctor`, or `cairn init`.

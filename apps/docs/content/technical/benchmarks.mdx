@@ -13,7 +13,7 @@ The benchmark runner drives a real Cairn server with [fixture records](../../../
 
 ## CI gates
 
-CI runs both question sets. Each must return zero hits on off-topic weak queries.
+CI runs both question sets and the coding-memory suite. Each question set must return zero hits on off-topic weak queries.
 
 | Run | Questions | Distractors | Minimum hit@5 | Allowed weak-query hits |
 | --- | ---: | ---: | ---: | ---: |
@@ -21,6 +21,12 @@ CI runs both question sets. Each must return zero hits on off-topic weak queries
 | v2 | 43 | 2,000 | 65% | 0 of 14 |
 
 The v1 gate also requires at least 60% of durable fixture memories to have a link.
+
+The [coding gate](../glossary.md#coding-gate) runs on every change. A neutral first prompt takes the brief, and the hook score is only the next event. Floors are explicit MRR@5 0.75, recall-all@5 0.75, and weak-empty 0.6667, and hook MRR@5 0.30, recall-all@5 0.35, and weak-empty 0.6667. `unauthorized_shown` must be 0.
+
+## Decision harness
+
+The decision harness is offline and is not a CI gate. `scripts/bench.py --decision e1|e2|e3|e4` runs it. E1, E2, and E3 use the frozen v1 questions. E2 and E3 add no distractors. E1 can still add distractors. The weight replay calls debug search with `vote_coeff` and `proof_coeff`. That path runs only when the server was started with `CAIRN_DEBUG_SCORES=1` and the body sets `debug` plus at least one coefficient. Other requests keep 0.05 and 0.02. The agent tool schema does not advertise the fields.
 
 ### Measured release performance (0.1.9 Shipped)
 

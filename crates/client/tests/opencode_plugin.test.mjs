@@ -1,0 +1,160 @@
+import assert from "node:assert/strict"
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import test from "node:test"
+
+const source = readFileSync(
+  new URL("../src/setup/plugin.js", import.meta.url),
+  "utf8",
+)
+
+function calls(log) {
+  const text = readFileSync(log, "utf8")
+  return text
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+}
+
+async function load() {
+  const dir = mkdtempSync(join(tmpdir(), "cairn-opencode-"))
+  const log = join(dir, "calls.log")
+  const stub = join(dir, "cairn-stub.mjs")
+  writeFileSync(
+    stub,
+    `#!/usr/bin/env node
+import { appendFileSync, readFileSync, existsSync } from "node:fs"
+const log = ${JSON.stringify(log)}
+let raw = ""
+process.stdin.on("data", (chunk) => { raw += chunk })
+process.stdin.on("end", () => {
+  const event = process.argv[process.argv.indexOf("hook") + 1]
+  const payload = JSON.parse(raw || "{}")
+  const prior = existsSync(log) ? readFileSync(log, "utf8") : ""
+  const seen = prior.split("\\n").filter(Boolean).map((line) => JSON.parse(line))
+  const prompts = seen.filter((row) => row.event === "UserPromptSubmit").length
+  let text = ""
+  if (event === "SessionStart" && payload.source === "compact") text = "Restored after compaction.\\nTask: keep the latch.\\nFiles: src/latch.rs"
+  else if (event === "UserPromptSubmit") text = prompts === 0 ? "BRIEF" : "recall"
+  appendFileSync(log, JSON.stringify({ event, source: payload.source || "", prompt: payload.prompt || "" }) + "\\n")
+  if (text) {
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }))
+  }
+})
+`,
+  )
+  chmodSync(stub, 0o755)
+  const pluginPath = join(dir, "plugin.mjs")
+  writeFileSync(
+    pluginPath,
+    source
+      .replace("__CAIRN_EXE__", JSON.stringify(stub))
+      .replace("__CAIRN_SETUP_CONFIG__", JSON.stringify(join(dir, "config.json"))),
+  )
+  const plugin = await import(pathToFileURL(pluginPath).href)
+  const hooks = {}
+  const ctx = {
+    session: {
+      hook: async (name, fn) => {
+        hooks[name] = fn
+      },
+      get: async () => ({ directory: "/repo" }),
+    },
+  }
+  await plugin.default.setup(ctx)
+  return {
+    hooks,
+    log,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  }
+}
+
+test("a context callback before the first prompt only initializes", async () => {
+  const { hooks, log, cleanup } = await load()
+  try {
+    const first = { sessionID: "s1", system: [] }
+    await hooks.context(first)
+    assert.deepEqual(first.system, [])
+    assert.deepEqual(
+      calls(log).map((row) => [row.event, row.source]),
+      [["SessionStart", "startup"]],
+    )
+    await hooks.prompt({ sessionID: "s1", prompt: { text: "hello" } })
+    const drained = { sessionID: "s1", system: [] }
+    await hooks.context(drained)
+    assert.equal(drained.system[0].text, "BRIEF")
+    assert.equal(calls(log).filter((row) => row.event === "SessionStart").length, 1)
+  } finally {
+    cleanup()
+  }
+})
+
+test("a prompt before context queues the complete output", async () => {
+  const { hooks, log, cleanup } = await load()
+  try {
+    await hooks.prompt({ sessionID: "s1", prompt: { text: "hello" } })
+    const drained = { sessionID: "s1", system: [] }
+    await hooks.context(drained)
+    assert.equal(drained.system[0].text, "BRIEF")
+    assert.deepEqual(
+      calls(log).map((row) => row.event),
+      ["SessionStart", "UserPromptSubmit"],
+    )
+  } finally {
+    cleanup()
+  }
+})
+
+test("concurrent context callbacks share one startup", async () => {
+  const { hooks, log, cleanup } = await load()
+  try {
+    const left = { sessionID: "s1", system: [] }
+    const right = { sessionID: "s1", system: [] }
+    await Promise.all([hooks.context(left), hooks.context(right)])
+    assert.equal(calls(log).filter((row) => row.event === "SessionStart").length, 1)
+    assert.deepEqual(left.system, [])
+    assert.deepEqual(right.system, [])
+  } finally {
+    cleanup()
+  }
+})
+
+test("two prompts queue the brief once", async () => {
+  const { hooks, log, cleanup } = await load()
+  try {
+    await hooks.prompt({ sessionID: "s1", prompt: { text: "hello" } })
+    const first = { sessionID: "s1", system: [] }
+    await hooks.context(first)
+    await hooks.prompt({ sessionID: "s1", prompt: { text: "next" } })
+    const second = { sessionID: "s1", system: [] }
+    await hooks.context(second)
+    assert.equal(first.system[0].text, "BRIEF")
+    assert.equal(second.system[0].text, "recall")
+    assert.equal(calls(log).filter((row) => row.event === "SessionStart").length, 1)
+    assert.equal(calls(log).filter((row) => row.event === "UserPromptSubmit").length, 2)
+  } finally {
+    cleanup()
+  }
+})
+
+test("compact refreshes without dropping the initialized session", async () => {
+  const { hooks, log, cleanup } = await load()
+  try {
+    await hooks.context({ sessionID: "s1", system: [] })
+    const compacted = { sessionID: "s1", system: [] }
+    await hooks.compaction(compacted)
+    // Compaction pushes the restored text the compact SessionStart returned.
+    assert.equal(
+      compacted.system[0].text,
+      "Restored after compaction.\nTask: keep the latch.\nFiles: src/latch.rs",
+    )
+    const names = calls(log).map((row) => `${row.event}:${row.source}`)
+    assert.deepEqual(names, ["SessionStart:startup", "Stop:", "SessionStart:compact"])
+    await hooks.context({ sessionID: "s1", system: [] })
+    assert.equal(calls(log).filter((row) => row.source === "startup").length, 1)
+  } finally {
+    cleanup()
+  }
+})

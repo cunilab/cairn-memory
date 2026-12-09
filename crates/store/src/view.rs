@@ -3,7 +3,7 @@
 
 use crate::memory::{account_is_admin, may_edit_pin};
 use crate::{Result, Store, epoch};
-use cairn_core::memory::{Link, Memory, Relation, Scope, Status, TrustLevel};
+use cairn_core::memory::{AppliesWhen, Link, Memory, Relation, Scope, Status, TrustLevel};
 use cairn_core::process::Origin;
 use serde::Serialize;
 use sqlx::Row;
@@ -34,6 +34,10 @@ pub struct LinkOther {
     pub kind: String,
     pub title: String,
     pub status: String,
+    /// Set when the other memory is active and labelled stale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub stale_cause: Option<String>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -59,6 +63,10 @@ pub struct MemoryView {
     pub project_name: Option<String>,
     /// A personal memory that applies only in the project or chat where it was saved.
     pub applies_here: bool,
+    /// Automatic recall limits. Absent when the memory is unrestricted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub applies_when: Option<AppliesWhen>,
     pub owner_is_me: bool,
     /// The device that saved it; only its owner sees the name.
     pub device_name: Option<String>,
@@ -197,7 +205,7 @@ impl Store {
         let mut named: HashMap<String, LinkOther> = HashMap::new();
         // The links were already limited to ends the reader can see (`attach`).
         for row in sqlx::query(
-            "SELECT memory_id, kind, title, status FROM memories WHERE memory_id = ANY($1)",
+            "SELECT memory_id, kind, title, status, stale_cause FROM memories WHERE memory_id = ANY($1)",
         )
         .bind(&others)
         .fetch_all(&self.pool)
@@ -211,6 +219,7 @@ impl Store {
                     kind: row.try_get("kind")?,
                     title: row.try_get("title")?,
                     status: row.try_get("status")?,
+                    stale_cause: row.try_get("stale_cause")?,
                 },
             );
         }
@@ -221,6 +230,7 @@ impl Store {
                 kind: m.kind.as_str().to_owned(),
                 title: m.title.clone(),
                 status: m.status.as_str().to_owned(),
+                stale_cause: m.stale_cause.clone(),
             });
         }
         let is_admin = account_is_admin(&self.pool, person_id).await?;
@@ -372,6 +382,7 @@ impl Store {
                     owner_is_me,
                     project_name,
                     applies_here: memory.applies_here,
+                    applies_when: memory.applies_when.clone(),
                     project_archived,
                     pinned_at: memory.pinned_at,
                     pin_position: memory.pin_position,

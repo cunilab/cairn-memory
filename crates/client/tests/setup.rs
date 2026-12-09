@@ -930,6 +930,7 @@ fn claude_install_remove_keeps_others() {
     let block = fs::read_to_string(&global).unwrap();
     assert!(block.starts_with(instructions));
     assert!(block.contains(cairn_client::tools::instructions()));
+    assert!(block.contains("The Cairn hook supplies the full instruction."));
     let post = settings["hooks"]["PostToolUse"].as_array().unwrap();
     assert_eq!(post[0], other);
     assert_eq!(

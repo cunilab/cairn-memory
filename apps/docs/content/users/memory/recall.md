@@ -13,7 +13,7 @@ The [recall glossary](../../glossary.md#recall-and-context) defines the layers, 
 
 ## Start from the brief
 
-At session startup, Cairn injects the opening brief:
+On the first prompt, Cairn injects the opening brief. Grok injects it with the first tool result. Startup only records the baseline.
 - **[L0 Identity](../../glossary.md#l0-identity)**: Personal and current-project pins.
 - **[L1 Essential](../../glossary.md#l1-essential)**: The checkout handoff, then one-line titles for the current status, rules, preferences, and re-learned memories.
 - See [Recall layers](layers.md) for size caps and ordering.
@@ -32,3 +32,4 @@ When automatic context is insufficient, instruct your agent to call `memory_sear
 2. **Check project status**: Confirm the project is active (archived projects are excluded from agent retrieval). A name that starts with `E2E ` marks a test project. It shows like any other project until you archive it. Archiving one also forgets its handoffs.
 3. **Test lexical match**: Query with an exact title word to verify whether the semantic relevance gate dropped a paraphrase.
 4. **Inspect muting**: A memory pushed three times with zero uses is muted from automatic recall. Rules and preferences are never muted. A search hit does not bring it back. Fetch the record with `cairn get <id>` or vote helpful ([Troubleshooting](../help/troubleshooting.md)).
+5. **Check applies_when, wrong votes, and the stale label**: Automatic recall skips them. Search still returns a labelled memory. A forgotten memory stays out of normal retrieval, and its row keeps the title and embedding.

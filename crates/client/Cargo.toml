@@ -23,4 +23,5 @@ yaml_serde = "0.10"
 axum.workspace = true
 cairn-server = { path = "../server" }
 cairn-store = { path = "../store", features = ["testing"] }
+sqlx.workspace = true
 tokio.workspace = true

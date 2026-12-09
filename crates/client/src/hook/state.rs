@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const TOPICS_MAX: usize = 64;
+const DELIVERED_TITLES_MAX: usize = 64;
 const EDITED_MAX: usize = 64;
 const HASHES_MAX: usize = 512;
 const STALE: Duration = Duration::from_secs(7 * 86_400);
@@ -35,9 +36,15 @@ pub struct SessionState {
     /// Paths already dirty at SessionStart (`git status --porcelain`), at most 200.
     #[serde(default)]
     pub baseline_dirty: Vec<String>,
-    /// Grok can deliver the brief through PostToolUse only.
+    /// The first eligible event already delivered the brief. Old files used `grok_brief_shown`.
+    #[serde(default, alias = "grok_brief_shown")]
+    pub brief_delivered: bool,
+    /// Grok dropped the compact event's own output. The next tool result carries the brief once.
     #[serde(default)]
-    pub grok_brief_shown: bool,
+    pub restore_after_compact: bool,
+    /// The outage fallback line was already shown, so a later success does not repeat it.
+    #[serde(default)]
+    pub brief_fallback_emitted: bool,
     /// Rendered Antigravity cards held until the next model invocation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_command_recall: Vec<String>,
@@ -65,7 +72,7 @@ pub struct SessionState {
     /// The agent saved to Cairn (the `memory_save` tool or `cairn save`).
     #[serde(default)]
     pub saved: bool,
-    /// The Stop reminder text the server gave at session start; the built-in one when none.
+    /// The Stop reminder text the server gave with the brief; the built-in one when none.
     #[serde(default)]
     pub stop_nudge: Option<String>,
     /// The Stop reminder was sent; it is sent once per session.
@@ -83,13 +90,20 @@ pub struct SessionState {
     /// The project rename notice was injected.
     #[serde(default)]
     pub rename_noticed: bool,
-    /// Set when `CAIRN_SESSION_ORIGIN=automation`. A subagent payload does not set this.
+    /// Set when `CAIRN_SESSION_ORIGIN=automation`, or when the first user prompt is the Orca
+    /// worker preamble. A subagent payload does not set this.
     #[serde(default)]
     pub automated: bool,
+    /// The first user prompt has been seen. Only that prompt can set `automated`.
+    #[serde(default)]
+    pub saw_prompt: bool,
     /// The first user correction this session, clipped to 95 bytes. Not set for an automated
     /// or subagent session.
     #[serde(default)]
     pub correction: Option<String>,
+    /// Normalised titles from briefs injected this session, most recent last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivered_titles: Vec<String>,
     /// The person's other projects (name, about) from the brief, for name recall.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<(String, String)>,
@@ -118,6 +132,22 @@ impl SessionState {
         }
     }
 
+    /// Keeps the most recent 64 unique titles. A repeat moves to the end.
+    pub fn remember_titles(&mut self, titles: &[String]) {
+        for title in titles {
+            if title.is_empty() {
+                continue;
+            }
+            if let Some(at) = self.delivered_titles.iter().position(|seen| seen == title) {
+                self.delivered_titles.remove(at);
+            }
+            self.delivered_titles.push(title.clone());
+            if self.delivered_titles.len() > DELIVERED_TITLES_MAX {
+                self.delivered_titles.remove(0);
+            }
+        }
+    }
+
     /// `false` when this exact capture was already sent in this session.
     pub fn remember_capture(&mut self, hash: &str) -> bool {
         if self.capture_hashes.iter().any(|seen| seen == hash) {
@@ -131,6 +161,39 @@ impl SessionState {
 /// sha256(origin, token, agent, session)[..32]: another server, device or agent never shares a file.
 pub fn key(origin: &str, token: &str, agent: &str, session_id: &str) -> String {
     sha256_hex(&[origin, token, agent, session_id])[..32].to_owned()
+}
+
+/// One session's first-brief attempt. The file ends in `.lock`, so `sweep` drops it once it is a
+/// day old and its own state file is gone. The session state stays `<key>.json`.
+pub struct BriefLock {
+    _lock: File,
+}
+
+impl BriefLock {
+    /// Waits up to a second. The process exit drops the file, which releases the lock.
+    pub fn acquire(dir: &Path, key: &str) -> Result<Self, String> {
+        create_private_dir(dir)
+            .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+        let lock_path = dir.join(format!("{key}.brief.lock"));
+        let mut options = OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let lock = options
+            .open(&lock_path)
+            .map_err(|error| format!("cannot open {}: {error}", lock_path.display()))?;
+        let started = std::time::Instant::now();
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => return Err("hook brief is busy".to_owned()),
+            }
+        }
+        Ok(Self { _lock: lock })
+    }
 }
 
 /// The state of one session, locked until dropped.
@@ -284,6 +347,22 @@ mod tests {
     }
 
     #[test]
+    fn old_grok_brief_shown_loads_as_brief_delivered() {
+        let current = SessionState {
+            brief_delivered: true,
+            ..SessionState::default()
+        };
+        let old_text = serde_json::to_string(&current)
+            .unwrap()
+            .replace("brief_delivered", "grok_brief_shown");
+        let old: SessionState = serde_json::from_str(&old_text).unwrap();
+        assert!(old.brief_delivered);
+        assert!(!old.brief_fallback_emitted);
+        let written = serde_json::to_string(&old).unwrap();
+        assert!(written.contains("brief_delivered") && !written.contains("grok_brief_shown"));
+    }
+
+    #[test]
     fn unchanged_state_is_not_rewritten() {
         let dir = dir("unchanged");
         Locked::open(&dir, "k").unwrap().save().unwrap();
@@ -321,11 +400,48 @@ mod tests {
         age("lost.lock", 30);
         // A lock whose state is gone but which was just created is a session being started.
         age("new.lock", 0);
+        // `{key}.brief.lock` has no `{key}.brief.json`, so sweep ages the lock file itself.
+        age("live.brief.lock", 30);
+        age("done.brief.lock", 2);
+        age("new.brief.lock", 0);
         sweep(&dir);
         let left = |name: &str| dir.join(name).exists();
         assert!(left("live.json") && left("live.lock"));
-        assert!(!left("done.lock") && !left("lost.json") && !left("lost.lock"));
-        assert!(left("new.lock"));
+        assert!(
+            !left("live.brief.lock"),
+            "an old brief lock with no state file is removed"
+        );
+        assert!(!left("done.lock") && !left("done.brief.lock"));
+        assert!(!left("lost.json") && !left("lost.lock"));
+        assert!(left("new.lock") && left("new.brief.lock"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_state_without_delivered_titles_loads_empty() {
+        let mut value = serde_json::to_value(SessionState {
+            delivered_titles: vec!["never refuse".to_owned()],
+            generation: 3,
+            ..SessionState::default()
+        })
+        .unwrap();
+        value.as_object_mut().unwrap().remove("delivered_titles");
+        let old: SessionState = serde_json::from_value(value).unwrap();
+        assert!(old.delivered_titles.is_empty());
+        assert_eq!(old.generation, 3);
+    }
+
+    #[test]
+    fn delivered_titles_keep_the_most_recent_64() {
+        let mut state = SessionState::default();
+        let titles: Vec<_> = (0..70).map(|index| format!("title {index}")).collect();
+        state.remember_titles(&titles);
+        assert_eq!(state.delivered_titles.len(), 64);
+        assert_eq!(state.delivered_titles[0], "title 6");
+        assert_eq!(state.delivered_titles[63], "title 69");
+        state.remember_titles(&["title 6".to_owned()]);
+        assert_eq!(state.delivered_titles.len(), 64);
+        assert_eq!(state.delivered_titles.last().unwrap(), "title 6");
+        assert!(!state.delivered_titles[..63].contains(&"title 6".to_owned()));
     }
 }

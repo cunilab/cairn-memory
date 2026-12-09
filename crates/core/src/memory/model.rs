@@ -1,3 +1,4 @@
+use super::applies::{AppliesWhen, AppliesWhenField};
 use super::fields::Fields;
 use crate::error::Error;
 use crate::process::Origin;
@@ -37,7 +38,7 @@ text_enum!(Kind {
 });
 text_enum!(Scope { Personal => "personal", Project => "project", Global => "global" });
 text_enum!(Status {
-    Active => "active", Stale => "stale", Superseded => "superseded", Forgotten => "forgotten",
+    Active => "active", Superseded => "superseded", Forgotten => "forgotten", Held => "held",
 });
 text_enum!(Rank { Candidate => "candidate", Normal => "normal" });
 text_enum!(TrustLevel { Doubted => "doubted", New => "new", Proven => "proven", Normal => "normal" });
@@ -91,6 +92,9 @@ pub struct SaveInput {
     /// Up to 5 short questions, each 1..=120 characters. Not part of `identity_hash`.
     #[serde(default)]
     pub aliases: Vec<String>,
+    /// Missing and null both mean unrestricted. They stay distinct until save.
+    #[serde(default, deserialize_with = "super::applies::deserialize_field")]
+    pub applies_when: AppliesWhenField,
 }
 
 /// A stored memory as the server returns it.
@@ -136,7 +140,7 @@ pub struct Memory {
     /// Omitted the first time, same as a search card's `seen`.
     #[serde(default, skip_serializing_if = "proof_once")]
     pub proof_count: u32,
-    /// Why a stale memory went stale: `feedback` (wrong votes) or `missing` (cited code is gone).
+    /// Why an active memory is labelled stale: `feedback` (wrong votes) or `missing` (cited code is gone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_cause: Option<String>,
     /// Who wrote it. Internal: agents see only the memory.
@@ -160,6 +164,9 @@ pub struct Memory {
     pub chat_id_hash: Option<crate::capture::ChatHash>,
     #[serde(skip)]
     pub applies_here: bool,
+    /// Not part of `identity_hash`. The console view exposes it.
+    #[serde(skip)]
+    pub applies_when: Option<AppliesWhen>,
     /// Internal only; never shown to agents.
     #[serde(skip)]
     pub usage: Usage,
@@ -177,7 +184,7 @@ pub struct Record {
     pub kind: Kind,
     pub scope: Scope,
     pub status: Status,
-    /// Why a stale record is stale: `feedback` (wrong votes) or `missing` (cited code is gone).
+    /// Why an active record is labelled stale: `feedback` (wrong votes) or `missing` (cited code is gone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_cause: Option<String>,
     pub title: String,

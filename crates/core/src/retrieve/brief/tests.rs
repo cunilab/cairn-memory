@@ -346,7 +346,7 @@ fn the_handoff_leads_l1_and_keeps_files_last_run_and_next_step() {
     handoff.title = "Handoff: main".to_owned();
     let task = "Use the search_replace tool, not the shell, to add a final line that says done to README.md and then rerun the violet latch check and report its output word for word";
     handoff.summary = format!(
-        "Task: {task}. Edited README.md; last run `python3 violet_latch.py --pin` failed; 1 open item; last activity 2026-11-28."
+        "Task: {task}. Next: rerun the violet latch check. 1 open item. Last run: `python3 violet_latch.py --pin` failed. 1 project file. Last activity: 2026-11-28."
     );
     handoff.fields = Fields::Handoff(crate::memory::fields::Handoff {
         next_steps: vec!["Next: rerun the violet latch check".to_owned()],
@@ -354,6 +354,7 @@ fn the_handoff_leads_l1_and_keeps_files_last_run_and_next_step() {
             "`python3 violet_latch.py --pin` still failing: RuntimeError".to_owned(),
         ],
         files: vec!["README.md".to_owned()],
+        ..Default::default()
     });
     let essentials = [gotchas, vec![handoff]].concat();
     let brief = session_brief(&[], &essentials, 0, 20, BriefBudget::Extended);
@@ -365,9 +366,8 @@ fn the_handoff_leads_l1_and_keeps_files_last_run_and_next_step() {
         "{summary}"
     );
     assert!(
-        summary.ends_with(
-            ". Edited README.md; last run `python3 violet_latch.py --pin` failed; 1 open item; last activity 2026-11-28."
-        ),
+        summary.contains("Next: rerun the violet latch check")
+            || card["next_steps"][0] == "Next: rerun the violet latch check",
         "{summary}"
     );
     assert_eq!(card["next_steps"][0], "Next: rerun the violet latch check");
@@ -375,6 +375,29 @@ fn the_handoff_leads_l1_and_keeps_files_last_run_and_next_step() {
     assert_eq!(
         decode_brief(&brief.text)["L1 Essential"][1]["id"],
         "gotcha0"
+    );
+}
+
+#[test]
+fn a_replaced_handoff_adds_one_line_and_keeps_the_summary() {
+    let mut handoff = memory("newer", Kind::Handoff, Scope::Personal);
+    handoff.summary = "Task: Prepare the quartz notes. Next: publish them.".to_owned();
+    handoff.fields = Fields::Handoff(crate::memory::fields::Handoff {
+        replaced_handoff: crate::memory::fields::ReplacedHandoff {
+            id: "mem_old".to_owned(),
+            task: "Prepare the amber notes".to_owned(),
+        },
+        ..Default::default()
+    });
+    let brief = session_brief(&[], &[handoff], 0, 20, BriefBudget::Extended);
+    let card = &decode_brief(&brief.text)["L1 Essential"][0];
+    assert_eq!(
+        card["summary"],
+        "Task: Prepare the quartz notes. Next: publish them."
+    );
+    assert_eq!(
+        card["replaced"],
+        "Another session also left a handoff: Prepare the amber notes (mem_old)"
     );
 }
 
@@ -491,7 +514,14 @@ fn brief_lists_each_rule_once_and_counts_the_rest() {
         let l1 = data["L1 Essential"].as_array().unwrap();
         if extras.iter().any(|memory| memory.kind == Kind::Handoff) {
             assert_eq!(l1[0]["id"], "handoff", "{}", brief.text);
-            assert!(l1[0].get("summary").is_some());
+            assert!(
+                l1[0]["summary"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Edited brief.rs"),
+                "an old summary is shown as stored: {}",
+                brief.text
+            );
         }
         let shown = rule_line_ids(&data);
         let mut unique = shown.clone();

@@ -17,8 +17,8 @@ type Key = keyof Omit<AgentInstructions, "max_bytes">;
 
 const COPY: Record<Key, { title: string; help: string; preview: (text: string) => string; where: string }> = {
   session_instruction: {
-    title: "Session start line",
-    help: "One instruction added to the session brief when an agent starts in a repository with .cairn/project.json.",
+    title: "Session instruction",
+    help: "The Cairn hook supplies the full instruction.",
     preview: sampleStart,
     where: "Added after the brief",
   },

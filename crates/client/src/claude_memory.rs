@@ -210,10 +210,10 @@ fn import_record(
         return Ok(None);
     }
     let (kind, scope) = match front.metadata.kind.as_str() {
-        "user" => ("preference", "personal"),
+        "user" => ("rule", "personal"),
         "feedback" => ("rule", "personal"),
-        "project" if has_project => ("note", "project"),
-        "project" => ("note", "personal"),
+        "project" if has_project => ("fact", "project"),
+        "project" => ("fact", "personal"),
         "reference" => ("fact", "personal"),
         _ => return Err("unknown Claude memory type"),
     };

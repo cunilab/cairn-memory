@@ -15,30 +15,72 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 
 | Event | Execution action | Context injected |
 | --- | --- | --- |
-| `SessionStart` | Initializes session and repository context | Session brief (L0 Identity pins + L1 Essential) up to 1,800 bytes |
-| `UserPromptSubmit` | Captures user prompt text | Relevant preferences, project rules, and a matched skill card, plus name recall when the prompt names another of your projects |
+| `SessionStart` | Initializes session and repository context | Startup records the workspace baseline. The first user prompt requests the brief before prompt recall. Grok delivers the brief with its first tool result. A compact `SessionStart` returns the brief again, once, starting with "Restored after compaction." Grok arms that text for the next tool result instead, because it drops this event's output. |
+| `UserPromptSubmit` | Captures user prompt text | Named matches for preferences and personal rules, other prompt matches, one skill card, plus name recall when the prompt names another of your projects |
 | `PreToolUse` | Command warning lookup before execution | Up to 2 gotchas or procedures for matching commands |
-| `PostToolUse` | Captures file edits and shell commands | File topic notes (up to 4 cards); name recall from a non-Cairn tool result; recognizes Cairn saves |
+| `PostToolUse` | Captures file edits and shell commands | File topic note (at most 2 memories in one note of at most 300 bytes; a count line when 3 or more match); name recall from a non-Cairn tool result; recognizes Cairn saves |
 | `PostToolUseFailure` | Intercepts failed tool results (Claude Code) | Related gotchas and procedures from error output |
 | `Stop` | Checkpoints session work | Evaluates Stop reminder to save reusable notes |
-| `PreCompact` | Checkpoints active session before context compaction | None |
+| `PreCompact` | Checkpoints active session before context compaction | None. The hook prints nothing. On Grok this event also arms the restored brief for the next tool result. |
 | `SessionEnd` | Concludes session and enqueues background distillation | None |
 
-- **Automation**: Automated sessions (`CAIRN_SESSION_ORIGIN=automation`) capture and distill without prompting the Stop reminder or overwriting personal handoffs.
-- **Assistant text**: Captured only when explicitly opted in via `CAIRN_CAPTURE_ASSISTANT=1`. Without it, `Stop` sends only the `Next:` and `Open:` lines of the final message (redacted, at most 10 lines and 1 KiB) for the handoff.
+- **Automation**: Automated sessions capture and distill without prompting the Stop reminder or overwriting personal handoffs. A session is automated when `CAIRN_SESSION_ORIGIN=automation`, or when its first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.` That sentence is Orca's worker prompt: if Orca changes it, the session is treated like any other.
+- **Assistant text**: Captured only when explicitly opted in via `CAIRN_CAPTURE_ASSISTANT=1`. Without it, `Stop` sends only the `Next:`, `Open:` and `Dead end:` lines of the final message (redacted, at most 10 lines and 1 KiB) for the handoff. A dead end is one line, `Dead end: what - why`.
+
+```mermaid
+flowchart TD
+  accTitle: Hook event dispatch
+  accDescr: Session start records the baseline. A compact SessionStart returns the restored brief, except on Grok, where the next tool result carries it once. On Grok, PreCompact arms that same tool result. The first prompt, Antigravity PreInvocation, or Grok's first tool result claims the brief. Later prompts recall. Stop asks once. Hermes holds that ask for the next prompt. SubagentStop does not ask. PreCompact checkpoints when the session worked and prints nothing.
+  E[Event] --> SS[SessionStart]
+  E --> CLAIM[Claim the brief]
+  E --> LP[Later prompt]
+  E --> PRE[PreToolUse]
+  E --> POST[PostToolUse]
+  E --> FAIL[PostToolUseFailure]
+  E --> STOP[Stop]
+  E --> COMP[PreCompact]
+  SS --> SRC{source is compact?}
+  SRC -->|no| BASE[Record baseline]
+  SRC -->|Grok| ARM[Arm the next tool result]
+  SRC -->|other host| REST[Restored brief once]
+  CLAIM --> BRIEF[Brief once]
+  BRIEF --> RECALL[Prompt and name recall]
+  LP --> RECALL
+  PRE --> WARN[Command warning]
+  POST --> TOPIC[Topic note]
+  FAIL --> ERR[Failed-command recall]
+  STOP --> NUDGE[Save reminder once]
+  COMP --> CHECK[Checkpoint if the session worked]
+  COMP -->|Grok| ARM
+```
 
 ## Reminders (agent nudges)
 
-- **Session instruction**: The hook appends the web-editable session instruction, the one full copy (the default is 276 bytes). It tells the agent to use Cairn as its memory and to put extra context in `detail`. The managed block in CLAUDE.md, AGENTS.md and SOUL.md, and the MCP initialize text, are one 350-byte pointer, refreshed on update.
-- **Stop reminder**: Runs once per eligible session after file edits or corrections, asking to save up to 3 reusable notes and, if work is unfinished, to end with a `Next:` line. Suppressed if notes were already saved. Hermes coding sessions get it with the next prompt's recall instead of at Stop.
+- **Session instruction**: The hook appends the web-editable session instruction, the one full copy (the default is 276 bytes). It tells the agent to use Cairn as its memory and to put extra context in `detail`. The pointer sentence is 337 bytes. MCP initialize instructions are that sentence. The marked block in CLAUDE.md, AGENTS.md, and SOUL.md wraps it in cairn:begin and cairn:end comments. Update refreshes that block. When the hook's Cairn client is older than the server, the server adds one line to the session instruction asking the agent to have the user run cairn update. Hermes and MCP-only sessions do not get this line.
+- **Stop reminder**: Runs once per eligible session after file edits or corrections, asking to save up to 3 reusable notes and, if work is unfinished, to end with a `Next:` line. A [dead end](../../glossary.md#dead-end) is one line, `Dead end: what - why`. Suppressed if notes were already saved. Hermes coding sessions get it with the next prompt's recall instead of at Stop. A correction is the first matching line in the prompt. It starts with no, don't, do not, never, always, stop, wrong, that's wrong, or I told you. Ordinary replies such as no problem, no worries, and never mind do not count. Fenced code, boilerplate, a closed pasted block, and a pasted Cairn brief are skipped. A title the brief already showed is skipped wherever it stands, and the overflow line after that brief is skipped too.
+
+```mermaid
+flowchart TD
+  accTitle: What counts as a correction
+  accDescr: The scanner keeps the first correction line. It skips a fence, a closed pasted block, a pasted Cairn brief, boilerplate, a title the brief already showed, and the overflow line. Ordinary replies such as no problem do not count. A correction starts with no, don't, do not, never, always, stop, wrong, that's wrong, or I told you.
+  L[Prompt line] --> SKIP{Skip this span?}
+  SKIP -->|fence, pasted, or brief| NEXT[Next line]
+  SKIP -->|title, overflow, or boilerplate| NEXT
+  SKIP -->|no| WORD{Correction start?}
+  WORD -->|yes| KEEP[First correction]
+  WORD -->|ordinary reply| NEXT
+  WORD -->|no| NEXT
+```
+
 - **Nudge overrides**: Project instructions override global instructions, which override default prompts. Set Stop text to `off` to disable. Set `nudge: false` in config or `CAIRN_NO_NUDGE=1` to disable all nudges.
 
 ## Injection budget
 
 - **Session brief**: Up to 1,800 bytes (900 B L0 Identity + 900 B L1 Essential) for modern clients (`extended_brief: true`); capped at 1,200 bytes for legacy clients. L0 Identity is pins. After the handoff, L1 Essential is one-line `{id, title}` entries: current status, then rules, then preferences, then re-learned memories. Proven entries come first, then the newest. Overflow is `N more rules and preferences (memory_search kind=rule or kind=preference)`. Text is cut at a word boundary with `...`.
 - **Session ledger**: Up to 8 L2 cards shared across file topics, command warnings, error recall, and prompts per session ID; session brief cards deduplicate without spending the L2 budget.
+- Automatic L2 recall checks applies_when before ranking and reserving a card. Paths match exact repository-relative files or a directory prefix ending in /. Commands match literal leading tokens. Agents match integration IDs. Every supplied dimension must match the current event. Manual retrieval and the session brief remain available.
 - **Name recall**: A prompt or a non-Cairn tool result that names another of your projects injects one card starting with `Cairn project`, once per project, at most 3 per session, never in a chat. This cap is outside the 8-card budget.
-- **File topics**: Evaluates up to 16 file topics; injects up to 4 topic cards of 300 bytes each. Topics exclude `status`. Command recall, topics and prompt recall skip personal applies-here memories of other projects.
+- **File topics**: Evaluates up to 16 file topics and injects at most 4 notes per session. Each note names at most 2 memories and is at most 300 bytes. When 3 or more memories match, the note states the count. Topics exclude `status`. Command recall, topics and prompt recall skip personal applies-here memories of other projects.
 
 ## Redaction
 
@@ -96,3 +138,40 @@ See [Agent setup guide](../../users/agents/index.md#setup) for configuration and
 | **Antigravity CLI** | `PreInvocation` injects cards via `injectSteps` (deduplicates within execution). |
 | **OpenCode V2** | Prompt hook queues matched cards for delivery in the next `session.hook("context")`. |
 | **Hermes Agent** | Memory provider's `on_turn_start` evaluates prompt; `prefetch` appends cards. |
+
+## Compaction by host
+
+After compaction, each host that can compact receives the [restored brief](../../glossary.md#restored-brief) once. It starts with "Restored after compaction." When the session has observations, the handoff summary and up to five file paths follow. That card is outside the L0 and L1 budgets and adds at most 600 bytes.
+
+| Host | After compaction |
+| --- | --- |
+| **Claude Code** | A `SessionStart` whose source is `compact` returns the restored brief in `additionalContext`. `PreCompact` checkpoints when the session worked and prints nothing. |
+| **Codex** | A `SessionStart` whose source is `compact` returns the restored brief in `additionalContext`. `PreCompact` is not registered. |
+| **Grok Build** | A compact `SessionStart` prints nothing and arms the next tool result. `PreCompact` does the same. That tool result carries the restored brief once. The tool result after that one does not. |
+| **OpenCode** | The compaction hook checkpoints with `Stop`, then sends `SessionStart` with source `compact` and puts the restored brief in the compaction context. |
+| **Hermes** | Compression does not send a second `SessionStart`. The next `prefetch` returns the restored brief once, for the session that did the work. A gateway chat gets none. `on_pre_compress` checkpoints and adds nothing to the summary prompt. |
+| **Antigravity** | Compact and session-end events are not available, so there is no restored brief. |
+
+```mermaid
+flowchart TD
+  accTitle: Which event returns the brief
+  accDescr: Claude Code and Codex use the first UserPromptSubmit. Antigravity uses the first PreInvocation. OpenCode queues it for the context hook. Grok uses the first tool result. Hermes prefetch delivers it after the first prompt. After compaction, Claude Code and Codex return the restored brief on compact SessionStart. OpenCode puts it in the compaction context. Grok's next tool result carries it once. Hermes prefetch carries it once for the session that did the work. A gateway chat gets none. Antigravity has no compact event.
+  H[Host] --> CL[Claude Code or Codex]
+  H --> AG[Antigravity]
+  H --> OC[OpenCode]
+  H --> GR[Grok]
+  H --> HE[Hermes]
+  CL --> C1[First UserPromptSubmit]
+  AG --> A1[First PreInvocation]
+  OC --> O1[Prompt queues it]
+  O1 --> O2[Next context hook injects it]
+  GR --> G1[First PostToolUse]
+  HE --> H1[First prompt requests it]
+  H1 --> H2[Next prefetch injects it]
+  H --> AFTER[After compaction]
+  AFTER --> CL2[Claude or Codex compact SessionStart]
+  AFTER --> OC2[OpenCode compaction context]
+  AFTER --> GR2[Grok next tool result once]
+  AFTER --> HE2[Hermes next prefetch once]
+  AFTER --> AG2[Antigravity has no compact event]
+```
