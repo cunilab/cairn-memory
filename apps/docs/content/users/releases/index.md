@@ -11,7 +11,7 @@ Version history, breaking changes, database migrations, and upgrade instructions
 
 | Version | Key changes | Upgrade check |
 | --- | --- | --- |
-| [0.1.17](0.1.17.md) | applies_when, no new agent preference or note, stale as a label, brief on the first prompt, correction and update reminders | Migrations 0034 and 0035; stop 0.1.16 server writers first; server, then web, then clients. |
+| [0.1.17](0.1.17.md) | applies_when, no new agent preference or note, stale as a label, brief on the first prompt, handoffs, restored brief after compaction, held notes, forget keeps the chain | Migrations 0034, 0035, and 0036; stop 0.1.16 server writers first; server, then web, then clients. |
 | [0.1.16](0.1.16.md) | Smaller session brief, similar-memory save hints, status kind, project about and test projects, teaching field errors, consistent console paging | Migrations 0029–0033; upgrade the server first, then web and clients. |
 | [0.1.15](0.1.15.md) | Console pagination and exact totals, audit text filter, clear Hermes argument errors | Client works with a 0.1.14 server. Upgrade web and server together; no database migrations. |
 | [0.1.14](0.1.14.md) | Hermes CLI and chats get Cairn instructions in the system prompt | Client works with a 0.1.13 server. Restart Hermes and send `/new`. |
