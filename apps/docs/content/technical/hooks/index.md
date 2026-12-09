@@ -15,13 +15,13 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 
 | Event | Execution action | Context injected |
 | --- | --- | --- |
-| `SessionStart` | Initializes session and repository context | Startup records the workspace baseline. The first user prompt requests the brief before prompt recall. Grok delivers the brief with its first tool result. A compact `SessionStart` returns the brief again, once, starting with "Restored after compaction." Grok arms that text for the next tool result instead, because it drops this event's output. |
+| `SessionStart` | Initializes session and repository context | Startup records the workspace baseline. The first user prompt requests the brief before prompt recall. Grok delivers the brief with its first tool result. A compact `SessionStart` returns the brief again, once, starting with "Restored after compaction." Grok sends no compact `SessionStart`. `PreCompact` arms the restored brief, the flag survives that process's `SessionEnd`, and the next tool result in that session delivers it once. |
 | `UserPromptSubmit` | Captures user prompt text | Named matches for preferences and personal rules, other prompt matches, one skill card, plus name recall when the prompt names another of your projects |
 | `PreToolUse` | Command warning lookup before execution | Up to 2 gotchas or procedures for matching commands |
 | `PostToolUse` | Captures file edits and shell commands | File topic note (at most 2 memories in one note of at most 300 bytes; a count line when 3 or more match); name recall from a non-Cairn tool result; recognizes Cairn saves |
 | `PostToolUseFailure` | Intercepts failed tool results (Claude Code) | Related gotchas and procedures from error output |
 | `Stop` | Checkpoints session work | Evaluates Stop reminder to save reusable notes |
-| `PreCompact` | Checkpoints active session before context compaction | None. The hook prints nothing. On Grok this event also arms the restored brief for the next tool result. |
+| `PreCompact` | Checkpoints active session before context compaction | None. The hook prints nothing. On Grok this event arms the restored brief. The flag survives the compact process's `SessionEnd`, and the next tool result in that session delivers it once. |
 | `SessionEnd` | Concludes session and enqueues background distillation | None |
 
 - **Automation**: Automated sessions capture and distill without prompting the Stop reminder or overwriting personal handoffs. A session is automated when `CAIRN_SESSION_ORIGIN=automation`, or when its first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.` That sentence is Orca's worker prompt: if Orca changes it, the session is treated like any other.
@@ -30,7 +30,7 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 ```mermaid
 flowchart TD
   accTitle: Hook event dispatch
-  accDescr: Session start records the baseline. A compact SessionStart returns the restored brief, except on Grok, where the next tool result carries it once. On Grok, PreCompact arms that same tool result. The first prompt, Antigravity PreInvocation, or Grok's first tool result claims the brief. Later prompts recall. Stop asks once. Hermes holds that ask for the next prompt. SubagentStop does not ask. PreCompact checkpoints when the session worked and prints nothing.
+  accDescr: Session start records the baseline. A compact SessionStart returns the restored brief. Grok sends no compact SessionStart. PreCompact arms the restored brief, the flag survives that process's SessionEnd, and the next tool result carries it once. The first prompt, Antigravity PreInvocation, or Grok's first tool result claims the brief. Later prompts recall. Stop asks once. Hermes holds that ask for the next prompt. SubagentStop does not ask. PreCompact checkpoints when the session worked and prints nothing.
   E[Event] --> SS[SessionStart]
   E --> CLAIM[Claim the brief]
   E --> LP[Later prompt]
@@ -41,8 +41,7 @@ flowchart TD
   E --> COMP[PreCompact]
   SS --> SRC{source is compact?}
   SRC -->|no| BASE[Record baseline]
-  SRC -->|Grok| ARM[Arm the next tool result]
-  SRC -->|other host| REST[Restored brief once]
+  SRC -->|yes| REST[Restored brief once]
   CLAIM --> BRIEF[Brief once]
   BRIEF --> RECALL[Prompt and name recall]
   LP --> RECALL
@@ -147,7 +146,7 @@ After compaction, each host that can compact receives the [restored brief](../..
 | --- | --- |
 | **Claude Code** | A `SessionStart` whose source is `compact` returns the restored brief in `additionalContext`. `PreCompact` checkpoints when the session worked and prints nothing. |
 | **Codex** | A `SessionStart` whose source is `compact` returns the restored brief in `additionalContext`. `PreCompact` is not registered. |
-| **Grok Build** | A compact `SessionStart` prints nothing and arms the next tool result. `PreCompact` does the same. That tool result carries the restored brief once. The tool result after that one does not. |
+| **Grok Build** | Grok sends no compact `SessionStart`. `PreCompact` arms the restored brief and prints nothing. The flag survives the compact process's `SessionEnd`. The next tool result in that session, in the same process or after a resume, delivers the restored brief once. The tool result after that one does not. |
 | **OpenCode** | The compaction hook checkpoints with `Stop`, then sends `SessionStart` with source `compact` and puts the restored brief in the compaction context. |
 | **Hermes** | Compression does not send a second `SessionStart`. The next `prefetch` returns the restored brief once, for the session that did the work. A gateway chat gets none. `on_pre_compress` checkpoints and adds nothing to the summary prompt. |
 | **Antigravity** | Compact and session-end events are not available, so there is no restored brief. |
@@ -155,7 +154,7 @@ After compaction, each host that can compact receives the [restored brief](../..
 ```mermaid
 flowchart TD
   accTitle: Which event returns the brief
-  accDescr: Claude Code and Codex use the first UserPromptSubmit. Antigravity uses the first PreInvocation. OpenCode queues it for the context hook. Grok uses the first tool result. Hermes prefetch delivers it after the first prompt. After compaction, Claude Code and Codex return the restored brief on compact SessionStart. OpenCode puts it in the compaction context. Grok's next tool result carries it once. Hermes prefetch carries it once for the session that did the work. A gateway chat gets none. Antigravity has no compact event.
+  accDescr: Claude Code and Codex use the first UserPromptSubmit. Antigravity uses the first PreInvocation. OpenCode queues it for the context hook. Grok uses the first tool result. Hermes prefetch delivers it after the first prompt. After compaction, Claude Code and Codex return the restored brief on compact SessionStart. OpenCode puts it in the compaction context. Grok sends no compact SessionStart. PreCompact arms the restored brief, the flag survives that process's SessionEnd, and the next tool result carries it once. Hermes prefetch carries it once for the session that did the work. A gateway chat gets none. Antigravity has no compact event.
   H[Host] --> CL[Claude Code or Codex]
   H --> AG[Antigravity]
   H --> OC[OpenCode]

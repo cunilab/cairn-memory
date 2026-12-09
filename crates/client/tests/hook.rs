@@ -5116,11 +5116,37 @@ fn name_recall_matches_a_whole_project_name_and_injects_one_card() {
     assert!(shown(&mcp).is_empty(), "{}", shown(&mcp));
 }
 
+fn hook_state_json(env: &Env) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(env.state_dir()) else {
+        return Vec::new();
+    };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+    files
+}
+
+fn grok_shell(id: &str) -> Value {
+    json!({
+        "toolName": "run_terminal_command",
+        "toolUseId": id,
+        "toolInput": {"command": "pwd", "description": "Show the directory"},
+        "toolResult": {
+            "type": "Bash",
+            "output_for_prompt": "exit: 0\n/work\n",
+            "exit_code": 0,
+            "command": "pwd"
+        }
+    })
+}
+
 /// Grok 1.0.106 compaction, captured on a headless resume: `SessionStart` source `load`,
 /// `PreCompact` source `manual`, then `SessionEnd` reason `shutdown` as that process exits.
-/// The next process's tool result is the documented restored brief.
+/// The next process's tool result is the documented restored brief, once.
 #[test]
-#[ignore = "BUG: G13 restore after compaction is dropped when the compact process exits"]
 fn grok_host_g13_resume_after_compact_restores_the_brief() {
     let server = fake_with(|_, request| {
         if request.path.ends_with("/brief") {
@@ -5135,20 +5161,16 @@ fn grok_host_g13_resume_after_compact_restores_the_brief() {
     });
     let env = Env::new("grok-host-g13", &server.url);
     let session = "g13";
-    let tool = json!({
-        "toolName": "run_terminal_command",
-        "toolUseId": "after-compact",
-        "toolInput": {"command": "pwd", "description": "Show the directory"},
-        "toolResult": {
-            "type": "Bash",
-            "output_for_prompt": "exit: 0\n/work\n",
-            "exit_code": 0,
-            "command": "pwd"
-        }
-    });
     grok_hook(&env, "SessionStart", session, json!({"source": "load"}));
+    // A tool result before compaction stores more than the flag. SessionEnd must drop that.
+    grok_hook(&env, "PostToolUse", session, grok_shell("before-compact"));
     grok_hook(&env, "PreCompact", session, json!({"source": "manual"}));
     grok_hook(&env, "SessionEnd", session, json!({"reason": "shutdown"}));
+    let kept = hook_state_json(&env);
+    assert_eq!(kept.len(), 1, "the restore flag survives SessionEnd");
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(&kept[0]).unwrap()).unwrap();
+    assert_eq!(state["restore_after_compact"], true);
+    assert_eq!(state["brief_delivered"], false, "{state}");
     grok_hook(&env, "SessionStart", session, json!({"source": "load"}));
     grok_hook(
         &env,
@@ -5156,8 +5178,41 @@ fn grok_host_g13_resume_after_compact_restores_the_brief() {
         session,
         json!({"prompt": "Use the read_file tool once on README.md."}),
     );
-    let text = injected(&grok_hook(&env, "PostToolUse", session, tool)).unwrap_or_default();
+    let text = injected(&grok_hook(
+        &env,
+        "PostToolUse",
+        session,
+        grok_shell("after-compact"),
+    ))
+    .unwrap_or_default();
     assert!(text.contains("Restored after compaction."), "{text}");
+    let again = injected(&grok_hook(
+        &env,
+        "PostToolUse",
+        session,
+        grok_shell("after-compact-2"),
+    ))
+    .unwrap_or_default();
+    assert!(
+        !again.contains("Restored after compaction."),
+        "the restored brief is once: {again}"
+    );
+}
+
+/// A Grok exit that did not arm compaction still drops the session file.
+#[test]
+fn grok_host_g13_session_end_without_the_flag_deletes_state() {
+    let server = fake();
+    let env = Env::new("grok-host-g13-end", &server.url);
+    let session = "g13-end";
+    grok_hook(&env, "SessionStart", session, json!({"source": "new"}));
+    grok_hook(&env, "PostToolUse", session, grok_shell("work"));
+    assert_eq!(hook_state_json(&env).len(), 1);
+    grok_hook(&env, "SessionEnd", session, json!({"reason": "shutdown"}));
+    assert!(
+        hook_state_json(&env).is_empty(),
+        "a Grok SessionEnd with no armed flag deletes the state"
+    );
 }
 
 /// Grok 1.0.106 delivers the brief on the first tool result, so a prompt that names another

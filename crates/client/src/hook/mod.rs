@@ -1586,12 +1586,23 @@ impl Hook<'_> {
         }
         if let Ok(mut locked) = Locked::open(&self.state_dir(), &self.key) {
             // Hermes ends the session at every CLI exit: a held Stop ask waits for `--resume`.
-            if let Some(ask) = locked.state.pending_stop_nudge.take() {
-                locked.state = SessionState {
+            // Grok's headless `/compact` exits here too; the next tool result still needs the flag.
+            let keep = if let Some(ask) = locked.state.pending_stop_nudge.take() {
+                Some(SessionState {
                     nudged: true,
                     pending_stop_nudge: Some(ask),
                     ..SessionState::default()
-                };
+                })
+            } else if self.agent == "grok" && locked.state.restore_after_compact {
+                Some(SessionState {
+                    restore_after_compact: true,
+                    ..SessionState::default()
+                })
+            } else {
+                None
+            };
+            if let Some(state) = keep {
+                locked.state = state;
                 if let Err(message) = locked.save() {
                     eprintln!("cairn hook: {message}");
                 }

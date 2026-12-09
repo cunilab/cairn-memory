@@ -303,7 +303,7 @@ A lifecycle boundary, such as a stop event or pre-compaction, at which Cairn can
 
 ### Restored brief
 
-The brief a host receives once after it compacts the chat. It starts with "Restored after compaction." When the session has observations, the handoff summary follows, then up to five project paths (`Files: a, b, +N more`). The card is built from those observations and does not wait for distillation. The label and the card add at most 600 bytes. L0 and L1 keep their budgets. If distill has already saved this session's handoff, that handoff is left out of L1 and the card is shown instead. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
+The brief a host receives once after it compacts the chat. It starts with "Restored after compaction." When the session has observations, the handoff summary follows, then up to five project paths (`Files: a, b, +N more`). The card is built from those observations and does not wait for distillation. The label and the card add at most 600 bytes. L0 and L1 keep their budgets. If distill has already saved this session's handoff, that handoff is left out of L1 and the card is shown instead. Grok sends no compact `SessionStart`. `PreCompact` arms this brief, the flag survives the compact process's `SessionEnd`, and the next tool result in that session delivers it once, in the same process or after a resume. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
 
 ### Job
 
