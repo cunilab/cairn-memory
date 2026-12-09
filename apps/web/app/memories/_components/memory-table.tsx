@@ -35,6 +35,7 @@ const STATUSES: FilterOption[] = [
   { value: "active", label: "Active" },
   { value: "stale", label: "Stale (label)" },
   { value: "superseded", label: "Superseded" },
+  { value: "held", label: "Held" },
 ];
 const KIND_OPTIONS: FilterOption[] = KINDS.map((kind) => ({
   value: kind,

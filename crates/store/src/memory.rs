@@ -336,6 +336,7 @@ pub enum StatusFilter {
     Stale,
     Superseded,
     Forgotten,
+    Held,
 }
 
 impl StatusFilter {
@@ -345,6 +346,7 @@ impl StatusFilter {
             Self::Stale => "stale",
             Self::Superseded => "superseded",
             Self::Forgotten => "forgotten",
+            Self::Held => "held",
         }
     }
 }
@@ -357,9 +359,18 @@ impl std::str::FromStr for StatusFilter {
             "stale" => Ok(Self::Stale),
             "superseded" => Ok(Self::Superseded),
             "forgotten" => Ok(Self::Forgotten),
+            "held" => Ok(Self::Held),
             other => Err(format!("unknown status `{other}`")),
         }
     }
+}
+
+/// Empty status list: every visible status except held. A chosen status, including held, matches
+/// that token. Stale is the label on an active row.
+pub(crate) fn status_match_sql(param: &str) -> String {
+    format!(
+        "(CASE WHEN cardinality({param}::text[]) = 0 THEN m.status <> 'held' ELSE (CASE WHEN m.status = 'active' AND m.stale_cause IS NOT NULL THEN 'stale' ELSE m.status END) = ANY({param}) END)"
+    )
 }
 
 #[derive(Clone, Debug, Default)]
@@ -367,7 +378,7 @@ pub struct ListFilter {
     pub project_id: Option<String>,
     pub scope: Option<Scope>,
     pub kind: Option<Kind>,
-    /// Empty means every visible status.
+    /// Empty means every visible status except held. Held is included only when chosen.
     pub statuses: Vec<StatusFilter>,
     pub trust: Option<TrustLevel>,
     /// 1..=500, default 100.
@@ -739,6 +750,7 @@ impl Store {
         };
         let q = filter.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
         let matches = search_matches("websearch_to_tsquery('english', $10)");
+        let status_sql = status_match_sql("$5");
         // Match Memory::trust before LIMIT so the filter covers every page.
         let trust = "CASE
             WHEN (m.status = 'active' AND m.stale_cause IS NOT NULL) OR u.wrong > 0 THEN 'doubted'
@@ -750,13 +762,12 @@ impl Store {
             "{MEMORY_SELECT}
              WHERE {scope} AND ($2::text IS NULL OR m.project_id = $2)
                AND ($3::text IS NULL OR m.scope = $3) AND ($4::text IS NULL OR m.kind = $4)
-               AND (cardinality($5::text[]) = 0 OR (CASE WHEN m.status = 'active' AND m.stale_cause IS NOT NULL THEN 'stale' ELSE m.status END) = ANY($5))
+               AND {status_sql}
                AND ($6::text IS NULL OR (m.updated_at, m.memory_id) < ($6::timestamptz, $7::text))
                AND ($9::text IS NULL OR m.repo_branch = $9)
                AND ($10::text IS NULL OR {matches})
                AND ($11::text IS NULL OR ({trust}) = $11)
                AND (NOT $12 OR m.chat_id_hash IS NULL)
-               AND m.status <> 'held'
              ORDER BY m.updated_at DESC, m.memory_id DESC LIMIT $8"
         ))
         .bind(person_id)

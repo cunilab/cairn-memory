@@ -180,7 +180,7 @@ function DetailField({ value, onChange }: { value: string; onChange: (value: str
   );
 }
 
-function FieldValue({ value }: { value: unknown }) {
+function FieldValue({ value, openId }: { value: unknown; openId?: (id: string) => void }) {
   if (Array.isArray(value)) {
     return (
       <ol className="list-decimal pl-5">
@@ -192,10 +192,26 @@ function FieldValue({ value }: { value: unknown }) {
   }
   if (value && typeof value === "object" && "task" in value && "id" in value) {
     const row = value as { task?: unknown; id?: unknown };
-    if (typeof row.task === "string" && typeof row.id === "string") {
+    const task = row.task;
+    const id = row.id;
+    if (typeof task === "string" && typeof id === "string") {
       return (
         <>
-          {row.task} ({row.id})
+          {task}{" "}
+          (
+          {openId ? (
+            <button
+              type="button"
+              className="rounded-sm font-mono text-xs break-all underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+              aria-label={`Open replaced handoff ${id}`}
+              onClick={() => openId(id)}
+            >
+              {id}
+            </button>
+          ) : (
+            id
+          )}
+          )
         </>
       );
     }
@@ -255,7 +271,7 @@ function Body({
             <div key={key} id={`memory-field-${key}`}>
               <dt className="text-xs font-medium text-muted-foreground">{words(key)}</dt>
               <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                <FieldValue value={value} />
+                <FieldValue value={value} openId={key === "replaced_handoff" ? open : undefined} />
               </dd>
             </div>
           ))}

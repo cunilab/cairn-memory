@@ -6,7 +6,7 @@
 use super::memory::StatusFilter;
 use crate::memory::{
     MEMORY_SELECT_WITH_DETAIL, active_project_memory, collection_memory, owned, search_matches,
-    visible_with_archive,
+    status_match_sql, visible_with_archive,
 };
 use crate::view::PinQuota;
 use crate::{Result, Store, StoreError};
@@ -93,10 +93,11 @@ fn where_sql(filter: &ConsoleFilter) -> String {
         ConsoleMatch::Related => search_matches("websearch_to_tsquery('english', $7)"),
         ConsoleMatch::Exact | ConsoleMatch::Browse => literal_predicate("$7"),
     };
+    let status_sql = status_match_sql("$5");
     format!(
         "{scope} AND ($2::text IS NULL OR m.project_id = $2)
            AND ($3::text IS NULL OR m.scope = $3) AND ($4::text IS NULL OR m.kind = $4)
-           AND (cardinality($5::text[]) = 0 OR (CASE WHEN m.status = 'active' AND m.stale_cause IS NOT NULL THEN 'stale' ELSE m.status END) = ANY($5))
+           AND {status_sql}
            AND ($6::text IS NULL OR m.repo_branch = $6)
            AND ($7::text IS NULL OR {predicate})
            AND ($8::text IS NULL OR ({TRUST}) = $8)

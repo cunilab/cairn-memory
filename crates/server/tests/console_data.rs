@@ -985,3 +985,72 @@ async fn a_project_member_imports_a_project_memory_and_export_skips_handoffs() {
     assert_eq!(audit[0]["metadata"]["new"], 1);
     app.finish().await;
 }
+
+#[tokio::test]
+async fn held_notes_stay_off_the_default_list_until_the_held_filter() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("held-list").await;
+    let device = app.device(&admin, "held").await;
+    let shown = app.save(&device, rule("Visible quartz rule")).await;
+    let held = app.save(&device, rule("Held quartz note")).await;
+    let before = app.get("stats", &admin).await["memories"]["total"]
+        .as_i64()
+        .unwrap();
+    sql(
+        &app,
+        &format!("UPDATE memories SET status = 'held' WHERE memory_id = '{held}'"),
+    )
+    .await;
+
+    let console_ids = |page: &Value| {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let default_ids = console_ids(&app.get("console/memories", &admin).await);
+    assert!(
+        default_ids.contains(&shown) && !default_ids.contains(&held),
+        "{default_ids:?}"
+    );
+    let search_ids = console_ids(
+        &app.get("console/memories?match=exact&q=quartz", &admin)
+            .await,
+    );
+    assert!(
+        search_ids.contains(&shown) && !search_ids.contains(&held),
+        "{search_ids:?}"
+    );
+    let held_page = app
+        .get("console/memories?status=held&match=exact&q=quartz", &admin)
+        .await;
+    assert_eq!(console_ids(&held_page), vec![held.clone()]);
+    assert_eq!(held_page["total"].as_i64(), Some(1));
+    let active_ids = console_ids(&app.get("console/memories?status=active", &admin).await);
+    assert!(
+        active_ids.contains(&shown) && !active_ids.contains(&held),
+        "{active_ids:?}"
+    );
+
+    let agent_default = ids(&app.get("memories", &admin).await);
+    assert!(
+        agent_default.contains(&shown) && !agent_default.contains(&held),
+        "{agent_default:?}"
+    );
+    let agent_search = ids(&app.get("memories?q=quartz", &admin).await);
+    assert!(
+        agent_search.contains(&shown) && !agent_search.contains(&held),
+        "{agent_search:?}"
+    );
+    assert_eq!(
+        ids(&app.get("memories?status=held", &admin).await),
+        vec![held]
+    );
+
+    let stats = app.get("stats", &admin).await;
+    assert_eq!(stats["memories"]["total"].as_i64(), Some(before - 1));
+    assert!(stats["memories"]["by_status"].get("held").is_none());
+    app.finish().await;
+}

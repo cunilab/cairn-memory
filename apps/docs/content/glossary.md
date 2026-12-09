@@ -203,7 +203,7 @@ A record hidden from normal retrieval by its owner. The row keeps its title and 
 
 ### Held
 
-A note distilled from an automated session, including an Orca worker. It is saved and stays on that session. `memory_get` reports the status `held` and the trust line `held · system note`. Search, the brief, automatic recall, file topics, the neighbour walk, the console list, the graph, and the dashboard and health counts leave it out. The session page still lists it. An agent save of the same note returns this id and makes the row active. A later distill of the same note leaves it held. An explicit `memory_save` is not held. Forget hides it and does not delete it.
+A note distilled from an automated session, including an Orca worker. It is saved and stays on that session. `memory_get` reports the status `held` and the trust line `held · system note`. Search, the brief, automatic recall, file topics, the neighbour walk, the graph, and the dashboard and health counts leave it out. The Memories list and its search box leave it out until you choose the Held filter. The session page still lists it, and the row shows Held. An agent save of the same note returns this id and makes the row active. A later distill of the same note leaves it held. An explicit `memory_save` is not held. Forget hides it and does not delete it.
 
 ### Feedback
 
