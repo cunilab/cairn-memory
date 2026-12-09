@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:22-alpine AS build
+FROM node:26-alpine AS build
 ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
 COPY apps/web/package.json apps/web/package-lock.json ./
@@ -8,7 +8,7 @@ COPY apps/web ./
 # public/ is empty and untracked, so it may be missing from a clean checkout.
 RUN mkdir -p public && npm run build
 
-FROM node:22-alpine
+FROM node:26-alpine
 ENV NEXT_TELEMETRY_DISABLED=1 NODE_ENV=production HOSTNAME=0.0.0.0 PORT=3000
 WORKDIR /app
 COPY --from=build --chown=node:node /app/.next/standalone ./
