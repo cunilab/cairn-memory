@@ -1673,7 +1673,7 @@ async fn d14_aud_13_admin_routes_omit_foreign_evidence() {
     app.finish().await;
 }
 
-/// D16-CUR-6. Forgetting the middle of A→B→C hides B. There is no restore route for one memory.
+/// D16-CUR-6. Forgetting the middle of A→B→C hides B and leaves A replaced while C is current.
 #[tokio::test]
 async fn d16_cur_6_forgotten_middle_hides_its_text() {
     require_db();
@@ -1728,7 +1728,9 @@ async fn d16_cur_6_forgotten_middle_hides_its_text() {
         .fetch_one(app.db.store.pool())
         .await
         .unwrap();
-    println!("D16-CUR-6 predecessor {a_status} successor {c_status}");
+    // A newer version is still current, so the predecessor stays replaced.
+    assert_eq!(a_status, "superseded", "{a_status}");
+    assert_eq!(c_status, "active", "{c_status}");
     app.finish().await;
 }
 

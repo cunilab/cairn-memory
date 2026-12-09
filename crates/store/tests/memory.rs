@@ -300,13 +300,122 @@ async fn supersedes_and_contradicts_become_links_and_a_status_change() {
         "cannot supersede what you cannot see"
     );
 
-    // Forgetting the newer memory brings the older one back.
+    // A ← B, forget B: A is active again.
     db.store.forget(&me, &new_id).await.unwrap();
     assert_eq!(
         db.store.get(&me, &old).await.unwrap().status,
         Status::Active
     );
 
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn forgetting_a_middle_version_keeps_the_older_one_replaced() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let a = db
+        .store
+        .save(&me, rule("Chain rule A"), &work)
+        .await
+        .unwrap()
+        .id;
+    let mut newer = rule("Chain rule B");
+    newer.supersedes = Some(a.clone());
+    let b = db.store.save(&me, newer, &work).await.unwrap().id;
+    let mut newest = rule("Chain rule C");
+    newest.supersedes = Some(b.clone());
+    let c = db.store.save(&me, newest, &work).await.unwrap().id;
+
+    // A ← B ← C. Forgetting B leaves A replaced while C is current.
+    db.store.forget(&me, &b).await.unwrap();
+    assert_eq!(memory_status(&db.store, &a).await, "superseded");
+    assert_eq!(memory_status(&db.store, &b).await, "forgotten");
+    assert_eq!(memory_status(&db.store, &c).await, "active");
+
+    // Forgetting C, with B already forgotten, brings A back. B stays forgotten.
+    db.store.forget(&me, &c).await.unwrap();
+    assert_eq!(memory_status(&db.store, &a).await, "active");
+    assert_eq!(memory_status(&db.store, &b).await, "forgotten");
+    assert_eq!(memory_status(&db.store, &c).await, "forgotten");
+    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM links WHERE relation = 'supersedes'")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(links, 2, "forget keeps the chain links");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn forgetting_one_of_two_superseders_leaves_the_older_one_replaced() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let a = db
+        .store
+        .save(&me, rule("Fork rule A"), &work)
+        .await
+        .unwrap()
+        .id;
+    let mut left = rule("Fork rule B");
+    left.supersedes = Some(a.clone());
+    let b = db.store.save(&me, left, &work).await.unwrap().id;
+    let d = db
+        .store
+        .save(&me, rule("Fork rule D"), &work)
+        .await
+        .unwrap()
+        .id;
+    sqlx::query(
+        "INSERT INTO links (source_id, target_id, relation, origin) VALUES ($1, $2, 'supersedes', 'agent')",
+    )
+    .bind(&d)
+    .bind(&a)
+    .execute(db.store.pool())
+    .await
+    .unwrap();
+
+    // A is replaced by both B and D. Forgetting B leaves A replaced.
+    db.store.forget(&me, &b).await.unwrap();
+    assert_eq!(memory_status(&db.store, &a).await, "superseded");
+    assert_eq!(memory_status(&db.store, &b).await, "forgotten");
+    assert_eq!(memory_status(&db.store, &d).await, "active");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_supersedes_cycle_does_not_loop_on_forget() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let a = db
+        .store
+        .save(&me, rule("Cycle rule A"), &work)
+        .await
+        .unwrap()
+        .id;
+    let mut newer = rule("Cycle rule B");
+    newer.supersedes = Some(a.clone());
+    let b = db.store.save(&me, newer, &work).await.unwrap().id;
+    sqlx::query(
+        "INSERT INTO links (source_id, target_id, relation, origin) VALUES ($1, $2, 'supersedes', 'agent')",
+    )
+    .bind(&a)
+    .bind(&b)
+    .execute(db.store.pool())
+    .await
+    .unwrap();
+    // A bad cycle must finish, and must not make both rows active.
+    db.store.forget(&me, &b).await.unwrap();
+    assert_eq!(memory_status(&db.store, &b).await, "forgotten");
+    assert_ne!(memory_status(&db.store, &a).await, "active");
     db.finish().await;
 }
 

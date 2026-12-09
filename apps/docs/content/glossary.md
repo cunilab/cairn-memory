@@ -191,7 +191,7 @@ The record status for a memory that has not been superseded or forgotten. An act
 
 ### Superseded
 
-A record replaced by a newer version through a `supersedes` link. Cairn retains the old record and its old text. Saving the same title and summary with a changed reason or detail creates that new version. An exact duplicate does not. A newer status supersedes the older statuses of the same place. Omitting detail on a reason-only correction keeps the stored detail. An empty detail clears it.
+A record replaced by a newer version through a `supersedes` link. Cairn retains the old record and its old text. Saving the same title and summary with a changed reason or detail creates that new version. An exact duplicate does not. A newer status supersedes the older statuses of the same place. Omitting detail on a reason-only correction keeps the stored detail. An empty detail clears it. It stays replaced while any newer version in the chain remains. It becomes active again only when every newer version is forgotten. Forgetting a middle version does not bring it back.
 
 ### Contradiction
 
@@ -199,7 +199,7 @@ A `contradicts` link records disagreement with another memory without replacing 
 
 ### Forgotten
 
-A record hidden from normal retrieval by its owner. The row keeps its title and embedding. Age alone does not hide a memory.
+A record hidden from normal retrieval by its owner. The row keeps its title and embedding. Age alone does not hide a memory. Forgetting the current version of a chain restores the nearest older version that no newer version still replaces. A forgotten row stays forgotten. Links stay.
 
 ### Held
 

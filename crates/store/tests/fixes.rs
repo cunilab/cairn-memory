@@ -892,6 +892,100 @@ async fn f7_finds_historical_auto_merge_with_rare_token_mismatch() {
 }
 
 #[tokio::test]
+async fn splitting_a_bad_merge_restores_the_older_memory() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let person = db.person("owner").await;
+    let context = WorkContext::default();
+    let old = db.store.save(&person, save_input(serde_json::json!({"kind":"fact","title":"Use node 20","summary":"The older supported runtime","reason":"Older evidence"})), &context).await.unwrap().id;
+    let new = db.store.save(&person, save_input(serde_json::json!({"kind":"fact","title":"Use node 22","summary":"The newer supported runtime","reason":"New evidence"})), &context).await.unwrap().id;
+    sqlx::query("UPDATE memories SET status='superseded' WHERE memory_id=$1")
+        .bind(&old)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO links (source_id,target_id,relation,origin) VALUES ($1,$2,'supersedes','auto')")
+        .bind(&new)
+        .bind(&old)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    db.store.fixes_nightly(true, "0.1.17").await.unwrap();
+    let (fix, fingerprint): (String, String) =
+        sqlx::query_as("SELECT fix_id, fingerprint FROM fixes WHERE detector = 'F7'")
+            .fetch_one(db.store.pool())
+            .await
+            .unwrap();
+    db.store
+        .apply_fix(&fix, &fingerprint, &person, true, "0.1.17")
+        .await
+        .unwrap();
+    // Nothing newer remains, so the older memory is active again.
+    let status: String = sqlx::query_scalar("SELECT status FROM memories WHERE memory_id=$1")
+        .bind(&old)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "active");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn splitting_a_bad_merge_keeps_a_version_replaced_by_a_live_newer_one() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let person = db.person("owner").await;
+    let context = WorkContext::default();
+    let old = db.store.save(&person, save_input(serde_json::json!({"kind":"fact","title":"Use node 20","summary":"The older supported runtime","reason":"Older evidence"})), &context).await.unwrap().id;
+    let mut middle = save_input(
+        serde_json::json!({"kind":"fact","title":"Use node 21","summary":"A middle runtime that was withdrawn","reason":"Middle evidence"}),
+    );
+    middle.supersedes = Some(old.clone());
+    let middle = db.store.save(&person, middle, &context).await.unwrap().id;
+    let mut current = save_input(
+        serde_json::json!({"kind":"fact","title":"Runtime policy now","summary":"The current runtime policy","reason":"Current evidence"}),
+    );
+    current.supersedes = Some(middle.clone());
+    let current = db.store.save(&person, current, &context).await.unwrap().id;
+    db.store.forget(&person, &middle).await.unwrap();
+    let extra = db.store.save(&person, save_input(serde_json::json!({"kind":"fact","title":"Use node 22","summary":"The newer supported runtime","reason":"New evidence"})), &context).await.unwrap().id;
+    sqlx::query("INSERT INTO links (source_id,target_id,relation,origin) VALUES ($1,$2,'supersedes','auto')")
+        .bind(&extra)
+        .bind(&old)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    db.store.fixes_nightly(true, "0.1.17").await.unwrap();
+    let (fix, fingerprint): (String, String) =
+        sqlx::query_as("SELECT fix_id, fingerprint FROM fixes WHERE detector = 'F7'")
+            .fetch_one(db.store.pool())
+            .await
+            .unwrap();
+    db.store
+        .apply_fix(&fix, &fingerprint, &person, true, "0.1.17")
+        .await
+        .unwrap();
+    // The auto link is gone, and a newer version above the forgotten middle is still current.
+    let status: String = sqlx::query_scalar("SELECT status FROM memories WHERE memory_id=$1")
+        .bind(&old)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "superseded");
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT status FROM memories WHERE memory_id=$1")
+            .bind(&current)
+            .fetch_one(db.store.pool())
+            .await
+            .unwrap(),
+        "active"
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn f13_flags_a_relearned_personal_memory() {
     let Some(db) = TestDb::new().await else {
         return;

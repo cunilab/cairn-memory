@@ -958,9 +958,6 @@ impl Store {
         Ok((status, next))
     }
 
-    /// Owner only. The row stays as `forgotten` with its text, fields, embedding, entities and
-    /// links kept, so saving the same thing again is a 409. Pending jobs are cancelled. A memory
-    /// this one superseded comes back unless another non-forgotten memory also supersedes it.
     /// Pin or unpin. Personal pins are owner-only. A project pin may be changed by the memory
     /// owner, the project owner, or the server admin. The bucket advisory lock covers quota and order.
     pub async fn set_pinned(
@@ -1222,6 +1219,9 @@ impl Store {
         ))
     }
 
+    /// Owner only. The row stays `forgotten` with its text, fields, embedding, entities and
+    /// links kept, so saving the same thing again is a 409. Pending jobs are cancelled.
+    /// A memory it replaced becomes active again only when every newer version above it is forgotten.
     /// True when this call forgot it, false when it already was forgotten.
     pub async fn forget(&self, person_id: &str, memory_id: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
@@ -1263,16 +1263,49 @@ impl Store {
     }
 }
 
-/// Back to `active` when no remaining non-forgotten memory supersedes it.
+/// A superseded row becomes active when every newer version above it is forgotten.
+/// From a forgotten row the walk continues to older versions. `UNION` stops a cycle.
 pub(crate) async fn restore_if_unsuperseded(tx: &mut PgConnection, memory_id: &str) -> Result<()> {
-    sqlx::query(
-        "UPDATE memories SET status = 'active', stale_cause = NULL, status_changed_at = now(), updated_at = now()
-          WHERE memory_id = $1 AND status = 'superseded'
-            AND NOT EXISTS (SELECT 1 FROM links l JOIN memories s ON s.memory_id = l.source_id
-                             WHERE l.target_id = $1 AND l.relation = 'supersedes' AND s.status <> 'forgotten')",
+    let ids: Vec<String> = sqlx::query_scalar(
+        "WITH RECURSIVE down(id) AS (
+             SELECT $1::text
+             UNION
+             SELECT l.target_id
+               FROM links l
+               JOIN down d ON l.source_id = d.id
+               JOIN memories cur ON cur.memory_id = d.id
+              WHERE l.relation = 'supersedes' AND cur.status = 'forgotten')
+         SELECT id FROM down",
     )
     .bind(memory_id)
-    .execute(tx)
+    .fetch_all(&mut *tx)
+    .await?;
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    crate::project::lock_memory_projects(tx, &refs).await?;
+    // Active and superseded versions above count as not forgotten.
+    sqlx::query(
+        "WITH RECURSIVE up(id, origin) AS (
+             SELECT l.source_id, u.id
+               FROM links l
+               JOIN unnest($1::text[]) AS u(id) ON l.target_id = u.id
+              WHERE l.relation = 'supersedes'
+             UNION
+             SELECT l.source_id, up.origin
+               FROM links l
+               JOIN up ON l.target_id = up.id
+              WHERE l.relation = 'supersedes')
+         UPDATE memories AS m
+            SET status = 'active', stale_cause = NULL, status_changed_at = now(), updated_at = now()
+           FROM unnest($1::text[]) AS d(id)
+          WHERE m.memory_id = d.id
+            AND m.status = 'superseded'
+            AND NOT EXISTS (
+                  SELECT 1 FROM up
+                    JOIN memories s ON s.memory_id = up.id
+                   WHERE up.origin = m.memory_id AND s.status <> 'forgotten')",
+    )
+    .bind(&ids)
+    .execute(&mut *tx)
     .await?;
     Ok(())
 }

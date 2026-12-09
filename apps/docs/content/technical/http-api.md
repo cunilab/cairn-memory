@@ -60,7 +60,7 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 | `/get` | POST | Device | `ids`, `detail?` | Fetch records. `detail: true` returns `detail` for one id (up to 8,000 characters). The summary stays short; extra context is in `detail` |
 | `/remember` | POST | Device | `kind`, `title`, `summary`, `reason`, `detail?`, `fields?`, `evidence?`, `applies_when?` (paths, commands, agents; 1 to 8 strings, each at most 128 bytes; object at most 2048 bytes) | Save or update a memory. Extra context goes in `detail` (up to 8,000 characters). Global scope must pass the Library guard |
 | `/feedback` | POST | Device | `id`, `vote` (`helpful` \| `wrong`) | Adjust confidence rating |
-| `/forget` | POST | Device | `id` | Hide an owned memory from normal retrieval. The row keeps its title and embedding |
+| `/forget` | POST | Device | `id` | Hide an owned memory from normal retrieval. The row keeps its title and embedding. A version it replaced stays replaced while a newer one remains |
 
 ## Skills
 

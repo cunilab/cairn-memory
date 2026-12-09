@@ -164,7 +164,7 @@ Startup records the workspace baseline. The first user prompt requests the brief
 | `memory_get` | Fetch full records by ID. |
 | `memory_save` | Save a decision, gotcha, procedure or other reusable knowledge. |
 | `memory_feedback` | Mark a memory helpful or wrong. |
-| `memory_forget` | Hide an owned memory from normal recall. |
+| `memory_forget` | Hide an owned memory from normal recall. A version it replaced stays replaced while a newer one remains. |
 | `skill_search` | Find shared skills. |
 | `skill_get` | Read one version of a skill. |
 | `skill_save` | Create a skill or publish a new version. |

@@ -12,7 +12,7 @@ The [trust label](../../glossary.md#trust-level) reflects a record’s status, r
 ```mermaid
 stateDiagram-v2
   accTitle: Active, held, stale label, superseded, forgotten
-  accDescr: An automated session's note starts held. An agent save of the same note makes it active. A later distill leaves it held. Forget hides it and keeps the row. Stale is a label on an active memory. Superseding or forgetting clears the label. Forgetting the newer memory can restore the one it replaced. Forgotten leaves normal retrieval. The row keeps its title and embedding.
+  accDescr: An automated session's note starts held. An agent save of the same note makes it active. A later distill leaves it held. Forget hides it and keeps the row. Stale is a label on an active memory. Superseding or forgetting clears the label. A replaced memory stays replaced while any newer version in the chain remains. It becomes active again only when every newer version is forgotten. Forgotten leaves normal retrieval. The row keeps its title and embedding.
   [*] --> Active
   [*] --> Held: automated distill
   Held --> Active: agent saves the same note
@@ -21,7 +21,7 @@ stateDiagram-v2
   Active --> Superseded: supersede
   Active --> Forgotten: forget
   Superseded --> Forgotten: forget
-  Superseded --> Active: newer memory forgotten
+  Superseded --> Active: all newer forgotten
   Forgotten --> [*]
 ```
 
@@ -58,7 +58,7 @@ flowchart TD
 - **Supersede**: Pass `supersedes: "<old_id>"` when saving an update. The same title and summary with a changed reason or detail creates a new version (a new id, `deduplicated: false`). The old record stays superseded and keeps its old text. An exact duplicate replies `deduplicated: true`. Omitting `detail` on a reason-only correction keeps the stored detail within the same scope and project, including a correction by another project member. An empty string clears it. A save that widens scope does not carry the detail. Correcting a version that was already replaced is refused: `<target> is no longer the current version; get its current version and save again with supersedes set to it.` A save whose text matches an older, already replaced version cannot supersede anything.
 - **Contradict**: Save a `contradicts: "<id>"` link when disputing a record owned by another person or project.
 - **Similarity hint**. Each distinct save gets its own id. When the closest active memory of the same kind in the same cohort has a cosine similarity of at least 0.85, the reply adds `Similar to <id> '<title>': if this is the same lesson, save again with supersedes=<id>; otherwise keep both.` The personal cohort has the same owner and chat, and the same project except for rules and preferences. The project cohort has the same project. Handoffs, statuses, global and system saves, exact duplicates, and saves with `supersedes` or `contradicts` get no similarity hint. Only exact duplicates can raise the proof count. Consolidation only adds `relates` links at a cosine similarity of at least 0.75. The 0.92 threshold is used only for cross-project promotion.
-- **Forget**: Call `memory_forget` or `cairn forget <id>` to hide an owned memory from normal retrieval. The row keeps its title and embedding. Age alone never deletes or hides records.
+- **Forget**: Call `memory_forget` or `cairn forget <id>` to hide an owned memory from normal retrieval. The row keeps its title and embedding. A version it replaced stays replaced while any newer version in the chain remains, and becomes active again only when every newer version is forgotten. Forgetting a middle version does not bring the older one back. Age alone never deletes or hides records.
 
 ## Read the counters
 
