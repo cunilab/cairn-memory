@@ -5115,3 +5115,208 @@ fn name_recall_matches_a_whole_project_name_and_injects_one_card() {
     );
     assert!(shown(&mcp).is_empty(), "{}", shown(&mcp));
 }
+
+/// Grok 1.0.106 compaction, captured on a headless resume: `SessionStart` source `load`,
+/// `PreCompact` source `manual`, then `SessionEnd` reason `shutdown` as that process exits.
+/// The next process's tool result is the documented restored brief.
+#[test]
+#[ignore = "BUG: G13 restore after compaction is dropped when the compact process exits"]
+fn grok_host_g13_resume_after_compact_restores_the_brief() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            let brief = if request.body["compact"] == true {
+                "Restored after compaction.\nBRIEF"
+            } else {
+                "BRIEF"
+            };
+            return (200, json!({"brief": brief}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("grok-host-g13", &server.url);
+    let session = "g13";
+    let tool = json!({
+        "toolName": "run_terminal_command",
+        "toolUseId": "after-compact",
+        "toolInput": {"command": "pwd", "description": "Show the directory"},
+        "toolResult": {
+            "type": "Bash",
+            "output_for_prompt": "exit: 0\n/work\n",
+            "exit_code": 0,
+            "command": "pwd"
+        }
+    });
+    grok_hook(&env, "SessionStart", session, json!({"source": "load"}));
+    grok_hook(&env, "PreCompact", session, json!({"source": "manual"}));
+    grok_hook(&env, "SessionEnd", session, json!({"reason": "shutdown"}));
+    grok_hook(&env, "SessionStart", session, json!({"source": "load"}));
+    grok_hook(
+        &env,
+        "UserPromptSubmit",
+        session,
+        json!({"prompt": "Use the read_file tool once on README.md."}),
+    );
+    let text = injected(&grok_hook(&env, "PostToolUse", session, tool)).unwrap_or_default();
+    assert!(text.contains("Restored after compaction."), "{text}");
+}
+
+/// Grok 1.0.106 delivers the brief on the first tool result, so a prompt that names another
+/// project is checked before that list exists. The tool output does not repeat the name.
+#[test]
+#[ignore = "BUG: G7 a project named in the prompt never becomes a Cairn project card"]
+fn grok_host_g7_prompt_names_another_project() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            return (
+                200,
+                json!({
+                    "brief": "BRIEF",
+                    "projects": [{
+                        "name": "E2E Kestrel Harbor",
+                        "about": "Harbor fixtures for the violet latch"
+                    }]
+                })
+                .to_string(),
+            );
+        }
+        default_reply(request)
+    });
+    let env = Env::new("grok-host-g7", &server.url);
+    let session = "g7";
+    let prompt = "Run exactly this command and then stop: echo hello-from-tool\nThe other project is named E2E Kestrel Harbor.";
+    let tool = |id: &str, output: &str| {
+        json!({
+            "toolName": "run_terminal_command",
+            "toolUseId": id,
+            "toolInput": {"command": "echo hello-from-tool", "description": "Print hello-from-tool and stop"},
+            "toolResult": {
+                "type": "Bash",
+                "output_for_prompt": format!("exit: 0\n{output}\n"),
+                "exit_code": 0,
+                "command": "echo hello-from-tool"
+            }
+        })
+    };
+    let card = "Cairn project \"E2E Kestrel Harbor\"";
+    grok_hook(&env, "SessionStart", session, json!({"source": "new"}));
+    grok_hook(&env, "UserPromptSubmit", session, json!({"prompt": prompt}));
+    let first = injected(&grok_hook(
+        &env,
+        "PostToolUse",
+        session,
+        tool("t1", "hello-from-tool"),
+    ))
+    .unwrap_or_default();
+    assert!(first.contains(card), "{first}");
+    grok_hook(&env, "SessionEnd", session, json!({"reason": "shutdown"}));
+    grok_hook(&env, "SessionStart", session, json!({"source": "load"}));
+    grok_hook(
+        &env,
+        "UserPromptSubmit",
+        session,
+        json!({"prompt": "Run exactly this command and then stop: echo hello-again\nName the other project again: E2E Kestrel Harbor."}),
+    );
+    let second = injected(&grok_hook(
+        &env,
+        "PostToolUse",
+        session,
+        tool("t2", "hello-again"),
+    ))
+    .unwrap_or_default();
+    assert!(second.contains(card), "{second}");
+}
+
+/// Grok 1.0.106 `run_terminal_command` result: `exit_code` plus `output_for_prompt` starting
+/// `exit: 1`. The warning on `PreToolUse` and the failure card on `PostToolUse` are both documented.
+#[test]
+#[ignore = "BUG: G9 the failed-command card is skipped after the command warning"]
+fn grok_host_g9_failed_command_follows_the_warning() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "g9@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "diag");
+    let home = Agent::setup("grok-host-g9", &server.url, &token);
+    let repo = checkout("grok-host-g9-repo");
+    let init = command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Latch"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{}", stderr(&init));
+    let project: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo.join(".cairn/project.json")).unwrap())
+            .unwrap();
+    let project_id = project["project_id"].as_str().unwrap();
+    let saved = web(&server.url, &token)
+        .post(
+            "/cairn-memory/remember",
+            &json!({
+                "kind": "gotcha",
+                "scope": "project",
+                "title": "Violet latch pin missing",
+                "summary": "RuntimeError: violet latch pin is missing from the fixture when the latch command fails.",
+                "reason": "The fixture omits the pin, so the same failure comes back.",
+                "fields": {
+                    "symptom": "RuntimeError: violet latch pin is missing from the fixture",
+                    "cause": "The fixture omits the pin",
+                    "fix": "Seat the violet latch pin before the command."
+                },
+                "context": {"project_id": project_id, "commands": ["kestrel fail"]}
+            }),
+        )
+        .unwrap();
+    assert_eq!(saved["status"], "active", "{saved}");
+    let run = |event: &str, extra: Value| {
+        let mut payload = json!({"sessionId": "g9", "cwd": repo});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let output = with_stdin(
+            command(&home.home)
+                .current_dir(&repo)
+                .args(["hook", event, "--agent", "grok", "--config"])
+                .arg(home.home.join("cairn/config.json")),
+            &payload.to_string(),
+        );
+        assert!(output.status.success(), "{event}: {}", stderr(&output));
+        output
+    };
+    let shell = json!({
+        "toolName": "run_terminal_command",
+        "toolInput": {"command": "kestrel fail", "description": "Run the requested kestrel fail command"}
+    });
+    let warning = injected(&run(
+        "PreToolUse",
+        json!({
+            "toolUseId": "pre-1",
+            "toolName": shell["toolName"],
+            "toolInput": shell["toolInput"]
+        }),
+    ))
+    .unwrap_or_default();
+    assert!(warning.contains("gotcha for `kestrel fail`"), "{warning}");
+    let failed = injected(&run(
+        "PostToolUse",
+        json!({
+            "toolUseId": "post-1",
+            "toolName": shell["toolName"],
+            "toolInput": shell["toolInput"],
+            "toolResult": {
+                "type": "Bash",
+                "output_for_prompt": "exit: 1\nRuntimeError: violet latch pin is missing from the fixture\n",
+                "exit_code": 1,
+                "command": "kestrel fail",
+                "truncated": false
+            }
+        }),
+    ))
+    .unwrap_or_default();
+    assert!(failed.contains("same error seen before"), "{failed}");
+}
