@@ -1398,6 +1398,100 @@ fn skipped_oversized_brief_does_not_hide_a_later_correction() {
     assert!(reason.contains(OBSERVED_CORRECTION), "{reason}");
 }
 
+/// Instruction words in the first prompt are not corrections. A later prompt, and a clear
+/// correction word, still are. A resume or compaction starts that count again.
+#[test]
+fn first_prompt_instructions_are_not_corrections() {
+    let server = fake();
+    let env = Env::new("first-prompt-correction", &server.url);
+    with_project(&env);
+    let ask = |session: &str| blocked(&stop(&env, session, json!({})));
+    let quiet = |session: &str, text: &str| {
+        env.prompt(session, text);
+        assert!(ask(session).is_none(), "{session} quoted {text}");
+    };
+    quiet("retry", "Do not retry and do not call any other tool.");
+    quiet("save", "Do not call memory_save");
+    quiet("ordinary-1", "no problem");
+    quiet("ordinary-2", "never mind");
+    env.prompt("ordinary-3", "hello");
+    quiet("ordinary-3", "don't worry");
+    env.prompt("ordinary-4", "hello");
+    quiet("ordinary-4", "stop here");
+
+    let kept = |session: &str, text: &str| {
+        let reason = ask(session).expect(session);
+        assert!(reason.contains(text), "{session}: {reason}");
+    };
+    env.prompt("strong-no", "no, dont use red-widget, use blue-widget");
+    kept("strong-no", "no, dont use red-widget, use blue-widget");
+    env.prompt("strong-told", "I told you to use pnpm");
+    kept("strong-told", "I told you to use pnpm");
+    env.prompt("later-dont", "Prepare the harbor notes");
+    env.prompt("later-dont", "don't use X");
+    kept("later-dont", "don't use X");
+    env.prompt("later-never", "Prepare the harbor notes");
+    env.prompt("later-never", "never edit migrations");
+    kept("later-never", "never edit migrations");
+
+    let retry = "Do not retry and do not call any other tool.";
+    let anti = "anti-retry";
+    host_prompt(
+        &env,
+        "antigravity",
+        "PreInvocation",
+        anti,
+        json!({"lastUserInput": retry}),
+    );
+    host_prompt(
+        &env,
+        "antigravity",
+        "PreInvocation",
+        anti,
+        json!({"lastUserInput": retry}),
+    );
+    let again = host_prompt(
+        &env,
+        "antigravity",
+        "Stop",
+        anti,
+        json!({"fullyIdle": true}),
+    );
+    let reply: Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(reply["decision"], "stop", "{reply}");
+    assert!(
+        !String::from_utf8_lossy(&again.stdout).contains("Do not retry"),
+        "{reply}"
+    );
+
+    env.prompt("resume", "hello");
+    env.run("SessionEnd", &env.payload("resume", json!({})));
+    quiet("resume", "don't use X");
+    env.prompt("resume", "never edit migrations");
+    kept("resume", "never edit migrations");
+
+    let grok = "grok-compact";
+    grok_hook(&env, "UserPromptSubmit", grok, json!({"prompt": "hello"}));
+    grok_hook(&env, "PreCompact", grok, json!({"source": "manual"}));
+    grok_hook(&env, "SessionEnd", grok, json!({"reason": "shutdown"}));
+    grok_hook(
+        &env,
+        "UserPromptSubmit",
+        grok,
+        json!({"prompt": "don't use X"}),
+    );
+    let skipped = grok_hook(&env, "Stop", grok, json!({}));
+    assert!(blocked(&skipped).is_none(), "{}", stderr(&skipped));
+    grok_hook(
+        &env,
+        "UserPromptSubmit",
+        grok,
+        json!({"prompt": "never edit migrations"}),
+    );
+    let reason = blocked(&grok_hook(&env, "Stop", grok, json!({}))).expect("grok later prompt");
+    assert!(reason.contains("never edit migrations"), "{reason}");
+}
+
 #[test]
 fn first_prompt_injects_brief_and_session_end_cleans_up() {
     let server = fake();

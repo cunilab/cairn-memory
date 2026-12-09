@@ -1,5 +1,6 @@
-//! Batch E. Correction scanner limits: an English `dont ` prefix counts, an
-//! Indonesian-only prefix does not, and a leading bullet is not a prefix.
+//! Batch E. Correction scanner limits: an English `dont ` prefix counts on a
+//! later prompt, an Indonesian-only prefix does not, and a leading bullet is
+//! not a prefix.
 
 use super::common::{Agent, PASSWORD, checkout, device_token, web};
 use super::{hook_at, require_db};
@@ -59,11 +60,19 @@ fn d19_edit_1_bullet_is_not_a_correction_prefix() {
     assert!(quoted.is_empty(), "the bullet was selected: {quoted}");
 }
 
-/// D19-EDIT-8. `dont hapus bukti` counts. `Jangan ubah migrasi` does not.
+/// D19-EDIT-8. `dont hapus bukti` counts on a later prompt. `Jangan ubah migrasi` does not.
 #[test]
 fn d19_edit_8_english_prefix_counts_and_indonesian_does_not() {
     require_db();
     let (_server, home, repo) = journey("d19-edit-8");
+    hook_at(
+        &home.home,
+        &repo,
+        "claude",
+        "UserPromptSubmit",
+        "d19-edit-8",
+        json!({"prompt": "Prepare the fixture notes"}),
+    );
     hook_at(
         &home.home,
         &repo,

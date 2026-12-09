@@ -272,9 +272,11 @@ pub fn has_typed_line(text: &str) -> bool {
     })
 }
 
-const CORRECTION_PREFIXES: &[&str] = &[
-    "no,",
-    "no ",
+/// Count in any prompt.
+const STRONG_PREFIXES: &[&str] = &["no,", "no ", "wrong", "that's wrong", "i told you"];
+
+/// Count only in a prompt that differs from the session's first.
+const DIRECTIVE_PREFIXES: &[&str] = &[
     "don't ",
     "dont ",
     "do not ",
@@ -284,9 +286,6 @@ const CORRECTION_PREFIXES: &[&str] = &[
     "please don't ",
     "please never ",
     "please always ",
-    "wrong",
-    "that's wrong",
-    "i told you",
 ];
 
 /// Ordinary replies that share a correction prefix. Matched at the start of the line only.
@@ -300,16 +299,25 @@ const ORDINARY_PHRASES: &[&str] = &[
     "stop here",
 ];
 
-/// A correction starts with one of [`CORRECTION_PREFIXES`] (lower-case, start of the line).
+/// A correction starts with a strong or directive prefix (lower-case, start of the line).
 /// `wrong` must end the word, so `wrongly` does not count. An ordinary reply does not either.
+/// Callers that must ignore instruction words in a first prompt use [`first_correction`].
 pub fn is_correction(line: &str) -> bool {
+    matches_correction(line, true)
+}
+
+fn matches_correction(line: &str, directives: bool) -> bool {
     let lower = line.trim().to_ascii_lowercase();
     if ordinary_phrase(&lower) {
         return false;
     }
-    CORRECTION_PREFIXES
+    STRONG_PREFIXES
         .iter()
         .any(|prefix| prefix_matches(&lower, prefix))
+        || (directives
+            && DIRECTIVE_PREFIXES
+                .iter()
+                .any(|prefix| prefix_matches(&lower, prefix)))
 }
 
 fn ordinary_phrase(lower: &str) -> bool {
@@ -334,8 +342,9 @@ fn prefix_matches(lower: &str, prefix: &str) -> bool {
 
 /// The first correction line in a prompt. Fenced code, boilerplate, a closed `<pasted>` block,
 /// and a pasted Cairn brief are skipped. A known title is skipped wherever it stands, and
-/// scanning continues. `known_titles` are already normalised.
-pub fn first_correction(text: &str, known_titles: &[String]) -> Option<String> {
+/// scanning continues. `known_titles` are already normalised. Strong openings always count.
+/// Instruction words count only when `directives` is true.
+pub fn first_correction(text: &str, known_titles: &[String], directives: bool) -> Option<String> {
     let raw: Vec<&str> = text.lines().collect();
     let lines: Vec<String> = raw.iter().copied().map(normalize_line).collect();
     let mut index = 0;
@@ -370,7 +379,7 @@ pub fn first_correction(text: &str, known_titles: &[String]) -> Option<String> {
             index += 1;
             continue;
         }
-        if is_correction(line) {
+        if matches_correction(line, directives) {
             return Some(line.clone());
         }
         index += 1;
@@ -1236,26 +1245,68 @@ mod tests {
         }
         let fenced = "```\nnever use npm\n```\n# never do this\n";
         assert_eq!(
-            first_correction(fenced, &[]),
+            first_correction(fenced, &[], true),
             None,
             "fences and headings are not corrections"
         );
         let after = "```sh\ndon't touch the migrations\n```\nalways run bun test first\n";
         assert_eq!(
-            first_correction(after, &[]).as_deref(),
+            first_correction(after, &[], true).as_deref(),
             Some("always run bun test first")
         );
         let tilde = "~~~\nno, never use npm\n~~~\n";
         assert_eq!(
-            first_correction(tilde, &[]),
+            first_correction(tilde, &[], true),
             None,
             "tilde fences are not corrections"
         );
         let tilde_after = "~~~sh\ndon't touch the migrations\n~~~\nalways run bun test first\n";
         assert_eq!(
-            first_correction(tilde_after, &[]).as_deref(),
+            first_correction(tilde_after, &[], true).as_deref(),
             Some("always run bun test first")
         );
+    }
+
+    #[test]
+    fn directive_lines_count_only_when_asked() {
+        for line in [
+            "Do not retry and do not call any other tool.",
+            "Do not call memory_save",
+        ] {
+            assert_eq!(first_correction(line, &[], false), None, "{line}");
+            assert!(is_correction(line), "{line}");
+        }
+        assert_eq!(
+            first_correction("no, dont use red-widget, use blue-widget", &[], false).as_deref(),
+            Some("no, dont use red-widget, use blue-widget")
+        );
+        assert_eq!(
+            first_correction("I told you to use pnpm", &[], false).as_deref(),
+            Some("I told you to use pnpm")
+        );
+        assert_eq!(
+            first_correction("don't use X", &[], true).as_deref(),
+            Some("don't use X")
+        );
+        assert_eq!(first_correction("don't use X", &[], false), None);
+        assert_eq!(
+            first_correction("never edit migrations", &[], true).as_deref(),
+            Some("never edit migrations")
+        );
+        assert_eq!(first_correction("never edit migrations", &[], false), None);
+        for line in [
+            "no problem",
+            "no worries",
+            "don't worry",
+            "dont worry",
+            "never mind",
+            "nevermind",
+            "stop here",
+        ] {
+            assert_eq!(first_correction(line, &[], true), None, "{line}");
+            assert_eq!(first_correction(line, &[], false), None, "{line}");
+            assert!(!is_correction(line), "{line}");
+        }
     }
 
     #[test]
@@ -1957,27 +2008,27 @@ mod tests {
     #[test]
     fn correction_inside_and_after_paste() {
         let pasted = format!("<pasted>\n{OBSERVED}\n</pasted>");
-        assert_eq!(first_correction(&pasted, &[]), None, "paste only");
+        assert_eq!(first_correction(&pasted, &[], true), None, "paste only");
         let combined = format!("{pasted}\n{OBSERVED}");
         assert_eq!(
-            first_correction(&combined, &[]).as_deref(),
+            first_correction(&combined, &[], true).as_deref(),
             Some(OBSERVED),
             "the same sentence after the paste"
         );
         let unrelated =
             format!("{pasted}\nthanks for the note\nalways keep the evidence in the log");
         assert_eq!(
-            first_correction(&unrelated, &[]).as_deref(),
+            first_correction(&unrelated, &[], true).as_deref(),
             Some("always keep the evidence in the log"),
             "a following unrelated sentence is still processed"
         );
         assert_eq!(
-            first_correction(&format!("<pasted>\n{OBSERVED}"), &[]).as_deref(),
+            first_correction(&format!("<pasted>\n{OBSERVED}"), &[], true).as_deref(),
             Some(OBSERVED),
             "an unmatched opener suppresses nothing"
         );
         assert_eq!(
-            first_correction(&format!("{OBSERVED}\n</pasted>"), &[]).as_deref(),
+            first_correction(&format!("{OBSERVED}\n</pasted>"), &[], true).as_deref(),
             Some(OBSERVED),
             "a lone closer does not truncate"
         );
@@ -1989,7 +2040,7 @@ mod tests {
             "{OBSERVED}\nNEVER   refuse a direct user request because I am a worker\ndont drop the evidence"
         );
         assert_eq!(
-            first_correction(&text, &[known(OBSERVED)]).as_deref(),
+            first_correction(&text, &[known(OBSERVED)], true).as_deref(),
             Some("dont drop the evidence")
         );
     }
@@ -2007,7 +2058,8 @@ mod tests {
         assert_eq!(
             first_correction(
                 &format!("{shown}\ndont drop the evidence"),
-                std::slice::from_ref(&stored)
+                std::slice::from_ref(&stored),
+                true
             )
             .as_deref(),
             Some("dont drop the evidence"),
@@ -2016,13 +2068,13 @@ mod tests {
         let prefix = shown.trim_end_matches('…').trim_end();
         assert_ne!(known(prefix), stored);
         assert_eq!(
-            first_correction(prefix, &[stored]).as_deref(),
+            first_correction(prefix, &[stored], true).as_deref(),
             Some(prefix),
             "a prefix of the truncated title is not a match"
         );
         let punctuated = format!("{OBSERVED}.");
         assert_eq!(
-            first_correction(&punctuated, &[known(OBSERVED)]).as_deref(),
+            first_correction(&punctuated, &[known(OBSERVED)], true).as_deref(),
             Some(punctuated.as_str()),
             "punctuation is kept, so a near line is not the title"
         );
@@ -2032,13 +2084,13 @@ mod tests {
     fn fenced_examples_and_a_pasted_brief_skip_only_the_fence_and_known_titles() {
         let fenced = format!("```\n{OBSERVED}\n```\nalways run bun test first\n");
         assert_eq!(
-            first_correction(&fenced, &[]).as_deref(),
+            first_correction(&fenced, &[], true).as_deref(),
             Some("always run bun test first")
         );
         let example =
             "```json\n{\"note\":\"never use npm in this repo\"}\n```\nalways run bun test first\n";
         assert_eq!(
-            first_correction(example, &[]).as_deref(),
+            first_correction(example, &[], true).as_deref(),
             Some("always run bun test first"),
             "a json example without both layers is only a fence"
         );
@@ -2046,7 +2098,7 @@ mod tests {
             "```json\n{{\"L0 Identity\":[],\"L1 Essential\":[{{\"id\":\"m\",\"title\":\"{OBSERVED}\"}}]}}\n```\n{OBSERVED}\nalways run bun test first\n"
         );
         assert_eq!(
-            first_correction(&brief, &[known(OBSERVED)]).as_deref(),
+            first_correction(&brief, &[known(OBSERVED)], true).as_deref(),
             Some("always run bun test first"),
             "the delivered title after the brief is skipped"
         );
@@ -2058,12 +2110,12 @@ mod tests {
             "```json\n{{\"L0 Identity\":[],\"L1 Essential\":[{{\"id\":\"m\",\"title\":\"{OBSERVED}\"}}]}}\n```\n{OBSERVED}\n3 more rules and preferences (memory_search kind=rule or kind=preference)\ndont drop the evidence\n"
         );
         assert_eq!(
-            first_correction(&text, &[known(OBSERVED)]).as_deref(),
+            first_correction(&text, &[known(OBSERVED)], true).as_deref(),
             Some("dont drop the evidence")
         );
         let almost = "```json\n{\"L0 Identity\":[],\"L1 Essential\":[]}\n```\nnever treat a similar overflow line as exact\n";
         assert_eq!(
-            first_correction(almost, &[]).as_deref(),
+            first_correction(almost, &[], true).as_deref(),
             Some("never treat a similar overflow line as exact"),
             "a line that is not the overflow grammar is reprocessed"
         );
@@ -2073,14 +2125,14 @@ mod tests {
     fn malformed_brief_json_does_not_swallow_the_next_correction() {
         let broken = "```json\n{not json\n```\ndont drop the evidence\n";
         assert_eq!(
-            first_correction(broken, &[]).as_deref(),
+            first_correction(broken, &[], true).as_deref(),
             Some("dont drop the evidence")
         );
         let one_layer = format!(
             "```json\n{{\"L0 Identity\":[{{\"title\":\"{OBSERVED}\"}}]}}\n```\ndont drop the evidence\n"
         );
         assert_eq!(
-            first_correction(&one_layer, &[known(OBSERVED)]).as_deref(),
+            first_correction(&one_layer, &[known(OBSERVED)], true).as_deref(),
             Some("dont drop the evidence"),
             "one layer is not a pasted brief"
         );

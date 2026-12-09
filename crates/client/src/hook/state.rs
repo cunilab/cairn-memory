@@ -99,6 +99,11 @@ pub struct SessionState {
     /// The first user prompt has been seen. Only that prompt can set `automated`.
     #[serde(default)]
     pub saw_prompt: bool,
+    /// sha256 of the redacted first prompt since the last session end. A repeat of that
+    /// prompt is not a later instruction. Absent after a resume or compaction, so the next
+    /// prompt counts as a first prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_prompt: Option<String>,
     /// The first user correction this session, clipped to 95 bytes. Not set for an automated
     /// or subagent session.
     #[serde(default)]

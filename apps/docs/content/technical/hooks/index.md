@@ -56,17 +56,20 @@ flowchart TD
 ## Reminders (agent nudges)
 
 - **Session instruction**: The hook appends the web-editable session instruction, the one full copy (the default is 276 bytes). It tells the agent to use Cairn as its memory and to put extra context in `detail`. The pointer sentence is 337 bytes. MCP initialize instructions are that sentence. The marked block in CLAUDE.md, AGENTS.md, and SOUL.md wraps it in cairn:begin and cairn:end comments. Update refreshes that block. When the hook's Cairn client is older than the server, the server adds one line to the session instruction asking the agent to have the user run cairn update. Hermes and MCP-only sessions do not get this line.
-- **Stop reminder**: Runs once per eligible session after file edits or corrections, asking to save up to 3 reusable notes and, if work is unfinished, to end with a `Next:` line. A [dead end](../../glossary.md#dead-end) is one line, `Dead end: what - why`. Suppressed if notes were already saved. Hermes coding sessions get it with the next prompt's recall instead of at Stop. A correction is the first matching line in the prompt. It starts with no, don't, do not, never, always, stop, wrong, that's wrong, or I told you. Ordinary replies such as no problem, no worries, and never mind do not count. Fenced code, boilerplate, a closed pasted block, and a pasted Cairn brief are skipped. A title the brief already showed is skipped wherever it stands, and the overflow line after that brief is skipped too.
+- **Stop reminder**: Runs once per eligible session after file edits or corrections, asking to save up to 3 reusable notes and, if work is unfinished, to end with a `Next:` line. A [dead end](../../glossary.md#dead-end) is one line, `Dead end: what - why`. Suppressed if notes were already saved. Hermes coding sessions get it with the next prompt's recall instead of at Stop. A correction is the first matching line in the prompt. The words no, wrong, that's wrong, and I told you count in any prompt. The words don't, do not, never, always, stop, and please don't, please never, or please always count only in a prompt that differs from the session's first. The first prompt after a resume or compaction counts as a first prompt. Ordinary replies such as no problem, no worries, and never mind do not count. Fenced code, boilerplate, a closed pasted block, and a pasted Cairn brief are skipped. A title the brief already showed is skipped wherever it stands, and the overflow line after that brief is skipped too.
 
 ```mermaid
 flowchart TD
   accTitle: What counts as a correction
-  accDescr: The scanner keeps the first correction line. It skips a fence, a closed pasted block, a pasted Cairn brief, boilerplate, a title the brief already showed, and the overflow line. Ordinary replies such as no problem do not count. A correction starts with no, don't, do not, never, always, stop, wrong, that's wrong, or I told you.
+  accDescr: The scanner keeps the first correction line. It skips a fence, a closed pasted block, a pasted Cairn brief, boilerplate, a title the brief already showed, and the overflow line. Ordinary replies such as no problem do not count. The words no, wrong, that's wrong, and I told you count in any prompt. The words don't, do not, never, always, stop, and please don't, please never, or please always count only in a prompt that differs from the session's first. The first prompt after a resume or compaction counts as a first prompt.
   L[Prompt line] --> SKIP{Skip this span?}
   SKIP -->|fence, pasted, or brief| NEXT[Next line]
   SKIP -->|title, overflow, or boilerplate| NEXT
-  SKIP -->|no| WORD{Correction start?}
-  WORD -->|yes| KEEP[First correction]
+  SKIP -->|no| WORD{Which opening?}
+  WORD -->|no, wrong, or I told you| KEEP[First correction]
+  WORD -->|don't, do not, never, always, or stop| LATER{Later prompt?}
+  LATER -->|yes| KEEP
+  LATER -->|no| NEXT
   WORD -->|ordinary reply| NEXT
   WORD -->|no| NEXT
 ```

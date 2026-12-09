@@ -1072,14 +1072,24 @@ impl Hook<'_> {
         let worker = first_prompt
             .as_deref()
             .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT));
+        // The same bytes `note_correction` scans, so a resent first prompt still matches.
+        let prompt_hash = first_prompt
+            .as_ref()
+            .and_then(|_| self.payload.prompt())
+            .map(|capture| sha256_hex(&[&capture.content]));
         self.with_state(|state| {
             if Self::env_automated() {
                 state.automated = true;
             }
-            if first_prompt.is_some() && !state.saw_prompt {
-                state.saw_prompt = true;
-                if worker {
-                    state.automated = true;
+            if let Some(hash) = prompt_hash {
+                if state.first_prompt.is_none() {
+                    state.first_prompt = Some(hash);
+                }
+                if !state.saw_prompt {
+                    state.saw_prompt = true;
+                    if worker {
+                        state.automated = true;
+                    }
                 }
             }
         });
@@ -1109,7 +1119,9 @@ impl Hook<'_> {
             if state.correction.is_some() {
                 return;
             }
-            let Some(line) = first_correction(content, &state.delivered_titles) else {
+            let hash = sha256_hex(&[content]);
+            let directives = state.first_prompt.as_deref() != Some(hash.as_str());
+            let Some(line) = first_correction(content, &state.delivered_titles, directives) else {
                 return;
             };
             state.correction = Some(event::clip(&line, 95));
