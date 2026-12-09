@@ -102,8 +102,8 @@ node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON -
 import { forgetMemoryImpact, rotateDeviceImpact } from "./apps/web/lib/action-copy.ts";
 
 const forgotten = forgetMemoryImpact("memory-1");
-if (!forgotten.includes("memory-1") || !forgotten.includes("no longer see it") || !forgotten.includes("cannot be undone")) {
-  throw new Error("forget copy must name the memory and say it cannot be undone");
+if (!forgotten.includes("memory-1") || !forgotten.includes("no longer see it") || !forgotten.includes("Cairn keeps the record as history")) {
+  throw new Error("forget copy must name the memory and say Cairn keeps the record");
 }
 if (/permanently|purged|undo button/i.test(forgotten)) {
   throw new Error("forget copy must not promise an undo control");

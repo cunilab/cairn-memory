@@ -91,7 +91,7 @@ async fn legacy_preference_and_personal_rule_keep_separate_ids() {
                     "scope": "personal",
                     "title": "Sol worker",
                     "summary": "Use the Sol worker when the task needs a careful read.",
-                    "reason": "The person asked for Sol on hard reviews.",
+                    "reason": "The person asked for Sol on hard work.",
                     "detail": "A worked example stays in the archive.",
                     "fields": {"example": example}
                 }]
@@ -191,7 +191,7 @@ async fn legacy_preference_and_personal_rule_keep_separate_ids() {
         "scope": "personal",
         "title": "Sol worker",
         "summary": "Use the Sol worker when the task needs a careful read.",
-        "reason": "The person asked for Sol on hard reviews.",
+        "reason": "The person asked for Sol on hard work.",
         "detail": example
     });
     let first = app.post("remember", rule.clone(), &device).await;
@@ -240,7 +240,7 @@ async fn legacy_preference_and_personal_rule_keep_separate_ids() {
         "scope": "personal",
         "title": "Sol worker example field",
         "summary": "Use the Sol worker when the task needs a careful read.",
-        "reason": "The person asked for Sol on hard reviews.",
+        "reason": "The person asked for Sol on hard work.",
         "fields": {"example": example}
     });
     let (status, reply) = app.send("POST", "remember", bad, Some(&device)).await;
