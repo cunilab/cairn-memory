@@ -626,6 +626,7 @@ fn correction_alone_triggers_rule_ask() {
 #[test]
 fn correction_with_edits_single_ask() {
     let (_server, env) = harness("corr-edit");
+    prompt(&env, "s", "Prepare the harbor notes", json!({}), &[]);
     prompt(&env, "s", "don't touch the migrations", json!({}), &[]);
     env.edit("s", &[]);
     let reason = env
@@ -710,6 +711,7 @@ fn subagent_corrections_ignored() {
         env.stop_reason("Stop", "child", json!({}), &[]).is_none(),
         "a subagent prompt records no correction"
     );
+    prompt(&env, "typed", "Prepare the harbor notes", json!({}), &[]);
     prompt(
         &env,
         "typed",
@@ -722,6 +724,7 @@ fn subagent_corrections_ignored() {
         "agent_type records no correction"
     );
     let auto = [("CAIRN_SESSION_ORIGIN", "automation")];
+    prompt(&env, "bot", "Prepare the harbor notes", json!({}), &auto);
     prompt(&env, "bot", "always run bun test first", json!({}), &auto);
     assert!(
         env.stop_reason("Stop", "bot", json!({}), &auto).is_none(),

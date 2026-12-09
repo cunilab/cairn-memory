@@ -2765,6 +2765,68 @@ async fn command_recall_uses_strict_matches_and_the_shared_session_ledger() {
 }
 
 #[tokio::test]
+async fn command_warning_does_not_hide_the_failed_command_card() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("warn-then-fail").await;
+    let (project, _) = store
+        .init_project(&me, "local:e2e-warn-then-fail", Some("E2E warn then fail"))
+        .await
+        .unwrap();
+    let project = project.project_id;
+    let command = "cargo test --workspace";
+    let work = WorkContext {
+        project_id: Some(project.clone()),
+        commands: vec![command.to_owned()],
+        ..WorkContext::default()
+    };
+    store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha", "scope": "project", "title": "Rust target cache",
+                "summary": "Error: poisoned target directory",
+                "reason": "A specific build failure has a reproducible recovery step",
+                "fields": {"fix": "Regenerate build artifacts before retrying"}
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
+    let recall = async |session: &str, failure: Option<&str>| {
+        store
+            .command_recall(&me, session, Some(&project), command, failure)
+            .await
+            .unwrap()
+    };
+    let tail = "Error: poisoned target directory";
+    let warning = recall("warned", None).await;
+    assert!(
+        warning.contains("why: gotcha for `cargo test --workspace`"),
+        "{warning}"
+    );
+    let failed = recall("warned", Some(tail)).await;
+    assert!(failed.contains("why: same error seen before"), "{failed}");
+    assert!(recall("warned", Some(tail)).await.is_empty());
+    assert!(recall("warned", None).await.is_empty());
+    let source: String = sqlx::query_scalar(
+        "SELECT source FROM session_shown WHERE person_id = $1 AND session_id = 'warned'",
+    )
+    .bind(&me)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(source.starts_with("error:"), "{source}");
+
+    let first = recall("plain", Some(tail)).await;
+    assert!(first.contains("why: same error seen before"), "{first}");
+    assert!(recall("plain", Some(tail)).await.is_empty());
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn command_error_uses_settle_and_revoke_without_overwriting_explicit_use() {
     let Some(db) = TestDb::new().await else {
         return;

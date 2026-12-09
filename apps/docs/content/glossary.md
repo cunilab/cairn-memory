@@ -47,7 +47,7 @@ A memory kind with no fields. It records the current state of one place: the pro
 
 ### Handoff
 
-A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps the uncut source in detail. The summary leads with the task and the next step, then the open-item count, the last run, a file count and the date, within 240 characters. A delegated Orca worker, whose first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, does not replace it. If Orca changes that text, the session is treated like any other. When a handoff replaces one that another session wrote after this session started, it stores a [replaced handoff](#replaced-handoff). The brief card adds `Another session also left a handoff: <task> (<id>)`. A session's own checkpoint, an older handoff, and a handoff with the same identity do not. That one stays the one row. A final message can also leave [dead end](#dead-end) lines, `Dead end: what - why`. Those are stored in `dead_ends` and in `detail`. The summary and the brief card do not include them. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps the uncut source in detail. The summary leads with the task and the next step, then the open-item count, the last run, a file count and the date, within 240 characters. A delegated Orca worker, whose first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, does not replace it. If Orca changes that text, the session is treated like any other. The mark survives a session end for the same session id. Sweep removes it after seven days. When a handoff replaces one that another session wrote after this session started, it stores a [replaced handoff](#replaced-handoff). The brief card adds `Another session also left a handoff: <task> (<id>)`. A session's own checkpoint, an older handoff, and a handoff with the same identity do not. That one stays the one row. A final message can also leave [dead end](#dead-end) lines, `Dead end: what - why`. Those are stored in `dead_ends` and in `detail`. The summary and the brief card do not include them. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
 
 ### Dead end
 
@@ -237,7 +237,7 @@ The second part of the brief: the checkout handoff, then one-line titles for the
 
 ### L2 Contextual
 
-Cards delivered when relevant to a file, command, failure, or prompt. A session ledger limits repeat delivery and counts cards against the session budget.
+Cards delivered when relevant to a file, command, failure, or prompt. A session ledger limits repeat delivery and counts cards against the session budget. A command warning does not block the failure card for that memory. The failure card is once per error.
 
 ### L3 Search
 
@@ -303,7 +303,7 @@ A lifecycle boundary, such as a stop event or pre-compaction, at which Cairn can
 
 ### Restored brief
 
-The brief a host receives once after it compacts the chat. It starts with "Restored after compaction." When the session has observations, the handoff summary follows, then up to five project paths (`Files: a, b, +N more`). The card is built from those observations and does not wait for distillation. The label and the card add at most 600 bytes. L0 and L1 keep their budgets. If distill has already saved this session's handoff, that handoff is left out of L1 and the card is shown instead. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
+The brief a host receives once after it compacts the chat. It starts with "Restored after compaction." When the session has observations, the handoff summary follows, then up to five project paths (`Files: a, b, +N more`). The card is built from those observations and does not wait for distillation. The label and the card add at most 600 bytes. L0 and L1 keep their budgets. If distill has already saved this session's handoff, that handoff is left out of L1 and the card is shown instead. Grok sends no compact `SessionStart`. `PreCompact` arms this brief, the flag survives the compact process's `SessionEnd`, and the next tool result in that session delivers it once, in the same process or after a resume. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
 
 ### Job
 

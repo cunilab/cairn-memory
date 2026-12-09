@@ -1357,6 +1357,27 @@ impl Store {
             }
             source
         };
+        // A command warning is the same memory, not a failure card. A failure may show it once.
+        let command_warned: HashSet<String> = if failure.is_some() {
+            sqlx::query_scalar(
+                "SELECT memory_id FROM session_shown
+                  WHERE person_id = $1 AND session_id = $2 AND source LIKE 'command:%'",
+            )
+            .bind(person_id)
+            .bind(session_id)
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .collect()
+        } else {
+            HashSet::new()
+        };
+        let exclude: Vec<String> = shown
+            .ids
+            .iter()
+            .filter(|id| !command_warned.contains(*id))
+            .cloned()
+            .collect();
 
         let terms = "phraseto_tsquery('english', $7)";
         // A failure also reaches a memory about a file the command names (`python3 src/a.py`).
@@ -1400,7 +1421,7 @@ impl Store {
             .bind(person_id)
             .bind(project_id)
             .bind(&command)
-            .bind(&shown.ids)
+            .bind(&exclude)
             .bind(limit as i64)
             .bind(chat_key(chat));
         let query = if let Some(phrase) = phrase {
@@ -1444,8 +1465,25 @@ impl Store {
             "command"
         };
         let (text, count) = topic_notes(label, &notes);
-        let ids: Vec<_> = rows.into_iter().take(count).map(|(id, ..)| id).collect();
-        finish_push(tx, person_id, session, &source, &ids).await?;
+        let ids: Vec<String> = rows.into_iter().take(count).map(|(id, ..)| id).collect();
+        let (retry, fresh): (Vec<String>, Vec<String>) =
+            ids.into_iter().partition(|id| command_warned.contains(id));
+        if !retry.is_empty() {
+            // One ledger row per memory. The failure replaces the warning's source.
+            sqlx::query(
+                "UPDATE session_shown SET source = $4
+                  WHERE person_id = $1 AND session_id = $2
+                    AND memory_id IN (SELECT id FROM unnest($3::text[]) AS id)
+                    AND source LIKE 'command:%'",
+            )
+            .bind(person_id)
+            .bind(session_id)
+            .bind(&retry)
+            .bind(&source)
+            .execute(&mut *tx)
+            .await?;
+        }
+        finish_push(tx, person_id, session, &source, &fresh).await?;
         Ok(text)
     }
 

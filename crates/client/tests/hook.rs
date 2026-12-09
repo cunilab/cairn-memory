@@ -1398,6 +1398,100 @@ fn skipped_oversized_brief_does_not_hide_a_later_correction() {
     assert!(reason.contains(OBSERVED_CORRECTION), "{reason}");
 }
 
+/// Instruction words in the first prompt are not corrections. A later prompt, and a clear
+/// correction word, still are. A resume or compaction starts that count again.
+#[test]
+fn first_prompt_instructions_are_not_corrections() {
+    let server = fake();
+    let env = Env::new("first-prompt-correction", &server.url);
+    with_project(&env);
+    let ask = |session: &str| blocked(&stop(&env, session, json!({})));
+    let quiet = |session: &str, text: &str| {
+        env.prompt(session, text);
+        assert!(ask(session).is_none(), "{session} quoted {text}");
+    };
+    quiet("retry", "Do not retry and do not call any other tool.");
+    quiet("save", "Do not call memory_save");
+    quiet("ordinary-1", "no problem");
+    quiet("ordinary-2", "never mind");
+    env.prompt("ordinary-3", "hello");
+    quiet("ordinary-3", "don't worry");
+    env.prompt("ordinary-4", "hello");
+    quiet("ordinary-4", "stop here");
+
+    let kept = |session: &str, text: &str| {
+        let reason = ask(session).expect(session);
+        assert!(reason.contains(text), "{session}: {reason}");
+    };
+    env.prompt("strong-no", "no, dont use red-widget, use blue-widget");
+    kept("strong-no", "no, dont use red-widget, use blue-widget");
+    env.prompt("strong-told", "I told you to use pnpm");
+    kept("strong-told", "I told you to use pnpm");
+    env.prompt("later-dont", "Prepare the harbor notes");
+    env.prompt("later-dont", "don't use X");
+    kept("later-dont", "don't use X");
+    env.prompt("later-never", "Prepare the harbor notes");
+    env.prompt("later-never", "never edit migrations");
+    kept("later-never", "never edit migrations");
+
+    let retry = "Do not retry and do not call any other tool.";
+    let anti = "anti-retry";
+    host_prompt(
+        &env,
+        "antigravity",
+        "PreInvocation",
+        anti,
+        json!({"lastUserInput": retry}),
+    );
+    host_prompt(
+        &env,
+        "antigravity",
+        "PreInvocation",
+        anti,
+        json!({"lastUserInput": retry}),
+    );
+    let again = host_prompt(
+        &env,
+        "antigravity",
+        "Stop",
+        anti,
+        json!({"fullyIdle": true}),
+    );
+    let reply: Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(reply["decision"], "stop", "{reply}");
+    assert!(
+        !String::from_utf8_lossy(&again.stdout).contains("Do not retry"),
+        "{reply}"
+    );
+
+    env.prompt("resume", "hello");
+    env.run("SessionEnd", &env.payload("resume", json!({})));
+    quiet("resume", "don't use X");
+    env.prompt("resume", "never edit migrations");
+    kept("resume", "never edit migrations");
+
+    let grok = "grok-compact";
+    grok_hook(&env, "UserPromptSubmit", grok, json!({"prompt": "hello"}));
+    grok_hook(&env, "PreCompact", grok, json!({"source": "manual"}));
+    grok_hook(&env, "SessionEnd", grok, json!({"reason": "shutdown"}));
+    grok_hook(
+        &env,
+        "UserPromptSubmit",
+        grok,
+        json!({"prompt": "don't use X"}),
+    );
+    let skipped = grok_hook(&env, "Stop", grok, json!({}));
+    assert!(blocked(&skipped).is_none(), "{}", stderr(&skipped));
+    grok_hook(
+        &env,
+        "UserPromptSubmit",
+        grok,
+        json!({"prompt": "never edit migrations"}),
+    );
+    let reason = blocked(&grok_hook(&env, "Stop", grok, json!({}))).expect("grok later prompt");
+    assert!(reason.contains("never edit migrations"), "{reason}");
+}
+
 #[test]
 fn first_prompt_injects_brief_and_session_end_cleans_up() {
     let server = fake();
@@ -4507,6 +4601,149 @@ fn orca_worker_marker_is_only_the_first_prompt() {
     }
 }
 
+/// The worker mark stays on the same session id after SessionEnd. A normal session still drops its file.
+#[test]
+fn automated_mark_survives_session_end() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            let brief = if request.body["compact"] == true {
+                "Restored after compaction.\nBRIEF"
+            } else {
+                "BRIEF"
+            };
+            return (200, json!({"brief": brief}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("worker-mark", &server.url);
+    let preamble = format!("{ORCA_WORKER_PROMPT}\nPrepare the harbor release notes");
+    let later = "Please review the harbor notes again";
+
+    let added = |before: &[std::path::PathBuf]| {
+        hook_state_json(&env)
+            .into_iter()
+            .filter(|path| !before.contains(path))
+            .collect::<Vec<_>>()
+    };
+    let read = |path: &std::path::Path| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+
+    let before = hook_state_json(&env);
+    let claude = "claude-resume";
+    host_prompt(
+        &env,
+        "claude",
+        "UserPromptSubmit",
+        claude,
+        json!({"prompt": preamble}),
+    );
+    env.edit(claude, "src/a.rs", "x");
+    env.run("SessionEnd", &env.payload(claude, json!({})));
+    let kept = added(&before);
+    assert_eq!(kept.len(), 1, "the worker file stays");
+    let state = read(&kept[0]);
+    assert_eq!(state["automated"], true, "{state}");
+    assert_eq!(state["saw_prompt"], true, "{state}");
+    assert_eq!(state["worked"], false, "{state}");
+    assert_eq!(state["restore_after_compact"], false, "{state}");
+    assert!(state["edited"].as_array().unwrap().is_empty(), "{state}");
+    assert!(state.get("pending_stop_nudge").is_none(), "{state}");
+    host_prompt(
+        &env,
+        "claude",
+        "UserPromptSubmit",
+        claude,
+        json!({"prompt": later}),
+    );
+    let origins = origins_for(&server, claude);
+    assert!(
+        origins.len() >= 2 && origins.iter().all(|origin| origin == &json!("automation")),
+        "{origins:?}"
+    );
+
+    let before = hook_state_json(&env);
+    let grok = "grok-resume";
+    grok_hook(&env, "UserPromptSubmit", grok, json!({"prompt": preamble}));
+    grok_hook(&env, "PostToolUse", grok, grok_shell("before-compact"));
+    grok_hook(&env, "PreCompact", grok, json!({"source": "manual"}));
+    grok_hook(&env, "SessionEnd", grok, json!({"reason": "shutdown"}));
+    let kept = added(&before);
+    assert_eq!(kept.len(), 1, "the grok worker file stays");
+    let state = read(&kept[0]);
+    assert_eq!(state["automated"], true, "{state}");
+    assert_eq!(state["saw_prompt"], true, "{state}");
+    assert_eq!(state["restore_after_compact"], true, "{state}");
+    assert_eq!(state["brief_delivered"], false, "{state}");
+    grok_hook(&env, "SessionStart", grok, json!({"source": "load"}));
+    grok_hook(&env, "UserPromptSubmit", grok, json!({"prompt": later}));
+    let restored = injected(&grok_hook(
+        &env,
+        "PostToolUse",
+        grok,
+        grok_shell("after-compact"),
+    ))
+    .unwrap_or_default();
+    assert!(
+        restored.contains("Restored after compaction."),
+        "{restored}"
+    );
+    let origins = origins_for(&server, grok);
+    assert!(
+        origins.last() == Some(&json!("automation"))
+            && origins.iter().all(|origin| origin == &json!("automation")),
+        "{origins:?}"
+    );
+
+    let before = hook_state_json(&env);
+    let hermes = "hermes-resume";
+    host_prompt(
+        &env,
+        "hermes",
+        "UserPromptSubmit",
+        hermes,
+        json!({"user_message": preamble}),
+    );
+    host_prompt(&env, "hermes", "SessionEnd", hermes, json!({}));
+    let kept = added(&before);
+    assert_eq!(kept.len(), 1, "the hermes worker file stays");
+    let state = read(&kept[0]);
+    assert_eq!(state["automated"], true, "{state}");
+    assert_eq!(state["saw_prompt"], true, "{state}");
+    assert!(state.get("pending_stop_nudge").is_none(), "{state}");
+    host_prompt(&env, "hermes", "SessionStart", hermes, json!({}));
+    host_prompt(
+        &env,
+        "hermes",
+        "UserPromptSubmit",
+        hermes,
+        json!({"user_message": later}),
+    );
+    let origins = origins_for(&server, hermes);
+    assert!(
+        origins.last() == Some(&json!("automation"))
+            && origins.iter().all(|origin| origin == &json!("automation")),
+        "{origins:?}"
+    );
+
+    let before = hook_state_json(&env).len();
+    let plain = "plain-end";
+    host_prompt(
+        &env,
+        "claude",
+        "UserPromptSubmit",
+        plain,
+        json!({"prompt": "Please review the harbor notes today"}),
+    );
+    assert_eq!(hook_state_json(&env).len(), before + 1);
+    env.run("SessionEnd", &env.payload(plain, json!({})));
+    assert_eq!(
+        hook_state_json(&env).len(),
+        before,
+        "a normal session's SessionEnd deletes the state"
+    );
+}
+
 #[test]
 fn failure_health_arrives_on_next_observe() {
     let server = fake_with(|_, request| {
@@ -5114,4 +5351,402 @@ fn name_recall_matches_a_whole_project_name_and_injects_one_card() {
         ),
     );
     assert!(shown(&mcp).is_empty(), "{}", shown(&mcp));
+}
+
+fn hook_state_json(env: &Env) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(env.state_dir()) else {
+        return Vec::new();
+    };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+    files
+}
+
+fn grok_shell(id: &str) -> Value {
+    json!({
+        "toolName": "run_terminal_command",
+        "toolUseId": id,
+        "toolInput": {"command": "pwd", "description": "Show the directory"},
+        "toolResult": {
+            "type": "Bash",
+            "output_for_prompt": "exit: 0\n/work\n",
+            "exit_code": 0,
+            "command": "pwd"
+        }
+    })
+}
+
+/// Grok 1.0.106 compaction, captured on a headless resume: `SessionStart` source `load`,
+/// `PreCompact` source `manual`, then `SessionEnd` reason `shutdown` as that process exits.
+/// The next process's tool result is the documented restored brief, once.
+#[test]
+fn grok_host_g13_resume_after_compact_restores_the_brief() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            let brief = if request.body["compact"] == true {
+                "Restored after compaction.\nBRIEF"
+            } else {
+                "BRIEF"
+            };
+            return (200, json!({"brief": brief}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("grok-host-g13", &server.url);
+    let session = "g13";
+    grok_hook(&env, "SessionStart", session, json!({"source": "load"}));
+    // A tool result before compaction stores more than the flag. SessionEnd must drop that.
+    grok_hook(&env, "PostToolUse", session, grok_shell("before-compact"));
+    grok_hook(&env, "PreCompact", session, json!({"source": "manual"}));
+    grok_hook(&env, "SessionEnd", session, json!({"reason": "shutdown"}));
+    let kept = hook_state_json(&env);
+    assert_eq!(kept.len(), 1, "the restore flag survives SessionEnd");
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(&kept[0]).unwrap()).unwrap();
+    assert_eq!(state["restore_after_compact"], true);
+    assert_eq!(state["brief_delivered"], false, "{state}");
+    grok_hook(&env, "SessionStart", session, json!({"source": "load"}));
+    grok_hook(
+        &env,
+        "UserPromptSubmit",
+        session,
+        json!({"prompt": "Use the read_file tool once on README.md."}),
+    );
+    let text = injected(&grok_hook(
+        &env,
+        "PostToolUse",
+        session,
+        grok_shell("after-compact"),
+    ))
+    .unwrap_or_default();
+    assert!(text.contains("Restored after compaction."), "{text}");
+    let again = injected(&grok_hook(
+        &env,
+        "PostToolUse",
+        session,
+        grok_shell("after-compact-2"),
+    ))
+    .unwrap_or_default();
+    assert!(
+        !again.contains("Restored after compaction."),
+        "the restored brief is once: {again}"
+    );
+}
+
+/// A Grok exit that did not arm compaction still drops the session file.
+#[test]
+fn grok_host_g13_session_end_without_the_flag_deletes_state() {
+    let server = fake();
+    let env = Env::new("grok-host-g13-end", &server.url);
+    let session = "g13-end";
+    grok_hook(&env, "SessionStart", session, json!({"source": "new"}));
+    grok_hook(&env, "PostToolUse", session, grok_shell("work"));
+    assert_eq!(hook_state_json(&env).len(), 1);
+    grok_hook(&env, "SessionEnd", session, json!({"reason": "shutdown"}));
+    assert!(
+        hook_state_json(&env).is_empty(),
+        "a Grok SessionEnd with no armed flag deletes the state"
+    );
+}
+
+/// Grok 1.0.106 delivers the brief on the first tool result, so a prompt that names another
+/// project is checked before that list exists. The tool output does not repeat the name.
+/// A later process with `SessionStart` source `load` can name that project again.
+#[test]
+fn grok_host_g7_prompt_names_another_project() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            return (
+                200,
+                json!({
+                    "brief": "BRIEF",
+                    "projects": [{
+                        "name": "E2E Kestrel Harbor",
+                        "about": "Harbor fixtures for the violet latch"
+                    }]
+                })
+                .to_string(),
+            );
+        }
+        default_reply(request)
+    });
+    let env = Env::new("grok-host-g7", &server.url);
+    let session = "g7";
+    let prompt = "Run exactly this command and then stop: echo hello-from-tool\nThe other project is named E2E Kestrel Harbor.";
+    let tool = |id: &str, output: &str| {
+        json!({
+            "toolName": "run_terminal_command",
+            "toolUseId": id,
+            "toolInput": {"command": "echo hello-from-tool", "description": "Print hello-from-tool and stop"},
+            "toolResult": {
+                "type": "Bash",
+                "output_for_prompt": format!("exit: 0\n{output}\n"),
+                "exit_code": 0,
+                "command": "echo hello-from-tool"
+            }
+        })
+    };
+    let card = "Cairn project \"E2E Kestrel Harbor\"";
+    grok_hook(&env, "SessionStart", session, json!({"source": "new"}));
+    grok_hook(&env, "UserPromptSubmit", session, json!({"prompt": prompt}));
+    let first = injected(&grok_hook(
+        &env,
+        "PostToolUse",
+        session,
+        tool("t1", "hello-from-tool"),
+    ))
+    .unwrap_or_default();
+    assert!(first.contains(card), "{first}");
+    grok_hook(&env, "SessionEnd", session, json!({"reason": "shutdown"}));
+    grok_hook(&env, "SessionStart", session, json!({"source": "load"}));
+    grok_hook(
+        &env,
+        "UserPromptSubmit",
+        session,
+        json!({"prompt": "Run exactly this command and then stop: echo hello-again\nName the other project again: E2E Kestrel Harbor."}),
+    );
+    let second = injected(&grok_hook(
+        &env,
+        "PostToolUse",
+        session,
+        tool("t2", "hello-again"),
+    ))
+    .unwrap_or_default();
+    assert!(second.contains(card), "{second}");
+}
+
+/// Name recall stays at 3 cards in one Grok session. The fourth prompt names a project and
+/// the tool output does not.
+#[test]
+fn grok_host_g7_fourth_project_name_gives_no_card() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            return (
+                200,
+                json!({
+                    "brief": "BRIEF",
+                    "projects": [
+                        {"name": "E2E North Dock", "about": "North"},
+                        {"name": "E2E South Dock", "about": "South"},
+                        {"name": "E2E East Dock", "about": "East"},
+                        {"name": "E2E West Dock", "about": "West"}
+                    ]
+                })
+                .to_string(),
+            );
+        }
+        default_reply(request)
+    });
+    let env = Env::new("grok-host-g7-cap", &server.url);
+    let session = "g7-cap";
+    let names = [
+        "E2E North Dock",
+        "E2E South Dock",
+        "E2E East Dock",
+        "E2E West Dock",
+    ];
+    grok_hook(&env, "SessionStart", session, json!({"source": "new"}));
+    for (index, name) in names.iter().enumerate() {
+        grok_hook(
+            &env,
+            "UserPromptSubmit",
+            session,
+            json!({"prompt": format!("Look at {name} now")}),
+        );
+        let text = injected(&grok_hook(
+            &env,
+            "PostToolUse",
+            session,
+            grok_shell(&format!("cap-{index}")),
+        ))
+        .unwrap_or_default();
+        if index < 3 {
+            assert!(
+                text.contains(&format!("Cairn project \"{name}\"")),
+                "{index}: {text}"
+            );
+        } else {
+            assert!(!text.contains("Cairn project"), "{text}");
+        }
+    }
+}
+
+/// Grok 1.0.106 `run_terminal_command` result: `exit_code` plus `output_for_prompt` starting
+/// `exit: 1`. The warning on `PreToolUse` and the failure card on `PostToolUse` are both documented.
+#[test]
+fn grok_host_g9_failed_command_follows_the_warning() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "g9@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "diag");
+    let home = Agent::setup("grok-host-g9", &server.url, &token);
+    let repo = checkout("grok-host-g9-repo");
+    let init = command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Latch"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{}", stderr(&init));
+    let project: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo.join(".cairn/project.json")).unwrap())
+            .unwrap();
+    let project_id = project["project_id"].as_str().unwrap();
+    let saved = web(&server.url, &token)
+        .post(
+            "/cairn-memory/remember",
+            &json!({
+                "kind": "gotcha",
+                "scope": "project",
+                "title": "Violet latch pin missing",
+                "summary": "RuntimeError: violet latch pin is missing from the fixture when the latch command fails.",
+                "reason": "The fixture omits the pin, so the same failure comes back.",
+                "fields": {
+                    "symptom": "RuntimeError: violet latch pin is missing from the fixture",
+                    "cause": "The fixture omits the pin",
+                    "fix": "Seat the violet latch pin before the command."
+                },
+                "context": {"project_id": project_id, "commands": ["kestrel fail"]}
+            }),
+        )
+        .unwrap();
+    assert_eq!(saved["status"], "active", "{saved}");
+    let run = |event: &str, extra: Value| {
+        let mut payload = json!({"sessionId": "g9", "cwd": repo});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let output = with_stdin(
+            command(&home.home)
+                .current_dir(&repo)
+                .args(["hook", event, "--agent", "grok", "--config"])
+                .arg(home.home.join("cairn/config.json")),
+            &payload.to_string(),
+        );
+        assert!(output.status.success(), "{event}: {}", stderr(&output));
+        output
+    };
+    let shell = json!({
+        "toolName": "run_terminal_command",
+        "toolInput": {"command": "kestrel fail", "description": "Run the requested kestrel fail command"}
+    });
+    let warning = injected(&run(
+        "PreToolUse",
+        json!({
+            "toolUseId": "pre-1",
+            "toolName": shell["toolName"],
+            "toolInput": shell["toolInput"]
+        }),
+    ))
+    .unwrap_or_default();
+    assert!(warning.contains("gotcha for `kestrel fail`"), "{warning}");
+    let failed = injected(&run(
+        "PostToolUse",
+        json!({
+            "toolUseId": "post-1",
+            "toolName": shell["toolName"],
+            "toolInput": shell["toolInput"],
+            "toolResult": {
+                "type": "Bash",
+                "output_for_prompt": "exit: 1\nRuntimeError: violet latch pin is missing from the fixture\n",
+                "exit_code": 1,
+                "command": "kestrel fail",
+                "truncated": false
+            }
+        }),
+    ))
+    .unwrap_or_default();
+    assert!(failed.contains("same error seen before"), "{failed}");
+}
+
+/// Claude reports the failure on `PostToolUseFailure`. The warning must not hide that card.
+#[test]
+fn claude_post_tool_use_failure_follows_the_command_warning() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "g9-claude@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "diag");
+    let home = Agent::setup("claude-host-g9", &server.url, &token);
+    let repo = checkout("claude-host-g9-repo");
+    let init = command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Latch Claude"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{}", stderr(&init));
+    let project: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo.join(".cairn/project.json")).unwrap())
+            .unwrap();
+    let project_id = project["project_id"].as_str().unwrap();
+    let saved = web(&server.url, &token)
+        .post(
+            "/cairn-memory/remember",
+            &json!({
+                "kind": "gotcha",
+                "scope": "project",
+                "title": "Violet latch pin missing",
+                "summary": "RuntimeError: violet latch pin is missing from the fixture when the latch command fails.",
+                "reason": "The fixture omits the pin, so the same failure comes back.",
+                "fields": {
+                    "symptom": "RuntimeError: violet latch pin is missing from the fixture",
+                    "cause": "The fixture omits the pin",
+                    "fix": "Seat the violet latch pin before the command."
+                },
+                "context": {"project_id": project_id, "commands": ["kestrel fail"]}
+            }),
+        )
+        .unwrap();
+    assert_eq!(saved["status"], "active", "{saved}");
+    let run = |event: &str, extra: Value| {
+        let mut payload = json!({"session_id": "g9-claude", "cwd": repo});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let output = with_stdin(
+            command(&home.home)
+                .current_dir(&repo)
+                .args(["hook", event, "--agent", "claude", "--config"])
+                .arg(home.home.join("cairn/config.json")),
+            &payload.to_string(),
+        );
+        assert!(output.status.success(), "{event}: {}", stderr(&output));
+        output
+    };
+    let warning = injected(&run(
+        "PreToolUse",
+        json!({
+            "tool_use_id": "pre-1",
+            "tool_name": "Bash",
+            "tool_input": {"command": "kestrel fail"}
+        }),
+    ))
+    .unwrap_or_default();
+    assert!(warning.contains("gotcha for `kestrel fail`"), "{warning}");
+    let failed = injected(&run(
+        "PostToolUseFailure",
+        json!({
+            "tool_use_id": "post-1",
+            "tool_name": "Bash",
+            "tool_input": {"command": "kestrel fail"},
+            "error": "RuntimeError: violet latch pin is missing from the fixture"
+        }),
+    ))
+    .unwrap_or_default();
+    assert!(failed.contains("same error seen before"), "{failed}");
 }

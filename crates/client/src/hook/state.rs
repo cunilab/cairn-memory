@@ -39,7 +39,8 @@ pub struct SessionState {
     /// The first eligible event already delivered the brief. Old files used `grok_brief_shown`.
     #[serde(default, alias = "grok_brief_shown")]
     pub brief_delivered: bool,
-    /// Grok dropped the compact event's own output. The next tool result carries the brief once.
+    /// Grok drops the compact event's output. The next tool result carries the brief once, so
+    /// this flag survives that process's `SessionEnd`.
     #[serde(default)]
     pub restore_after_compact: bool,
     /// The outage fallback line was already shown, so a later success does not repeat it.
@@ -91,12 +92,18 @@ pub struct SessionState {
     #[serde(default)]
     pub rename_noticed: bool,
     /// Set when `CAIRN_SESSION_ORIGIN=automation`, or when the first user prompt is the Orca
-    /// worker preamble. A subagent payload does not set this.
+    /// worker preamble. A subagent payload does not set this. Session end keeps it for this
+    /// session id; `sweep` removes the file after seven days.
     #[serde(default)]
     pub automated: bool,
     /// The first user prompt has been seen. Only that prompt can set `automated`.
     #[serde(default)]
     pub saw_prompt: bool,
+    /// sha256 of the redacted first prompt since the last session end. A repeat of that
+    /// prompt is not a later instruction. Absent after a resume or compaction, so the next
+    /// prompt counts as a first prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_prompt: Option<String>,
     /// The first user correction this session, clipped to 95 bytes. Not set for an automated
     /// or subagent session.
     #[serde(default)]
@@ -110,6 +117,9 @@ pub struct SessionState {
     /// Project names already shown by name recall this session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named: Vec<String>,
+    /// The latest Grok prompt. Its project names are checked after the brief stores the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_name_prompt: Option<String>,
 }
 
 fn push_capped(list: &mut Vec<String>, value: &str, cap: usize) {

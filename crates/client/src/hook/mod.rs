@@ -458,6 +458,15 @@ impl Hook<'_> {
                 if self.agent == "grok" && recall.is_some() {
                     self.with_state(|s| s.pending_prompt_recall = recall.take());
                 }
+                // The project list arrives with the brief, on the first tool result.
+                if self.agent == "grok"
+                    && let Some(text) = self.payload.prompt_text()
+                {
+                    let kept = event::truncate(text, 65_536).to_owned();
+                    if !kept.is_empty() {
+                        self.with_state(|s| s.pending_name_prompt = Some(kept));
+                    }
+                }
                 if self.event == "PreInvocation" {
                     pending.extend(
                         self.with_state(|s| std::mem::take(&mut s.pending_command_recall))
@@ -486,6 +495,13 @@ impl Hook<'_> {
                     self.claimed_brief()
                 };
                 let topic = self.tool()?;
+                let named_prompt = (self.agent == "grok")
+                    .then(|| {
+                        self.with_state(|state| state.pending_name_prompt.take())
+                            .flatten()
+                    })
+                    .flatten()
+                    .and_then(|text| self.name_card(&text));
                 let named = self
                     .payload
                     .tool()
@@ -506,10 +522,19 @@ impl Hook<'_> {
                 {
                     self.with_state(|s| s.pending_command_recall.push(text));
                 }
-                let text: Vec<_> = [restored, brief, prompt, topic, named, warning, recall]
-                    .into_iter()
-                    .flatten()
-                    .collect();
+                let text: Vec<_> = [
+                    restored,
+                    brief,
+                    prompt,
+                    topic,
+                    named_prompt,
+                    named,
+                    warning,
+                    recall,
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
                 Ok((!text.is_empty()).then(|| text.join("\n")))
             }
             "Stop" | "SubagentStop" => {
@@ -1047,14 +1072,24 @@ impl Hook<'_> {
         let worker = first_prompt
             .as_deref()
             .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT));
+        // The same bytes `note_correction` scans, so a resent first prompt still matches.
+        let prompt_hash = first_prompt
+            .as_ref()
+            .and_then(|_| self.payload.prompt())
+            .map(|capture| sha256_hex(&[&capture.content]));
         self.with_state(|state| {
             if Self::env_automated() {
                 state.automated = true;
             }
-            if first_prompt.is_some() && !state.saw_prompt {
-                state.saw_prompt = true;
-                if worker {
-                    state.automated = true;
+            if let Some(hash) = prompt_hash {
+                if state.first_prompt.is_none() {
+                    state.first_prompt = Some(hash);
+                }
+                if !state.saw_prompt {
+                    state.saw_prompt = true;
+                    if worker {
+                        state.automated = true;
+                    }
                 }
             }
         });
@@ -1084,7 +1119,9 @@ impl Hook<'_> {
             if state.correction.is_some() {
                 return;
             }
-            let Some(line) = first_correction(content, &state.delivered_titles) else {
+            let hash = sha256_hex(&[content]);
+            let directives = state.first_prompt.as_deref() != Some(hash.as_str());
+            let Some(line) = first_correction(content, &state.delivered_titles, directives) else {
                 return;
             };
             state.correction = Some(event::clip(&line, 95));
@@ -1586,12 +1623,35 @@ impl Hook<'_> {
         }
         if let Ok(mut locked) = Locked::open(&self.state_dir(), &self.key) {
             // Hermes ends the session at every CLI exit: a held Stop ask waits for `--resume`.
-            if let Some(ask) = locked.state.pending_stop_nudge.take() {
-                locked.state = SessionState {
+            // Grok's headless `/compact` exits here too; the next tool result still needs the flag.
+            // An automated session keeps the worker mark for this session id. `sweep` drops it.
+            let worker = locked.state.automated;
+            let keep = if let Some(ask) = locked.state.pending_stop_nudge.take() {
+                Some(SessionState {
                     nudged: true,
                     pending_stop_nudge: Some(ask),
+                    automated: worker,
+                    saw_prompt: worker,
                     ..SessionState::default()
-                };
+                })
+            } else if self.agent == "grok" && locked.state.restore_after_compact {
+                Some(SessionState {
+                    restore_after_compact: true,
+                    automated: worker,
+                    saw_prompt: worker,
+                    ..SessionState::default()
+                })
+            } else if worker {
+                Some(SessionState {
+                    automated: true,
+                    saw_prompt: true,
+                    ..SessionState::default()
+                })
+            } else {
+                None
+            };
+            if let Some(state) = keep {
+                locked.state = state;
                 if let Err(message) = locked.save() {
                     eprintln!("cairn hook: {message}");
                 }

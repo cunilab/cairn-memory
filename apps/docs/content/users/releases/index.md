@@ -11,6 +11,7 @@ Version history, breaking changes, database migrations, and upgrade instructions
 
 | Version | Key changes | Upgrade check |
 | --- | --- | --- |
+| [0.1.18](0.1.18.md) | Grok restores the brief after a headless compact, a named project becomes a card, a failed command still shows its gotcha, a worker mark lasts seven days, first-prompt instructions are not corrections | No migration. Server and clients work with 0.1.17 both ways. Back up, then server, web console, then clients. |
 | [0.1.17](0.1.17.md) | applies_when, no new agent preference or note, stale as a label, brief on the first prompt, handoffs, restored brief after compaction, held notes, forget keeps the chain | Migrations 0034, 0035, and 0036; stop 0.1.16 server writers first; server, then web, then clients. |
 | [0.1.16](0.1.16.md) | Smaller session brief, similar-memory save hints, status kind, project about and test projects, teaching field errors, consistent console paging | Migrations 0029–0033; upgrade the server first, then web and clients. |
 | [0.1.15](0.1.15.md) | Console pagination and exact totals, audit text filter, clear Hermes argument errors | Client works with a 0.1.14 server. Upgrade web and server together; no database migrations. |
