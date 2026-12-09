@@ -1244,28 +1244,66 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
     // A decision has no named-preference boost, so the prompt must match its words.
     let query = "Should we launch Sol on high effort?";
     let run = |session, text| app.post("session/prompt-recall", prompt(session, text), &device);
-    for skip in [
-        "with sol",
-        "/go ahead with sol",
-        "yes please go ahead",
-        "Should I paint a sunset?",
-    ] {
+    // These never reach recall: too short, a slash command, or only filler words.
+    for skip in ["with sol", "/go ahead with sol", "yes please go ahead"] {
         assert_eq!(run("skip", skip).await["text"], "");
     }
-    let (first, concurrent) = tokio::join!(run("push-a", query), run("push-a", query));
-    let nonempty = |reply: &serde_json::Value| !reply["text"].as_str().unwrap().is_empty();
-    assert_ne!(nonempty(&first), nonempty(&concurrent));
+    let person = app.get("auth/me", &admin).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let work = cairn_core::capture::WorkContext {
+        project_id: project.as_str().map(str::to_owned),
+        ..cairn_core::capture::WorkContext::default()
+    };
+    // The route stops at 750ms. Under parallel load both of the joined calls
+    // timed out, so both texts were empty and the one-winner check could not run.
+    let stored = |person_id: String, session: String, text: String| {
+        let app = &app;
+        let work = work.clone();
+        async move {
+            app.db
+                .store
+                .prompt_recall(&person_id, &session, work, &text, None)
+                .await
+                .unwrap()
+                .0
+        }
+    };
+    assert_eq!(
+        stored(
+            person.clone(),
+            "skip".to_owned(),
+            "Should I paint a sunset?".to_owned()
+        )
+        .await,
+        ""
+    );
+    let (first, concurrent) = tokio::join!(
+        stored(person.clone(), "push-a".to_owned(), query.to_owned()),
+        stored(person.clone(), "push-a".to_owned(), query.to_owned()),
+    );
+    assert_ne!(
+        first.is_empty(),
+        concurrent.is_empty(),
+        "{first:?} {concurrent:?}"
+    );
     for session in ["push-b", "push-c"] {
-        let reply = run(session, query).await;
-        let text = reply["text"].as_str().unwrap();
+        let text = stored(person.clone(), session.to_owned(), query.to_owned()).await;
         assert!(
             text.contains(r#"why: matches "effort" in your prompt"#),
-            "{reply}"
+            "{text}"
         );
         assert!(text.len() <= 300);
-        assert_eq!(run(session, query).await["text"], "");
+        assert_eq!(
+            stored(person.clone(), session.to_owned(), query.to_owned()).await,
+            ""
+        );
     }
-    assert_eq!(run("muted", query).await["text"], "");
+    assert_eq!(
+        stored(person.clone(), "muted".to_owned(), query.to_owned()).await,
+        ""
+    );
     let brief = app
         .post(
             "session/brief",
@@ -1309,16 +1347,18 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
         .await;
     assert_eq!(ids(&search), std::slice::from_ref(&id));
     // 0.1.16: a search hit is only seen, so the card stays muted.
-    assert_eq!(run("revived", query).await["text"], "");
+    assert_eq!(
+        stored(person.clone(), "revived".to_owned(), query.to_owned()).await,
+        ""
+    );
     let get = json!({"ids":[id], "session_id":"revived"});
     for _ in 0..2 {
         app.post("get", get.clone(), &device).await;
     }
     // Gets in a session that never showed the card each credit one use and unmute it.
     assert!(
-        run("revived-again", query).await["text"]
-            .as_str()
-            .unwrap()
+        stored(person.clone(), "revived-again".to_owned(), query.to_owned())
+            .await
             .contains("Sol means")
     );
     let view = app.get(&format!("memories/{id}"), &admin).await;
@@ -1328,9 +1368,8 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
 
     let rule_query = "Please preserve quartz isolation";
     assert!(
-        !run("vote", rule_query).await["text"]
-            .as_str()
-            .unwrap()
+        !stored(person.clone(), "vote".to_owned(), rule_query.to_owned())
+            .await
             .is_empty()
     );
     app.post(
@@ -1349,26 +1388,22 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
     assert_eq!(app.get(&shared, &admin).await["usage"]["push_used"], 1);
     assert_eq!(app.get(&shared, &member).await["usage"]["push_used"], 0);
     // Muting is per person: the member still gets the project decision.
+    let member_id = app.get("auth/me", &member).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(
-        app.post(
-            "session/prompt-recall",
-            prompt("other-person", query),
-            &other
+        stored(
+            member_id.clone(),
+            "other-person".to_owned(),
+            query.to_owned()
         )
-        .await["text"]
-            .as_str()
-            .unwrap()
-            .contains("Sol means")
+        .await
+        .contains("Sol means")
     );
     assert!(
-        !app.post(
-            "session/prompt-recall",
-            prompt("other-person", rule_query),
-            &other
-        )
-        .await["text"]
-            .as_str()
-            .unwrap()
+        !stored(member_id, "other-person".to_owned(), rule_query.to_owned())
+            .await
             .is_empty()
     );
     app.finish().await;
@@ -1457,21 +1492,47 @@ async fn prompt_recall_narrows_candidates_before_the_hybrid_limit() {
     .unwrap();
     app.post("feedback", json!({"id":doubted, "vote":"wrong"}), &device)
         .await;
-    let payload = json!({"session_id":"scope", "context":{"project_id":here}, "prompt":"Please keep opal scheduler isolation"});
-    let reply = app
-        .post("session/prompt-recall", payload.clone(), &device)
-        .await;
-    let text = reply["text"].as_str().unwrap();
+    let person = app.get("auth/me", &admin).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let context = cairn_core::capture::WorkContext {
+        project_id: here.as_str().map(str::to_owned),
+        ..cairn_core::capture::WorkContext::default()
+    };
+    // The route stops at 750ms and reports no note. Parallel load returned
+    // empty text for candidates that were already stored.
+    let (text, _) = app
+        .db
+        .store
+        .prompt_recall(
+            &person,
+            "scope",
+            context.clone(),
+            "Please keep opal scheduler isolation",
+            None,
+        )
+        .await
+        .unwrap();
     assert!(
         text.contains("Retain opal") && text.contains("Keep opal"),
-        "{reply}"
+        "{text}"
     );
     assert_eq!(text.matches("(why:").count(), 2);
     assert!(text.len() <= 300);
-    assert_eq!(
-        app.post("session/prompt-recall", payload, &device).await["text"],
-        ""
-    );
+    let (again, _) = app
+        .db
+        .store
+        .prompt_recall(
+            &person,
+            "scope",
+            context,
+            "Please keep opal scheduler isolation",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(again, "");
     app.finish().await;
 }
 

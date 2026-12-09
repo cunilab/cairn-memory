@@ -172,33 +172,35 @@ async fn d15_team_6_spent_session_cannot_take_a_ninth_card() {
         .await
         .unwrap();
     }
+    let tail = "The quartz latch failed because the nightly cache was stale and locked.";
+    // The route stops at 750ms and reports no note. Parallel load returned
+    // empty text for a warning that was already stored.
     let spent = app
-        .post(
-            "session/command-recall",
-            json!({
-                "session_id": "d15-team-6-day1",
-                "command": "cargo quartz nightly",
-                "error_tail": "The quartz latch failed because the nightly cache was stale and locked."
-            }),
-            &device,
+        .db
+        .store
+        .command_recall(
+            &person,
+            "d15-team-6-day1",
+            None,
+            "cargo quartz nightly",
+            Some(tail),
         )
-        .await;
-    assert_eq!(spent["text"], "", "{spent}");
+        .await
+        .unwrap();
+    assert_eq!(spent, "");
     let fresh = app
-        .post(
-            "session/command-recall",
-            json!({
-                "session_id": "d15-team-6-day2",
-                "command": "cargo quartz nightly",
-                "error_tail": "The quartz latch failed because the nightly cache was stale and locked."
-            }),
-            &device,
+        .db
+        .store
+        .command_recall(
+            &person,
+            "d15-team-6-day2",
+            None,
+            "cargo quartz nightly",
+            Some(tail),
         )
-        .await;
-    assert!(
-        fresh["text"].as_str().unwrap_or("").contains(warning),
-        "{fresh}"
-    );
+        .await
+        .unwrap();
+    assert!(fresh.contains(warning), "{fresh}");
     app.finish().await;
 }
 

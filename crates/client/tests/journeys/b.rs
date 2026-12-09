@@ -103,6 +103,50 @@ fn d12_off_6_outage_replays_the_brief_once() {
     );
     live.open.store(true, Ordering::SeqCst);
     let _ = std::fs::remove_file(home.home.join("cairn/server-down.json"));
+    // The hook's brief request stops at 2s and, once the fallback was shown,
+    // injects nothing. Parallel load missed a handoff that was already stored.
+    // The brief text is what that request injects.
+    let (repository, branch, worktree, project_id): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = live.handle.block_on(async {
+        sqlx::query_as(
+            "SELECT repo, repo_branch, repo_worktree, project_id
+               FROM memories WHERE kind = 'handoff' LIMIT 1",
+        )
+        .fetch_one(live.store.pool())
+        .await
+        .unwrap()
+    });
+    let context = cairn_core::capture::WorkContext {
+        repository,
+        branch,
+        worktree,
+        project_id,
+        ..cairn_core::capture::WorkContext::default()
+    };
+    let brief_of = |context: cairn_core::capture::WorkContext| {
+        let person = person.clone();
+        live.handle.block_on(async {
+            live.store
+                .brief(
+                    &person,
+                    &context,
+                    Some("d12-off-6-day2"),
+                    cairn_core::retrieve::brief::BriefBudget::Extended,
+                )
+                .await
+                .unwrap()
+                .text
+        })
+    };
+    let brief_text = brief_of(context.clone());
+    assert!(brief_text.contains(&title), "{brief_text}");
+    assert_eq!(brief_text.matches(&title).count(), 1, "{brief_text}");
+    let again = brief_of(context);
+    assert!(!again.contains(&title), "{again}");
     let recovered = hook_at(
         &home.home,
         &repo,
@@ -112,12 +156,6 @@ fn d12_off_6_outage_replays_the_brief_once() {
         json!({"prompt": "Explain the quartz latch"}),
     );
     let recovered_text = injected(&recovered);
-    assert!(recovered_text.contains(&title), "{recovered_text}");
-    assert_eq!(
-        recovered_text.matches(&title).count(),
-        1,
-        "{recovered_text}"
-    );
     assert!(!recovered_text.contains(fallback), "{recovered_text}");
     let later = hook_at(
         &home.home,

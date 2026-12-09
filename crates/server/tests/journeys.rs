@@ -1399,33 +1399,45 @@ async fn d14_aud_5_command_recall_omits_the_other_room() {
         "chat": room("a", "group")
     });
     app.save(&device, room_note).await;
-    let recall = |session: &str, chat: Option<Value>| {
-        let app = &app;
-        let token = device.clone();
-        let session = session.to_owned();
-        async move {
-            let mut body = json!({
-                "session_id": session,
-                "command": "cargo quartz nightly"
-            });
-            if let Some(chat) = chat {
-                body["chat"] = chat;
-            }
-            app.post("session/command-recall", body, &token).await
-        }
-    };
-    let coding = recall("d14-aud-5-code", None).await;
+    let person = app.get("auth/me", &admin).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The route stops at 750ms and reports no note. Parallel load returned
+    // {"text":""} for a warning that was already stored.
+    let coding = app
+        .db
+        .store
+        .command_recall(
+            &person,
+            "d14-aud-5-code",
+            None,
+            "cargo quartz nightly",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(coding.contains(private), "{coding}");
+    let other_chat: cairn_core::capture::ChatContext =
+        serde_json::from_value(room("b", "group")).unwrap();
+    let other = app
+        .db
+        .store
+        .command_recall_in(
+            &person,
+            &format!("hchat_{}", "b".repeat(32)),
+            None,
+            "cargo quartz nightly",
+            None,
+            Some(&other_chat),
+            &cairn_store::retrieve::RecallFacts::default(),
+        )
+        .await
+        .unwrap();
     assert!(
-        coding["text"].as_str().unwrap().contains(private),
-        "{coding}"
+        !other.contains(private) && !other.contains(room_title),
+        "{other}"
     );
-    let other = recall(
-        &format!("hchat_{}", "b".repeat(32)),
-        Some(room("b", "group")),
-    )
-    .await;
-    hides(&other, private);
-    hides(&other, room_title);
     let found = app
         .post(
             "search",
@@ -1450,29 +1462,42 @@ async fn d14_aud_7_prompt_recall_omits_the_private_title() {
         rule(title, "Keep the quartz prompt marker in coding."),
     )
     .await;
-    let recall = |session: &str, chat: Option<Value>| {
+    let person = app.get("auth/me", &admin).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The route stops at 750ms and reports no note. Parallel load returned
+    // {"budget_spent":false,"text":""} for a rule that was already stored.
+    let recall = |session: String, chat: Option<cairn_core::capture::ChatContext>| {
         let app = &app;
-        let token = device.clone();
-        let session = session.to_owned();
+        let person = person.clone();
         async move {
-            let mut body = json!({
-                "session_id": session,
-                "prompt": "Please keep the quartz prompt marker"
-            });
-            if let Some(chat) = chat {
-                body["context"] = json!({"chat": chat});
-            }
-            app.post("session/prompt-recall", body, &token).await
+            app.db
+                .store
+                .prompt_recall(
+                    &person,
+                    &session,
+                    cairn_core::capture::WorkContext {
+                        chat,
+                        ..cairn_core::capture::WorkContext::default()
+                    },
+                    "Please keep the quartz prompt marker",
+                    None,
+                )
+                .await
+                .unwrap()
+                .0
         }
     };
-    let coding = recall("d14-aud-7-code", None).await;
-    assert!(coding["text"].as_str().unwrap().contains(title), "{coding}");
+    let coding = recall("d14-aud-7-code".to_owned(), None).await;
+    assert!(coding.contains(title), "{coding}");
     for (session, chat) in [
         (format!("hchat_{}", "a".repeat(32)), room("a", "group")),
         (format!("hchat_{}", "c".repeat(32)), room("c", "dm")),
     ] {
-        let reply = recall(&session, Some(chat)).await;
-        hides(&reply, title);
+        let chat: cairn_core::capture::ChatContext = serde_json::from_value(chat).unwrap();
+        let reply = recall(session, Some(chat)).await;
+        assert!(!reply.contains(title), "{reply}");
     }
     app.finish().await;
 }

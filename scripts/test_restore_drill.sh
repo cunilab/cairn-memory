@@ -71,10 +71,15 @@ start_server() {
   stop_server
   "$bin" --database-url "$1" --schema cairn --bind "127.0.0.1:${port}" >"$work/server.log" 2>&1 &
   server_pid=$!
+  # A loaded machine can take longer than 10s to accept the first health check.
+  # This waits for the process, and stops early if it has already exited.
   i=0
-  while [ "$i" -lt 50 ]; do
+  while [ "$i" -lt 300 ]; do
     if curl -fsS "http://127.0.0.1:${port}/cairn-memory/health" >/dev/null 2>&1; then
       return 0
+    fi
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+      break
     fi
     i=$((i + 1))
     sleep 0.2
