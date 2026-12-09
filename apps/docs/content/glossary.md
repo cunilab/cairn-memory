@@ -237,7 +237,7 @@ The second part of the brief: the checkout handoff, then one-line titles for the
 
 ### L2 Contextual
 
-Cards delivered when relevant to a file, command, failure, or prompt. A session ledger limits repeat delivery and counts cards against the session budget.
+Cards delivered when relevant to a file, command, failure, or prompt. A session ledger limits repeat delivery and counts cards against the session budget. A command warning does not block the failure card for that memory. The failure card is once per error.
 
 ### L3 Search
 

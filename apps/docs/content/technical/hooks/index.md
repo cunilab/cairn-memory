@@ -76,7 +76,7 @@ flowchart TD
 ## Injection budget
 
 - **Session brief**: Up to 1,800 bytes (900 B L0 Identity + 900 B L1 Essential) for modern clients (`extended_brief: true`); capped at 1,200 bytes for legacy clients. L0 Identity is pins. After the handoff, L1 Essential is one-line `{id, title}` entries: current status, then rules, then preferences, then re-learned memories. Proven entries come first, then the newest. Overflow is `N more rules and preferences (memory_search kind=rule or kind=preference)`. Text is cut at a word boundary with `...`.
-- **Session ledger**: Up to 8 L2 cards shared across file topics, command warnings, error recall, and prompts per session ID; session brief cards deduplicate without spending the L2 budget.
+- **Session ledger**: Up to 8 L2 cards shared across file topics, command warnings, error recall, and prompts per session ID; session brief cards deduplicate without spending the L2 budget. A command warning does not block the failure card for the same memory. A memory already shown for a failure in that session stays hidden, so the failure card is once per error.
 - Automatic L2 recall checks applies_when before ranking and reserving a card. Paths match exact repository-relative files or a directory prefix ending in /. Commands match literal leading tokens. Agents match integration IDs. Every supplied dimension must match the current event. Manual retrieval and the session brief remain available.
 - **Name recall**: A prompt or a non-Cairn tool result that names another of your projects injects one card starting with `Cairn project`, once per project, at most 3 per session, never in a chat. This cap is outside the 8-card budget.
 - **File topics**: Evaluates up to 16 file topics and injects at most 4 notes per session. Each note names at most 2 memories and is at most 300 bytes. When 3 or more memories match, the note states the count. Topics exclude `status`. Command recall, topics and prompt recall skip personal applies-here memories of other projects.
@@ -123,10 +123,12 @@ See [Agent setup guide](../../users/agents/index.md#setup) for configuration and
 | --- | --- | --- |
 | **Claude Code** | Bash `PreToolUse` returns `additionalContext`. | `PostToolUseFailure` attaches error context to output. |
 | **Codex** | Bash `PreToolUse` returns `additionalContext`. | `PostToolUse` attaches context if nonzero exit is reported. |
-| **Grok Build** | Bash `PreToolUse` runs before execution; delivered with batch. | `PostToolUse` accepts `additionalContext` for nonzero exits. |
+| **Grok Build** | Bash `PreToolUse` runs before execution; delivered with batch. | `PostToolUse` accepts `additionalContext` for nonzero exits. A command warning does not hide that card. |
 | **Antigravity CLI** | `run_command` `PreToolUse` returns `allow` with warning reason. | `PostToolUse` queues cards for next `PreInvocation.injectSteps`. |
 | **OpenCode V2** | `execute.before` queues warning; delivered via next `context` hook. | `execute.after` queues error cards for next context hook. |
 | **Hermes Agent** | Policy event has no advisory channel; evaluated in `post_tool_call`. | `transform_tool_result` attaches recall to terminal output. |
+
+A command warning does not block the failed-command card for the same memory. A memory already shown for a failure in that session stays hidden, so the failure card is once per error.
 
 ## Prompt recall by host
 

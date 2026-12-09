@@ -5340,7 +5340,6 @@ fn grok_host_g7_fourth_project_name_gives_no_card() {
 /// Grok 1.0.106 `run_terminal_command` result: `exit_code` plus `output_for_prompt` starting
 /// `exit: 1`. The warning on `PreToolUse` and the failure card on `PostToolUse` are both documented.
 #[test]
-#[ignore = "BUG: G9 the failed-command card is skipped after the command warning"]
 fn grok_host_g9_failed_command_follows_the_warning() {
     let Some(server) = Server::start() else {
         return;
@@ -5426,6 +5425,89 @@ fn grok_host_g9_failed_command_follows_the_warning() {
                 "command": "kestrel fail",
                 "truncated": false
             }
+        }),
+    ))
+    .unwrap_or_default();
+    assert!(failed.contains("same error seen before"), "{failed}");
+}
+
+/// Claude reports the failure on `PostToolUseFailure`. The warning must not hide that card.
+#[test]
+fn claude_post_tool_use_failure_follows_the_command_warning() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({"email": "g9-claude@example.test", "password": PASSWORD}),
+        )
+        .unwrap();
+    let token = device_token(&web(&server.url, boot["token"].as_str().unwrap()), "diag");
+    let home = Agent::setup("claude-host-g9", &server.url, &token);
+    let repo = checkout("claude-host-g9-repo");
+    let init = command(&home.home)
+        .current_dir(&repo)
+        .args(["init", "E2E Latch Claude"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{}", stderr(&init));
+    let project: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo.join(".cairn/project.json")).unwrap())
+            .unwrap();
+    let project_id = project["project_id"].as_str().unwrap();
+    let saved = web(&server.url, &token)
+        .post(
+            "/cairn-memory/remember",
+            &json!({
+                "kind": "gotcha",
+                "scope": "project",
+                "title": "Violet latch pin missing",
+                "summary": "RuntimeError: violet latch pin is missing from the fixture when the latch command fails.",
+                "reason": "The fixture omits the pin, so the same failure comes back.",
+                "fields": {
+                    "symptom": "RuntimeError: violet latch pin is missing from the fixture",
+                    "cause": "The fixture omits the pin",
+                    "fix": "Seat the violet latch pin before the command."
+                },
+                "context": {"project_id": project_id, "commands": ["kestrel fail"]}
+            }),
+        )
+        .unwrap();
+    assert_eq!(saved["status"], "active", "{saved}");
+    let run = |event: &str, extra: Value| {
+        let mut payload = json!({"session_id": "g9-claude", "cwd": repo});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let output = with_stdin(
+            command(&home.home)
+                .current_dir(&repo)
+                .args(["hook", event, "--agent", "claude", "--config"])
+                .arg(home.home.join("cairn/config.json")),
+            &payload.to_string(),
+        );
+        assert!(output.status.success(), "{event}: {}", stderr(&output));
+        output
+    };
+    let warning = injected(&run(
+        "PreToolUse",
+        json!({
+            "tool_use_id": "pre-1",
+            "tool_name": "Bash",
+            "tool_input": {"command": "kestrel fail"}
+        }),
+    ))
+    .unwrap_or_default();
+    assert!(warning.contains("gotcha for `kestrel fail`"), "{warning}");
+    let failed = injected(&run(
+        "PostToolUseFailure",
+        json!({
+            "tool_use_id": "post-1",
+            "tool_name": "Bash",
+            "tool_input": {"command": "kestrel fail"},
+            "error": "RuntimeError: violet latch pin is missing from the fixture"
         }),
     ))
     .unwrap_or_default();
