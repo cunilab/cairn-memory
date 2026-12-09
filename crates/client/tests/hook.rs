@@ -5217,8 +5217,8 @@ fn grok_host_g13_session_end_without_the_flag_deletes_state() {
 
 /// Grok 1.0.106 delivers the brief on the first tool result, so a prompt that names another
 /// project is checked before that list exists. The tool output does not repeat the name.
+/// A later process with `SessionStart` source `load` can name that project again.
 #[test]
-#[ignore = "BUG: G7 a project named in the prompt never becomes a Cairn project card"]
 fn grok_host_g7_prompt_names_another_project() {
     let server = fake_with(|_, request| {
         if request.path.ends_with("/brief") {
@@ -5279,6 +5279,62 @@ fn grok_host_g7_prompt_names_another_project() {
     ))
     .unwrap_or_default();
     assert!(second.contains(card), "{second}");
+}
+
+/// Name recall stays at 3 cards in one Grok session. The fourth prompt names a project and
+/// the tool output does not.
+#[test]
+fn grok_host_g7_fourth_project_name_gives_no_card() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            return (
+                200,
+                json!({
+                    "brief": "BRIEF",
+                    "projects": [
+                        {"name": "E2E North Dock", "about": "North"},
+                        {"name": "E2E South Dock", "about": "South"},
+                        {"name": "E2E East Dock", "about": "East"},
+                        {"name": "E2E West Dock", "about": "West"}
+                    ]
+                })
+                .to_string(),
+            );
+        }
+        default_reply(request)
+    });
+    let env = Env::new("grok-host-g7-cap", &server.url);
+    let session = "g7-cap";
+    let names = [
+        "E2E North Dock",
+        "E2E South Dock",
+        "E2E East Dock",
+        "E2E West Dock",
+    ];
+    grok_hook(&env, "SessionStart", session, json!({"source": "new"}));
+    for (index, name) in names.iter().enumerate() {
+        grok_hook(
+            &env,
+            "UserPromptSubmit",
+            session,
+            json!({"prompt": format!("Look at {name} now")}),
+        );
+        let text = injected(&grok_hook(
+            &env,
+            "PostToolUse",
+            session,
+            grok_shell(&format!("cap-{index}")),
+        ))
+        .unwrap_or_default();
+        if index < 3 {
+            assert!(
+                text.contains(&format!("Cairn project \"{name}\"")),
+                "{index}: {text}"
+            );
+        } else {
+            assert!(!text.contains("Cairn project"), "{text}");
+        }
+    }
 }
 
 /// Grok 1.0.106 `run_terminal_command` result: `exit_code` plus `output_for_prompt` starting

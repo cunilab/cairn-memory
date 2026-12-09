@@ -111,6 +111,9 @@ pub struct SessionState {
     /// Project names already shown by name recall this session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named: Vec<String>,
+    /// The latest Grok prompt. Its project names are checked after the brief stores the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_name_prompt: Option<String>,
 }
 
 fn push_capped(list: &mut Vec<String>, value: &str, cap: usize) {

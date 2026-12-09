@@ -458,6 +458,15 @@ impl Hook<'_> {
                 if self.agent == "grok" && recall.is_some() {
                     self.with_state(|s| s.pending_prompt_recall = recall.take());
                 }
+                // The project list arrives with the brief, on the first tool result.
+                if self.agent == "grok"
+                    && let Some(text) = self.payload.prompt_text()
+                {
+                    let kept = event::truncate(text, 65_536).to_owned();
+                    if !kept.is_empty() {
+                        self.with_state(|s| s.pending_name_prompt = Some(kept));
+                    }
+                }
                 if self.event == "PreInvocation" {
                     pending.extend(
                         self.with_state(|s| std::mem::take(&mut s.pending_command_recall))
@@ -486,6 +495,13 @@ impl Hook<'_> {
                     self.claimed_brief()
                 };
                 let topic = self.tool()?;
+                let named_prompt = (self.agent == "grok")
+                    .then(|| {
+                        self.with_state(|state| state.pending_name_prompt.take())
+                            .flatten()
+                    })
+                    .flatten()
+                    .and_then(|text| self.name_card(&text));
                 let named = self
                     .payload
                     .tool()
@@ -506,10 +522,19 @@ impl Hook<'_> {
                 {
                     self.with_state(|s| s.pending_command_recall.push(text));
                 }
-                let text: Vec<_> = [restored, brief, prompt, topic, named, warning, recall]
-                    .into_iter()
-                    .flatten()
-                    .collect();
+                let text: Vec<_> = [
+                    restored,
+                    brief,
+                    prompt,
+                    topic,
+                    named_prompt,
+                    named,
+                    warning,
+                    recall,
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
                 Ok((!text.is_empty()).then(|| text.join("\n")))
             }
             "Stop" | "SubagentStop" => {
