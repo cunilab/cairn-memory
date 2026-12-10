@@ -7,6 +7,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Codex stops adding `AGENTS.md` files once their combined size reaches this.
+/// <https://learn.chatgpt.com/docs/codex/agent-configuration/agents-md>
+/// "stops adding files once the combined size reaches the limit defined by `project_doc_max_bytes` (32 KiB by default)."
+const CODEX_PROJECT_DOC_MAX_BYTES: usize = 32 * 1024;
+/// Claude Code skips a `CLAUDE.md` over this. The smaller on-demand limit is for subdirectory files, not this one.
+/// <https://code.claude.com/docs/en/memory>
+/// "Claude Code skips a CLAUDE.md file over 4 MiB."
+const CLAUDE_MD_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Antigravity truncates one rule file, including global `AGENTS.md`, over this.
+/// <https://antigravity.google/docs/rules/>
+/// "Antigravity truncates any single rule file that exceeds 24,000 bytes"
+const ANTIGRAVITY_RULE_MAX_BYTES: usize = 24_000;
+
 pub struct Check {
     pub level: &'static str,
     pub name: &'static str,
@@ -276,6 +289,9 @@ fn agent_checks(home: &Path) -> Vec<Check> {
                 ),
             ));
         }
+        if let Some(length) = instruction_read(agent, folder, &instruction) {
+            checks.push(length);
+        }
         if *agent == "claude"
             && !setup::claude::keeps_native_memory(hook)
             && let Ok(cwd) = env::current_dir()
@@ -292,6 +308,105 @@ fn agent_checks(home: &Path) -> Vec<Check> {
         }
     }
     checks
+}
+
+/// A documented read limit for the instruction file this agent actually loads.
+/// Grok documents no size cap. OpenCode's instructions page states no limit.
+/// Hermes scales `SOUL.md` with the model window (floor 20,000 characters), so there is no single number to apply.
+struct ReadLimit {
+    name: &'static str,
+    file: &'static str,
+    limit: usize,
+    /// How the vendor writes the number, for example `32 KiB`.
+    says: &'static str,
+    source: &'static str,
+}
+
+fn read_limit(agent: &str, folder: &Path) -> Option<ReadLimit> {
+    match agent {
+        "codex" => Some(match codex_configured_max(folder) {
+            Some(limit) => ReadLimit {
+                name: "Codex",
+                file: "AGENTS.md",
+                limit,
+                says: "",
+                source: "(project_doc_max_bytes in its config)",
+            },
+            None => ReadLimit {
+                name: "Codex",
+                file: "AGENTS.md",
+                limit: CODEX_PROJECT_DOC_MAX_BYTES,
+                says: "32 KiB",
+                source: "by default (its docs)",
+            },
+        }),
+        "claude" => Some(ReadLimit {
+            name: "Claude Code",
+            file: "CLAUDE.md",
+            limit: CLAUDE_MD_MAX_BYTES,
+            says: "4 MiB",
+            source: "(its docs)",
+        }),
+        "antigravity" => Some(ReadLimit {
+            name: "Antigravity",
+            file: "AGENTS.md",
+            limit: ANTIGRAVITY_RULE_MAX_BYTES,
+            says: "24,000 bytes",
+            source: "(its docs)",
+        }),
+        _ => None,
+    }
+}
+
+fn codex_configured_max(folder: &Path) -> Option<usize> {
+    let text = fs::read_to_string(folder.join("config.toml")).ok()?;
+    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    let value = doc.get("project_doc_max_bytes")?.as_integer()?;
+    usize::try_from(value).ok()
+}
+
+fn format_bytes(bytes: usize) -> String {
+    if bytes != 0 && bytes.is_multiple_of(1024 * 1024) {
+        format!("{} MiB", bytes / (1024 * 1024))
+    } else if bytes != 0 && bytes.is_multiple_of(1024) {
+        format!("{} KiB", bytes / 1024)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+/// `ok` when the file and the Cairn block both sit inside the vendor's read.
+/// `warn` when the file is longer, or the block starts at or after the cut.
+fn instruction_read(agent: &str, folder: &Path, path: &Path) -> Option<Check> {
+    let spec = read_limit(agent, folder)?;
+    let text = fs::read_to_string(path).ok()?;
+    let size = text.len();
+    let block = text.find(setup::INSTRUCTION_BEGIN);
+    let over = size > spec.limit;
+    let past = block.is_some_and(|start| start >= spec.limit);
+    if block.is_none() && !over {
+        return None;
+    }
+    let amount = if spec.says.is_empty() {
+        format_bytes(spec.limit)
+    } else {
+        spec.says.to_owned()
+    };
+    let block_at = match block {
+        Some(start) => format!("the Cairn block starts at {}", format_bytes(start)),
+        None => "the Cairn block is missing".to_owned(),
+    };
+    Some(check(
+        if over || past { "warn" } else { "ok" },
+        "instructions",
+        format!(
+            "{} reads at most {amount} of {} {}; this file is {} and {block_at}",
+            spec.name,
+            spec.file,
+            spec.source,
+            format_bytes(size)
+        ),
+    ))
 }
 
 pub fn print(checks: &[Check]) -> bool {

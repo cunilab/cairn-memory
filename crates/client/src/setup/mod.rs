@@ -284,7 +284,7 @@ fn edit_hooks(
     })
 }
 
-const INSTRUCTION_BEGIN: &str = "<!-- cairn:begin -->";
+pub(crate) const INSTRUCTION_BEGIN: &str = "<!-- cairn:begin -->";
 const INSTRUCTION_END: &str = "<!-- cairn:end -->";
 
 fn instruction_span(text: &str) -> Result<Option<Range<usize>>, &'static str> {
