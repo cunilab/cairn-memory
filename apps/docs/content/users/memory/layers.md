@@ -21,7 +21,7 @@ L0 and L1 form the opening [session brief](../../glossary.md#session-brief). L2 
 ```mermaid
 flowchart TD
   accTitle: Brief and automatic recall
-  accDescr: The brief is pins, the handoff, and one-liners. After compaction it is restored once and starts with Restored after compaction. When the session has observations, a work card follows, at most 600 bytes, outside the L0 and L1 budgets. When the handoff replaced another session's later handoff, L1 adds one pointer line inside the 900 bytes. The brief ignores applies_when. Automatic recall checks applies_when before it reserves a card. One wrong vote, a stale label, or candidate rank skips the push. A held note stays out.
+  accDescr: The brief is pins, the handoff, and one-liners. After compaction it is restored once and starts with Restored after compaction. When the session has observations, a work card follows, at most 600 bytes, outside the L0 and L1 budgets. When the handoff replaced another session's later handoff, L1 adds one pointer line inside the 900 bytes. The brief ignores applies_when. Automatic recall checks applies_when before it reserves a card. One wrong vote, a stale label, or candidate rank skips the push. A held note stays out. An L2 note ends with (end of Cairn notes) inside its 300 bytes.
   EV[Event] --> BRIEF[Brief on first prompt]
   EV --> REST[Restored brief after compaction]
   EV --> L2[L2 during work]
@@ -38,7 +38,7 @@ flowchart TD
   AW -->|no| SKIP[Do not reserve a card]
   AW -->|yes| PUSH{Wrong vote, stale label, or candidate?}
   PUSH -->|yes| SKIP
-  PUSH -->|no| CARD[One note, at most 300 bytes]
+  PUSH -->|no| CARD[One note, at most 300 bytes, then end of Cairn notes]
   L3 --> FIND[Search ignores applies_when]
 ```
 
@@ -50,6 +50,7 @@ flowchart TD
 - **Session ledger**: Up to eight L2 cards are shared across file topics, command warnings, error recall, and prompts per session. Brief (L0/L1) cards are recorded in the session ledger to prevent repeats and count usage without consuming the 8-card L2 budget. A command warning does not block the failure card for the same memory. The failure card is once per error. [Name recall](../../glossary.md#name-recall) has its own cap of 3 cards per session, outside that budget.
 - **applies_when**: Filters automatic L2 recall before a card is reserved. Paths, command prefixes, and agent ids must all match the event. A prompt carries the agent only. The session brief and search do not use applies_when.
 - **Name recall**: A prompt or a non-Cairn tool result that names another of your projects injects one card that starts with "Cairn project". Each project is shown once. Chats do not get these cards. Topics exclude status. Command recall, topics, and prompt recall skip personal memories that apply only in another project.
+- **Note close**: A file topic, command warning, failed-command recall or prompt recall ends with the line `(end of Cairn notes)`. That line counts inside the 300 bytes. A line break in the memory text becomes a space. That same line inside the text is shown in square brackets.
 - **Skill prompt recall**: Prompts outside Hermes gateway chats can inject one matching skill card (requires ≥ 0.60 lexeme overlap).
 - **[Muting](../../glossary.md#muting)**: Three pushes across separate sessions with zero uses mute a memory from automatic recall. Rules and preferences are never muted. Opening a file still shows a muted note that names that file. A match on only the folder or a symbol stays muted, and so do command recall, prompt recall, and the brief. Shown counts brief and topic pushes. Used (`fetched`) counts a `memory_get` or an agent save that supersedes the record. [Seen](../../glossary.md#seen) counts search hits. A search hit does not count as a use and does not bring a muted memory back. A `memory_get`, a helpful vote, or an agent save that supersedes the record does.
 - **Similar memories**. Each distinct save gets its own record. A same-kind memory in the same cohort at a cosine similarity of at least 0.85 can add `Similar to <id> '<title>': if this is the same lesson, save again with supersedes=<id>; otherwise keep both.` Only exact duplicates can raise proof count. Consolidation adds a `relates` link at 0.75 or above. Cross-project promotion uses 0.92. Proven is 3 saves or 2 helpful votes. See [Trust and corrections](trust.md).

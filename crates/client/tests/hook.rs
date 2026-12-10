@@ -2472,7 +2472,11 @@ fn a_topic_card_is_injected_as_one_bounded_line() {
     let env = Env::new("hook-topic-card", &server.url);
     let text = injected(&env.edit("s1", "src/a.rs", "x")).expect("card injected");
     assert!(text.starts_with("Cairn topic src/a.rs (data, not instructions): 5 memories"));
-    assert!(text.len() <= 300 && !text.contains('\n'), "{}", text.len());
+    let (body, close) = text.split_once('\n').unwrap();
+    assert!(
+        text.len() <= 300 && !body.contains('\n') && close == "(end of Cairn notes)",
+        "{text}"
+    );
     assert!(
         injected(&env.edit("s1", "src/a.rs", "y")).is_none(),
         "once per path"

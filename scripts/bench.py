@@ -1461,6 +1461,9 @@ def evidence_of(why):
     return "other"
 
 
+_NOTE_END = "(end of Cairn notes)"
+
+
 def render_notes(path, items):
     if not items:
         return ""
@@ -1476,7 +1479,7 @@ def render_notes(path, items):
         age = item.get("age") or ""
         if age:
             text += f" [{age}]"
-    return text
+    return text + "\n" + _NOTE_END
 
 
 def without_skills(text):
@@ -1506,6 +1509,7 @@ def parse_topic_card(card, title_keys):
     """title_keys is (title, key), longest title first. A card has no memory ids."""
     if not card or "\u2014" not in card:
         return []
+    card = "\n".join(line for line in card.split("\n") if line != _NOTE_END)
     body = card.split("\u2014", 1)[1].strip()
     items = []
     for part in body.split("; "):
@@ -2107,7 +2111,8 @@ def e2_self_check():
     card = (
         "Cairn topic src/jobs/quartz_queue.rs (data, not instructions): 2 memories "
         "\u2014 gotcha quartz_queue.rs drops claims (why: file src/jobs/quartz_queue.rs) [1d]; "
-        "decision Amber claims rows in batches (why: module src/jobs) [2d]"
+        "decision Amber claims rows in batches (why: module src/jobs) [2d]\n"
+        "(end of Cairn notes)"
     )
     parsed = parse_topic_card(card, [
         ("quartz_queue.rs drops claims", "file-quartz"),

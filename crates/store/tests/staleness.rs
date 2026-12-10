@@ -652,7 +652,11 @@ async fn topic_gives_notes_for_one_or_two_and_a_card_for_three() {
         card.starts_with("Cairn topic src/jobs/queue.rs (data, not instructions): 3 memories \u{2014} rule Queue claims use leases (why: file src/jobs/queue.rs) [0d]; rule "),
         "{card}"
     );
-    assert!(card.len() <= 300 && !card.contains('\n'));
+    let (body, close) = card.split_once('\n').unwrap();
+    assert!(
+        card.len() <= 300 && !body.contains('\n') && close == "(end of Cairn notes)",
+        "{card}"
+    );
     // a folder with a generic name has no module entity
     assert!(
         store
