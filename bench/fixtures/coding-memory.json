@@ -315,19 +315,18 @@
       "gold": ["harbor-shared"],
       "forbid_win": ["wharf-shared"],
       "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "notes/shared.md"}}
-    }
-  ],
-  "known_limits": [
+    },
     {
       "id": "c14",
-      "known_limit": true,
-      "gotcha": "file-quartz",
-      "reads": [
+      "kind": "own_file_after_mute",
+      "query": "src/jobs/quartz_queue.rs",
+      "gold": ["file-quartz"],
+      "setup_reads": [
         "src/jobs/unrelated_astronomy.rs",
         "src/jobs/unrelated_bakery.rs",
-        "src/jobs/unrelated_cinema.rs",
-        "src/jobs/quartz_queue.rs"
-      ]
+        "src/jobs/unrelated_cinema.rs"
+      ],
+      "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "src/jobs/quartz_queue.rs"}}
     }
   ],
   "weak_queries": [

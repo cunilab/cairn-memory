@@ -71,14 +71,14 @@ def self_check():
         "Birch claims rows one by one",
     ]
     groups = coding_groups(spec)
-    merged = [group for group in groups if set(group["members"]) == {"c01", "c10"}]
+    merged = [group for group in groups if set(group["members"]) == {"c01", "c10", "c14"}]
     assert len(merged) == 1, merged
     assert merged[0]["surface"] == "read" and merged[0]["polarity"] == "positive"
-    assert all(len(group["members"]) == 1 or set(group["members"]) == {"c01", "c10"} for group in groups)
+    assert all(len(group["members"]) == 1 or set(group["members"]) == {"c01", "c10", "c14"} for group in groups)
     read_pos = sorted(
         (group for group in groups if group["surface"] == "read" and group["polarity"] == "positive"),
         key=lambda group: group["id"])
-    assert [group["id"] for group in read_pos] == ["c01+c10", "c05", "c06", "c13"], read_pos
+    assert [group["id"] for group in read_pos] == ["c01+c10+c14", "c05", "c06", "c13"], read_pos
     assert [group["split"] for group in read_pos] == ["fit", "holdout", "fit", "holdout"], read_pos
     read_weak = sorted(
         (group for group in groups if group["surface"] == "read" and group["polarity"] == "weak"),
@@ -94,13 +94,11 @@ def self_check():
     by_id = {question["id"]: question for question in spec["questions"]}
     assert not hook_eligible(by_id["c08"])
     assert hook_eligible(by_id["c05"]) and hook_eligible(by_id["c09"]) and hook_eligible(by_id["c12"])
-    limits = spec["known_limits"]
-    assert len(limits) == 1 and limits[0]["known_limit"] is True
-    assert limits[0]["gotcha"] == "file-quartz" and limits[0]["reads"][-1] == "src/jobs/quartz_queue.rs"
     owned = {path for memory in spec["memories"] for path in memory.get("files") or []}
-    assert limits[0]["reads"][-1] in owned
-    assert all(path not in owned for path in limits[0]["reads"][:-1])
-    assert limits[0]["id"] not in {member for group in groups for member in group["members"]}
+    setup = by_id["c14"]["setup_reads"]
+    assert by_id["c14"]["gold"] == ["file-quartz"] and hook_eligible(by_id["c14"])
+    assert setup[-1] != "src/jobs/quartz_queue.rs" and "src/jobs/quartz_queue.rs" in owned
+    assert all(path not in owned for path in setup)
     # A shared path merges; a weak query stays alone; one group in a stratum is current.
     toy = coding_groups({
         "questions": [
@@ -413,10 +411,6 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
         explicit += [_explicit(mcp, repo, git_env, question, ids, key_of, True) for question in spec["weak_queries"]]
         hooks = [_hook_case(exe, config, repo, env, git_env, question, ids, titles, sql, person, False) for question in spec["questions"]]
         hooks += [_hook_case(exe, config, repo, env, git_env, question, ids, titles, sql, person, True) for question in spec["weak_queries"]]
-        known_limits = [
-            _known_limit_case(exe, config, repo, env, git_env, case, titles, sql, person)
-            for case in spec.get("known_limits") or []
-        ]
         fts = [_fts_case(sql, person, harbor, question, ids, key_of, visible, False) for question in spec["questions"]]
         fts += [_fts_case(sql, person, harbor, question, ids, key_of, visible, True) for question in spec["weak_queries"]]
         grep_rows = [_grep_case(question, visible, ids, key_of, False) for question in spec["questions"]]
@@ -441,7 +435,6 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
             "old_wins": "delivered lists where a forbid_win id ranked above gold",
             "sibling_outranks": "the other branch's memory ranked above the checkout branch; not part of hit@5",
             "hook_recall_eligible": "hook_recall on hook-eligible questions only; reported, not a CI gate",
-            "known_limits": "a folder note muted by sibling reads; recorded, and left out of the gated averages",
         },
         "corpus": {"coding_memories": len(spec["memories"]), "distractors": loaded["distractors"],
                    "questions": len(spec["questions"]), "weak_queries": len(spec["weak_queries"])},
@@ -453,7 +446,6 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
         "baseline_grep": aggregate(grep_rows),
         "explicit_questions": explicit,
         "hook_questions": hooks,
-        "known_limits": known_limits,
         "fts_questions": fts,
         "grep_questions": grep_rows,
         "memory_status": statuses,
@@ -561,6 +553,13 @@ def _hook_case(exe, config, repo, env, git_env, question, ids, titles, sql, pers
     _reset_push_ledger(sql, person)
     hook = question.get("hook") or {"event": "UserPromptSubmit", "prompt": question["query"]}
     _checkout(repo, git_env, question.get("branch"))
+    # Sibling reads share this question's ledger. Each one is its own session.
+    for index, path in enumerate(question.get("setup_reads") or []):
+        session = f"coding-{question['id']}-setup-{index}"
+        _run_hook(exe, config, repo, env, session, {"event": "UserPromptSubmit", "prompt": "hello"})
+        _run_hook(exe, config, repo, env, session, {
+            "event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": path},
+        })
     session = f"coding-{question['id']}"
     # The first prompt takes the brief. Score only the next event, so the brief is not a hit.
     _run_hook(exe, config, repo, env, session, {"event": "UserPromptSubmit", "prompt": "hello"})
@@ -572,31 +571,6 @@ def _hook_case(exe, config, repo, env, git_env, question, ids, titles, sql, pers
     row["injected_titles"] = order
     row["hook_eligible"] = hook_eligible(question)
     return row
-
-
-def _known_limit_case(exe, config, repo, env, git_env, case, titles, sql, person):
-    """Three sibling reads, then the file that owns the folder gotcha. The ledger is not reset between them."""
-    _reset_push_ledger(sql, person)
-    _checkout(repo, git_env, case.get("branch"))
-    injected = ""
-    for index, path in enumerate(case["reads"]):
-        session = f"coding-{case['id']}-{index}"
-        hook = {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": path}}
-        _run_hook(exe, config, repo, env, session, {"event": "UserPromptSubmit", "prompt": "hello"})
-        injected, _elapsed = _run_hook(exe, config, repo, env, session, hook)
-    order = titles_in_order(injected, list(titles.values()))
-    title_of = {title: key for key, title in titles.items()}
-    ranked = [title_of[title] for title in order if title in title_of]
-    return {
-        "id": case["id"],
-        "known_limit": True,
-        "gotcha": case["gotcha"],
-        "gotcha_shown": case["gotcha"] in ranked,
-        "expected": "muted",
-        "top5": ranked[:5],
-        "injected_titles": order,
-        "reads": case["reads"],
-    }
 
 
 def _baseline_case(question, ranked_ids, ids, key_of, visible, weak, elapsed):
@@ -691,8 +665,6 @@ def _print(result):
         print(f"{name:<22} {row['hit_at_5']!s:>8} {row['mrr_at_5']!s:>8} {row['recall_all_at_5']!s:>8} "
               f"{row['weak_empty']}/{row['weak_queries']!s:<8} {row['bytes_delivered']!s:>8} {row['p95_ms']!s:>8} "
               f"{row['unauthorized_shown']!s:>6} {row['old_wins']!s:>9}")
-    for case in result.get("known_limits") or []:
-        print(f"known_limit {case['id']}: gotcha {case['gotcha']} shown={case['gotcha_shown']} expected={case['expected']} top5={case['top5']}")
 
 
 if __name__ == "__main__":
