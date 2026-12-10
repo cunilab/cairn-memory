@@ -1870,6 +1870,89 @@ async fn topic_does_not_demote_a_personal_note_on_the_exact_file() {
     db.finish().await;
 }
 
+async fn mute_note(store: &cairn_store::Store, person: &str, id: &str) {
+    sqlx::query(
+        "INSERT INTO push_usage (person_id, memory_id, pushed, muted) VALUES ($1, $2, 3, true)",
+    )
+    .bind(person)
+    .bind(id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+}
+
+/// Three unused pushes mute the note. Opening its own file still shows it.
+#[tokio::test]
+async fn topic_shows_a_muted_note_on_its_own_file() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("mute-own-file").await;
+    let project = e2e_project(store, &me, "topic-mute-file").await;
+    let own = store
+        .save(
+            &me,
+            topic_save("gotcha", "project", "Muted note on its file"),
+            &on_file(Some(&project), "src/jobs/owned.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    mute_note(store, &me, &own).await;
+    let ids = topic_ids(
+        store,
+        &me,
+        "src/jobs/owned.rs",
+        &on_file(Some(&project), "src/jobs/owned.rs"),
+    )
+    .await;
+    assert_eq!(ids, [own]);
+    db.finish().await;
+}
+
+/// A muted note stays hidden when the opened path matches only its folder or a symbol.
+#[tokio::test]
+async fn topic_hides_a_muted_note_matched_only_by_folder_or_symbol() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("mute-folder").await;
+    let project = e2e_project(store, &me, "topic-mute-folder").await;
+    let folder = store
+        .save(
+            &me,
+            topic_save("gotcha", "project", "Muted folder gotcha"),
+            &on_file(Some(&project), "src/jobs/sibling.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let symbol_work = WorkContext {
+        project_id: Some(project.clone()),
+        symbols: vec!["quartz_claim".into()],
+        ..WorkContext::default()
+    };
+    let symbol = store
+        .save(
+            &me,
+            topic_save("decision", "project", "Muted symbol decision"),
+            &symbol_work,
+        )
+        .await
+        .unwrap()
+        .id;
+    mute_note(store, &me, &folder).await;
+    mute_note(store, &me, &symbol).await;
+    let topic = store
+        .topic(&me, "src/jobs/owned.rs", &symbol_work, None)
+        .await
+        .unwrap();
+    assert!(topic.notes.is_empty() && topic.card.is_none(), "{topic:?}");
+    db.finish().await;
+}
+
 #[tokio::test]
 async fn gate_drops_a_one_word_match_and_keeps_a_covered_one() {
     let Some(db) = TestDb::new().await else {

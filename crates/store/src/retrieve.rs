@@ -1533,7 +1533,7 @@ impl Store {
                FROM memories m
                JOIN entities e ON e.memory_id = m.memory_id
                LEFT JOIN usage u ON u.memory_id = m.memory_id
-              WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND {unmuted} AND m.kind NOT IN ('handoff','status')
+              WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND m.kind NOT IN ('handoff','status')
                 AND m.memory_id <> ALL($6){}
                 AND ($8::text IS NULL OR m.scope <> 'project' OR m.project_id = $3)
                 AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $3)
@@ -1542,6 +1542,7 @@ impl Store {
                          AND (m.scope <> 'project' OR m.project_id = $3)))
                 AND cairn_applies_when(m.applies_when, $9, $10, $11)
               GROUP BY m.memory_id
+              HAVING bool_or(e.kind = 'file' AND e.name = $2) OR {unmuted}
               ORDER BY (m.project_id IS NOT NULL AND m.project_id IS DISTINCT FROM $3) ASC,
                        CASE WHEN bool_or(e.kind = 'file') THEN 0
                             WHEN bool_or(e.kind = 'symbol') THEN 1
