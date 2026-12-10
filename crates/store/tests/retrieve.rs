@@ -1659,6 +1659,217 @@ async fn topic_ranks_kind_then_votes_then_recency_and_matches_symbols() {
     db.finish().await;
 }
 
+fn topic_save(kind: &str, scope: &str, title: &str) -> cairn_core::memory::SaveInput {
+    let fields = match kind {
+        "gotcha" => serde_json::json!({
+            "symptom": "the folder note fills the slot",
+            "cause": "the opened file ranks after kind",
+            "fix": "rank the opened file first"
+        }),
+        "decision" => serde_json::json!({"context": "which note the opened file shows"}),
+        _ => serde_json::json!({}),
+    };
+    save_input(serde_json::json!({
+        "kind": kind,
+        "scope": scope,
+        "title": title,
+        "summary": format!("{title} is stored so the topic order can be checked."),
+        "reason": "the opened file should outrank a note about its folder",
+        "fields": fields
+    }))
+}
+
+fn on_file(project: Option<&str>, file: &str) -> WorkContext {
+    WorkContext {
+        files: vec![file.to_owned()],
+        project_id: project.map(str::to_owned),
+        ..WorkContext::default()
+    }
+}
+
+async fn e2e_project(store: &cairn_store::Store, person: &str, slug: &str) -> String {
+    store
+        .init_project(
+            person,
+            &format!("github.com/acme/{slug}"),
+            Some(&format!("E2E {slug}")),
+        )
+        .await
+        .unwrap()
+        .0
+        .project_id
+}
+
+async fn topic_ids(
+    store: &cairn_store::Store,
+    person: &str,
+    path: &str,
+    context: &WorkContext,
+) -> Vec<String> {
+    let topic = store.topic(person, path, context, None).await.unwrap();
+    assert!(topic.card.is_none(), "two matches stay notes: {topic:?}");
+    topic.notes.into_iter().map(|note| note.id).collect()
+}
+
+/// A folder gotcha is newer and a higher kind. The opened file's own decision still comes first.
+#[tokio::test]
+async fn topic_ranks_an_exact_file_ahead_of_a_folder_gotcha() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("file-tier").await;
+    let project = e2e_project(store, &me, "topic-file").await;
+    let exact = store
+        .save(
+            &me,
+            topic_save("decision", "project", "Exact file decision"),
+            &on_file(Some(&project), "src/jobs/claim_batch.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let folder = store
+        .save(
+            &me,
+            topic_save("gotcha", "project", "Folder gotcha for jobs"),
+            &on_file(Some(&project), "src/jobs/retry.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let ids = topic_ids(
+        store,
+        &me,
+        "src/jobs/claim_batch.rs",
+        &on_file(Some(&project), "src/jobs/claim_batch.rs"),
+    )
+    .await;
+    assert_eq!(ids, [exact, folder]);
+    db.finish().await;
+}
+
+/// A symbol match outranks a newer folder gotcha on the same read.
+#[tokio::test]
+async fn topic_ranks_a_symbol_ahead_of_a_folder_match() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("symbol-tier").await;
+    let project = e2e_project(store, &me, "topic-symbol").await;
+    let symbol_work = WorkContext {
+        project_id: Some(project.clone()),
+        symbols: vec!["quartz_claim".into()],
+        ..WorkContext::default()
+    };
+    let symbol = store
+        .save(
+            &me,
+            topic_save("decision", "project", "Symbol claim decision"),
+            &symbol_work,
+        )
+        .await
+        .unwrap()
+        .id;
+    let folder = store
+        .save(
+            &me,
+            topic_save("gotcha", "project", "Folder gotcha beside symbol"),
+            &on_file(Some(&project), "src/jobs/retry.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let ids = topic_ids(store, &me, "src/jobs/claim_batch.rs", &symbol_work).await;
+    assert_eq!(ids, [symbol, folder]);
+    db.finish().await;
+}
+
+/// The same relative path in another project does not outrank this project's folder note.
+#[tokio::test]
+async fn topic_ranks_this_project_ahead_of_another_projects_file() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("cross-project").await;
+    let here = e2e_project(store, &me, "topic-here").await;
+    let there = e2e_project(store, &me, "topic-there").await;
+    let ours = store
+        .save(
+            &me,
+            topic_save("decision", "project", "This project folder note"),
+            &on_file(Some(&here), "src/app/other.tsx"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let theirs = store
+        .save(
+            &me,
+            topic_save("gotcha", "project", "Other project exact file"),
+            &on_file(Some(&there), "src/app/page.tsx"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let ids = topic_ids(
+        store,
+        &me,
+        "src/app/page.tsx",
+        &on_file(Some(&here), "src/app/page.tsx"),
+    )
+    .await;
+    assert_eq!(ids, [ours, theirs]);
+    db.finish().await;
+}
+
+/// A personal note saved with no project id stays ahead of a folder gotcha on the same file.
+#[tokio::test]
+async fn topic_does_not_demote_a_personal_note_on_the_exact_file() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("personal-file").await;
+    let project = e2e_project(store, &me, "topic-personal").await;
+    let personal = store
+        .save(
+            &me,
+            topic_save("decision", "personal", "Personal exact file note"),
+            &on_file(None, "src/jobs/owned.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT project_id FROM memories WHERE memory_id = $1")
+            .bind(&personal)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert!(stored.is_none());
+    let folder = store
+        .save(
+            &me,
+            topic_save("gotcha", "project", "Folder gotcha over personal"),
+            &on_file(Some(&project), "src/jobs/sibling.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let ids = topic_ids(
+        store,
+        &me,
+        "src/jobs/owned.rs",
+        &on_file(Some(&project), "src/jobs/owned.rs"),
+    )
+    .await;
+    assert_eq!(ids, [personal, folder]);
+    db.finish().await;
+}
+
 #[tokio::test]
 async fn gate_drops_a_one_word_match_and_keeps_a_covered_one() {
     let Some(db) = TestDb::new().await else {
