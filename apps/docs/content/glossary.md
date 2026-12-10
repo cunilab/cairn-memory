@@ -315,7 +315,7 @@ A bounded queue on a device that retries delivery of captured events after trans
 
 ### Coding gate
 
-The coding-memory bench that CI runs on every change. A neutral first prompt takes the brief, and the hook score is only the next event. Floors are explicit MRR@5 0.75, recall-all@5 0.75, and weak-empty 0.6667, and hook MRR@5 0.30, recall-all@5 0.35, and weak-empty 0.6667. `unauthorized_shown` must be 0. [Benchmarks](technical/benchmarks.mdx)
+The coding-memory bench that CI runs on every change. A neutral first prompt takes the brief, and the hook score is only the next event. Floors are explicit MRR@5 0.79, recall-all@5 0.79, and weak-empty 0.6667, and hook MRR@5 0.60, recall-all@5 0.56, and weak-empty 0.6667. `unauthorized_shown` must be 0. [Benchmarks](technical/benchmarks.mdx)
 
 ## Skills and integrations
 
