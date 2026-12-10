@@ -9,7 +9,8 @@ description: "Grok Build delivers the brief and prompt suggestions with tool res
 
 Event processing and deferred context delivery mechanisms for Grok Build CLI.
 
-- **`SessionStart`**: Captures initial workspace state. Because Grok discards advisory output on startup, the brief is deferred and delivered with the first `PostToolUse` tool result. Grok sends no compact `SessionStart`.
+- **`SessionStart`**: Captures initial workspace state. Because Grok discards advisory output on startup, the brief is deferred and delivered with the first `PostToolUse` tool result. Grok sends no compact `SessionStart`. A subagent's own session does not fire `SessionStart`.
+- **Child session**: An event that carries `subagentType` marks that session automated, the same way an Orca worker session is marked. Later captures in the session keep `context.origin` `automation` even when they omit the field. Distilled notes are held, and the handoff does not replace the developer's. The parent session omits `subagentType`, so it stays unmarked.
 - **After compaction**: `PreCompact` checkpoints, prints nothing, and arms the restored brief. That flag survives the compact process's `SessionEnd`. The next tool result in that session delivers the restored brief once, in the same process or after a resume. The tool result after that one does not.
 - **`UserPromptSubmit`**: Captures and analyzes the prompt. Prompt recall waits for the next `PostToolUse`. A project named in the prompt is kept and checked on the next tool result, after the brief has stored the project list.
 - **`PreToolUse`**: Evaluates command warnings and attaches advisory notices to the tool batch. Grok delivers this context together with the tool result, not before the command runs.
