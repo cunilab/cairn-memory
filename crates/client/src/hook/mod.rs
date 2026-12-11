@@ -1054,19 +1054,23 @@ impl Hook<'_> {
                     .unwrap_or(false))
     }
 
-    /// `CAIRN_SESSION_ORIGIN=automation` marks the whole session. A subagent payload does not:
-    /// Claude Code sends those events on the parent session id.
+    /// `CAIRN_SESSION_ORIGIN=automation` marks the whole session. A Claude subagent
+    /// payload does not: those events use the parent session id.
     fn env_automated() -> bool {
         std::env::var("CAIRN_SESSION_ORIGIN").ok().as_deref() == Some("automation")
     }
 
-    /// The env, or the session's first user prompt when it is the Orca worker preamble.
+    /// The env, the first Orca worker prompt, or a Grok event that carries `subagentType`.
     /// A later prompt, or the same words quoted inside a prompt, does not count.
+    /// Claude's subagent fields stay per event: they share the parent session id.
     fn note_automation(&self) {
         let first_prompt = matches!(self.event, "UserPromptSubmit" | "PreInvocation")
             .then(|| self.payload.prompt_text().map(str::to_owned))
             .flatten();
-        if !Self::env_automated() && first_prompt.is_none() {
+        // Grok 1.0.106 puts this on the child session's own events, starting with
+        // UserPromptSubmit. It is absent from the parent session.
+        let grok_child = self.agent == "grok" && self.payload.text("subagentType").is_some();
+        if !Self::env_automated() && first_prompt.is_none() && !grok_child {
             return;
         }
         let worker = first_prompt
@@ -1078,7 +1082,7 @@ impl Hook<'_> {
             .and_then(|_| self.payload.prompt())
             .map(|capture| sha256_hex(&[&capture.content]));
         self.with_state(|state| {
-            if Self::env_automated() {
+            if Self::env_automated() || grok_child {
                 state.automated = true;
             }
             if let Some(hash) = prompt_hash {
@@ -1095,7 +1099,7 @@ impl Hook<'_> {
         });
     }
 
-    /// Stored from the env or the first Orca worker prompt, so a later event still counts.
+    /// Stored from the env, the first Orca worker prompt, or a Grok `subagentType` event.
     fn session_automated(&self) -> bool {
         Self::env_automated() || self.with_state(|state| state.automated).unwrap_or(false)
     }

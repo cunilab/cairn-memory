@@ -91,12 +91,14 @@ pub struct SessionState {
     /// The project rename notice was injected.
     #[serde(default)]
     pub rename_noticed: bool,
-    /// Set when `CAIRN_SESSION_ORIGIN=automation`, or when the first user prompt is the Orca
-    /// worker preamble. A subagent payload does not set this. Session end keeps it for this
-    /// session id; `sweep` removes the file after seven days.
+    /// Set when `CAIRN_SESSION_ORIGIN=automation`, when the first user prompt is the Orca
+    /// worker preamble, or when a Grok event carries `subagentType`. A Claude subagent
+    /// payload does not set this. Session end keeps it for this session id; `sweep`
+    /// removes the file after seven days.
     #[serde(default)]
     pub automated: bool,
-    /// The first user prompt has been seen. Only that prompt can set `automated`.
+    /// The first user prompt has been seen. Only that prompt can set `automated` from the
+    /// Orca preamble. A Grok `subagentType` event can set it on its own.
     #[serde(default)]
     pub saw_prompt: bool,
     /// sha256 of the redacted first prompt since the last session end. A repeat of that

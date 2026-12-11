@@ -10,6 +10,13 @@ gold). A forbid_win id that ranks above gold, or a never id in the delivered lis
 Weak-query empty rate is the share of weak queries that delivered nothing. Bytes are the text
 the agent actually received. Hook p95 is the hook process. FTS p95 includes docker exec psql and
 is not a server latency.
+
+A question is hook-eligible unless its gold needs a search-only selector
+(`recorded_from`, `recorded_to`, `branch`, `version` or `projects`). The hook
+does not send those. A `branch` value is the checkout the hook runs in, so that
+field alone does not make the question ineligible. c08 is not hook-eligible.
+c09 stays scored: the prompt carries the same content, and a fact stays out of
+prompt recall. PreToolUse is not scored yet.
 """
 import json
 import math
@@ -64,22 +71,34 @@ def self_check():
         "Birch claims rows one by one",
     ]
     groups = coding_groups(spec)
-    merged = [group for group in groups if set(group["members"]) == {"c01", "c10"}]
+    merged = [group for group in groups if set(group["members"]) == {"c01", "c10", "c14"}]
     assert len(merged) == 1, merged
     assert merged[0]["surface"] == "read" and merged[0]["polarity"] == "positive"
-    assert all(len(group["members"]) == 1 or set(group["members"]) == {"c01", "c10"} for group in groups)
+    assert all(len(group["members"]) == 1 or set(group["members"]) == {"c01", "c10", "c14"} for group in groups)
     read_pos = sorted(
         (group for group in groups if group["surface"] == "read" and group["polarity"] == "positive"),
         key=lambda group: group["id"])
-    assert [group["split"] for group in read_pos] == ["fit", "holdout", "fit"], read_pos
+    assert [group["id"] for group in read_pos] == ["c01+c10+c14", "c05", "c06", "c13"], read_pos
+    assert [group["split"] for group in read_pos] == ["fit", "holdout", "fit", "holdout"], read_pos
     read_weak = sorted(
         (group for group in groups if group["surface"] == "read" and group["polarity"] == "weak"),
         key=lambda group: group["id"])
     assert [group["members"] for group in read_weak] == [["rw01"], ["rw02"]], read_weak
     assert [group["split"] for group in read_weak] == ["fit", "holdout"]
-    for surface in ("edit", "bash"):
-        lone = [group for group in groups if group["surface"] == surface]
-        assert len(lone) == 1 and lone[0]["split"] == "current", lone
+    # PreToolUse is not scored yet.
+    edit = sorted((group for group in groups if group["surface"] == "edit"), key=lambda group: group["id"])
+    assert [group["id"] for group in edit] == ["c02", "c12"], edit
+    assert [group["split"] for group in edit] == ["fit", "holdout"], edit
+    bash = [group for group in groups if group["surface"] == "bash"]
+    assert len(bash) == 1 and bash[0]["split"] == "current", bash
+    by_id = {question["id"]: question for question in spec["questions"]}
+    assert not hook_eligible(by_id["c08"])
+    assert hook_eligible(by_id["c05"]) and hook_eligible(by_id["c09"]) and hook_eligible(by_id["c12"])
+    owned = {path for memory in spec["memories"] for path in memory.get("files") or []}
+    setup = by_id["c14"]["setup_reads"]
+    assert by_id["c14"]["gold"] == ["file-quartz"] and hook_eligible(by_id["c14"])
+    assert setup[-1] != "src/jobs/quartz_queue.rs" and "src/jobs/quartz_queue.rs" in owned
+    assert all(path not in owned for path in setup)
     # A shared path merges; a weak query stays alone; one group in a stratum is current.
     toy = coding_groups({
         "questions": [
@@ -182,8 +201,20 @@ def _sql_ident(value, label):
     return value
 
 
+def hook_eligible(question):
+    """False when the question sets a search selector the hook does not send.
+
+    `recorded_from`, `recorded_to`, `version` and `projects` are search-only.
+    `branch` is the checkout, so the hook runs there and the question stays eligible.
+    """
+    return not any(question.get(name) for name in ("recorded_from", "recorded_to", "version", "projects"))
+
+
 def hook_surface(question):
-    """Read, prompt, edit, or bash. None when the hook names none of those."""
+    """Read, prompt, edit, or bash. None when the hook names none of those.
+
+    PreToolUse is not scored yet.
+    """
     hook = question.get("hook") or {}
     tool = hook.get("tool_name")
     event = hook.get("event")
@@ -378,8 +409,8 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
     try:
         explicit = [_explicit(mcp, repo, git_env, question, ids, key_of, False) for question in spec["questions"]]
         explicit += [_explicit(mcp, repo, git_env, question, ids, key_of, True) for question in spec["weak_queries"]]
-        hooks = [_hook_case(exe, config, repo, env, git_env, question, ids, titles, False) for question in spec["questions"]]
-        hooks += [_hook_case(exe, config, repo, env, git_env, question, ids, titles, True) for question in spec["weak_queries"]]
+        hooks = [_hook_case(exe, config, repo, env, git_env, question, ids, titles, sql, person, False) for question in spec["questions"]]
+        hooks += [_hook_case(exe, config, repo, env, git_env, question, ids, titles, sql, person, True) for question in spec["weak_queries"]]
         fts = [_fts_case(sql, person, harbor, question, ids, key_of, visible, False) for question in spec["questions"]]
         fts += [_fts_case(sql, person, harbor, question, ids, key_of, visible, True) for question in spec["weak_queries"]]
         grep_rows = [_grep_case(question, visible, ids, key_of, False) for question in spec["questions"]]
@@ -403,12 +434,14 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
             "unauthorized_shown": "delivered lists that contained a never-id",
             "old_wins": "delivered lists where a forbid_win id ranked above gold",
             "sibling_outranks": "the other branch's memory ranked above the checkout branch; not part of hit@5",
+            "hook_recall_eligible": "hook_recall on hook-eligible questions only; reported, not a CI gate",
         },
         "corpus": {"coding_memories": len(spec["memories"]), "distractors": loaded["distractors"],
                    "questions": len(spec["questions"]), "weak_queries": len(spec["weak_queries"])},
         "semantic_channel": {"server_health": semantic, "embedding_model": "pinned all-MiniLM-L6-v2" if embedded else None},
         "explicit_search": aggregate(explicit),
         "hook_recall": aggregate(hooks),
+        "hook_recall_eligible": aggregate([row for row in hooks if row.get("hook_eligible")]),
         "baseline_fts": aggregate(fts),
         "baseline_grep": aggregate(grep_rows),
         "explicit_questions": explicit,
@@ -507,9 +540,26 @@ def _run_hook(exe, config, repo, env, session, hook):
     return injected, elapsed
 
 
-def _hook_case(exe, config, repo, env, git_env, question, ids, titles, weak):
+def _reset_push_ledger(sql, person):
+    """One person's push counts must not carry from one hook question to the next."""
+    deleted = sql(
+        f"DELETE FROM cairn.push_usage WHERE person_id = '{_sql_ident(person, 'person id')}'"
+    )
+    if not str(deleted).startswith("DELETE "):
+        raise RuntimeError(f"could not reset the push ledger: {deleted}")
+
+
+def _hook_case(exe, config, repo, env, git_env, question, ids, titles, sql, person, weak):
+    _reset_push_ledger(sql, person)
     hook = question.get("hook") or {"event": "UserPromptSubmit", "prompt": question["query"]}
     _checkout(repo, git_env, question.get("branch"))
+    # Sibling reads share this question's ledger. Each one is its own session.
+    for index, path in enumerate(question.get("setup_reads") or []):
+        session = f"coding-{question['id']}-setup-{index}"
+        _run_hook(exe, config, repo, env, session, {"event": "UserPromptSubmit", "prompt": "hello"})
+        _run_hook(exe, config, repo, env, session, {
+            "event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": path},
+        })
     session = f"coding-{question['id']}"
     # The first prompt takes the brief. Score only the next event, so the brief is not a hit.
     _run_hook(exe, config, repo, env, session, {"event": "UserPromptSubmit", "prompt": "hello"})
@@ -519,6 +569,7 @@ def _hook_case(exe, config, repo, env, git_env, question, ids, titles, weak):
     ranked = [title_of[title] for title in order if title in title_of]
     row = _row(question, ranked, bench.blen(injected), elapsed, weak)
     row["injected_titles"] = order
+    row["hook_eligible"] = hook_eligible(question)
     return row
 
 
@@ -608,10 +659,10 @@ def _grep(query, rows):
 
 def _print(result):
     print(f"coding-memory {result['label']}  revision {result['revision'][:12]}  semantic {result['semantic_channel']['server_health']}")
-    print(f"{'path':<16} {'hit@5':>8} {'MRR@5':>8} {'all@5':>8} {'weak empty':>12} {'bytes':>8} {'p95 ms':>8} {'leaks':>6} {'old wins':>9}")
-    for name in ("explicit_search", "hook_recall", "baseline_fts", "baseline_grep"):
+    print(f"{'path':<22} {'hit@5':>8} {'MRR@5':>8} {'all@5':>8} {'weak empty':>12} {'bytes':>8} {'p95 ms':>8} {'leaks':>6} {'old wins':>9}")
+    for name in ("explicit_search", "hook_recall", "hook_recall_eligible", "baseline_fts", "baseline_grep"):
         row = result[name]
-        print(f"{name:<16} {row['hit_at_5']!s:>8} {row['mrr_at_5']!s:>8} {row['recall_all_at_5']!s:>8} "
+        print(f"{name:<22} {row['hit_at_5']!s:>8} {row['mrr_at_5']!s:>8} {row['recall_all_at_5']!s:>8} "
               f"{row['weak_empty']}/{row['weak_queries']!s:<8} {row['bytes_delivered']!s:>8} {row['p95_ms']!s:>8} "
               f"{row['unauthorized_shown']!s:>6} {row['old_wins']!s:>9}")
 

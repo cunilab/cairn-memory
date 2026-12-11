@@ -791,6 +791,62 @@ fn doctor_checks_managed_instructions_in_the_hermes_profile() {
 }
 
 #[test]
+fn doctor_warns_when_an_instruction_file_is_longer_than_the_agent_reads() {
+    let home = Home::new("doctor-instruction-length", true);
+    home.ok("codex", false);
+    let agents = home.dir.join(".codex/AGENTS.md");
+    let block = fs::read_to_string(&agents).unwrap();
+    let doctor = || {
+        let before = home.snapshot(".");
+        let output = home.doctor().output().unwrap();
+        assert_eq!(home.snapshot("."), before, "doctor is read-only");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let line = |text: &str, level: &str| {
+        text.lines()
+            .find(|line| line.starts_with(level) && line.contains("Codex reads at most"))
+            .unwrap_or_else(|| panic!("{text}"))
+            .to_owned()
+    };
+
+    let under = line(&doctor(), "ok");
+    assert!(
+        under.contains("32 KiB of AGENTS.md by default (its docs)"),
+        "{under}"
+    );
+    assert!(under.contains("the Cairn block starts at"), "{under}");
+
+    fs::write(&agents, format!("{block}{}", "x".repeat(32 * 1024))).unwrap();
+    let over = line(&doctor(), "warn");
+    assert!(
+        over.contains("32 KiB of AGENTS.md by default (its docs)"),
+        "{over}"
+    );
+    assert!(over.contains("the Cairn block starts at 0 bytes"), "{over}");
+
+    fs::write(&agents, format!("{}{block}", "y".repeat(35 * 1024))).unwrap();
+    let past = line(&doctor(), "warn");
+    assert!(
+        past.contains("this file is") && past.contains("the Cairn block starts at 35 KiB"),
+        "{past}"
+    );
+
+    let config = home.dir.join(".codex/config.toml");
+    let existing = fs::read_to_string(&config).unwrap();
+    // A key after the MCP table would belong to that table. The documented key is top-level.
+    fs::write(
+        &config,
+        format!("project_doc_max_bytes = 65536\n{existing}"),
+    )
+    .unwrap();
+    let raised = line(&doctor(), "ok");
+    assert!(
+        raised.contains("64 KiB of AGENTS.md (project_doc_max_bytes in its config)"),
+        "{raised}"
+    );
+}
+
+#[test]
 fn doctor_checks_the_claude_index_unless_native_memory_is_kept() {
     let home = Home::new("doctor-claude-memory", false);
     let profile = home.dir.join("custom claude");

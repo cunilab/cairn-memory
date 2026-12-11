@@ -371,7 +371,7 @@ def run_save_scenario(name, server_exe, cairn, model_dir):
             except subprocess.TimeoutExpired:
                 server.kill()
         if container:
-            subprocess.run(["docker", "rm", "-f", container], capture_output=True)
+            subprocess.run(["docker", "rm", "-fv", container], capture_output=True)
         shutil.rmtree(work, ignore_errors=True)
 
 
@@ -580,7 +580,7 @@ def main():
             except subprocess.TimeoutExpired:
                 server.kill()  # still clean up the container and temp dir below
         if container:
-            subprocess.run(["docker", "rm", "-f", container], capture_output=True)
+            subprocess.run(["docker", "rm", "-fv", container], capture_output=True)
         shutil.rmtree(work)
 
 

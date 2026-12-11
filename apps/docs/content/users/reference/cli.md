@@ -51,7 +51,7 @@ cairn --version
 
 ### Diagnostics and execution details
 
-- **`doctor`**: Runs health checks on configuration, network, semantic search, project attachment, and agent integrations. Prints `ok|warn|fail` lines and exits `1` on any failure.
+- **`doctor`**: Runs health checks on configuration, network, semantic search, project attachment, and agent integrations. For Codex, Claude Code and Antigravity it also measures the instruction file against the length that agent documents it will read. Prints `ok|warn|fail` lines and exits `1` on any failure. Doctor changes no file.
 - **`hook`**: Low-level capture and injection runner executed by host agents ([Agent hooks](../../technical/hooks/index.md)).
 - **`init --about`**: Sets the one-line project description (`about`), at most 240 bytes. Cairn redacts it. Any member can set it, and the last write wins. A name that starts with `E2E ` is a test project.
 - **`get --detail`**: Reads extra context in `detail`. The summary stays short.

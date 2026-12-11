@@ -956,12 +956,26 @@ fn summary_next(step: &str) -> String {
     clip(&labelled, NEXT_SUMMARY_MAX)
 }
 
+fn ends_with_stop(text: &str) -> bool {
+    matches!(text.chars().next_back(), Some('.' | '!' | '?'))
+}
+
 fn join_summary(parts: &[String]) -> String {
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!("{}.", parts.join(". "))
+    let mut joined = String::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            if ends_with_stop(&parts[index - 1]) {
+                joined.push(' ');
+            } else {
+                joined.push_str(". ");
+            }
+        }
+        joined.push_str(part);
     }
+    if !joined.is_empty() && !ends_with_stop(&joined) {
+        joined.push('.');
+    }
+    joined
 }
 
 /// The longest prefix of `parts` that fits in `max_chars`. Later parts are lower priority.
@@ -1764,6 +1778,35 @@ mod tests {
         let detail = handoff.detail.expect("uncut source");
         assert!(detail.chars().count() > handoff.summary.chars().count());
         assert!(detail.contains("Last activity: 2026-09-21"), "{detail}");
+    }
+
+    #[test]
+    fn handoff_next_step_does_not_gain_a_second_stop() {
+        let marked = |step: &str| {
+            distill(&[
+                prompt("p1", "Leave the developer handoff in place"),
+                edit("e1", "src/a.rs"),
+                assistant("a1", &format!("Next: {step}")),
+            ])
+            .handoff
+            .expect("handoff")
+            .summary
+        };
+        let period = marked("leave the developer handoff in place.");
+        assert!(
+            period.contains("Next: leave the developer handoff in place. "),
+            "{period}"
+        );
+        assert!(!period.contains("place.."), "{period}");
+        let bang = marked("ship it!");
+        assert!(bang.contains("Next: ship it! "), "{bang}");
+        assert!(!bang.contains("it!."), "{bang}");
+        let question = marked("ship it?");
+        assert!(question.contains("Next: ship it? "), "{question}");
+        assert!(!question.contains("it?."), "{question}");
+        // A step with no stop still gets exactly one.
+        let plain = marked("ship it");
+        assert!(plain.contains("Next: ship it. "), "{plain}");
     }
 
     #[test]

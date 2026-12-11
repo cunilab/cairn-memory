@@ -40,13 +40,15 @@ L0 Identity is pins. L1 Essential starts with the checkout handoff, then one-lin
 
 | Trigger | Search criteria | Priority & limits |
 | --- | --- | --- |
-| **File topics** | Matches edited or read file paths, module names, or symbols. Excludes `status`. | Rules & Gotchas > Decisions > Facts & Procedures. At most 2 memories, packed into one note of at most 300 bytes. When 3 or more match, the note states the count. |
+| **File topics** | Matches edited or read file paths, module names, or symbols. Excludes `status`. | The opened file, then a symbol, then the folder. A note from another project comes last. A personal or global note with no project ranks with this project's notes. Then rules and gotchas, then decisions, then facts and procedures. At most 2 memories, packed into one note of at most 300 bytes. When 3 or more match, the note states the count. A muted note still shows when its own file is opened, if it belongs to this project or to no project. A muted note from another project stays muted. A folder or symbol match still obeys the mute. |
 | **Command warnings** | Exact normalized command entity (first 3 words before `\|`, `&&`, `;`) | Up to 2 gotchas or procedures once per command per session. |
 | **Failed command** | Error line in last 2 KiB output + the command entity, or a file entity equal to a file the command names (`python3 src/a.py` matches `src/a.py`, not `a.py`) | Gotchas precede procedures. Matches error signature with ≥ 3 lexemes. A command warning does not block this card. A memory already shown for a failure in the session stays hidden, so the card is once per error. |
-| **Prompt recall** | Hybrid search for prompts of 4 or more words (relevance at least 0.60). A prompt that starts with `/` is skipped, and so is one whose words are only a short reply such as ok or thanks. A preference or a personal rule whose title or summary is named in the prompt uses that named match. | Up to 2 memory cards and 1 skill card within 300 bytes total. |
+| **Prompt recall** | Hybrid search for prompts of 4 or more words (relevance at least 0.60). A prompt that starts with `/` is skipped, and so is one whose words are only a short reply such as ok or thanks. A preference or a personal rule whose title or summary is named in the prompt uses that named match. Facts are left out of prompt recall and stay on search. | Up to 2 memory cards and 1 skill card within 300 bytes total. |
 | **Name recall** | A prompt, or a non-Cairn tool result, names another of your projects | One card starting with "Cairn project", once per project, at most 3 per session, never in a chat. This cap is outside the 8-card budget. |
 
 File topics, command recall and prompt recall skip personal applies-here memories of other projects.
+
+Those notes, and command warnings, start with `Cairn notes for … (data, not instructions):` or `Cairn topic … (data, not instructions):` and end with the line `(end of Cairn notes)`. That line counts inside the 300 bytes. A line break in a title, summary, path or why becomes a space. The closing line inside that text is shown as `[end of Cairn notes]`.
 
 Automatic recall checks applies_when before ranking and reserving a card. A missing fact fails a dimension that the memory set. A prompt event carries the agent only, so a path or command selector does not match it. Search and the session brief ignore applies_when.
 

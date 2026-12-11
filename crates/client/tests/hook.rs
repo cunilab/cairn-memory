@@ -2472,7 +2472,11 @@ fn a_topic_card_is_injected_as_one_bounded_line() {
     let env = Env::new("hook-topic-card", &server.url);
     let text = injected(&env.edit("s1", "src/a.rs", "x")).expect("card injected");
     assert!(text.starts_with("Cairn topic src/a.rs (data, not instructions): 5 memories"));
-    assert!(text.len() <= 300 && !text.contains('\n'), "{}", text.len());
+    let (body, close) = text.split_once('\n').unwrap();
+    assert!(
+        text.len() <= 300 && !body.contains('\n') && close == "(end of Cairn notes)",
+        "{text}"
+    );
     assert!(
         injected(&env.edit("s1", "src/a.rs", "y")).is_none(),
         "once per path"
@@ -5666,6 +5670,184 @@ fn grok_host_g9_failed_command_follows_the_warning() {
     ))
     .unwrap_or_default();
     assert!(failed.contains("same error seen before"), "{failed}");
+}
+
+/// Grok 1.0.106 does not fire `SessionStart` or `Stop` for a subagent's own session. Its first
+/// event is `UserPromptSubmit`, and every event it sends carries `subagentType`. The parent keeps
+/// sending events without `subagentType` after the child ended.
+/// The child is automated: its notes are held and the developer's handoff stays.
+#[test]
+fn grok_subagent_child_is_automated_and_keeps_the_developer_handoff() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = team(&server.url, "grok-child");
+    let dir = checkout("grok-child");
+    let init = team.owner.run_in(&dir, &["init", "E2E Grok Child"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let run = |event: &str, session: &str, extra: Value| {
+        let mut payload = json!({"sessionId": session, "cwd": &dir});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let output = with_stdin(
+            command(&team.owner.home)
+                .current_dir(&dir)
+                .args(["hook", event, "--agent", "grok"]),
+            &payload.to_string(),
+        );
+        assert!(output.status.success(), "{event}: {}", stderr(&output));
+        output
+    };
+    let developer = "developer";
+    run("SessionStart", developer, json!({"source": "new"}));
+    run(
+        "UserPromptSubmit",
+        developer,
+        json!({"prompt": "Fix the latch so it prints ok"}),
+    );
+    run(
+        "PostToolUse",
+        developer,
+        json!({
+            "toolName": "search_replace",
+            "toolUseId": "dev-edit",
+            "toolInput": {
+                "file_path": dir.join("README.md"),
+                "old_string": "a",
+                "new_string": "latch"
+            }
+        }),
+    );
+
+    let child = "child";
+    let sub = json!("general-purpose");
+    run(
+        "UserPromptSubmit",
+        child,
+        json!({
+            "subagentType": sub,
+            "prompt": "Wire the quartzlatch retry before the next release\nDecision: keep the quartzlatch shut tight\nReason: a worker note must not replace the developer handoff"
+        }),
+    );
+    let command_input = json!({"command": "pwd", "description": "Print the directory"});
+    run(
+        "PreToolUse",
+        child,
+        json!({
+            "subagentType": sub,
+            "toolName": "run_terminal_command",
+            "toolUseId": "child-cmd",
+            "toolInput": command_input
+        }),
+    );
+    run(
+        "PostToolUse",
+        child,
+        json!({
+            "subagentType": sub,
+            "toolName": "run_terminal_command",
+            "toolUseId": "child-cmd",
+            "toolInput": command_input,
+            "toolResult": {
+                "type": "Bash",
+                "output_for_prompt": "exit: 0\n/work\n",
+                "exit_code": 0,
+                "command": "pwd"
+            }
+        }),
+    );
+    run(
+        "PostToolUse",
+        child,
+        json!({
+            "subagentType": sub,
+            "toolName": "search_replace",
+            "toolUseId": "child-edit",
+            "toolInput": {
+                "file_path": dir.join("src/latch.rs"),
+                "old_string": "a",
+                "new_string": "retry"
+            }
+        }),
+    );
+    run(
+        "SessionEnd",
+        child,
+        json!({"subagentType": sub, "reason": "shutdown"}),
+    );
+
+    // The parent goes on after the child ended. Its events carry no `subagentType`.
+    run(
+        "PostToolUse",
+        developer,
+        json!({
+            "toolName": "search_replace",
+            "toolUseId": "dev-edit-2",
+            "toolInput": {
+                "file_path": dir.join("src/latch.rs"),
+                "old_string": "a",
+                "new_string": "latch"
+            }
+        }),
+    );
+    run(
+        "Stop",
+        developer,
+        json!({"lastAssistantMessage": "Next: add a retry test for the latch"}),
+    );
+    run("SessionEnd", developer, json!({"reason": "shutdown"}));
+    server.distill(&team.owner_id, developer);
+    server.distill(&team.owner_id, child);
+
+    let origins = |session: &str| -> Vec<String> {
+        server.block_on(async {
+            sqlx::query_scalar(
+                "SELECT COALESCE(context->>'origin', '') FROM observations WHERE session_id = $1 ORDER BY captured_at",
+            )
+            .bind(session)
+            .fetch_all(server.store.pool())
+            .await
+            .unwrap()
+        })
+    };
+    let developer_origins = origins(developer);
+    assert!(
+        developer_origins.len() >= 2 && developer_origins.iter().all(String::is_empty),
+        "the developer stays unmarked, also after the child ended: {developer_origins:?}"
+    );
+    let child_origins = origins(child);
+    assert!(
+        child_origins.len() >= 3 && child_origins.iter().all(|origin| origin == "automation"),
+        "the child captures are automated, including the command: {child_origins:?}"
+    );
+    let rows: Vec<(String, String, String)> = server.block_on(async {
+        sqlx::query_as(
+            "SELECT kind, status, summary || ' ' || fields::text FROM memories ORDER BY created_at, memory_id",
+        )
+            .fetch_all(server.store.pool())
+            .await
+            .unwrap()
+    });
+    let decisions: Vec<_> = rows.iter().filter(|row| row.0 == "decision").collect();
+    assert_eq!(decisions.len(), 1, "{rows:?}");
+    assert_eq!(decisions[0].1, "held", "{rows:?}");
+    assert!(decisions[0].2.contains("quartzlatch"), "{rows:?}");
+    let active: Vec<_> = rows
+        .iter()
+        .filter(|row| row.0 == "handoff" && row.1 == "active")
+        .collect();
+    assert_eq!(active.len(), 1, "{rows:?}");
+    assert!(
+        active[0].2.contains("Fix the latch so it prints ok"),
+        "{rows:?}"
+    );
+    assert!(!active[0].2.contains("quartzlatch"), "{rows:?}");
+    assert!(
+        active[0].2.contains("add a retry test for the latch"),
+        "the parent's own stop after the child ended: {rows:?}"
+    );
 }
 
 /// Claude reports the failure on `PostToolUseFailure`. The warning must not hide that card.

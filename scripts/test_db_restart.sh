@@ -33,7 +33,7 @@ stop_server() {
 
 cleanup() {
   stop_server
-  docker rm -f "$container" >/dev/null 2>&1 || true
+  docker rm -fv "$container" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -42,7 +42,7 @@ if [ ! -x "$bin" ]; then
   cargo build -q -p cairn-server --manifest-path "$root/Cargo.toml"
 fi
 
-docker rm -f "$container" >/dev/null 2>&1 || true
+docker rm -fv "$container" >/dev/null 2>&1 || true
 docker run -d --name "$container" \
   -e POSTGRES_USER=cairn -e POSTGRES_PASSWORD=cairn \
   -p "127.0.0.1:${pg_port}:5432" \

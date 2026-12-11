@@ -1324,9 +1324,11 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
             &device,
         )
         .await;
-    assert!(!topic.to_string().contains("Sol means"), "{topic}");
+    // Prompt recall and the brief stay muted. The opened file still shows its own note.
+    assert!(topic.to_string().contains("Sol means"), "{topic}");
     let before = app.get(&format!("memories/{id}"), &admin).await;
-    assert_eq!(before["usage"]["pushed"], 3);
+    // The file topic is a push, so the three prompt pushes become four.
+    assert_eq!(before["usage"]["pushed"], 4);
     assert_eq!(before["usage"]["push_used"], 0);
     let records: i64 = sqlx::query_scalar("SELECT count(*) FROM lookup_log")
         .fetch_one(app.db.store.pool())
@@ -1362,7 +1364,7 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
             .contains("Sol means")
     );
     let view = app.get(&format!("memories/{id}"), &admin).await;
-    assert_eq!(view["usage"]["pushed"], 4);
+    assert_eq!(view["usage"]["pushed"], 5);
     assert_eq!(view["usage"]["push_used"], 2);
     assert_eq!(view["trust_level"], before["trust_level"]);
 

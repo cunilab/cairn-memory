@@ -1533,7 +1533,7 @@ impl Store {
                FROM memories m
                JOIN entities e ON e.memory_id = m.memory_id
                LEFT JOIN usage u ON u.memory_id = m.memory_id
-              WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND {unmuted} AND m.kind NOT IN ('handoff','status')
+              WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND m.kind NOT IN ('handoff','status')
                 AND m.memory_id <> ALL($6){}
                 AND ($8::text IS NULL OR m.scope <> 'project' OR m.project_id = $3)
                 AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $3)
@@ -1542,11 +1542,16 @@ impl Store {
                          AND (m.scope <> 'project' OR m.project_id = $3)))
                 AND cairn_applies_when(m.applies_when, $9, $10, $11)
               GROUP BY m.memory_id
-              ORDER BY CASE WHEN m.kind IN ('rule', 'gotcha') THEN 0
+              HAVING (bool_or(e.kind = 'file' AND e.name = $2) AND (m.project_id IS NULL OR m.project_id = $3))
+                  OR {unmuted}
+              ORDER BY (m.project_id IS NOT NULL AND m.project_id IS DISTINCT FROM $3) ASC,
+                       CASE WHEN bool_or(e.kind = 'file') THEN 0
+                            WHEN bool_or(e.kind = 'symbol') THEN 1
+                            ELSE 2 END,
+                       CASE WHEN m.kind IN ('rule', 'gotcha') THEN 0
                             WHEN m.kind = 'decision' THEN 1
                             WHEN m.kind IN ('fact', 'procedure') THEN 2 ELSE 3 END,
                        coalesce(max(u.helpful), 0) DESC, m.updated_at DESC,
-                       bool_or(e.kind = 'file') DESC,
                        (m.project_id IS NOT NULL AND m.project_id = $3) DESC,
                        m.memory_id
               LIMIT $7",

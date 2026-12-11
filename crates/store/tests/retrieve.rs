@@ -1659,6 +1659,493 @@ async fn topic_ranks_kind_then_votes_then_recency_and_matches_symbols() {
     db.finish().await;
 }
 
+fn topic_save(kind: &str, scope: &str, title: &str) -> cairn_core::memory::SaveInput {
+    let fields = match kind {
+        "gotcha" => serde_json::json!({
+            "symptom": "the folder note fills the slot",
+            "cause": "the opened file ranks after kind",
+            "fix": "rank the opened file first"
+        }),
+        "decision" => serde_json::json!({"context": "which note the opened file shows"}),
+        _ => serde_json::json!({}),
+    };
+    save_input(serde_json::json!({
+        "kind": kind,
+        "scope": scope,
+        "title": title,
+        "summary": format!("{title} is stored so the topic order can be checked."),
+        "reason": "the opened file should outrank a note about its folder",
+        "fields": fields
+    }))
+}
+
+fn on_file(project: Option<&str>, file: &str) -> WorkContext {
+    WorkContext {
+        files: vec![file.to_owned()],
+        project_id: project.map(str::to_owned),
+        ..WorkContext::default()
+    }
+}
+
+async fn e2e_project(store: &cairn_store::Store, person: &str, slug: &str) -> String {
+    store
+        .init_project(
+            person,
+            &format!("github.com/acme/{slug}"),
+            Some(&format!("E2E {slug}")),
+        )
+        .await
+        .unwrap()
+        .0
+        .project_id
+}
+
+async fn topic_ids(
+    store: &cairn_store::Store,
+    person: &str,
+    path: &str,
+    context: &WorkContext,
+) -> Vec<String> {
+    let topic = store.topic(person, path, context, None).await.unwrap();
+    assert!(topic.card.is_none(), "two matches stay notes: {topic:?}");
+    topic.notes.into_iter().map(|note| note.id).collect()
+}
+
+/// A folder gotcha is newer and a higher kind. The opened file's own decision still comes first.
+#[tokio::test]
+async fn topic_ranks_an_exact_file_ahead_of_a_folder_gotcha() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("file-tier").await;
+    let project = e2e_project(store, &me, "topic-file").await;
+    let exact = store
+        .save(
+            &me,
+            topic_save("decision", "project", "Exact file decision"),
+            &on_file(Some(&project), "src/jobs/claim_batch.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let folder = store
+        .save(
+            &me,
+            topic_save("gotcha", "project", "Folder gotcha for jobs"),
+            &on_file(Some(&project), "src/jobs/retry.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let ids = topic_ids(
+        store,
+        &me,
+        "src/jobs/claim_batch.rs",
+        &on_file(Some(&project), "src/jobs/claim_batch.rs"),
+    )
+    .await;
+    assert_eq!(ids, [exact, folder]);
+    db.finish().await;
+}
+
+/// A symbol match outranks a newer folder gotcha on the same read.
+#[tokio::test]
+async fn topic_ranks_a_symbol_ahead_of_a_folder_match() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("symbol-tier").await;
+    let project = e2e_project(store, &me, "topic-symbol").await;
+    let symbol_work = WorkContext {
+        project_id: Some(project.clone()),
+        symbols: vec!["quartz_claim".into()],
+        ..WorkContext::default()
+    };
+    let symbol = store
+        .save(
+            &me,
+            topic_save("decision", "project", "Symbol claim decision"),
+            &symbol_work,
+        )
+        .await
+        .unwrap()
+        .id;
+    let folder = store
+        .save(
+            &me,
+            topic_save("gotcha", "project", "Folder gotcha beside symbol"),
+            &on_file(Some(&project), "src/jobs/retry.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let ids = topic_ids(store, &me, "src/jobs/claim_batch.rs", &symbol_work).await;
+    assert_eq!(ids, [symbol, folder]);
+    db.finish().await;
+}
+
+/// The same relative path in another project does not outrank this project's folder note.
+#[tokio::test]
+async fn topic_ranks_this_project_ahead_of_another_projects_file() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("cross-project").await;
+    let here = e2e_project(store, &me, "topic-here").await;
+    let there = e2e_project(store, &me, "topic-there").await;
+    let ours = store
+        .save(
+            &me,
+            topic_save("decision", "project", "This project folder note"),
+            &on_file(Some(&here), "src/app/other.tsx"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let theirs = store
+        .save(
+            &me,
+            topic_save("gotcha", "project", "Other project exact file"),
+            &on_file(Some(&there), "src/app/page.tsx"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let ids = topic_ids(
+        store,
+        &me,
+        "src/app/page.tsx",
+        &on_file(Some(&here), "src/app/page.tsx"),
+    )
+    .await;
+    assert_eq!(ids, [ours, theirs]);
+    db.finish().await;
+}
+
+/// A personal note saved with no project id stays ahead of a folder gotcha on the same file.
+#[tokio::test]
+async fn topic_does_not_demote_a_personal_note_on_the_exact_file() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("personal-file").await;
+    let project = e2e_project(store, &me, "topic-personal").await;
+    let personal = store
+        .save(
+            &me,
+            topic_save("decision", "personal", "Personal exact file note"),
+            &on_file(None, "src/jobs/owned.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT project_id FROM memories WHERE memory_id = $1")
+            .bind(&personal)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert!(stored.is_none());
+    let folder = store
+        .save(
+            &me,
+            topic_save("gotcha", "project", "Folder gotcha over personal"),
+            &on_file(Some(&project), "src/jobs/sibling.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let ids = topic_ids(
+        store,
+        &me,
+        "src/jobs/owned.rs",
+        &on_file(Some(&project), "src/jobs/owned.rs"),
+    )
+    .await;
+    assert_eq!(ids, [personal, folder]);
+    db.finish().await;
+}
+
+async fn mute_note(store: &cairn_store::Store, person: &str, id: &str) {
+    sqlx::query(
+        "INSERT INTO push_usage (person_id, memory_id, pushed, muted) VALUES ($1, $2, 3, true)",
+    )
+    .bind(person)
+    .bind(id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+}
+
+/// Three unused pushes mute the note. Opening its own file still shows it.
+#[tokio::test]
+async fn topic_shows_a_muted_note_on_its_own_file() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("mute-own-file").await;
+    let project = e2e_project(store, &me, "topic-mute-file").await;
+    let own = store
+        .save(
+            &me,
+            topic_save("gotcha", "project", "Muted note on its file"),
+            &on_file(Some(&project), "src/jobs/owned.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    mute_note(store, &me, &own).await;
+    let ids = topic_ids(
+        store,
+        &me,
+        "src/jobs/owned.rs",
+        &on_file(Some(&project), "src/jobs/owned.rs"),
+    )
+    .await;
+    assert_eq!(ids, [own]);
+    db.finish().await;
+}
+
+/// The own-file exception covers this project's notes and notes with no project. A muted note
+/// about the same path from another project stays muted; an unmuted one still shows, last.
+#[tokio::test]
+async fn topic_own_file_mute_exception_stops_at_the_project() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("mute-project-reader").await;
+    let other = db.person("mute-project-stranger").await;
+    let a = e2e_project(store, &me, "topic-mute-a").await;
+    let b = e2e_project(store, &me, "topic-mute-b").await;
+    let path = "package.json";
+    let save = |person: &str, kind: &str, scope: &str, title: &str, project: Option<&str>| {
+        let (person, input, work) = (
+            person.to_owned(),
+            topic_save(kind, scope, title),
+            on_file(project, path),
+        );
+        async move { store.save(&person, input, &work).await.unwrap().id }
+    };
+    let a_muted = save(
+        &me,
+        "gotcha",
+        "project",
+        "Muted note in project A",
+        Some(&a),
+    )
+    .await;
+    let free_muted = save(
+        &me,
+        "decision",
+        "personal",
+        "Muted note with no project",
+        None,
+    )
+    .await;
+    let b_muted = save(
+        &me,
+        "gotcha",
+        "project",
+        "Muted note in project B",
+        Some(&b),
+    )
+    .await;
+    let b_open = save(
+        &me,
+        "decision",
+        "project",
+        "Unmuted note in project B",
+        Some(&b),
+    )
+    .await;
+    let hidden = save(
+        &other,
+        "gotcha",
+        "personal",
+        "Someone else's muted note",
+        None,
+    )
+    .await;
+    for id in [&a_muted, &free_muted, &b_muted, &hidden] {
+        mute_note(store, &me, id).await;
+    }
+
+    // Three notes show, so the reader gets a card for the first two. B's muted note is not one.
+    let from_a = store
+        .topic(&me, path, &on_file(Some(&a), path), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        from_a.memory_ids,
+        [a_muted, free_muted.clone()],
+        "{from_a:?}"
+    );
+    let card = from_a.card.expect("three notes make a card");
+    assert!(card.contains(": 3 memories"), "{card}");
+
+    // With no project, only the note with no project keeps the exception; B's open note is last.
+    let none = store
+        .topic(&me, path, &on_file(None, path), None)
+        .await
+        .unwrap();
+    assert!(none.card.is_none(), "{none:?}");
+    assert_eq!(none.memory_ids, [free_muted, b_open]);
+    db.finish().await;
+}
+
+/// A muted note on the opened file leads the card, and only the notes shown are charged a push.
+#[tokio::test]
+async fn topic_card_leads_with_a_muted_own_file_note_and_charges_only_what_it_shows() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("mute-card").await;
+    let project = e2e_project(store, &me, "topic-mute-card").await;
+    let path = "src/jobs/owned.rs";
+    let own = store
+        .save(
+            &me,
+            topic_save("decision", "project", "Muted own-file decision"),
+            &on_file(Some(&project), path),
+        )
+        .await
+        .unwrap()
+        .id;
+    let mut gotchas = Vec::new();
+    for (title, file) in [
+        ("Newer folder gotcha one", "src/jobs/a.rs"),
+        ("Newer folder gotcha two", "src/jobs/b.rs"),
+    ] {
+        let id = store
+            .save(
+                &me,
+                topic_save("gotcha", "project", title),
+                &on_file(Some(&project), file),
+            )
+            .await
+            .unwrap()
+            .id;
+        gotchas.push(id);
+    }
+    mute_note(store, &me, &own).await;
+    let who = me.as_str();
+    let pushed = |id: String| async move {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT pushed FROM push_usage WHERE person_id = $1 AND memory_id = $2",
+        )
+        .bind(who)
+        .bind(id)
+        .fetch_optional(store.pool())
+        .await
+        .unwrap()
+    };
+    let work = on_file(Some(&project), path);
+    let lead = ": 3 memories \u{2014} decision Muted own-file decision";
+
+    // A full budget shows two notes: the own file first, then the newest folder note.
+    let topic = store
+        .topic(&me, path, &work, Some("card-full"))
+        .await
+        .unwrap();
+    let card = topic.card.expect("three candidates make a card");
+    assert!(card.contains(lead), "{card}");
+    assert_eq!(topic.memory_ids, [own.clone(), gotchas[1].clone()]);
+    assert_eq!(pushed(own.clone()).await, Some(4));
+    assert_eq!(pushed(gotchas[1].clone()).await, Some(1));
+    assert_eq!(
+        pushed(gotchas[0].clone()).await,
+        None,
+        "not shown, not charged"
+    );
+
+    // A session with one slot left shows the own file note alone.
+    let fillers = {
+        let mut ids = Vec::new();
+        for i in 0..7 {
+            let id = store
+                .save(
+                    &me,
+                    topic_save("gotcha", "project", &format!("Filler note {i}")),
+                    &on_file(Some(&project), &format!("src/other/f{i}.rs")),
+                )
+                .await
+                .unwrap()
+                .id;
+            ids.push(id);
+        }
+        ids
+    };
+    sqlx::query(
+        "INSERT INTO session_shown (person_id, session_id, memory_id, source)
+         SELECT $1, 'card-tight', id, 'recall' FROM unnest($2::text[]) AS id",
+    )
+    .bind(&me)
+    .bind(&fillers)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let topic = store
+        .topic(&me, path, &work, Some("card-tight"))
+        .await
+        .unwrap();
+    let card = topic.card.expect("three candidates make a card");
+    assert!(card.contains(lead), "{card}");
+    assert_eq!(topic.memory_ids, std::slice::from_ref(&own));
+    assert_eq!(pushed(own).await, Some(5));
+    assert_eq!(pushed(gotchas[1].clone()).await, Some(1));
+    assert_eq!(pushed(gotchas[0].clone()).await, None);
+    db.finish().await;
+}
+
+/// A muted note stays hidden when the opened path matches only its folder or a symbol.
+#[tokio::test]
+async fn topic_hides_a_muted_note_matched_only_by_folder_or_symbol() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("mute-folder").await;
+    let project = e2e_project(store, &me, "topic-mute-folder").await;
+    let folder = store
+        .save(
+            &me,
+            topic_save("gotcha", "project", "Muted folder gotcha"),
+            &on_file(Some(&project), "src/jobs/sibling.rs"),
+        )
+        .await
+        .unwrap()
+        .id;
+    let symbol_work = WorkContext {
+        project_id: Some(project.clone()),
+        symbols: vec!["quartz_claim".into()],
+        ..WorkContext::default()
+    };
+    let symbol = store
+        .save(
+            &me,
+            topic_save("decision", "project", "Muted symbol decision"),
+            &symbol_work,
+        )
+        .await
+        .unwrap()
+        .id;
+    mute_note(store, &me, &folder).await;
+    mute_note(store, &me, &symbol).await;
+    let topic = store
+        .topic(&me, "src/jobs/owned.rs", &symbol_work, None)
+        .await
+        .unwrap();
+    assert!(topic.notes.is_empty() && topic.card.is_none(), "{topic:?}");
+    db.finish().await;
+}
+
 #[tokio::test]
 async fn gate_drops_a_one_word_match_and_keeps_a_covered_one() {
     let Some(db) = TestDb::new().await else {

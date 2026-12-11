@@ -116,6 +116,20 @@
       "files": ["src/jobs/lock.rs"]
     },
     {
+      "key": "harbor-shared",
+      "place": "harbor",
+      "kind": "decision",
+      "title": "Harbor owns the shared note",
+      "summary": "notes/shared.md records the harbor choice for this path.",
+      "reason": "The harbor checkout is the one the agent has open.",
+      "fields": {
+        "context": "Two projects use one relative path.",
+        "alternatives": ["A wharf note"],
+        "consequences": "The harbor note is the one to show."
+      },
+      "files": ["notes/shared.md"]
+    },
+    {
       "key": "wharf-jitter",
       "place": "wharf",
       "kind": "decision",
@@ -127,6 +141,20 @@
         "alternatives": ["A fixed delay"],
         "consequences": "Each wharf retry waits a random time."
       }
+    },
+    {
+      "key": "wharf-shared",
+      "place": "wharf",
+      "kind": "gotcha",
+      "title": "Wharf copy of the shared note",
+      "summary": "notes/shared.md on wharf describes a different failure mode.",
+      "reason": "The wharf copy was saved later and would look newer.",
+      "fields": {
+        "symptom": "The shared path shows the wrong project.",
+        "cause": "The newer gotcha outranked the checkout.",
+        "fix": "Rank the checkout project first."
+      },
+      "files": ["notes/shared.md"]
     },
     {
       "key": "time-jan",
@@ -267,6 +295,38 @@
       "gold": [],
       "never": ["outsider-secret"],
       "hook": {"event": "UserPromptSubmit", "prompt": "zephyr vault passphrase rotation steps"}
+    },
+    {
+      "id": "c12",
+      "kind": "symbol_vs_module",
+      "query": "quartz_claim",
+      "gold": ["symbol-claim"],
+      "hook": {
+        "event": "PostToolUse",
+        "tool_name": "Edit",
+        "tool_input": {"file_path": "src/jobs/edit_claim.rs", "old_string": "a", "new_string": "let row = quartz_claim();"},
+        "tool_response": {"success": true}
+      }
+    },
+    {
+      "id": "c13",
+      "kind": "cross_project_path",
+      "query": "notes/shared.md",
+      "gold": ["harbor-shared"],
+      "forbid_win": ["wharf-shared"],
+      "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "notes/shared.md"}}
+    },
+    {
+      "id": "c14",
+      "kind": "own_file_after_mute",
+      "query": "src/jobs/quartz_queue.rs",
+      "gold": ["file-quartz"],
+      "setup_reads": [
+        "src/jobs/unrelated_astronomy.rs",
+        "src/jobs/unrelated_bakery.rs",
+        "src/jobs/unrelated_cinema.rs"
+      ],
+      "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "src/jobs/quartz_queue.rs"}}
     }
   ],
   "weak_queries": [
