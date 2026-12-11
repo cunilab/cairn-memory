@@ -1999,6 +1999,111 @@ async fn topic_own_file_mute_exception_stops_at_the_project() {
     db.finish().await;
 }
 
+/// A muted note on the opened file leads the card, and only the notes shown are charged a push.
+#[tokio::test]
+async fn topic_card_leads_with_a_muted_own_file_note_and_charges_only_what_it_shows() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("mute-card").await;
+    let project = e2e_project(store, &me, "topic-mute-card").await;
+    let path = "src/jobs/owned.rs";
+    let own = store
+        .save(
+            &me,
+            topic_save("decision", "project", "Muted own-file decision"),
+            &on_file(Some(&project), path),
+        )
+        .await
+        .unwrap()
+        .id;
+    let mut gotchas = Vec::new();
+    for (title, file) in [
+        ("Newer folder gotcha one", "src/jobs/a.rs"),
+        ("Newer folder gotcha two", "src/jobs/b.rs"),
+    ] {
+        let id = store
+            .save(
+                &me,
+                topic_save("gotcha", "project", title),
+                &on_file(Some(&project), file),
+            )
+            .await
+            .unwrap()
+            .id;
+        gotchas.push(id);
+    }
+    mute_note(store, &me, &own).await;
+    let who = me.as_str();
+    let pushed = |id: String| async move {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT pushed FROM push_usage WHERE person_id = $1 AND memory_id = $2",
+        )
+        .bind(who)
+        .bind(id)
+        .fetch_optional(store.pool())
+        .await
+        .unwrap()
+    };
+    let work = on_file(Some(&project), path);
+    let lead = ": 3 memories \u{2014} decision Muted own-file decision";
+
+    // A full budget shows two notes: the own file first, then the newest folder note.
+    let topic = store
+        .topic(&me, path, &work, Some("card-full"))
+        .await
+        .unwrap();
+    let card = topic.card.expect("three candidates make a card");
+    assert!(card.contains(lead), "{card}");
+    assert_eq!(topic.memory_ids, [own.clone(), gotchas[1].clone()]);
+    assert_eq!(pushed(own.clone()).await, Some(4));
+    assert_eq!(pushed(gotchas[1].clone()).await, Some(1));
+    assert_eq!(
+        pushed(gotchas[0].clone()).await,
+        None,
+        "not shown, not charged"
+    );
+
+    // A session with one slot left shows the own file note alone.
+    let fillers = {
+        let mut ids = Vec::new();
+        for i in 0..7 {
+            let id = store
+                .save(
+                    &me,
+                    topic_save("gotcha", "project", &format!("Filler note {i}")),
+                    &on_file(Some(&project), &format!("src/other/f{i}.rs")),
+                )
+                .await
+                .unwrap()
+                .id;
+            ids.push(id);
+        }
+        ids
+    };
+    sqlx::query(
+        "INSERT INTO session_shown (person_id, session_id, memory_id, source)
+         SELECT $1, 'card-tight', id, 'recall' FROM unnest($2::text[]) AS id",
+    )
+    .bind(&me)
+    .bind(&fillers)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let topic = store
+        .topic(&me, path, &work, Some("card-tight"))
+        .await
+        .unwrap();
+    let card = topic.card.expect("three candidates make a card");
+    assert!(card.contains(lead), "{card}");
+    assert_eq!(topic.memory_ids, std::slice::from_ref(&own));
+    assert_eq!(pushed(own).await, Some(5));
+    assert_eq!(pushed(gotchas[1].clone()).await, Some(1));
+    assert_eq!(pushed(gotchas[0].clone()).await, None);
+    db.finish().await;
+}
+
 /// A muted note stays hidden when the opened path matches only its folder or a symbol.
 #[tokio::test]
 async fn topic_hides_a_muted_note_matched_only_by_folder_or_symbol() {

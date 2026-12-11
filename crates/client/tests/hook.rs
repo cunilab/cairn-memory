@@ -5672,8 +5672,9 @@ fn grok_host_g9_failed_command_follows_the_warning() {
     assert!(failed.contains("same error seen before"), "{failed}");
 }
 
-/// Grok 1.0.106 does not fire `SessionStart` for a subagent's own session.
-/// `UserPromptSubmit` carries `subagentType`. A later command event does not.
+/// Grok 1.0.106 does not fire `SessionStart` or `Stop` for a subagent's own session. Its first
+/// event is `UserPromptSubmit`, and every event it sends carries `subagentType`. The parent keeps
+/// sending events without `subagentType` after the child ended.
 /// The child is automated: its notes are held and the developer's handoff stays.
 #[test]
 fn grok_subagent_child_is_automated_and_keeps_the_developer_handoff() {
@@ -5719,30 +5720,36 @@ fn grok_subagent_child_is_automated_and_keeps_the_developer_handoff() {
             }
         }),
     );
-    run(
-        "Stop",
-        developer,
-        json!({"lastAssistantMessage": "Next: add a retry test for the latch"}),
-    );
-    run("SessionEnd", developer, json!({"reason": "shutdown"}));
-    server.distill(&team.owner_id, developer);
 
     let child = "child";
+    let sub = json!("general-purpose");
     run(
         "UserPromptSubmit",
         child,
         json!({
-            "subagentType": "general-purpose",
+            "subagentType": sub,
             "prompt": "Wire the quartzlatch retry before the next release\nDecision: keep the quartzlatch shut tight\nReason: a worker note must not replace the developer handoff"
+        }),
+    );
+    let command_input = json!({"command": "pwd", "description": "Print the directory"});
+    run(
+        "PreToolUse",
+        child,
+        json!({
+            "subagentType": sub,
+            "toolName": "run_terminal_command",
+            "toolUseId": "child-cmd",
+            "toolInput": command_input
         }),
     );
     run(
         "PostToolUse",
         child,
         json!({
+            "subagentType": sub,
             "toolName": "run_terminal_command",
             "toolUseId": "child-cmd",
-            "toolInput": {"command": "pwd"},
+            "toolInput": command_input,
             "toolResult": {
                 "type": "Bash",
                 "output_for_prompt": "exit: 0\n/work\n",
@@ -5755,6 +5762,7 @@ fn grok_subagent_child_is_automated_and_keeps_the_developer_handoff() {
         "PostToolUse",
         child,
         json!({
+            "subagentType": sub,
             "toolName": "search_replace",
             "toolUseId": "child-edit",
             "toolInput": {
@@ -5764,21 +5772,33 @@ fn grok_subagent_child_is_automated_and_keeps_the_developer_handoff() {
             }
         }),
     );
-    let stop = run(
-        "Stop",
-        child,
-        json!({"lastAssistantMessage": "Next: leave the developer handoff in place."}),
-    );
-    assert!(
-        blocked(&stop).is_none(),
-        "a child stop must not ask: {}",
-        String::from_utf8_lossy(&stop.stdout)
-    );
     run(
         "SessionEnd",
         child,
-        json!({"subagentType": "general-purpose", "reason": "shutdown"}),
+        json!({"subagentType": sub, "reason": "shutdown"}),
     );
+
+    // The parent goes on after the child ended. Its events carry no `subagentType`.
+    run(
+        "PostToolUse",
+        developer,
+        json!({
+            "toolName": "search_replace",
+            "toolUseId": "dev-edit-2",
+            "toolInput": {
+                "file_path": dir.join("src/latch.rs"),
+                "old_string": "a",
+                "new_string": "latch"
+            }
+        }),
+    );
+    run(
+        "Stop",
+        developer,
+        json!({"lastAssistantMessage": "Next: add a retry test for the latch"}),
+    );
+    run("SessionEnd", developer, json!({"reason": "shutdown"}));
+    server.distill(&team.owner_id, developer);
     server.distill(&team.owner_id, child);
 
     let origins = |session: &str| -> Vec<String> {
@@ -5794,16 +5814,18 @@ fn grok_subagent_child_is_automated_and_keeps_the_developer_handoff() {
     };
     let developer_origins = origins(developer);
     assert!(
-        !developer_origins.is_empty() && developer_origins.iter().all(String::is_empty),
-        "the developer stays unmarked: {developer_origins:?}"
+        developer_origins.len() >= 2 && developer_origins.iter().all(String::is_empty),
+        "the developer stays unmarked, also after the child ended: {developer_origins:?}"
     );
     let child_origins = origins(child);
     assert!(
-        child_origins.len() >= 2 && child_origins.iter().all(|origin| origin == "automation"),
+        child_origins.len() >= 3 && child_origins.iter().all(|origin| origin == "automation"),
         "the child captures are automated, including the command: {child_origins:?}"
     );
     let rows: Vec<(String, String, String)> = server.block_on(async {
-        sqlx::query_as("SELECT kind, status, summary FROM memories ORDER BY created_at, memory_id")
+        sqlx::query_as(
+            "SELECT kind, status, summary || ' ' || fields::text FROM memories ORDER BY created_at, memory_id",
+        )
             .fetch_all(server.store.pool())
             .await
             .unwrap()
@@ -5822,6 +5844,10 @@ fn grok_subagent_child_is_automated_and_keeps_the_developer_handoff() {
         "{rows:?}"
     );
     assert!(!active[0].2.contains("quartzlatch"), "{rows:?}");
+    assert!(
+        active[0].2.contains("add a retry test for the latch"),
+        "the parent's own stop after the child ended: {rows:?}"
+    );
 }
 
 /// Claude reports the failure on `PostToolUseFailure`. The warning must not hide that card.
