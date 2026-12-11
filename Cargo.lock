@@ -203,7 +203,7 @@ name = "cairn-core"
 version = "0.1.19"
 dependencies = [
  "argon2",
- "rand 0.8.8",
+ "rand 0.9.5",
  "regex",
  "serde",
  "serde_json",
