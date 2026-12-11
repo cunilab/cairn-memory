@@ -211,7 +211,7 @@ A helpful or wrong vote. Memory votes affect confidence, and skill votes apply t
 
 ### Muting
 
-The automatic suppression of a repeatedly shown memory that goes unused. Rules and preferences are never muted. Opening a file still shows a muted note that names that file. A match on only the folder or a symbol stays muted. A search hit does not count as a use and does not revive a muted card. A `memory_get`, a helpful vote, or an agent save that supersedes the record does. [Delivery rules](users/memory/layers.md#delivery-rules-and-budgeting)
+The automatic suppression of a repeatedly shown memory that goes unused. Rules and preferences are never muted. A muted note still shows when its own file is opened, if it belongs to this project or to no project. A muted note from another project stays muted. A match on only the folder or a symbol stays muted. A search hit does not count as a use and does not revive a muted card. A `memory_get`, a helpful vote, or an agent save that supersedes the record does. [Delivery rules](users/memory/layers.md#delivery-rules-and-budgeting)
 
 ### Seen
 

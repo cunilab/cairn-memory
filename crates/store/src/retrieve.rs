@@ -1542,7 +1542,8 @@ impl Store {
                          AND (m.scope <> 'project' OR m.project_id = $3)))
                 AND cairn_applies_when(m.applies_when, $9, $10, $11)
               GROUP BY m.memory_id
-              HAVING bool_or(e.kind = 'file' AND e.name = $2) OR {unmuted}
+              HAVING (bool_or(e.kind = 'file' AND e.name = $2) AND (m.project_id IS NULL OR m.project_id = $3))
+                  OR {unmuted}
               ORDER BY (m.project_id IS NOT NULL AND m.project_id IS DISTINCT FROM $3) ASC,
                        CASE WHEN bool_or(e.kind = 'file') THEN 0
                             WHEN bool_or(e.kind = 'symbol') THEN 1

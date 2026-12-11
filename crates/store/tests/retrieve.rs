@@ -1911,6 +1911,94 @@ async fn topic_shows_a_muted_note_on_its_own_file() {
     db.finish().await;
 }
 
+/// The own-file exception covers this project's notes and notes with no project. A muted note
+/// about the same path from another project stays muted; an unmuted one still shows, last.
+#[tokio::test]
+async fn topic_own_file_mute_exception_stops_at_the_project() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("mute-project-reader").await;
+    let other = db.person("mute-project-stranger").await;
+    let a = e2e_project(store, &me, "topic-mute-a").await;
+    let b = e2e_project(store, &me, "topic-mute-b").await;
+    let path = "package.json";
+    let save = |person: &str, kind: &str, scope: &str, title: &str, project: Option<&str>| {
+        let (person, input, work) = (
+            person.to_owned(),
+            topic_save(kind, scope, title),
+            on_file(project, path),
+        );
+        async move { store.save(&person, input, &work).await.unwrap().id }
+    };
+    let a_muted = save(
+        &me,
+        "gotcha",
+        "project",
+        "Muted note in project A",
+        Some(&a),
+    )
+    .await;
+    let free_muted = save(
+        &me,
+        "decision",
+        "personal",
+        "Muted note with no project",
+        None,
+    )
+    .await;
+    let b_muted = save(
+        &me,
+        "gotcha",
+        "project",
+        "Muted note in project B",
+        Some(&b),
+    )
+    .await;
+    let b_open = save(
+        &me,
+        "decision",
+        "project",
+        "Unmuted note in project B",
+        Some(&b),
+    )
+    .await;
+    let hidden = save(
+        &other,
+        "gotcha",
+        "personal",
+        "Someone else's muted note",
+        None,
+    )
+    .await;
+    for id in [&a_muted, &free_muted, &b_muted, &hidden] {
+        mute_note(store, &me, id).await;
+    }
+
+    // Three notes show, so the reader gets a card for the first two. B's muted note is not one.
+    let from_a = store
+        .topic(&me, path, &on_file(Some(&a), path), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        from_a.memory_ids,
+        [a_muted, free_muted.clone()],
+        "{from_a:?}"
+    );
+    let card = from_a.card.expect("three notes make a card");
+    assert!(card.contains(": 3 memories"), "{card}");
+
+    // With no project, only the note with no project keeps the exception; B's open note is last.
+    let none = store
+        .topic(&me, path, &on_file(None, path), None)
+        .await
+        .unwrap();
+    assert!(none.card.is_none(), "{none:?}");
+    assert_eq!(none.memory_ids, [free_muted, b_open]);
+    db.finish().await;
+}
+
 /// A muted note stays hidden when the opened path matches only its folder or a symbol.
 #[tokio::test]
 async fn topic_hides_a_muted_note_matched_only_by_folder_or_symbol() {
