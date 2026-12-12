@@ -168,6 +168,20 @@ pub fn spawn(state: &AppState) {
             }
         }
     });
+    let recheck = state.clone();
+    tokio::spawn(async move {
+        // Once per database: the store keeps a `done` marker, so a restart does nothing.
+        match recheck.store.recheck_hidden_agent_notes().await {
+            Ok(None) => {}
+            Ok(Some((checked, promoted))) => println!(
+                "re-checked hidden agent notes: checked {checked}, promoted {promoted}, kept {}",
+                checked - promoted
+            ),
+            Err(error) => eprintln!(
+                "hidden agent note re-check failed; it retries on the next start: {error}"
+            ),
+        }
+    });
     let reconcile = state.clone();
     tokio::spawn(async move {
         if reconcile.embeddings.is_none() {

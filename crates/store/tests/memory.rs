@@ -3967,3 +3967,176 @@ async fn advice_hints_do_not_hide_a_note_from_the_file_topic_or_the_brief() {
     assert!(brief.memory_ids.contains(&rule.id), "{}", brief.text);
     db.finish().await;
 }
+
+/// The one-time re-check promotes only the agent notes that hints alone hid, and runs once.
+#[tokio::test]
+async fn the_recheck_promotes_notes_hidden_only_by_advice_and_runs_once() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("recheck").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/recheck", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let save = |value: serde_json::Value| {
+        let (me, work) = (me.clone(), work.clone());
+        async move {
+            store
+                .save_from(&me, save_input(value), &work, None)
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let hide = |id: String| async move {
+        // What 0.1.19 did: any hint made the note a candidate.
+        sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
+            .bind(&id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        id
+    };
+    let advice = hide(
+        save(serde_json::json!({
+            "kind": "rule", "title": "Never retry a billing webhook inline",
+            "summary": "Billing webhooks are retried by the queue, not by the handler.",
+            "reason": "User asked.",
+        }))
+        .await,
+    )
+    .await;
+    let weak_title = hide(
+        save(serde_json::json!({
+            "kind": "fact", "title": "Queue retries",
+            "summary": "Retries wait for the queue to drain first.",
+            "reason": "Seen twice in production before the alert existed.",
+        }))
+        .await,
+    )
+    .await;
+    let original = save(serde_json::json!({
+        "kind": "fact", "title": "Webhook handlers suppress repeat deliveries",
+        "summary": "An event ID table prevents double billing.",
+        "reason": "Providers may retry after timing out.",
+    }))
+    .await;
+    let twin = hide(
+        save(serde_json::json!({
+            "kind": "fact", "title": "Webhook handlers suppress repeat deliveries",
+            "summary": "The event ID table prevents double billing.",
+            "reason": "Providers may retry after timing out.",
+        }))
+        .await,
+    )
+    .await;
+    // Left alone: a system note, a group chat note, a Library entry, a held note, a replaced note.
+    let system = hide(
+        save(serde_json::json!({
+            "kind": "fact", "title": "Retry budgets are counted per tenant",
+            "summary": "Each tenant has its own retry budget in the queue.",
+            "reason": "Seen twice in production before the alert existed.",
+        }))
+        .await,
+    )
+    .await;
+    sqlx::query("UPDATE memories SET origin = 'system' WHERE memory_id = $1")
+        .bind(&system)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let chat = hide(
+        save(serde_json::json!({
+            "kind": "fact", "title": "Chat retries are limited to three",
+            "summary": "A chat bot retries a failed reply three times at most.",
+            "reason": "Seen twice in production before the alert existed.", "scope": "personal",
+        }))
+        .await,
+    )
+    .await;
+    sqlx::query("UPDATE memories SET chat_id_hash = repeat('a', 64) WHERE memory_id = $1")
+        .bind(&chat)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let library = save(serde_json::json!({
+        "kind": "fact", "scope": "global", "title": "Retries need a backoff and a cap",
+        "summary": "A retry loop without a cap hammers the service it waits for.",
+        "reason": "Seen in more than one outage of unrelated services.",
+    }))
+    .await;
+    let held = hide(
+        save(serde_json::json!({
+            "kind": "fact", "title": "Held notes wait for an agent save",
+            "summary": "A distilled note stays held until an agent saves it.",
+            "reason": "Seen twice in production before the alert existed.",
+        }))
+        .await,
+    )
+    .await;
+    sqlx::query("UPDATE memories SET status = 'held' WHERE memory_id = $1")
+        .bind(&held)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let replaced = hide(
+        save(serde_json::json!({
+            "kind": "fact", "title": "Replaced notes keep their text",
+            "summary": "A replaced note stays stored with its old text.",
+            "reason": "Seen twice in production before the alert existed.",
+        }))
+        .await,
+    )
+    .await;
+    sqlx::query("UPDATE memories SET status = 'superseded' WHERE memory_id = $1")
+        .bind(&replaced)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let before: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT memory_id, rank, status FROM memories ORDER BY memory_id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+
+    // advice, weak_title and twin are checked; only the advice-only note passes.
+    assert_eq!(
+        store.recheck_hidden_agent_notes().await.unwrap(),
+        Some((3, 1))
+    );
+    let after: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT memory_id, rank, status FROM memories ORDER BY memory_id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    for ((id, was, status), (_, now, status_now)) in before.iter().zip(&after) {
+        assert_eq!(status, status_now, "{id}: only the rank may change");
+        let expected = if *id == advice {
+            "normal"
+        } else {
+            was.as_str()
+        };
+        assert_eq!(now, expected, "{id}");
+    }
+    for id in [
+        &weak_title,
+        &twin,
+        &system,
+        &chat,
+        &library,
+        &held,
+        &replaced,
+    ] {
+        assert_eq!(rank(store, id).await, "candidate", "{id}");
+    }
+    assert_eq!(rank(store, &original).await, "normal");
+
+    // A restart does not run it again: a note hidden afterwards stays hidden.
+    hide(advice.clone()).await;
+    assert_eq!(store.recheck_hidden_agent_notes().await.unwrap(), None);
+    assert_eq!(rank(store, &advice).await, "candidate");
+    db.finish().await;
+}

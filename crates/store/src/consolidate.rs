@@ -31,6 +31,45 @@ pub(crate) async fn save_duplicate(
     project_id: Option<&str>,
     new: &NewMemory,
 ) -> Result<Option<(String, String)>> {
+    save_duplicate_of(
+        tx,
+        person_id,
+        project_id,
+        &Probe {
+            scope: new.scope,
+            title: &new.title,
+            summary: &new.summary,
+            identity_hash: &new.identity_hash,
+            excluded: new
+                .supersedes
+                .iter()
+                .chain(&new.contradicts)
+                .map(String::as_str)
+                .collect(),
+            chat_id_hash: new.chat_id_hash.as_ref().map(|hash| hash.as_str()),
+            branch: new.context.branch.as_deref(),
+        },
+    )
+    .await
+}
+
+/// What the duplicate check reads of a save, or of a stored note being checked again.
+pub(crate) struct Probe<'a> {
+    pub scope: Scope,
+    pub title: &'a str,
+    pub summary: &'a str,
+    pub identity_hash: &'a str,
+    pub excluded: Vec<&'a str>,
+    pub chat_id_hash: Option<&'a str>,
+    pub branch: Option<&'a str>,
+}
+
+pub(crate) async fn save_duplicate_of(
+    tx: &mut PgConnection,
+    person_id: &str,
+    project_id: Option<&str>,
+    new: &Probe<'_>,
+) -> Result<Option<(String, String)>> {
     let text = format!("{} {}", new.title, new.summary);
     let visible = visible("m", "$1");
     let matches = sqlx::query(&format!(
@@ -60,11 +99,11 @@ pub(crate) async fn save_duplicate(
     .bind(new.scope.as_str())
     .bind(project_id)
     .bind(&text)
-    .bind(&new.identity_hash)
-    .bind(new.supersedes.iter().chain(&new.contradicts).map(String::as_str).collect::<Vec<_>>())
+    .bind(new.identity_hash)
+    .bind(&new.excluded)
     .bind(SUPERSEDE_AT)
     .bind(CANDIDATES as i64)
-    .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
+    .bind(new.chat_id_hash)
     .fetch_all(tx)
     .await?;
     for row in matches {
@@ -72,7 +111,7 @@ pub(crate) async fn save_duplicate(
         let summary: String = row.try_get("summary")?;
         let branch: Option<String> = row.try_get("repo_branch")?;
         let newer = Side {
-            branch: new.context.branch.as_deref(),
+            branch: new.branch,
             origin: Origin::Agent,
         };
         // Owner and visibility were checked above. For an agent source the origin guard cannot fire.
