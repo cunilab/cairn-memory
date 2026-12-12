@@ -1470,6 +1470,7 @@ E2_METRICS = (
 )
 GENERIC_MODULES = {"src", "lib", "app", "crates", "packages"}
 _CARD_WHY = re.compile(r"\(why: (.*)\) \[([^\]]*)\]\s*$")
+_CARD_ID = re.compile(r" \(id (mem_[a-z2-7]+)\)(?: \[([^\]]*)\])?(?:; |$)")
 _SAFE_SQL = re.compile(r"^[A-Za-z0-9_./:-]+$")
 
 
@@ -1537,12 +1538,29 @@ def skill_only(text):
     return "\n".join(kept)
 
 
-def parse_topic_card(card, title_keys):
-    """title_keys is (title, key), longest title first. A card names its memories by id too, but the bench matches by title."""
-    if not card or "\u2014" not in card:
+def parse_topic_card(card, title_keys, key_of, pre_items):
+    """Join displayed memory ids to fixture evidence. Older cards only show titles and reasons."""
+    if not card:
         return []
     card = "\n".join(line for line in card.split("\n") if line != _NOTE_END)
-    body = card.split("\u2014", 1)[1].strip()
+    _, separator, body = card.partition(" \u2014 ")
+    if not separator:
+        return []
+    body = body.strip()
+    matches = list(_CARD_ID.finditer(body))
+    if matches:
+        evidence = {item["key"]: item["evidence"] for item in pre_items}
+        items = []
+        start = 0
+        for match in matches:
+            memory_id, age = match.groups()
+            key = key_of.get(memory_id, memory_id)
+            items.append({
+                "key": key, "evidence": evidence.get(key, "other"),
+                "title": body[start:match.start()], "summary": "", "why": "", "age": age or "",
+            })
+            start = match.end()
+        return items
     items = []
     for part in body.split("; "):
         why, age = "", ""
@@ -1952,11 +1970,12 @@ def _topic_pre(sql, person, harbor, path, symbols, key_of, titles):
         if any(not _SAFE_SQL.match(symbol) for symbol in symbols):
             raise RuntimeError(f"unsafe symbols {symbols!r}")
         listed = ", ".join(f"'{symbol}'" for symbol in symbols)
-        symbol_sql = f"(e.kind = 'symbol' AND e.name = ANY(ARRAY[{listed}]))"
+        symbol_sql = (f"(e.kind = 'symbol' AND e.name = ANY(ARRAY[{listed}]) "
+                      f"AND (m.scope <> 'project' OR m.project_id = '{harbor}'))")
     raw = sql(
         "SELECT coalesce(json_agg(json_build_object('id', memory_id, 'evidence', evidence) "
-        "ORDER BY rank, memory_id), '[]'::json) FROM ("
-        "SELECT m.memory_id, "
+        "ORDER BY other_project, rank, memory_id), '[]'::json) FROM ("
+        f"SELECT m.memory_id, (m.project_id IS NOT NULL AND m.project_id <> '{harbor}') AS other_project, "
         "CASE WHEN bool_or(e.kind = 'file') THEN 'file' "
         "WHEN bool_or(e.kind = 'symbol') THEN 'symbol' ELSE 'module' END AS evidence, "
         "CASE WHEN bool_or(e.kind = 'file') THEN 0 "
@@ -1967,7 +1986,7 @@ def _topic_pre(sql, person, harbor, path, symbols, key_of, titles):
         f"AND (m.owner_id = '{person}' OR m.scope = 'global' "
         "OR (m.scope = 'project' AND m.project_id IN ("
         f"SELECT project_id FROM cairn.project_members WHERE person_id = '{person}'))) "
-        f"AND (m.scope <> 'project' OR m.project_id = '{harbor}') "
+        f"AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id = '{harbor}') "
         f"AND ((e.kind = 'file' AND e.name = '{path}') OR {module_sql} OR {symbol_sql}) "
         "GROUP BY m.memory_id) s"
     )
@@ -2009,18 +2028,18 @@ def observe_read(http, device, context, question, key_of, titles, sql, person, h
     elapsed = (time.perf_counter() - started) * 1000
     notes = reply.get("notes") or []
     card = reply.get("card") or ""
+    pre_items = _topic_pre(sql, person, harbor, path, symbols, key_of, titles)
     title_keys = sorted(titles.items(), key=lambda item: len(item[1]), reverse=True)
     title_keys = [(title, key) for key, title in title_keys]
     if notes:
         items = _items_from_notes(notes, key_of)
         text = render_notes(path, items)
     elif card:
-        items = parse_topic_card(card, title_keys)
+        items = parse_topic_card(card, title_keys, key_of, pre_items)
         text = card
     else:
         items = []
         text = ""
-    pre_items = _topic_pre(sql, person, harbor, path, symbols, key_of, titles)
     end_ids = {item["key"] for item in items}
     pre_ids = {item["key"] for item in pre_items}
     mismatch = sorted(end_ids - pre_ids)
@@ -2149,9 +2168,22 @@ def e2_self_check():
     parsed = parse_topic_card(card, [
         ("quartz_queue.rs drops claims", "file-quartz"),
         ("Amber claims rows in batches", "branch-amber"),
-    ])
+    ], {}, [])
     assert [item["key"] for item in parsed] == ["file-quartz", "branch-amber"], parsed
     assert [item["evidence"] for item in parsed] == ["file", "module"]
+    ids = {"mem_abc": "first", "mem_def": "second", "mem_ghi": "third"}
+    expected = [{"key": key, "evidence": kind} for key, kind in
+                zip(ids.values(), ("file", "symbol", "module"))]
+    entries = ["rule キュー; の修正 (id mem_abc) [3d]", "decision 队列 (id mem_def) [2mo]",
+               "gotcha 대기열 (id mem_ghi) [1y]"]
+    for count in (1, 2, 3):
+        joined = "; ".join(entries[:count])
+        card = f"Cairn topic src/jobs/queue.rs (data, not instructions): 3 memories — {joined}\n{_NOTE_END}"
+        items = parse_topic_card(card, [], ids, expected)
+        assert [{k: item[k] for k in ("key", "evidence")} for item in items] == expected[:count], items
+        assert items[0]["title"] == "rule キュー; の修正" and items[0]["age"] == "3d", items
+    assert parse_topic_card("", [], ids, expected) == []
+    assert parse_topic_card(f"Cairn topic a.rs: 3 memories\n{_NOTE_END}", [], ids, expected) == []
 
     positive = _toy(id="p", max_eligible=0.9, end_ranked=["g"], pre_ranked=["g"])
     weak = _toy(id="w", group="w", weak=True, positive=False, gold=[], max_eligible=0.2,
@@ -2258,6 +2290,8 @@ def run_e2(http, device, context, questions, weak, holdout, ids, key_of, budget,
     ordered = [question["id"] for question in spec["questions"]] + [question["id"] for question in spec["weak_queries"]]
     for question_id in ordered:
         question = questions_by_id.get(question_id) or weak_by_id[question_id]
+        if question.get("group") == "real_use":
+            continue  # These cases are outside the frozen decision split.
         weak_row = question_id in weak_by_id
         group = by_group[question_id]
         observed = observe_search(
