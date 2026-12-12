@@ -3477,6 +3477,41 @@ printf 'git exited itself\n' >> "$0.log"
             .success();
         assert!(!alive, "git process {pid} is still running");
     }
+
+    let script = r#"#!/bin/bash
+/bin/bash -c 'read -r -t 15 < "$1-input"; touch "$1-reached-eof"' bash "$0" &
+printf '%s\n' "$!" >> "$0-children"
+exit 0
+"#;
+    std::fs::write(bin.join("git"), script).unwrap();
+    let output = env.run_with(
+        "SessionStart",
+        &env.payload("inherited-stdout", json!({"source": "startup"})),
+        &[],
+        &[("PATH", &path)],
+    );
+    let calls = std::fs::read_to_string(bin.join("git-children")).unwrap();
+    let pids: Vec<u32> = calls
+        .lines()
+        .map(|line| line.parse().expect(&calls))
+        .collect();
+    for pid in &pids {
+        Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+    }
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        pids.len(),
+        1,
+        "one git call before timing out on stdout: {calls}"
+    );
+    assert!(
+        !bin.join("git-reached-eof").exists(),
+        "hook waited for inherited stdout"
+    );
 }
 
 // ---- real server ------------------------------------------------------------------------

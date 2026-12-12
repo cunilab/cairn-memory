@@ -8,6 +8,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const RECENT_FILES_MAX: usize = 20;
@@ -34,6 +35,7 @@ fn git_run(cwd: &Path, args: &[&str], timeout: Duration) -> Option<(Option<i32>,
     if STUCK.load(Ordering::Relaxed) {
         return None;
     }
+    let deadline = Instant::now() + timeout;
     let mut child = Command::new("git")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
@@ -45,11 +47,11 @@ fn git_run(cwd: &Path, args: &[&str], timeout: Duration) -> Option<(Option<i32>,
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let (send, output) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
+        let _ = send.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
     });
-    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait().ok()? {
             Some(status) => break status,
@@ -62,7 +64,12 @@ fn git_run(cwd: &Path, args: &[&str], timeout: Duration) -> Option<(Option<i32>,
             }
         }
     };
-    let bytes = reader.join().ok()?.ok()?;
+    // A descendant can keep stdout open after the git process exits.
+    let bytes = output
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .inspect_err(|_| STUCK.store(true, Ordering::Relaxed))
+        .ok()?
+        .ok()?;
     Some((status.code(), String::from_utf8_lossy(&bytes).into_owned()))
 }
 
