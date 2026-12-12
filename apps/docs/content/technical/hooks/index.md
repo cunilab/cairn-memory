@@ -26,6 +26,7 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 
 - **Automation**: Automated sessions capture and distill without prompting the Stop reminder or overwriting personal handoffs. A session is automated when `CAIRN_SESSION_ORIGIN=automation`, when its first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, or when a Grok event carries `subagentType`. That sentence is Orca's worker prompt: if Orca changes it, the session is treated like any other. A Grok child session carries `subagentType` on its own events, starting with `UserPromptSubmit`. Claude subagent fields do not mark the session, because those events use the parent session id. The mark survives a session end for the same session id. Sweep removes it after seven days.
 - **Assistant text**: Captured only when explicitly opted in via `CAIRN_CAPTURE_ASSISTANT=1`. Without it, `Stop` sends only the `Next:`, `Open:` and `Dead end:` lines of the final message (redacted, at most 10 lines and 1 KiB) for the handoff. A dead end is one line, `Dead end: what - why`.
+- **Last request**: When a handoff has a later request and no explicit next step, Cairn stores it as `Last request:`. A request over 100 characters ends with an ellipsis at a nearby word boundary, or at a character boundary for unbroken text.
 
 ```mermaid
 flowchart TD

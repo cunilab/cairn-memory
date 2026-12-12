@@ -9,7 +9,7 @@ use cairn_core::capture::{
 use cairn_core::capture::{redact_sensitive_content, redact_work_context};
 use cairn_core::id::{now_seconds, sha256_hex};
 use cairn_core::memory::{Fields, Scope};
-use cairn_core::process::distill::distill;
+use cairn_core::process::distill::{distill, legacy_handoff};
 
 const HANDOFF_CHAIN_ORIGIN: &str = "system";
 
@@ -521,13 +521,11 @@ impl Store {
         let had_handoff = output.handoff.is_some();
         // An automated session keeps its notes and leaves the checkout's handoff alone.
         if let Some(handoff) = output.handoff.filter(|_| session_ended && !automated) {
-            let mut new = prepare_save(
-                handoff,
-                &work,
-                session_project.is_some(),
-                Origin::System,
-                now_seconds(),
-            )?;
+            let now = now_seconds();
+            let prepare =
+                |input| prepare_save(input, &work, session_project.is_some(), Origin::System, now);
+            let mut new = prepare(handoff)?;
+            let mut identity = legacy_handoff(&observations).map(prepare).transpose()?;
             // Each handoff is its own row. The previous one of this checkout (same person, repo,
             // branch, worktree and project) is superseded and linked newer → older.
             let previous = sqlx::query(
@@ -561,7 +559,10 @@ impl Store {
                 let old_id: String = row.try_get("memory_id")?;
                 let old_hash: String = row.try_get("identity_hash")?;
                 // A pointer changes the identity, so the same handoff must dedupe instead.
-                if old_hash != new.identity_hash {
+                let exact_hash = identity
+                    .as_ref()
+                    .map_or(&new.identity_hash, |memory| &memory.identity_hash);
+                if old_hash != *exact_hash {
                     let created: f64 = row.try_get("created_at")?;
                     let summary: String = row.try_get("summary")?;
                     if let Some((id, task)) = replaced_handoff(
@@ -575,8 +576,14 @@ impl Store {
                     .await?
                     {
                         point_at_replaced(&mut new, &id, &task);
+                        if let Some(identity) = &mut identity {
+                            point_at_replaced(identity, &id, &task);
+                        }
                     }
                 }
+            }
+            if let Some(identity) = identity {
+                new.identity_hash = identity.identity_hash;
             }
             match insert_memory(
                 &mut tx,

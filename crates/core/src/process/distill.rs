@@ -110,9 +110,18 @@ pub fn distill(observations: &[Observation]) -> Distilled {
     };
     Distilled {
         notes,
-        handoff: handoff(observations, &failures),
+        handoff: handoff(observations, &failures, HandoffFormat::Display),
         why_none,
     }
+}
+
+/// The 0.1.19 input for exact handoff deduplication across upgrades.
+pub fn legacy_handoff(observations: &[Observation]) -> Option<SaveInput> {
+    handoff(
+        observations,
+        &failures(observations),
+        HandoffFormat::Identity,
+    )
 }
 
 fn passes_quality(input: &SaveInput) -> bool {
@@ -487,7 +496,33 @@ fn kept_detail(source: &str, summary: &str) -> Option<String> {
 
 /// D4: what the next session needs: the task, edited files, the last run, next steps and open
 /// items. The agent's own `Next:`/`Open:` lines win over the ones derived from prompts.
-fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<SaveInput> {
+#[derive(Clone, Copy)]
+enum HandoffFormat {
+    Display,
+    Identity,
+}
+
+impl HandoffFormat {
+    fn clip(self, text: &str, max_chars: usize) -> String {
+        match self {
+            Self::Display => clip_at_word(text, max_chars),
+            Self::Identity => clip(text, max_chars),
+        }
+    }
+
+    fn ends_with_stop(self, text: &str) -> bool {
+        match self {
+            Self::Display => ends_with_stop(text),
+            Self::Identity => text.ends_with(['.', '!', '?']),
+        }
+    }
+}
+
+fn handoff(
+    observations: &[Observation],
+    failures: &[Failure<'_>],
+    format: HandoffFormat,
+) -> Option<SaveInput> {
     let mut next_steps = Vec::new();
     let mut open = Vec::new();
     let mut files = Vec::new();
@@ -522,7 +557,11 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
             }
             // A request may name a command with its --flags; only the markers skip such lines.
             if request.is_none() && !is_next_step(&line) && is_request(&line) {
-                request = Some(line.trim_end_matches(['.', ':', ' ']).to_owned());
+                let line = line.trim_end_matches(['.', ':', ' ']);
+                request = Some(match format {
+                    HandoffFormat::Display => line.to_owned(),
+                    HandoffFormat::Identity => clip(line, TASK_MAX),
+                });
             }
             if is_boilerplate(&line) {
                 continue;
@@ -592,10 +631,9 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
     if next_steps.is_empty()
         && let Some(request) = last_request.filter(|request| Some(request) != task.as_ref())
     {
-        // Stored and hashed with the note: the plain cut stays. Only the summary cuts at a word.
         push_unique(
             &mut next_steps,
-            &format!("Last request: {}", clip(&request, TASK_MAX)),
+            &format!("Last request: {}", format.clip(&request, TASK_MAX)),
         );
     }
     let outside = observations
@@ -629,16 +667,16 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
         })
         .unwrap_or_else(|| "workspace".to_owned());
     let summary_parts = handoff_parts(
-        task.as_deref(),
-        next_steps.first().map(String::as_str),
+        (task.as_deref(), next_steps.first().map(String::as_str)),
         files.len(),
         outside,
         last_run.as_deref(),
         open.len(),
         &date(last.captured_at),
+        format,
     );
-    let summary_source = join_summary(&summary_parts);
-    let summary = fit_summary(&summary_parts, SUMMARY_SUGGESTED);
+    let summary_source = join_summary(&summary_parts, format);
+    let summary = fit_summary(&summary_parts, SUMMARY_SUGGESTED, format);
     let mut detail = kept_detail(&summary_source, &summary);
     if !agent_dead.is_empty() {
         let block = agent_dead.join("\n");
@@ -885,8 +923,8 @@ fn clip(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
-/// Cut `text` to `max_chars` at a word, with `\u{2026}`, only for display. A cut that would drop
-/// more than half of the budget (one long word) is a plain cut. Not for stored or hashed text.
+/// Cut `text` to `max_chars` at a word, with `\u{2026}`. Use a character boundary when a nearby
+/// word boundary is missing.
 fn clip_at_word(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
@@ -926,20 +964,20 @@ fn is_next_step(line: &str) -> bool {
 /// `Task: … Next: … N open items. Last run: `cmd` passed. N project files. Last activity: date.`
 /// A missing part is left out. The parts are in priority order.
 fn handoff_parts(
-    task: Option<&str>,
-    next_step: Option<&str>,
+    (task, next_step): (Option<&str>, Option<&str>),
     files: usize,
     outside: u32,
     last_run: Option<&str>,
     open: usize,
     when: &str,
+    format: HandoffFormat,
 ) -> Vec<String> {
     let mut parts = Vec::new();
     if let Some(task) = task.map(str::trim).filter(|task| !task.is_empty()) {
-        parts.push(format!("Task: {}", clip_at_word(task, TASK_MAX)));
+        parts.push(format!("Task: {}", format.clip(task, TASK_MAX)));
     }
     if let Some(step) = next_step.map(str::trim).filter(|step| !step.is_empty()) {
-        parts.push(summary_next(step));
+        parts.push(summary_next(step, format));
     }
     let items = if open == 1 { "item" } else { "items" };
     parts.push(format!("{open} open {items}"));
@@ -961,7 +999,7 @@ fn handoff_parts(
 }
 
 /// `Next:` or the existing `Last request:` label, at most 90 characters including the label.
-fn summary_next(step: &str) -> String {
+fn summary_next(step: &str, format: HandoffFormat) -> String {
     let step = step
         .strip_prefix("- ")
         .or_else(|| step.strip_prefix("* "))
@@ -972,7 +1010,7 @@ fn summary_next(step: &str) -> String {
     } else {
         format!("Next: {step}")
     };
-    clip_at_word(&labelled, NEXT_SUMMARY_MAX)
+    format.clip(&labelled, NEXT_SUMMARY_MAX)
 }
 
 /// A stop, or a stop followed by a closing quote or bracket: `done.)`, `"done."`.
@@ -981,11 +1019,11 @@ fn ends_with_stop(text: &str) -> bool {
         .ends_with(['.', '!', '?', '\u{2026}'])
 }
 
-fn join_summary(parts: &[String]) -> String {
+fn join_summary(parts: &[String], format: HandoffFormat) -> String {
     let mut joined = String::new();
     for (index, part) in parts.iter().enumerate() {
         if index > 0 {
-            if ends_with_stop(&parts[index - 1]) {
+            if format.ends_with_stop(&parts[index - 1]) {
                 joined.push(' ');
             } else {
                 joined.push_str(". ");
@@ -993,23 +1031,23 @@ fn join_summary(parts: &[String]) -> String {
         }
         joined.push_str(part);
     }
-    if !joined.is_empty() && !ends_with_stop(&joined) {
+    if !joined.is_empty() && !format.ends_with_stop(&joined) {
         joined.push('.');
     }
     joined
 }
 
 /// The longest prefix of `parts` that fits in `max_chars`. Later parts are lower priority.
-fn fit_summary(parts: &[String], max_chars: usize) -> String {
+fn fit_summary(parts: &[String], max_chars: usize, format: HandoffFormat) -> String {
     let mut kept = Vec::new();
     for part in parts {
         kept.push(part.clone());
-        if join_summary(&kept).chars().count() > max_chars {
+        if join_summary(&kept, format).chars().count() > max_chars {
             kept.pop();
             break;
         }
     }
-    join_summary(&kept)
+    join_summary(&kept, format)
 }
 
 /// Bytes for the compact card, and for the label plus the card together.
@@ -1025,7 +1063,11 @@ pub fn compaction_card(observations: &[Observation]) -> Option<String> {
     if observations.is_empty() {
         return None;
     }
-    let save = handoff(observations, &failures(observations))?;
+    let save = handoff(
+        observations,
+        &failures(observations),
+        HandoffFormat::Display,
+    )?;
     let files = card_files(&save);
     let text = fit_card(&save.summary, &files);
     (!text.is_empty()).then_some(text)
@@ -1869,11 +1911,17 @@ mod tests {
             "Task: wait\u{2026})",
             "Task: ok!'",
         ] {
-            let joined = join_summary(&[part.to_owned(), "0 open items".to_owned()]);
+            let joined = join_summary(
+                &[part.to_owned(), "0 open items".to_owned()],
+                HandoffFormat::Display,
+            );
             assert_eq!(joined, format!("{part} 0 open items."), "{joined}");
         }
         // A bracket after a word is not a stop.
-        let joined = join_summary(&["Task: fix (it)".to_owned(), "0 open items".to_owned()]);
+        let joined = join_summary(
+            &["Task: fix (it)".to_owned(), "0 open items".to_owned()],
+            HandoffFormat::Display,
+        );
         assert_eq!(joined, "Task: fix (it). 0 open items.");
     }
 
@@ -2065,15 +2113,15 @@ mod tests {
         observations.push(pass("c1", "cargo test"));
         observations.push(assistant("a1", &next));
         let parts = handoff_parts(
-            Some(&task),
-            Some(&next),
+            (Some(&task), Some(&next)),
             files.len(),
             1,
             Some("Last run: `cargo test` passed"),
             0,
             &date(1_790_000_000),
+            HandoffFormat::Display,
         );
-        let source = join_summary(&parts);
+        let source = join_summary(&parts, HandoffFormat::Display);
         assert!(
             source.chars().count() > SUMMARY_SUGGESTED,
             "fixture must overflow the summary"
@@ -2081,7 +2129,10 @@ mod tests {
         let distilled = distill(&observations);
         let handoff = distilled.handoff.expect("handoff");
         let capped: String = source.chars().take(DETAIL_MAX).collect();
-        assert_eq!(handoff.summary, fit_summary(&parts, SUMMARY_SUGGESTED));
+        assert_eq!(
+            handoff.summary,
+            fit_summary(&parts, SUMMARY_SUGGESTED, HandoffFormat::Display)
+        );
         assert!(source.starts_with(&handoff.summary), "{source}");
         assert_eq!(handoff.detail.as_deref(), Some(capped.as_str()));
         assert!(capped.chars().count() <= DETAIL_MAX);
