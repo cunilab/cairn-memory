@@ -64,6 +64,6 @@ Setup adds a marked instruction block. That block wraps one 337-byte pointer sen
 - **Uninstall integration**: Run `cairn setup <agent> --remove`. Leaves device tokens intact and deletes empty parent folders inside `$HOME`.
 - **Token reuse**: Configure all agents on a machine using the same device token.
 - **Verification**: Restart the agent host and run `cairn doctor` ([Doctor reference](../help/doctor.md)).
-- **Recall**: Name recall can inject one card that starts with "Cairn project", once per project and at most 3 per session, outside the 8-card budget. It does not run in chats. A personal memory saved in a project or chat applies only there, except rules and preferences.
+- **Recall**: Name recall can inject one card that starts with "Cairn project", once per project and at most 3 per session, outside the 8-card budget. It does not run in chats. Personal memories saved inside a project apply only there by default. Personal rules and preferences saved in a coding checkout can carry across coding projects. Every personal memory saved in a Hermes chat stays in that chat for agent recall, including rules and preferences.
 
 See [Configuration reference](../reference/cli.md#configuration).

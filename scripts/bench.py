@@ -243,7 +243,7 @@ def check_recall_latency(http, device, context, repo, env, exe, config, out, sem
                 if name == "brief":
                     assert "Cairn memory data" in hit, f"brief was not delivered for {session_id}"
                 if group == "http" and name == "prompt":
-                    assert 'why: matches "sol"' in hit, f"Sol rule was not delivered for {session_id}"
+                    assert f"(id {rule})" in hit, f"Sol rule was not delivered for {session_id}"
                 # The hook's first prompt carries the brief, which already reserves the Sol rule.
                 if group == "hook" and name == "prompt":
                     assert "Cairn memory data" in hit, f"hook prompt did not deliver the brief for {session_id}"
@@ -271,24 +271,34 @@ def check_recall_latency(http, device, context, repo, env, exe, config, out, sem
 
 
 def check_coding_floors(args):
-    """Exit 1 when a coding-suite CI floor is missed. Explicit search and hook recall are separate."""
+    """Exit 1 when a coding-suite CI floor is missed. Explicit search and hook recall are separate.
+
+    The plain flags gate all cases. The `--min-legacy-*` flags gate the 0.1.19 cases (`groups.legacy`) on their
+    own, so a drop there cannot hide behind gains on the newer cases."""
+    explicit, hook = "explicit_search", "hook_recall"
     checks = (
-        ("explicit_search", "mrr_at_5", args.min_mrr5, "--min-mrr5", False),
-        ("hook_recall", "mrr_at_5", args.min_hook_mrr5, "--min-hook-mrr5", False),
-        ("explicit_search", "recall_all_at_5", args.min_recall_all5, "--min-recall-all5", False),
-        ("hook_recall", "recall_all_at_5", args.min_hook_recall_all5, "--min-hook-recall-all5", False),
-        ("explicit_search", "weak_empty_rate", args.min_weak_empty_rate, "--min-weak-empty-rate", False),
-        ("hook_recall", "weak_empty_rate", args.min_hook_weak_empty_rate, "--min-hook-weak-empty-rate", False),
-        ("explicit_search", "unauthorized_shown", args.max_unauthorized_shown, "--max-unauthorized-shown", True),
-        ("hook_recall", "unauthorized_shown", args.max_unauthorized_shown, "--max-unauthorized-shown", True),
+        (explicit, "mrr_at_5", args.min_mrr5, "--min-mrr5", False, None),
+        (hook, "mrr_at_5", args.min_hook_mrr5, "--min-hook-mrr5", False, None),
+        (explicit, "recall_all_at_5", args.min_recall_all5, "--min-recall-all5", False, None),
+        (hook, "recall_all_at_5", args.min_hook_recall_all5, "--min-hook-recall-all5", False, None),
+        (explicit, "weak_empty_rate", args.min_weak_empty_rate, "--min-weak-empty-rate", False, None),
+        (hook, "weak_empty_rate", args.min_hook_weak_empty_rate, "--min-hook-weak-empty-rate", False, None),
+        (explicit, "unauthorized_shown", args.max_unauthorized_shown, "--max-unauthorized-shown", True, None),
+        (hook, "unauthorized_shown", args.max_unauthorized_shown, "--max-unauthorized-shown", True, None),
+        (explicit, "mrr_at_5", args.min_legacy_mrr5, "--min-legacy-mrr5", False, "legacy"),
+        (hook, "mrr_at_5", args.min_legacy_hook_mrr5, "--min-legacy-hook-mrr5", False, "legacy"),
+        (explicit, "recall_all_at_5", args.min_legacy_recall_all5, "--min-legacy-recall-all5", False, "legacy"),
+        (hook, "recall_all_at_5", args.min_legacy_hook_recall_all5, "--min-legacy-hook-recall-all5", False, "legacy"),
+        (explicit, "weak_empty_rate", args.min_legacy_weak_empty_rate, "--min-legacy-weak-empty-rate", False, "legacy"),
+        (hook, "weak_empty_rate", args.min_legacy_hook_weak_empty_rate, "--min-legacy-hook-weak-empty-rate", False, "legacy"),
     )
-    if all(bound is None for _, _, bound, _, _ in checks):
+    if all(check[2] is None for check in checks):
         return
     result = json.loads(Path(args.out).read_text())
-    for surface, key, bound, flag, upper in checks:
+    for surface, key, bound, flag, upper, group in checks:
         if bound is None:
             continue
-        value = result[surface][key]
+        value = (result["groups"][group] if group else result)[surface][key]
         if value is None or (value > bound if upper else value < bound):
             side = "above" if upper else "below"
             print(f"FAIL: {surface} {key} {value} is {side} {flag} {bound}", file=sys.stderr)
@@ -316,6 +326,12 @@ def main():
     parser.add_argument("--min-hook-recall-all5", type=float, help="exit 1 when coding hook_recall recall-all@5 is below this (a CI gate)")
     parser.add_argument("--min-weak-empty-rate", type=float, help="exit 1 when coding explicit_search weak-empty rate is below this (a CI gate)")
     parser.add_argument("--min-hook-weak-empty-rate", type=float, help="exit 1 when coding hook_recall weak-empty rate is below this (a CI gate)")
+    parser.add_argument("--min-legacy-mrr5", type=float, help="exit 1 when the 0.1.19 coding cases alone have explicit_search MRR@5 below this (a CI gate)")
+    parser.add_argument("--min-legacy-hook-mrr5", type=float, help="exit 1 when the 0.1.19 coding cases alone have hook_recall MRR@5 below this (a CI gate)")
+    parser.add_argument("--min-legacy-recall-all5", type=float, help="exit 1 when the 0.1.19 coding cases alone have explicit_search recall-all@5 below this (a CI gate)")
+    parser.add_argument("--min-legacy-hook-recall-all5", type=float, help="exit 1 when the 0.1.19 coding cases alone have hook_recall recall-all@5 below this (a CI gate)")
+    parser.add_argument("--min-legacy-weak-empty-rate", type=float, help="exit 1 when the 0.1.19 coding cases alone have explicit_search weak-empty rate below this (a CI gate)")
+    parser.add_argument("--min-legacy-hook-weak-empty-rate", type=float, help="exit 1 when the 0.1.19 coding cases alone have hook_recall weak-empty rate below this (a CI gate)")
     parser.add_argument("--max-unauthorized-shown", type=int, help="exit 1 when coding explicit_search or hook_recall unauthorized_shown is above this (a CI gate)")
     parser.add_argument("--dump-scores", help="write gold cosine and coverage per main question and the top candidate cosines per weak query "
                         "(calibration input; starts the server with CAIRN_DEBUG_SCORES=1)")
@@ -323,11 +339,17 @@ def main():
                         help="load the corpus and distractors with no aliases (A/B against the alias run)")
     parser.add_argument("--budget", type=int, help="pass this token budget to memory_search (default: the server default)")
     parser.add_argument("--dump-injected", help="also write the text each hook event injected to this file (contains random memory ids)")
-    parser.add_argument("--coding", action="store_true",
-                        help="run the coding-memory suite (bench/fixtures/coding-memory.json) instead of the frozen question sets")
-    parser.add_argument("--decision", choices=("e1", "e2", "e4", "e3"),
-                        help="offline decision experiment (e1, e2, e4, and e3)")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--coding", action="store_true",
+                       help="run the coding-memory suite (bench/fixtures/coding-memory.json) instead of the frozen question sets")
+    suite.add_argument("--rule-delivery", action="store_true", help="measure the hook and MCP session briefs")
+    suite.add_argument("--decision", choices=("e1", "e2", "e4", "e3"),
+                       help="offline decision experiment (e1, e2, e4, and e3)")
+    parser.add_argument("--min-planted-rules", type=int, choices=range(7),
+                        help="minimum planted rules shown by each brief surface in each case (a CI gate)")
     args = parser.parse_args()
+    if args.min_planted_rules is not None and not args.rule_delivery:
+        parser.error("--min-planted-rules requires --rule-delivery")
 
     # Metric checks before any build or server, including the CI bench.
     metric_self_check()
@@ -354,9 +376,10 @@ def main():
             distractors = []
         else:
             distractors = bench_distractors.make(args.distractors)
-    elif args.coding:
-        import bench_coding
-        bench_coding.self_check()
+    elif args.coding or args.rule_delivery:
+        if args.coding:
+            import bench_coding
+            bench_coding.self_check()
         corpus, questions, weak = [], [], []
         strict = False
         holdout = {"questions": [], "weak_queries": []}
@@ -582,9 +605,18 @@ def main():
         (repo / "README.md").write_text("harbor\n")
         run(["git", "add", "README.md"], cwd=repo, env=git_env)
         run(["git", "commit", "-q", "-m", "init"], cwd=repo, env=git_env)
-        run([cairn_exe, "init", "E2E Recall Latency" if args.check_recall_latency else "Harbor"], cwd=repo, env=env)
+        project_name = "Harbor"
+        if args.rule_delivery:
+            project_name = "E2E Rule Delivery"
+        elif args.check_recall_latency:
+            project_name = "E2E Recall Latency"
+        run([cairn_exe, "init", project_name], cwd=repo, env=env)
         project_id = json.loads((repo / ".cairn" / "project.json").read_text())["project_id"]
         context = {"project_id": project_id, "repository": "example.test/bench/harbor"}
+        if args.rule_delivery:
+            import bench_rules
+            bench_rules.run(repo, env, git_env, cairn_exe, config_file, sql, project_id, args)
+            return
 
         # Load the corpus through the same /remember route the save tools use.
         ids = {}
@@ -1506,7 +1538,7 @@ def skill_only(text):
 
 
 def parse_topic_card(card, title_keys):
-    """title_keys is (title, key), longest title first. A card has no memory ids."""
+    """title_keys is (title, key), longest title first. A card names its memories by id too, but the bench matches by title."""
     if not card or "\u2014" not in card:
         return []
     card = "\n".join(line for line in card.split("\n") if line != _NOTE_END)

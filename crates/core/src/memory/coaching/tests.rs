@@ -13,6 +13,14 @@ fn fields(kind: Kind, value: serde_json::Value) -> Fields {
     Fields::parse(kind, Some(value)).unwrap()
 }
 
+fn texts(hints: Vec<Hint>) -> Vec<String> {
+    hints.into_iter().map(|hint| hint.text).collect()
+}
+
+fn gates(hints: Vec<Hint>) -> Vec<&'static str> {
+    hints.into_iter().filter_map(|hint| hint.gate).collect()
+}
+
 #[test]
 fn title_summary_and_reason_coaching() {
     let fact = fields(Kind::Fact, json!({}));
@@ -56,7 +64,7 @@ fn title_summary_and_reason_coaching() {
     ];
     for (title, summary, reason, expected) in cases {
         assert_eq!(
-            save_hints(title, summary, reason, &fact, None),
+            texts(save_hints(title, summary, reason, &fact, None)),
             expected,
             "{title} / {summary} / {reason}"
         );
@@ -64,7 +72,7 @@ fn title_summary_and_reason_coaching() {
     let note = fields(Kind::Note, json!({}));
     assert!(save_hints(TITLE, SUMMARY, "", &note, None).is_empty());
     assert_eq!(
-        save_hints(TITLE, SUMMARY, "short", &note, None),
+        texts(save_hints(TITLE, SUMMARY, "short", &note, None)),
         [REASON_HINT]
     );
 }
@@ -113,7 +121,13 @@ fn kind_fields_coaching() {
     ];
     for (kind, value, expected) in cases {
         assert_eq!(
-            save_hints(TITLE, SUMMARY, REASON, &fields(kind, value), None),
+            texts(save_hints(
+                TITLE,
+                SUMMARY,
+                REASON,
+                &fields(kind, value),
+                None
+            )),
             expected.into_iter().collect::<Vec<_>>(),
             "{kind:?}"
         );
@@ -125,7 +139,7 @@ fn duplicate_hint_is_bounded_and_redacts_before_truncating() {
     let id = "mem_abcdefghijklmnopqrstuvwxyz";
     let gotcha = fields(Kind::Gotcha, json!({}));
     let title = format!("password=fake-secret {}", "ä".repeat(65));
-    let hints = save_hints("fix", "fix", "fix", &gotcha, Some((id, &title)));
+    let hints = texts(save_hints("fix", "fix", "fix", &gotcha, Some((id, &title))));
     assert_eq!(hints.len(), 4);
     assert!(hints.iter().all(|hint| hint.len() <= MAX_HINT_BYTES));
     assert!(hints[0].starts_with(&format!("Looks like {id} 'password=[REDACTED]")));
@@ -138,4 +152,40 @@ fn duplicate_hint_is_bounded_and_redacts_before_truncating() {
 fn system_handoffs_skip_coaching_entirely() {
     let fields = fields(Kind::Handoff, json!({}));
     assert!(save_hints("fix", "fix", "", &fields, Some(("mem_fake", "fix"))).is_empty());
+}
+
+#[test]
+fn only_hints_about_the_shown_card_gate() {
+    let id = "mem_abcdefghijklmnopqrstuvwxyz";
+    let gotcha = fields(Kind::Gotcha, json!({}));
+    // The reason and the field hints are advice: they never set a gate.
+    assert!(gates(save_hints(TITLE, SUMMARY, "short", &gotcha, None)).is_empty());
+    assert_eq!(
+        texts(save_hints(TITLE, SUMMARY, "short", &gotcha, None)).len(),
+        2
+    );
+    let decision = fields(Kind::Decision, json!({}));
+    assert!(gates(save_hints(TITLE, SUMMARY, REASON, &decision, None)).is_empty());
+    let steps = fields(Kind::Procedure, json!({}));
+    assert!(gates(save_hints(TITLE, SUMMARY, REASON, &steps, None)).is_empty());
+    // The title, the summary and a likely duplicate do.
+    let fact = fields(Kind::Fact, json!({}));
+    assert_eq!(
+        gates(save_hints("Queue retries", SUMMARY, REASON, &fact, None)),
+        ["its title is too weak"]
+    );
+    assert_eq!(
+        gates(save_hints(
+            TITLE,
+            "Billing never repeats twice",
+            REASON,
+            &fact,
+            None
+        )),
+        ["its summary is too weak"]
+    );
+    assert_eq!(
+        gates(save_hints(TITLE, SUMMARY, REASON, &fact, Some((id, "Old")))),
+        ["it looks like a duplicate of another note"]
+    );
 }

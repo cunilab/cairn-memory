@@ -8,6 +8,31 @@ const GENERIC_WORDS: &[&str] = &[
     "issue", "work", "patch", "other",
 ];
 
+/// One save hint. `gate` is set when the hint is about what a pushed card shows (the title, the
+/// summary, a likely duplicate): the note then stays a candidate and is not pushed. Every other
+/// hint is advice only. `gate` is the reason for the reply's `Not shown automatically` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hint {
+    pub text: String,
+    pub gate: Option<&'static str>,
+}
+
+impl Hint {
+    fn advice(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            gate: None,
+        }
+    }
+
+    fn gating(text: String, gate: &'static str) -> Self {
+        Self {
+            text,
+            gate: Some(gate),
+        }
+    }
+}
+
 /// Advise on a validated save. The duplicate, if any, has already been checked for visibility.
 pub fn save_hints(
     title: &str,
@@ -15,7 +40,7 @@ pub fn save_hints(
     reason: &str,
     fields: &Fields,
     duplicate: Option<(&str, &str)>,
-) -> Vec<String> {
+) -> Vec<Hint> {
     if fields.kind() == Kind::Handoff {
         return Vec::new();
     }
@@ -31,7 +56,10 @@ pub fn save_hints(
             let title = redact_sensitive_content(title);
             let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
             let title = &title[..title.floor_char_boundary(budget)];
-            hints.push(format!("{prefix}{title}{suffix}"));
+            hints.push(Hint::gating(
+                format!("{prefix}{title}{suffix}"),
+                "it looks like a duplicate of another note",
+            ));
         }
     }
     if (!reason.is_empty() || fields.kind() != Kind::Note)
@@ -40,20 +68,25 @@ pub fn save_hints(
             || reason_words == title
             || reason_words == summary)
     {
-        hints.push(
-            "Reason should explain why this is true or was chosen in at least 20 characters."
-                .into(),
-        );
+        hints.push(Hint::advice(
+            "Reason should explain why this is true or was chosen in at least 20 characters.",
+        ));
     }
     if title.len() < 3
         || title
             .iter()
             .all(|word| GENERIC_WORDS.contains(&word.as_str()))
     {
-        hints.push("Use at least three specific words in the title to name the lesson.".into());
+        hints.push(Hint::gating(
+            "Use at least three specific words in the title to name the lesson.".into(),
+            "its title is too weak",
+        ));
     }
     if summary.len() < 5 || title.windows(summary.len()).any(|part| part == summary) {
-        hints.push("Write a summary of at least five words that adds to the title.".into());
+        hints.push(Hint::gating(
+            "Write a summary of at least five words that adds to the title.".into(),
+            "its summary is too weak",
+        ));
     }
     let fields = match fields {
         Fields::Gotcha(fields)
@@ -77,7 +110,7 @@ pub fn save_hints(
         }
         _ => None,
     };
-    hints.extend(fields.map(str::to_owned));
+    hints.extend(fields.map(Hint::advice));
     hints.truncate(MAX_HINTS);
     hints
 }

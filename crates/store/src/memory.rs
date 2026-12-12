@@ -3,7 +3,7 @@ use crate::project::join_member;
 use crate::{Result, Store, StoreError};
 use cairn_core::capture::WorkContext;
 use cairn_core::id::{new_id, now_seconds};
-use cairn_core::memory::coaching::save_hints;
+use cairn_core::memory::coaching::{Hint, save_hints};
 use cairn_core::memory::model::Rank;
 use cairn_core::memory::{
     AppliesWhen, AppliesWhenField, Context, Entity, EntityKind, Fields, Kind, Link, Memory,
@@ -267,6 +267,8 @@ pub struct Saved {
     pub related: Vec<String>,
     /// One optional hint to share a new memory more widely; never affects rank.
     pub suggest: Option<String>,
+    /// Why this agent save will not be pushed on its own, when it will not. Never affects rank.
+    pub not_shown: Option<String>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -1908,9 +1910,9 @@ pub(crate) async fn insert_memory(
         .await?;
     }
     let id = fixed_id.map_or_else(|| new_id("mem"), str::to_owned);
-    let mut hints = if coach && new.kind != Kind::Handoff {
+    let (mut hints, gates) = if coach && new.kind != Kind::Handoff {
         let duplicate = crate::consolidate::save_duplicate(tx, person_id, project_id, new).await?;
-        save_hints(
+        split_gates(save_hints(
             &new.title,
             &new.summary,
             &new.reason,
@@ -1918,12 +1920,13 @@ pub(crate) async fn insert_memory(
             duplicate
                 .as_ref()
                 .map(|(id, title)| (id.as_str(), title.as_str())),
-        )
+        ))
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
+    // Only the hints about what a pushed card shows hide a note. The rest is advice.
     let rank = if new.chat_candidate
-        || !hints.is_empty()
+        || !gates.is_empty()
         || (new.origin == Origin::System && new.kind != Kind::Handoff && new.scope != Scope::Global)
         || (new.scope == Scope::Global && new.origin == Origin::Agent)
     {
@@ -1952,6 +1955,7 @@ pub(crate) async fn insert_memory(
             rank.as_str(),
             coach,
             &mut hints,
+            &gates,
         )
         .await?
     {
@@ -2009,7 +2013,42 @@ pub(crate) async fn insert_memory(
         hints,
         related,
         suggest,
+        not_shown: not_shown_reason(new, new.applies_when.stored().as_ref(), &gates, true),
     })
+}
+
+/// Split coaching into the reply texts and the reasons of the hints that hide a note.
+pub(crate) fn split_gates(hints: Vec<Hint>) -> (Vec<String>, Vec<&'static str>) {
+    let gates = hints.iter().filter_map(|hint| hint.gate).collect();
+    (hints.into_iter().map(|hint| hint.text).collect(), gates)
+}
+
+/// Why an agent save will not be pushed on its own: a hint about its card, a group chat, the
+/// Library, or an `applies_when` that no entity of the note can answer. The group-chat reason holds
+/// only while the row is a candidate; the other reasons hold whatever its rank.
+fn not_shown_reason(
+    new: &NewMemory,
+    applies_when: Option<&AppliesWhen>,
+    gates: &[&str],
+    candidate: bool,
+) -> Option<String> {
+    if new.origin != Origin::Agent || new.kind == Kind::Handoff {
+        return None;
+    }
+    if new.chat_candidate && candidate {
+        return Some("it came from a group chat and waits for a helpful vote".into());
+    }
+    if new.scope == Scope::Global {
+        return Some("a Library entry is found by search, never pushed".into());
+    }
+    if !gates.is_empty() {
+        return Some(gates.join(" and "));
+    }
+    applies_when
+        .filter(|selector| selector.matches_no_entity(&new.entities))
+        .map(|_| {
+            "its applies_when matches none of the note's own files or commands, and applies_when adds none: name them in the text or evidence".into()
+        })
 }
 
 /// The same owner, scope, effective project, and chat-hash identity returns the original ID.
@@ -2027,6 +2066,7 @@ async fn resolve_identity_conflict(
     rank: &str,
     coach: bool,
     hints: &mut Vec<String>,
+    gates: &[&'static str],
 ) -> Result<Option<Saved>> {
     let existing = sqlx::query(
         "SELECT memory_id, status, origin, rank, reason, detail, applies_when FROM memories
@@ -2094,7 +2134,7 @@ async fn resolve_identity_conflict(
     }
     if !new.chat_candidate
         && new.origin != Origin::System
-        && (!coached || (self_correction && coach && hints.is_empty()))
+        && (!coached || (self_correction && coach && gates.is_empty()))
     {
         promote_candidates(&mut *tx, std::slice::from_ref(&existing_id), true).await?;
         sqlx::query("UPDATE memories SET proof_count = proof_count + 1 WHERE memory_id = $1")
@@ -2121,6 +2161,23 @@ async fn resolve_identity_conflict(
         hints.clear();
     }
     save_links(tx, person_id, &existing_id, project_id, new).await?;
+    // The reason the first save would get, from the row as it is stored now.
+    let still_candidate: bool =
+        sqlx::query_scalar("SELECT rank = 'candidate' FROM memories WHERE memory_id = $1")
+            .bind(&existing_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let stored_selector = applies_when_from_row(&existing)?;
+    let not_shown = not_shown_reason(
+        new,
+        stored_selector.as_ref(),
+        if still_candidate { gates } else { &[] },
+        still_candidate,
+    )
+    .or_else(|| {
+        (still_candidate && new.origin == Origin::Agent && new.kind != Kind::Handoff)
+            .then(|| "it is new and waits for a helpful vote".into())
+    });
     Ok(Some(Saved {
         id: existing_id,
         status,
@@ -2128,6 +2185,7 @@ async fn resolve_identity_conflict(
         hints: std::mem::take(hints),
         related: Vec::new(),
         suggest: None,
+        not_shown,
     }))
 }
 

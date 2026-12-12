@@ -17,6 +17,12 @@ does not send those. A `branch` value is the checkout the hook runs in, so that
 field alone does not make the question ineligible. c08 is not hook-eligible.
 c09 stays scored: the prompt carries the same content, and a fact stays out of
 prompt recall. PreToolUse is not scored yet.
+
+A case marked `"group": "real_use"` is reported on its own (`groups.real_use`) as well as in the
+totals; the older cases are `groups.legacy`. Real-use cases are not part of `coding_groups`, so the
+decision experiments keep their splits. A real-use case carries `expect`: the hook result at
+baseline (`hit`, `miss` or `empty`), the target once its plan step lands, and why. The result lists
+each case with whether its baseline expectation held.
 """
 import json
 import math
@@ -99,6 +105,8 @@ def self_check():
     assert by_id["c14"]["gold"] == ["file-quartz"] and hook_eligible(by_id["c14"])
     assert setup[-1] != "src/jobs/quartz_queue.rs" and "src/jobs/quartz_queue.rs" in owned
     assert all(path not in owned for path in setup)
+    assert by_id["c14"]["muted_before"] == ["file-quartz"]
+    real_use_check(spec, by_key)
     # A shared path merges; a weak query stays alone; one group in a stratum is current.
     toy = coding_groups({
         "questions": [
@@ -118,6 +126,32 @@ def self_check():
     weak = next(group for group in toy if group["members"] == ["w"])
     assert weak["split"] == "current" and weak["polarity"] == "weak"
     assert next(group for group in toy if group["members"] == ["d"])["split"] == "current"
+
+
+def real_use_check(spec, by_key):
+    """The real-use cases keep their promised shape: prompt sizes, the O1 pair, field-less and short-reason saves."""
+    questions = [q for q in spec["questions"] + spec["weak_queries"] if q.get("group") == "real_use"]
+    by_id = {q["id"]: q for q in questions}
+    assert set(by_id) == {"ro1", "ro2", "rp1", "rb1", "rr1", "ra1", "lw1", "lw2", "lw3"}, sorted(by_id)
+    for question in questions:
+        expect = question["expect"]
+        assert expect["baseline"] in ("hit", "miss", "empty") and expect["after"] in ("hit", "miss", "empty"), question["id"]
+        assert expect["step"] in (2, 3) and expect["why"], question["id"]
+        prompt = (question.get("hook") or {}).get("prompt", "")
+        # Under the 1024-byte prompt cut, so a miss is about coverage and not about truncation.
+        assert len(prompt.encode()) <= 1024, question["id"]
+    assert by_id["ro2"]["hook"]["prompt"] == by_id["ro1"]["hook"]["prompt"] + "? Answer in one short sentence and do not use any tools."
+    assert by_id["ro1"]["gold"] == by_id["ro2"]["gold"] == ["proc-reindex"] and by_key["proc-reindex"]["kind"] == "procedure"
+    paste = by_id["rp1"]["hook"]["prompt"].removesuffix(" " + by_id["rp1"]["query"])
+    assert 60 <= len(paste.split()) <= 120 and by_id["rp1"]["hook"]["prompt"].endswith(by_id["rp1"]["query"])
+    for name in ("lw1", "lw2", "lw3"):
+        assert 40 <= len(by_id[name]["hook"]["prompt"].split()) <= 120 and not by_id[name].get("gold"), name
+    bare, short, trap = by_key["gotcha-bare"], by_key["rule-short"], by_key["gotcha-trap"]
+    assert bare["kind"] == "gotcha" and not bare.get("fields") and len(bare["reason"]) >= 20
+    assert short["kind"] == "rule" and len(short["reason"]) < 20 and by_id["rr1"]["score_brief"]
+    assert trap["applies_when"] and not any(trap.get(name) for name in ("files", "symbols", "commands"))
+    assert not by_id["ra1"]["gold"] and by_id["ra1"]["expect"]["baseline"] == "empty"
+    assert all(m["group"] == "real_use" for key, m in by_key.items() if key in {"proc-reindex", "dec-paste", "gotcha-bare", "rule-short", "gotcha-trap"})
 
 
 def _text(memory):
@@ -186,6 +220,7 @@ def aggregate(rows):
         "weak_queries": len(weak),
         "weak_empty": empty,
         "weak_empty_rate": round(empty / len(weak), 4) if weak else None,
+        "weak_false_pushes": len(weak) - empty,
         "bytes_delivered": sum(row["bytes"] for row in rows),
         "p95_ms": percentile([row["ms"] for row in rows if row.get("ms") is not None], 0.95),
         "unauthorized_shown": sum(1 for row in rows if row.get("leaked")),
@@ -253,7 +288,7 @@ def coding_groups(spec):
     positive (non-empty gold) or weak. Within a stratum, sorted group ids alternate
     fit, holdout, fit... A stratum with fewer than two groups is current.
     """
-    questions = list(spec["questions"])
+    questions = [question for question in spec["questions"] if question.get("group") != "real_use"]
     parent = {question["id"]: question["id"] for question in questions}
 
     def find(item):
@@ -306,7 +341,8 @@ def coding_groups(spec):
     for members in buckets.values():
         add_group(members)
     for question in spec.get("weak_queries") or []:
-        add_group([question])
+        if question.get("group") != "real_use":
+            add_group([question])
 
     strata = {}
     for group in groups:
@@ -353,13 +389,14 @@ def load_suite(http, session, device, repo, git_env, sql, embedded):
             bench.run(["git", "branch", name], cwd=repo, env=git_env)
 
     ids = {}
+    replies = {}
     for memory in spec["memories"]:
         if memory.get("supersedes"):
             continue
-        ids[memory["key"]] = _save(http, memory, places, ids)
+        ids[memory["key"]] = _save(http, memory, places, ids, replies)
     for memory in spec["memories"]:
         if memory.get("supersedes"):
-            ids[memory["key"]] = _save(http, memory, places, ids)
+            ids[memory["key"]] = _save(http, memory, places, ids, replies)
     assert len(set(ids.values())) == len(spec["memories"]), "a coding memory was merged into another"
     distractors = bench_distractors.make(DISTRACTORS)
     for memory in distractors:
@@ -377,13 +414,19 @@ def load_suite(http, session, device, repo, git_env, sql, embedded):
             raise RuntimeError(f"could not backdate {memory['key']}: {updated}")
     _settle(sql, embedded, len(ids))
     statuses = {}
+    ranks = {}
     for memory in spec["memories"]:
         memory_id = _sql_ident(ids[memory["key"]], "memory id")
         statuses[memory["key"]] = sql(f"SELECT status FROM cairn.memories WHERE memory_id = '{memory_id}'")
+        ranks[memory["key"]] = sql(f"SELECT rank FROM cairn.memories WHERE memory_id = '{memory_id}'")
     expected = {key: ("superseded" if key == "old-lock" else "active") for key in by_key}
     wrong = {key: statuses[key] for key in expected if statuses[key] != expected[key]}
     if wrong:
         raise RuntimeError(f"coding memories changed status: {wrong}")
+    # A note that names a missing path turns stale on its own and is never pushed.
+    stale = {key: cause for key in by_key if (cause := sql(f"SELECT stale_cause FROM cairn.memories WHERE memory_id = '{_sql_ident(ids[key], 'memory id')}'"))}
+    if stale:
+        raise RuntimeError(f"coding memories went stale (a path they name does not exist): {stale}")
     return {
         "spec": spec,
         "ids": ids,
@@ -392,6 +435,8 @@ def load_suite(http, session, device, repo, git_env, sql, embedded):
         "harbor": harbor,
         "person": person,
         "statuses": statuses,
+        "ranks": ranks,
+        "save_replies": replies,
         "distractors": len(distractors),
     }
 
@@ -430,6 +475,7 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
             "recall_all_at_5": "every gold id is in that acceptable top 5",
             "weak_empty_rate": "share of weak queries that delivered no card",
             "bytes_delivered": "explicit and hook: text the agent received; FTS and grep: title and summary bytes of the top 5",
+            "hook_brief_bytes": "first-prompt bytes across all coding questions, including the session instruction",
             "p95_ms": "explicit: MCP call; hook: cairn hook process; FTS: docker exec psql, not server latency; grep: in-process",
             "unauthorized_shown": "delivered lists that contained a never-id",
             "old_wins": "delivered lists where a forbid_win id ranked above gold",
@@ -439,11 +485,15 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
         "corpus": {"coding_memories": len(spec["memories"]), "distractors": loaded["distractors"],
                    "questions": len(spec["questions"]), "weak_queries": len(spec["weak_queries"])},
         "semantic_channel": {"server_health": semantic, "embedding_model": "pinned all-MiniLM-L6-v2" if embedded else None},
-        "explicit_search": aggregate(explicit),
-        "hook_recall": aggregate(hooks),
-        "hook_recall_eligible": aggregate([row for row in hooks if row.get("hook_eligible")]),
-        "baseline_fts": aggregate(fts),
-        "baseline_grep": aggregate(grep_rows),
+        "hook_brief_bytes": sum(row["brief_bytes"] for row in hooks),
+        **_summaries(explicit, hooks, fts, grep_rows),
+        "groups": {
+            group: _summaries(*[[row for row in rows if row["group"] == group] for rows in (explicit, hooks, fts, grep_rows)])
+            for group in ("legacy", "real_use")
+        },
+        "real_use_cases": _real_use_cases(spec, explicit, hooks),
+        "save_replies": loaded["save_replies"],
+        "memory_rank": loaded["ranks"],
         "explicit_questions": explicit,
         "hook_questions": hooks,
         "fts_questions": fts,
@@ -457,7 +507,50 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
     print(f"\nwrote {path}")
 
 
-def _save(http, memory, places, ids):
+def _summaries(explicit, hooks, fts, grep_rows):
+    return {
+        "explicit_search": aggregate(explicit),
+        "hook_recall": aggregate(hooks),
+        "hook_recall_eligible": aggregate([row for row in hooks if row.get("hook_eligible")]),
+        "baseline_fts": aggregate(fts),
+        "baseline_grep": aggregate(grep_rows),
+    }
+
+
+def met(expect, row):
+    """Did a hook row do what the fixture expected at this stage?"""
+    if expect == "empty":
+        return row["hits"] == 0
+    return row["hit"] == (1.0 if expect == "hit" else 0.0)
+
+
+def _real_use_cases(spec, explicit, hooks):
+    """Each real-use case: what was expected at baseline and after, and what this run delivered."""
+    explicit_by = {row["id"]: row for row in explicit}
+    hook_by = {row["id"]: row for row in hooks}
+    cases = []
+    for question in spec["questions"] + spec["weak_queries"]:
+        if question.get("group") != "real_use":
+            continue
+        hook, found = hook_by[question["id"]], explicit_by[question["id"]]
+        expect = question["expect"]
+        cases.append({
+            "id": question["id"],
+            "kind": question.get("kind", "weak"),
+            "expect_baseline": expect["baseline"],
+            "expect_after": expect["after"],
+            "step": expect["step"],
+            "why": expect["why"],
+            "hook_hit": hook["hit"],
+            "hook_top5": hook["top5"],
+            "hook_met_baseline": met(expect["baseline"], hook),
+            "explicit_hit": found["hit"],
+            "explicit_top5": found["top5"],
+        })
+    return cases
+
+
+def _save(http, memory, places, ids, replies=None):
     token, project = places[memory["place"]]
     context = {"project_id": project, "repository": "example.test/bench/" + ("quarry" if memory["place"] == "outsider" else memory["place"])}
     if memory.get("branch"):
@@ -469,11 +562,15 @@ def _save(http, memory, places, ids):
             "reason": memory["reason"], "scope": "project", "context": context}
     if memory.get("fields"):
         body["fields"] = memory["fields"]
+    if memory.get("applies_when"):
+        body["applies_when"] = memory["applies_when"]
     if memory.get("supersedes"):
         body["supersedes"] = ids[memory["supersedes"]]
     reply = http.call("/remember", body, token)
     if reply.get("deduplicated"):
         raise RuntimeError(f"{memory['key']} was merged on save")
+    if replies is not None and memory.get("group") == "real_use":
+        replies[memory["key"]] = {name: value for name, value in reply.items() if name != "id"}
     return reply["id"]
 
 
@@ -560,15 +657,27 @@ def _hook_case(exe, config, repo, env, git_env, question, ids, titles, sql, pers
         _run_hook(exe, config, repo, env, session, {
             "event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": path},
         })
+    # The setup reads must really have muted the target, or the final read tests nothing.
+    for key in question.get("muted_before") or []:
+        muted = sql(f"SELECT muted FROM cairn.push_usage WHERE person_id = '{_sql_ident(person, 'person id')}' "
+                    f"AND memory_id = '{_sql_ident(ids[key], 'memory id')}'")
+        if muted != "t":
+            raise RuntimeError(f"{question['id']}: {key} is not muted after the setup reads (push_usage muted={muted!r}); "
+                               "the final read would not test the own-file exception")
     session = f"coding-{question['id']}"
-    # The first prompt takes the brief. Score only the next event, so the brief is not a hit.
-    _run_hook(exe, config, repo, env, session, {"event": "UserPromptSubmit", "prompt": "hello"})
-    injected, elapsed = _run_hook(exe, config, repo, env, session, hook)
+    # The first prompt takes the brief. Score only the next event, so the brief is not a hit,
+    # unless the question is about the brief itself (`score_brief`).
+    brief, brief_ms = _run_hook(exe, config, repo, env, session, {"event": "UserPromptSubmit", "prompt": "hello"})
+    if question.get("score_brief"):
+        injected, elapsed = brief, brief_ms
+    else:
+        injected, elapsed = _run_hook(exe, config, repo, env, session, hook)
     order = titles_in_order(injected, list(titles.values()))
     title_of = {title: key for key, title in titles.items()}
     ranked = [title_of[title] for title in order if title in title_of]
     row = _row(question, ranked, bench.blen(injected), elapsed, weak)
     row["injected_titles"] = order
+    row["brief_bytes"] = bench.blen(brief)
     row["hook_eligible"] = hook_eligible(question)
     return row
 
@@ -608,6 +717,7 @@ def _row(question, ranked, nbytes, elapsed, weak):
     sibling_rank = next((index + 1 for index, key in enumerate(ranked[:5]) if key in sibling), None)
     row = {
         "id": question["id"],
+        "group": question.get("group", "legacy"),
         "kind": question.get("kind", "weak"),
         "weak": weak,
         "gold": question.get("gold", []),
@@ -659,12 +769,22 @@ def _grep(query, rows):
 
 def _print(result):
     print(f"coding-memory {result['label']}  revision {result['revision'][:12]}  semantic {result['semantic_channel']['server_health']}")
-    print(f"{'path':<22} {'hit@5':>8} {'MRR@5':>8} {'all@5':>8} {'weak empty':>12} {'bytes':>8} {'p95 ms':>8} {'leaks':>6} {'old wins':>9}")
-    for name in ("explicit_search", "hook_recall", "hook_recall_eligible", "baseline_fts", "baseline_grep"):
-        row = result[name]
-        print(f"{name:<22} {row['hit_at_5']!s:>8} {row['mrr_at_5']!s:>8} {row['recall_all_at_5']!s:>8} "
-              f"{row['weak_empty']}/{row['weak_queries']!s:<8} {row['bytes_delivered']!s:>8} {row['p95_ms']!s:>8} "
-              f"{row['unauthorized_shown']!s:>6} {row['old_wins']!s:>9}")
+    scopes = [("all cases", result)] + [(f"group {name}", part) for name, part in result["groups"].items()]
+    for title, scope in scopes:
+        print(f"\n{title}")
+        print(f"{'path':<22} {'hit@5':>8} {'MRR@5':>8} {'all@5':>8} {'weak empty':>12} {'bytes':>8} {'p95 ms':>8} {'leaks':>6} {'old wins':>9}")
+        for name in ("explicit_search", "hook_recall", "hook_recall_eligible", "baseline_fts", "baseline_grep"):
+            row = scope[name]
+            print(f"{name:<22} {row['hit_at_5']!s:>8} {row['mrr_at_5']!s:>8} {row['recall_all_at_5']!s:>8} "
+                  f"{row['weak_empty']}/{row['weak_queries']!s:<8} {row['bytes_delivered']!s:>8} {row['p95_ms']!s:>8} "
+                  f"{row['unauthorized_shown']!s:>6} {row['old_wins']!s:>9}")
+    print("\nreal_use cases (hook recall; expected at baseline -> target after step N)")
+    for case in result["real_use_cases"]:
+        state = "ok" if case["hook_met_baseline"] else "UNEXPECTED"
+        print(f"{case['id']:<4} {case['kind']:<32} expect {case['expect_baseline']:>5} -> {case['expect_after']:<5} (step {case['step']}) "
+              f"hook hit {case['hook_hit']!s:<4} top5 {case['hook_top5']!s:<22} explicit hit {case['explicit_hit']!s:<4} {state}")
+    pushed = result["groups"]["real_use"]["hook_recall"]["weak_false_pushes"]
+    print(f"false pushes on the long off-topic prompts (hook): {pushed}")
 
 
 if __name__ == "__main__":

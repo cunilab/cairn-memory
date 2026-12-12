@@ -93,6 +93,92 @@ async fn stats_counts_only_visible() {
     app.finish().await;
 }
 
+fn fact(title: &str) -> Value {
+    json!({"kind": "fact", "title": title, "summary": format!("{title} holds in this project."), "reason": "the test needs a reason"})
+}
+
+/// The health card counts what no push shows: new, muted (for this person) and wrong-voted memories.
+#[tokio::test]
+async fn stats_health_counts_memories_not_pushed() {
+    let Some(app) = App::new().await else { return };
+    let alice = app.admin("alice").await;
+    let bob = app.member(&alice, "bob").await;
+    let carol = app.member(&alice, "carol").await;
+    let (alice_d, bob_d, carol_d) = (
+        app.device(&alice, "a").await,
+        app.device(&bob, "b").await,
+        app.device(&carol, "c").await,
+    );
+    let project = app.project(&alice_d, "github.com/acme/widgets").await;
+    app.post(
+        "projects/init",
+        json!({"project_id": project, "repository": "x"}),
+        &bob_d,
+    )
+    .await;
+    let mut ids = Vec::new();
+    for title in [
+        "Normal pushed fact here",
+        "New candidate fact here",
+        "Muted for alice fact here",
+        "Muted for bob fact here",
+        "Wrong voted fact here",
+        "Candidate and wrong fact here",
+        "Stale candidate fact here",
+    ] {
+        ids.push(app.save(&alice_d, in_project(fact(title), &project)).await);
+    }
+    let [_, candidate, muted_alice, muted_bob, wrong, both, stale] = &ids[..] else {
+        unreachable!()
+    };
+    // A candidate of carol's own is not visible to alice or bob.
+    let hidden = app
+        .save(
+            &carol_d,
+            with_scope(fact("Carol private candidate here"), "personal"),
+        )
+        .await;
+    sql(&app, &format!("UPDATE memories SET rank = 'candidate' WHERE memory_id IN ('{candidate}', '{both}', '{stale}', '{hidden}')")).await;
+    sql(
+        &app,
+        &format!("UPDATE memories SET stale_cause = 'feedback' WHERE memory_id = '{stale}'"),
+    )
+    .await;
+    for (who, id) in [("alice", muted_alice), ("bob", muted_bob)] {
+        sql(&app, &format!("INSERT INTO push_usage (person_id, memory_id, pushed, muted) SELECT person_id, '{id}', 3, true FROM accounts WHERE email = '{who}@example.test'")).await;
+    }
+    // One wrong vote from a member who is not the owner does not make a memory stale.
+    for id in [wrong, both] {
+        app.post("feedback", json!({"id": id, "vote": "wrong"}), &bob_d)
+            .await;
+    }
+    sql(&app, &format!("INSERT INTO push_usage (person_id, memory_id, pushed, muted) SELECT person_id, '{hidden}', 3, true FROM accounts WHERE email = 'carol@example.test'")).await;
+
+    let health = |stats: &Value| {
+        let h = &stats["memory_health"];
+        (
+            h["candidates"].clone(),
+            h["muted"].clone(),
+            h["wrong_voted"].clone(),
+        )
+    };
+    // alice: candidates = candidate + both; muted = her one; wrong = wrong + both. The stale one is in none.
+    assert_eq!(
+        health(&app.get("stats", &alice).await),
+        (json!(2), json!(1), json!(2))
+    );
+    assert_eq!(
+        health(&app.get("stats", &bob).await),
+        (json!(2), json!(1), json!(2))
+    );
+    // carol is no project member: she sees only her own candidate, which she has muted.
+    assert_eq!(
+        health(&app.get("stats", &carol).await),
+        (json!(1), json!(1), json!(0))
+    );
+    app.finish().await;
+}
+
 /// The UTC date `offset` days ago, as the database sees it.
 async fn utc_day(app: &App, offset: i32) -> String {
     sqlx::query_scalar::<_, String>(&format!(

@@ -68,15 +68,24 @@ impl LocalEmbeddings {
     /// search never silently drops its semantic channel; `None` only on a poisoned lock or an
     /// inference error.
     pub async fn query(&self, query: &str) -> Option<Vec<f32>> {
+        self.queries(&[query]).await?.pop()
+    }
+
+    /// One query vector per text, from one model call and one lock wait.
+    pub async fn queries(&self, queries: &[&str]) -> Option<Vec<Vec<f32>>> {
         let model = self.0.clone();
-        let query = query.chars().take(8192).collect::<String>();
+        let queries: Vec<String> = queries
+            .iter()
+            .map(|query| query.chars().take(8192).collect())
+            .collect();
+        let count = queries.len();
         match tokio::task::spawn_blocking(move || {
             let mut model = model.lock().ok()?;
-            model.embed(vec![query], Some(1)).ok()?.pop()
+            model.embed(queries, Some(count)).ok()
         })
         .await
         {
-            Ok(Some(vector)) => Some(vector),
+            Ok(Some(vectors)) if vectors.len() == count => Some(vectors),
             _ => {
                 eprintln!("semantic query unavailable; using lexical/entity/link recall");
                 None
@@ -166,6 +175,20 @@ pub fn spawn(state: &AppState) {
                     break;
                 }
             }
+        }
+    });
+    let recheck = state.clone();
+    tokio::spawn(async move {
+        // Once per database: the store keeps a `done` marker, so a restart does nothing.
+        match recheck.store.recheck_hidden_agent_notes().await {
+            Ok(None) => {}
+            Ok(Some((checked, promoted))) => println!(
+                "re-checked hidden agent notes: checked {checked}, promoted {promoted}, kept {}",
+                checked - promoted
+            ),
+            Err(error) => eprintln!(
+                "hidden agent note re-check failed; it retries on the next start: {error}"
+            ),
         }
     });
     let reconcile = state.clone();

@@ -48,6 +48,12 @@ impl Coaching {
         let improve =
             coaching.then(|| format!("Improve it: save again with supersedes={}.", saved.id));
         hints.extend(length_hints(title, summary));
+        hints.extend(
+            saved
+                .not_shown
+                .take()
+                .map(|reason| format!("Not shown automatically: {reason}.")),
+        );
         (!hints.is_empty()).then_some(Self { hints, improve })
     }
 }

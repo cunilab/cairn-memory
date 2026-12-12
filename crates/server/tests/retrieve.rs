@@ -1290,11 +1290,12 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
     );
     for session in ["push-b", "push-c"] {
         let text = stored(person.clone(), session.to_owned(), query.to_owned()).await;
+        // A pushed note carries its memory id, so the agent can fetch or vote on it.
         assert!(
-            text.contains(r#"why: matches "effort" in your prompt"#),
+            text.contains(&format!("(id {id})")) && !text.contains("(why:"),
             "{text}"
         );
-        assert!(text.len() <= 300);
+        assert!(text.len() <= 300 && text.matches("(end of Cairn notes)").count() == 1);
         assert_eq!(
             stored(person.clone(), session.to_owned(), query.to_owned()).await,
             ""
@@ -1520,7 +1521,8 @@ async fn prompt_recall_narrows_candidates_before_the_hybrid_limit() {
         text.contains("Retain opal") && text.contains("Keep opal"),
         "{text}"
     );
-    assert_eq!(text.matches("(why:").count(), 2);
+    assert_eq!(text.matches("(id mem_").count(), 2, "{text}");
+    assert!(!text.contains("(why:"), "{text}");
     assert!(text.len() <= 300);
     let (again, _) = app
         .db
@@ -1750,11 +1752,21 @@ async fn legacy_brief_keeps_identity_and_packs_essentials_within_1200_bytes() {
 
     let body = json!({"session_id": "legacy-brief", "context": {"project_id": project_id}});
     let legacy = app.post("session/brief", body.clone(), &device).await;
+    let mut new_body = body.clone();
+    new_body["session_id"] = json!("rules-space-brief");
+    new_body["rules_space"] = json!(true);
+    let with_rules = app.post("session/brief", new_body.clone(), &device).await;
     let mut extended_body = body;
     extended_body["session_id"] = json!("extended-brief");
     extended_body["extended_brief"] = json!(true);
     let extended = app.post("session/brief", extended_body, &device).await;
     assert!(extended["brief"].as_str().unwrap().len() > 1200);
+    new_body["session_id"] = json!("rules-space-false");
+    new_body["extended_brief"] = json!(true);
+    new_body["rules_space"] = json!(false);
+    let without_rules = app.post("session/brief", new_body, &device).await;
+    assert_eq!(without_rules["brief"], extended["brief"]);
+    assert_eq!(without_rules["max_bytes"], extended["max_bytes"]);
 
     let decode = |reply: &serde_json::Value, max_bytes| -> serde_json::Value {
         assert_eq!(reply["max_bytes"], max_bytes);
@@ -1771,6 +1783,10 @@ async fn legacy_brief_keeps_identity_and_packs_essentials_within_1200_bytes() {
     };
     let legacy = decode(&legacy, 1200);
     let extended = decode(&extended, 1800);
+    let with_rules = decode(&with_rules, 5896);
+    assert_eq!(with_rules["L0 Identity"], extended["L0 Identity"]);
+    assert_eq!(with_rules["L1 Essential"], json!([]));
+    assert_eq!(with_rules["Rules"].as_array().unwrap().len(), 6);
     let legacy_l0_ids: Vec<_> = legacy["L0 Identity"]
         .as_array()
         .unwrap()
@@ -1804,6 +1820,16 @@ async fn legacy_brief_keeps_identity_and_packs_essentials_within_1200_bytes() {
         .collect();
     rendered.sort_unstable();
     assert_eq!(shown, rendered);
+    let rule_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT memory_id FROM session_shown WHERE session_id = 'rules-space-brief' AND source = 'brief' ORDER BY memory_id",
+    )
+    .fetch_all(app.db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        rule_ids,
+        (1..=8).map(|n| format!("brief_{n}")).collect::<Vec<_>>()
+    );
     app.finish().await;
 }
 
@@ -2851,5 +2877,67 @@ async fn debug_coefficients_match_live_order_and_can_reorder() {
     );
     assert_ne!(ids(&zero), ids(&live));
     assert_eq!(seen_of(&app, &gold).await, seen);
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn prompt_recall_scores_each_sentence_of_the_prompt() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("sentence-recall").await;
+    let device = app.device(&admin, "sentence-recall").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-sentences", "name": "E2E sentences"}),
+            &device,
+        )
+        .await["project_id"]
+        .clone();
+    save(
+        &app,
+        &device,
+        json!({
+            // A rule is never muted, so the same note can be pushed in every session below.
+            "kind": "rule", "scope": "project", "title": "Deploy zorbit and roll it back",
+            "summary": "Deploy zorbit from the release tag, and roll it back to the previous tag.",
+            "reason": "The release tag is the only build that was tested.",
+            "context": {"project_id": project}
+        }),
+    )
+    .await;
+    let recall = |session: &str, text: &str| {
+        app.post(
+            "session/prompt-recall",
+            json!({"session_id": session, "prompt": text, "context": {"project_id": project}}),
+            &device,
+        )
+    };
+    let question = "How do we deploy zorbit and roll it back?";
+    let text = |session: &str, prompt: String| {
+        let recalled = recall(session, &prompt);
+        async move { recalled.await["text"].as_str().unwrap().to_owned() }
+    };
+    assert!(
+        text("s-question", question.to_owned())
+            .await
+            .contains("Deploy zorbit")
+    );
+    // The same question with an instruction after it: the added words no longer hide the note.
+    let with_instruction =
+        format!("{question} Answer in one short sentence and do not use any tools.");
+    let recalled = text("s-instruction", with_instruction).await;
+    assert!(recalled.contains("Deploy zorbit"), "{recalled}");
+    // The question after a longer paste, and before one.
+    let paste = "The kitchen rota is final. Mara opens at five and shapes the rye loaves. Tobias handles the croissants and the afternoon deliveries. The flour order arrives on Wednesday evening.";
+    for (session, prompt) in [
+        ("s-after", format!("{paste} {question}")),
+        ("s-before", format!("{question} {paste}")),
+    ] {
+        let recalled = text(session, prompt.clone()).await;
+        assert!(recalled.contains("Deploy zorbit"), "{prompt}");
+    }
+    // Several sentences that share one word with the note recall nothing.
+    let off_topic = "Please look at the settings page in the web console. The sidebar collapses too early on tablet widths. Fix the breakpoints and keep the spacing tokens. Do not deploy anything while you do that.";
+    assert_eq!(text("s-off", off_topic.to_owned()).await, "");
     app.finish().await;
 }

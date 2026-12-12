@@ -1773,7 +1773,9 @@ async fn coached_candidates_cannot_automatically_merge() {
         .save(&person, rule("Queue claims use leases"), &work)
         .await
         .unwrap();
+    // A weak title hides the note; a short reason alone would only be advice.
     let mut weak = rule("Queue claims still use leases");
+    weak.title = "Queue leases".into();
     weak.reason = "Seen.".into();
     let coached = store.save_from(&person, weak, &work, None).await.unwrap();
     assert!(!coached.hints.is_empty());

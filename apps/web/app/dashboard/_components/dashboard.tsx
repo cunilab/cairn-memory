@@ -25,6 +25,9 @@ import { healthLabel, healthSegments, valueSentence } from "../_lib/summary";
 import { BarList } from "./bar-list";
 import { FirstRun } from "./first-run";
 
+// 4 or more digits do not fit the narrow axis; "12K" does.
+const compactNumber = new Intl.NumberFormat("en", { notation: "compact" });
+
 const POLL_MS = 5000;
 const POLL_LIMIT_MS = 15 * 60 * 1000;
 const SEGMENT_COLOR: Record<string, string> = {
@@ -68,7 +71,7 @@ function UsageChart({ stats, days }: { stats: Stats; days: number }) {
               <AreaChart data={data} margin={{ left: -12, right: 4, top: 8 }}>
                 <CartesianGrid vertical={false} />
                 <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} minTickGap={32} />
-                <YAxis tickLine={false} axisLine={false} width={44} allowDecimals={false} />
+                <YAxis tickLine={false} axisLine={false} width={44} allowDecimals={false} tickFormatter={compactNumber.format} />
                 <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
                 <Area dataKey="tokens" type="monotone" stroke="var(--color-tokens)" fill="var(--color-tokens)" fillOpacity={0.2} isAnimationActive={false} />
               </AreaChart>
@@ -239,6 +242,9 @@ export function Dashboard() {
             </ul>
             <p className="text-sm text-muted-foreground tabular-nums">
               {Math.round(stats.memory_health.linked_ratio * 100)}% of durable memories linked · stale: {stats.memory_health.stale_missing} file gone, {stats.memory_health.stale_feedback} reported wrong
+            </p>
+            <p className="text-sm text-muted-foreground tabular-nums">
+              Not pushed automatically: {stats.memory_health.candidates} new (wait for a helpful vote), {stats.memory_health.muted} muted (pushed 3 times, never used), {stats.memory_health.wrong_voted} voted wrong.
             </p>
             <p className="text-sm text-muted-foreground">
               <Link href="/projects" className="underline-offset-4 hover:underline">

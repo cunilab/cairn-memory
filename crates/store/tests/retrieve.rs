@@ -1566,7 +1566,7 @@ async fn topic_notes_match_the_file_entity_exactly_and_prefer_the_project() {
     assert!(topic.notes.is_empty());
     let card = topic.card.expect("card");
     assert!(
-        card.contains("4 memories \u{2014} rule Project rule (why: file src/a.rs) [0d]; fact Personal three (why: file src/a.rs) [0d]"),
+        card.contains(&format!("4 memories \u{2014} rule Project rule (id {ours}) [0d]; fact Personal three (id {newest}) [0d]")),
         "{card}"
     );
     for (who, path) in [(&me, "src/a"), (&stranger, "src/a.rs")] {
@@ -1636,7 +1636,7 @@ async fn topic_ranks_kind_then_votes_then_recency_and_matches_symbols() {
         .await
         .unwrap();
     assert_eq!(first.memory_ids, [ids[0].clone(), ids[2].clone()]);
-    assert!(first.card.unwrap().contains("why: symbol queue::take_lock"));
+    assert!(!first.card.unwrap().contains("(why:"));
     let second = store
         .topic(&me, "src/unrelated.rs", &work, session)
         .await
@@ -3145,7 +3145,8 @@ async fn command_recall_uses_strict_matches_and_the_shared_session_ledger() {
     let warning = if one.is_empty() { two } else { one };
     assert!(warning.contains("Rust target cache"), "{warning}");
     assert!(
-        warning.contains("why: gotcha for `cargo test --workspace`"),
+        !warning.contains("(why:")
+            && warning.contains(&format!("- Rust target cache (id {gotcha}): ")),
         "{warning}"
     );
     assert_eq!(warning.matches("\n- ").count(), 2, "{warning}");
@@ -3162,9 +3163,9 @@ async fn command_recall_uses_strict_matches_and_the_shared_session_ledger() {
     let tail = "build starting\nError: poisoned target directory\nError: unhappy network proxy";
     let failed = recall("failed", command, Some(tail)).await;
     assert!(
-        failed.contains(
-            "Rust target cache: Error: poisoned target directory (why: same error seen before)"
-        ),
+        failed.contains(&format!(
+            "Rust target cache (id {gotcha}): Error: poisoned target directory [0d]"
+        )),
         "{failed}"
     );
     assert!(failed.contains("Clear target directory"), "{failed}");
@@ -3290,12 +3291,9 @@ async fn command_warning_does_not_hide_the_failed_command_card() {
     };
     let tail = "Error: poisoned target directory";
     let warning = recall("warned", None).await;
-    assert!(
-        warning.contains("why: gotcha for `cargo test --workspace`"),
-        "{warning}"
-    );
+    assert!(warning.contains("Rust target cache (id mem_"), "{warning}");
     let failed = recall("warned", Some(tail)).await;
-    assert!(failed.contains("why: same error seen before"), "{failed}");
+    assert!(failed.contains("Rust target cache (id mem_"), "{failed}");
     assert!(recall("warned", Some(tail)).await.is_empty());
     assert!(recall("warned", None).await.is_empty());
     let source: String = sqlx::query_scalar(
@@ -3308,7 +3306,7 @@ async fn command_warning_does_not_hide_the_failed_command_card() {
     assert!(source.starts_with("error:"), "{source}");
 
     let first = recall("plain", Some(tail)).await;
-    assert!(first.contains("why: same error seen before"), "{first}");
+    assert!(first.contains("Rust target cache (id mem_"), "{first}");
     assert!(recall("plain", Some(tail)).await.is_empty());
     db.finish().await;
 }
@@ -4018,7 +4016,10 @@ async fn a_python_traceback_recalls_the_gotcha_for_its_exception() {
         recalled.contains("Install the latch module first"),
         "{recalled}"
     );
-    assert!(recalled.contains("same error seen before"), "{recalled}");
+    assert!(
+        recalled.contains("Install the latch module first (id mem_"),
+        "{recalled}"
+    );
 }
 
 #[tokio::test]

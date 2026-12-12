@@ -3900,3 +3900,437 @@ async fn another_teams_project_name_does_not_change_the_share_suggestion() {
     assert!(saved.suggest.is_some(), "{:?}", saved.suggest);
     db.finish().await;
 }
+
+/// A gotcha with no fields and a rule with a short reason are advice only: normal rank, so a file
+/// topic push and the session brief carry them.
+#[tokio::test]
+async fn advice_hints_do_not_hide_a_note_from_the_file_topic_or_the_brief() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("advice").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/advice", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let gotcha = db
+        .store
+        .save_from(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha", "title": "Queue workers stall on a full disk",
+                "summary": "Workers stop claiming jobs once the disk is full.",
+                "reason": "Seen twice in production before the alert existed.",
+                "evidence": ["src/queue.py"],
+            })),
+            &work,
+            None,
+        )
+        .await
+        .unwrap();
+    let rule = db
+        .store
+        .save_from(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule", "title": "Never retry a billing webhook inline",
+                "summary": "Billing webhooks are retried by the queue, not by the handler.",
+                "reason": "User asked.",
+            })),
+            &work,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!gotcha.hints.is_empty() && !rule.hints.is_empty());
+    assert!(gotcha.not_shown.is_none() && rule.not_shown.is_none());
+    assert_eq!(rank(&db.store, &gotcha.id).await, "normal");
+    assert_eq!(rank(&db.store, &rule.id).await, "normal");
+    let topic = db
+        .store
+        .topic_in(&me, "src/queue.py", &work, Some("advice-topic"), None)
+        .await
+        .unwrap();
+    assert_eq!(topic.memory_ids, std::slice::from_ref(&gotcha.id));
+    let brief = db
+        .store
+        .brief(
+            &me,
+            &work,
+            Some("advice-brief"),
+            cairn_core::retrieve::brief::BriefBudget::Extended,
+        )
+        .await
+        .unwrap();
+    assert!(brief.memory_ids.contains(&rule.id), "{}", brief.text);
+    db.finish().await;
+}
+
+/// A candidate agent note from a Hermes device stays a candidate, even when its text passes.
+#[tokio::test]
+async fn the_recheck_leaves_a_hermes_device_note_alone() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("recheck-hermes").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/recheck-hermes", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    for (device, agent) in [("hermes-dev", "hermes"), ("claude-dev", "claude")] {
+        sqlx::query(
+            "INSERT INTO devices (device_id,person_id,name,token_hash,agent) VALUES ($1,$2,$1,$1,$3)",
+        )
+        .bind(device)
+        .bind(&me)
+        .bind(agent)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    let mut ids = Vec::new();
+    for (device, title) in [
+        ("hermes-dev", "Never retry a billing webhook inline"),
+        ("claude-dev", "Never retry a refund webhook inline"),
+    ] {
+        let id = store
+            .save_from(
+                &me,
+                save_input(serde_json::json!({
+                    "kind": "rule", "title": title,
+                    "summary": "Webhooks are retried by the queue, not by the handler.",
+                    "reason": "User asked.",
+                })),
+                &work,
+                Some(device),
+            )
+            .await
+            .unwrap()
+            .id;
+        // What 0.1.19 did: any hint made the note a candidate.
+        sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
+            .bind(&id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    // Only the note from the other device is checked, and its text passes.
+    assert_eq!(
+        store.recheck_hidden_agent_notes().await.unwrap(),
+        Some((1, 1))
+    );
+    assert_eq!(rank(store, &ids[0]).await, "candidate", "the Hermes note");
+    assert_eq!(rank(store, &ids[1]).await, "normal");
+    db.finish().await;
+}
+
+/// A device that had a group chat keeps its project candidates, even after the device reports
+/// another agent. A device with no group chat still gets its notes promoted.
+#[tokio::test]
+async fn the_recheck_leaves_project_notes_alone_on_a_device_with_a_group_chat() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("recheck-group").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/recheck-group", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    for (device, agent) in [("shared-dev", "hermes"), ("plain-dev", "claude")] {
+        sqlx::query(
+            "INSERT INTO devices (device_id,person_id,name,token_hash,agent) VALUES ($1,$2,$1,$1,$3)",
+        )
+        .bind(device)
+        .bind(&me)
+        .bind(agent)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
+        "platform": "telegram", "kind": "group", "chat_id_hash": "d".repeat(64),
+    }))
+    .unwrap();
+    // A Hermes group-chat save in the project: a candidate with no chat marker.
+    let group_note = store
+        .save_from(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule", "title": "Never retry a billing webhook inline",
+                "summary": "Billing webhooks are retried by the queue, not by the handler.",
+                "reason": "User asked.",
+            })),
+            &WorkContext {
+                chat: Some(chat.clone()),
+                project_id: Some(project.project_id.clone()),
+                ..WorkContext::default()
+            },
+            Some("shared-dev"),
+        )
+        .await
+        .unwrap()
+        .id;
+    // Its chat captures come from the same device, with no project.
+    store
+        .capture_from(
+            &me,
+            serde_json::from_value(serde_json::json!({
+                "event_id": "g1", "session_id": format!("hchat_{}", "1".repeat(32)),
+                "content": "hello", "kind": "assistant",
+                "context": {"chat": chat},
+            }))
+            .unwrap(),
+            Some("shared-dev"),
+        )
+        .await
+        .unwrap();
+    // The same token later reports another agent: `devices.agent` follows the latest client.
+    sqlx::query("UPDATE devices SET agent = 'claude' WHERE device_id = 'shared-dev'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let save = |device: &'static str, title: &'static str, summary: &'static str| {
+        let (me, work) = (me.clone(), work.clone());
+        async move {
+            let id = store
+                .save_from(
+                    &me,
+                    save_input(serde_json::json!({
+                        "kind": "fact", "title": title, "summary": summary,
+                        "reason": "Seen twice in production before the alert existed.",
+                    })),
+                    &work,
+                    Some(device),
+                )
+                .await
+                .unwrap()
+                .id;
+            // What 0.1.19 did: any hint made the note a candidate.
+            sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
+                .bind(&id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            id
+        }
+    };
+    let claude_on_shared = save(
+        "shared-dev",
+        "Retries drain the queue first",
+        "Retries wait for the queue to drain before the handler runs again.",
+    )
+    .await;
+    let plain = save(
+        "plain-dev",
+        "Handlers wait for a drained queue",
+        "A handler starts only once the queue behind it is empty.",
+    )
+    .await;
+    assert_eq!(rank(store, &group_note).await, "candidate");
+
+    // Only the note from the device with no group chat is checked, and its text passes.
+    assert_eq!(
+        store.recheck_hidden_agent_notes().await.unwrap(),
+        Some((1, 1))
+    );
+    assert_eq!(
+        rank(store, &group_note).await,
+        "candidate",
+        "the group note"
+    );
+    assert_eq!(
+        rank(store, &claude_on_shared).await,
+        "candidate",
+        "a Claude note on a device that had a group chat"
+    );
+    assert_eq!(rank(store, &plain).await, "normal");
+    db.finish().await;
+}
+
+/// The one-time re-check promotes only the agent notes that hints alone hid, and runs once.
+#[tokio::test]
+async fn the_recheck_promotes_notes_hidden_only_by_advice_and_runs_once() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("recheck").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/recheck", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    // A project note with no device is left alone, so these notes come from a device.
+    sqlx::query(
+        "INSERT INTO devices (device_id,person_id,name,token_hash,agent) VALUES ('recheck-dev',$1,'recheck-dev','recheck-dev','claude')",
+    )
+    .bind(&me)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let save = |value: serde_json::Value| {
+        let (me, work) = (me.clone(), work.clone());
+        async move {
+            store
+                .save_from(&me, save_input(value), &work, Some("recheck-dev"))
+                .await
+                .unwrap()
+                .id
+        }
+    };
+    let hide = |id: String| async move {
+        // What 0.1.19 did: any hint made the note a candidate.
+        sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
+            .bind(&id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        id
+    };
+    let advice = hide(
+        save(serde_json::json!({
+            "kind": "rule", "title": "Never retry a billing webhook inline",
+            "summary": "Billing webhooks are retried by the queue, not by the handler.",
+            "reason": "User asked.",
+        }))
+        .await,
+    )
+    .await;
+    let weak_title = hide(
+        save(serde_json::json!({
+            "kind": "fact", "title": "Queue retries",
+            "summary": "Retries wait for the queue to drain first.",
+            "reason": "Seen twice in production before the alert existed.",
+        }))
+        .await,
+    )
+    .await;
+    let original = save(serde_json::json!({
+        "kind": "fact", "title": "Webhook handlers suppress repeat deliveries",
+        "summary": "An event ID table prevents double billing.",
+        "reason": "Providers may retry after timing out.",
+    }))
+    .await;
+    let twin = hide(
+        save(serde_json::json!({
+            "kind": "fact", "title": "Webhook handlers suppress repeat deliveries",
+            "summary": "The event ID table prevents double billing.",
+            "reason": "Providers may retry after timing out.",
+        }))
+        .await,
+    )
+    .await;
+    // Left alone: a system note, a group chat note, a Library entry, a held note, a replaced note.
+    let system = hide(
+        save(serde_json::json!({
+            "kind": "fact", "title": "Retry budgets are counted per tenant",
+            "summary": "Each tenant has its own retry budget in the queue.",
+            "reason": "Seen twice in production before the alert existed.",
+        }))
+        .await,
+    )
+    .await;
+    sqlx::query("UPDATE memories SET origin = 'system' WHERE memory_id = $1")
+        .bind(&system)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let chat = hide(
+        save(serde_json::json!({
+            "kind": "fact", "title": "Chat retries are limited to three",
+            "summary": "A chat bot retries a failed reply three times at most.",
+            "reason": "Seen twice in production before the alert existed.", "scope": "personal",
+        }))
+        .await,
+    )
+    .await;
+    sqlx::query("UPDATE memories SET chat_id_hash = repeat('a', 64) WHERE memory_id = $1")
+        .bind(&chat)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let library = save(serde_json::json!({
+        "kind": "fact", "scope": "global", "title": "Retries need a backoff and a cap",
+        "summary": "A retry loop without a cap hammers the service it waits for.",
+        "reason": "Seen in more than one outage of unrelated services.",
+    }))
+    .await;
+    let held = hide(
+        save(serde_json::json!({
+            "kind": "fact", "title": "Held notes wait for an agent save",
+            "summary": "A distilled note stays held until an agent saves it.",
+            "reason": "Seen twice in production before the alert existed.",
+        }))
+        .await,
+    )
+    .await;
+    sqlx::query("UPDATE memories SET status = 'held' WHERE memory_id = $1")
+        .bind(&held)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let replaced = hide(
+        save(serde_json::json!({
+            "kind": "fact", "title": "Replaced notes keep their text",
+            "summary": "A replaced note stays stored with its old text.",
+            "reason": "Seen twice in production before the alert existed.",
+        }))
+        .await,
+    )
+    .await;
+    sqlx::query("UPDATE memories SET status = 'superseded' WHERE memory_id = $1")
+        .bind(&replaced)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let before: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT memory_id, rank, status FROM memories ORDER BY memory_id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+
+    // advice, weak_title and twin are checked; only the advice-only note passes.
+    assert_eq!(
+        store.recheck_hidden_agent_notes().await.unwrap(),
+        Some((3, 1))
+    );
+    let after: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT memory_id, rank, status FROM memories ORDER BY memory_id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    for ((id, was, status), (_, now, status_now)) in before.iter().zip(&after) {
+        assert_eq!(status, status_now, "{id}: only the rank may change");
+        let expected = if *id == advice {
+            "normal"
+        } else {
+            was.as_str()
+        };
+        assert_eq!(now, expected, "{id}");
+    }
+    for id in [
+        &weak_title,
+        &twin,
+        &system,
+        &chat,
+        &library,
+        &held,
+        &replaced,
+    ] {
+        assert_eq!(rank(store, id).await, "candidate", "{id}");
+    }
+    assert_eq!(rank(store, &original).await, "normal");
+
+    // A restart does not run it again: a note hidden afterwards stays hidden.
+    hide(advice.clone()).await;
+    assert_eq!(store.recheck_hidden_agent_notes().await.unwrap(), None);
+    assert_eq!(rank(store, &advice).await, "candidate");
+    db.finish().await;
+}

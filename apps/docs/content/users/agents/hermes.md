@@ -54,7 +54,7 @@ cairn setup https://cairn.example.com --agent hermes
 cairn doctor
 ```
 
-Start Hermes again after setup. Newer Hermes runs CLI and TUI chats in the profile's shared gateway process (`hermes gateway run`, started on demand). If that process was running during setup, start it again too: until then it keeps Cairn's tools but skips tool capture and failed-command recall. `cairn doctor` and `hermes memory status` read the profile's files only.
+Start Hermes again after setup. Newer Hermes runs CLI and TUI chats in the profile's shared gateway process (`hermes gateway run`, started on demand). If that process was running during setup, start it again too: until then it keeps Cairn's tools but skips tool capture and failed-command recall. The Hermes checks in `cairn doctor` and `hermes memory status` use the profile's files. They cannot tell whether the running gateway process has loaded Cairn.
 
 Verify provider and plugin discovery after restarting Hermes:
 

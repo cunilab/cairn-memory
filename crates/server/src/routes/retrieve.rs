@@ -15,7 +15,7 @@ use cairn_core::retrieve::command::ERROR_TAIL_MAX_BYTES;
 use cairn_core::retrieve::filter::Filter;
 use cairn_core::retrieve::graph::{Graph, GraphFilter};
 use cairn_core::retrieve::pack::{BUDGET_DEFAULT, Cards};
-use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, should_recall};
+use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, sentences, should_recall};
 use cairn_store::retrieve::RecallFacts;
 use cairn_store::usage::Lookup;
 use serde::Deserialize;
@@ -117,6 +117,8 @@ pub struct Brief {
     recent_files: Vec<String>,
     #[serde(default)]
     extended_brief: bool,
+    #[serde(default)]
+    rules_space: bool,
     /// The host compacted the chat and is asking for the brief again.
     #[serde(default)]
     compact: bool,
@@ -146,6 +148,37 @@ async fn vector(state: &AppState, query: &str) -> Option<Vec<f32>> {
         Some(model) => model.query(query).await,
         None => None,
     }
+}
+
+/// The prompt's vector, and with two or more scorable sentences each sentence with its own.
+/// The sentences go in a second, separate batch so a short sentence is not padded to the length
+/// of the whole prompt. Without a model the sentences carry no vector.
+async fn prompt_vectors(
+    state: &AppState,
+    prompt: &str,
+) -> (Option<Vec<f32>>, Vec<(String, Option<Vec<f32>>)>) {
+    let whole = vector(state, prompt).await;
+    let parts = sentences(prompt);
+    if parts.len() < 2 {
+        return (whole, Vec::new());
+    }
+    let mut vectors = match &state.embeddings {
+        Some(model) => {
+            // Each sentence is cut to 240 bytes (at a char boundary) for the embedding only.
+            let texts: Vec<&str> = parts
+                .iter()
+                .map(|part| &part[..part.floor_char_boundary(240)])
+                .collect();
+            model.queries(&texts).await
+        }
+        None => None,
+    }
+    .map(Vec::into_iter);
+    let parts = parts
+        .into_iter()
+        .map(|part| (part.to_owned(), vectors.as_mut().and_then(Iterator::next)))
+        .collect();
+    (whole, parts)
 }
 
 /// `/search`: cards, not rows.
@@ -381,7 +414,9 @@ pub async fn brief(
         }
         _ => None,
     };
-    let budget = if body.extended_brief {
+    let budget = if body.rules_space {
+        BriefBudget::RulesSpace
+    } else if body.extended_brief {
         BriefBudget::Extended
     } else {
         BriefBudget::Legacy
@@ -603,7 +638,7 @@ pub async fn prompt_recall(
         {
             return Ok::<_, cairn_store::StoreError>((String::new(), true));
         }
-        let embedding = vector(&state, &prompt).await;
+        let (embedding, sentences) = prompt_vectors(&state, &prompt).await;
         state
             .store
             .prompt_recall_in(
@@ -612,6 +647,7 @@ pub async fn prompt_recall(
                 context,
                 &prompt,
                 embedding.as_deref(),
+                &sentences,
                 hook_agent(&headers).as_deref(),
             )
             .await

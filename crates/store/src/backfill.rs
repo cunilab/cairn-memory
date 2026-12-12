@@ -1,13 +1,18 @@
 //! One-time backfill of the file and command entities that saves derive from evidence since
 //! 0.1.12. Insert-only: it never updates or deletes a memory or an existing entity.
 
-use crate::{Result, Store};
+use crate::consolidate::{Probe, save_duplicate_of};
+use crate::{Result, Store, StoreError};
 use cairn_core::capture::WorkContext;
+use cairn_core::memory::coaching::save_hints;
+use cairn_core::memory::{Fields, Kind, Scope};
 use cairn_core::process::entities::{ENTITY_CAP, derive_with_evidence};
 use sqlx::Row;
 
 /// `server_state` key: the last memory id scanned, or `done`.
 const EVIDENCE_KEY: &str = "backfill_evidence_entities";
+/// `server_state` key: `done` once the hidden agent notes were re-checked.
+const RECHECK_KEY: &str = "recheck_hidden_agent_notes";
 /// Memories scanned per call; each call is one short transaction.
 pub const EVIDENCE_BATCH: i64 = 200;
 
@@ -78,5 +83,99 @@ impl Store {
             .await?;
         tx.commit().await?;
         Ok(rows.len())
+    }
+
+    /// Runs once per database. Re-checks the agent notes that hints alone hid with the card-visible
+    /// rule: a note with no hint left about its title, summary or a likely duplicate becomes
+    /// `normal`. Nothing else changes. Chat and global saves and notes from a Hermes device are left
+    /// alone. A group-chat save in a project has no stored marker, and `devices.agent` follows the
+    /// latest client, so a project note is also left alone when it has no device or its device ever
+    /// had a group-chat session (`sessions.device_id` and `memories.device_id` are set from the same
+    /// token). `None`: already done.
+    /// Otherwise the counts: (checked, promoted). The cursor row lock keeps two servers apart.
+    pub async fn recheck_hidden_agent_notes(&self) -> Result<Option<(usize, usize)>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("INSERT INTO server_state (key, value) VALUES ($1, '') ON CONFLICT DO NOTHING")
+            .bind(RECHECK_KEY)
+            .execute(&mut *tx)
+            .await?;
+        let state: String =
+            sqlx::query_scalar("SELECT value FROM server_state WHERE key = $1 FOR UPDATE")
+                .bind(RECHECK_KEY)
+                .fetch_one(&mut *tx)
+                .await?;
+        if state == "done" {
+            return Ok(None);
+        }
+        let rows = sqlx::query(
+            "SELECT m.memory_id, m.owner_id, m.scope, m.project_id, m.kind, m.title, m.summary,
+                    m.reason, m.fields, m.identity_hash, m.repo_branch
+               FROM memories m
+              WHERE m.origin = 'agent' AND m.rank = 'candidate' AND m.status = 'active'
+                AND m.scope <> 'global' AND m.chat_id_hash IS NULL
+                AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.device_id = m.device_id AND d.agent = 'hermes')
+                AND (m.scope <> 'project' OR (m.device_id IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM sessions s
+                         WHERE s.device_id = m.device_id AND s.context->'chat'->>'kind' = 'group')))
+              ORDER BY m.memory_id",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut promoted = 0;
+        for row in &rows {
+            let id: String = row.try_get("memory_id")?;
+            let owner: String = row.try_get("owner_id")?;
+            let project: Option<String> = row.try_get("project_id")?;
+            let title: String = row.try_get("title")?;
+            let summary: String = row.try_get("summary")?;
+            let identity: String = row.try_get("identity_hash")?;
+            let branch: Option<String> = row.try_get("repo_branch")?;
+            let scope: Scope = row
+                .try_get::<String, _>("scope")?
+                .parse()
+                .map_err(StoreError::Validation)?;
+            let kind: Kind = row
+                .try_get::<String, _>("kind")?
+                .parse()
+                .map_err(StoreError::Validation)?;
+            let fields = Fields::parse(kind, Some(row.try_get("fields")?))?;
+            let duplicate = save_duplicate_of(
+                &mut tx,
+                &owner,
+                project.as_deref(),
+                &Probe {
+                    scope,
+                    title: &title,
+                    summary: &summary,
+                    identity_hash: &identity,
+                    excluded: vec![id.as_str()],
+                    chat_id_hash: None,
+                    branch: branch.as_deref(),
+                },
+            )
+            .await?;
+            let hints = save_hints(
+                &title,
+                &summary,
+                &row.try_get::<String, _>("reason")?,
+                &fields,
+                duplicate
+                    .as_ref()
+                    .map(|(id, title)| (id.as_str(), title.as_str())),
+            );
+            if hints.iter().all(|hint| hint.gate.is_none()) {
+                sqlx::query("UPDATE memories SET rank = 'normal' WHERE memory_id = $1 AND rank = 'candidate'")
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await?;
+                promoted += 1;
+            }
+        }
+        sqlx::query("UPDATE server_state SET value = 'done' WHERE key = $1")
+            .bind(RECHECK_KEY)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some((rows.len(), promoted)))
     }
 }

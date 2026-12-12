@@ -1,5 +1,5 @@
 {
-  "_comment": "Memory-only cases for scripts/bench.py --coding. Gold keys are memories in this file. A paraphrase shares no content word with its gold text. forbid_win must not rank above gold (the old decision must not win). never must not appear in the delivered results. Hook events are what automatic recall sees. No document sections and no code outlines.",
+  "_comment": "Memory-only cases for scripts/bench.py --coding. Gold keys are memories in this file. A paraphrase shares no content word with its gold text. forbid_win must not rank above gold (the old decision must not win). never must not appear in the delivered results. Hook events are what automatic recall sees. No document sections and no code outlines. A case with \"group\": \"real_use\" matches how people and agents really write: long prompts, a question after a paste, a note saved without fields or with a short reason, an applies_when that matches nothing. Its `expect` states the hook-recall result per stage: `baseline` is today's code (0.1.19), `after` is the target once step `step` of the 0.1.20 plan lands, and `why` says what blocks it today. Explicit search is expected to hit every real_use question that has gold. The 0.1.20 baseline counts expectations that do not hold.",
   "memories": [
     {
       "key": "file-quartz",
@@ -190,6 +190,67 @@
       "fields": {"source": "release notes"}
     },
     {
+      "key": "proc-reindex",
+      "group": "real_use",
+      "place": "harbor",
+      "kind": "procedure",
+      "title": "Rebuild the zorbit search index",
+      "summary": "After a schema change, rebuild the zorbit search index with the reindex script before serving traffic.",
+      "reason": "Queries return stale rows until the zorbit index is rebuilt.",
+      "fields": {
+        "steps": ["Stop the zorbit indexer", "Run the zorbit reindex script", "Start the zorbit indexer and check the row count"],
+        "when": "After every zorbit schema change."
+      }
+    },
+    {
+      "key": "dec-paste",
+      "group": "real_use",
+      "place": "harbor",
+      "kind": "decision",
+      "title": "Retry flarn uploads three times",
+      "summary": "The uploader retries a failed flarn upload three times, then parks it in the dead folder.",
+      "reason": "A single retry lost files after short network drops.",
+      "fields": {
+        "context": "Short network drops lost flarn uploads.",
+        "alternatives": ["Retry forever"],
+        "consequences": "A flarn upload that fails three times waits in the dead folder."
+      }
+    },
+    {
+      "key": "gotcha-bare",
+      "group": "real_use",
+      "place": "harbor",
+      "kind": "gotcha",
+      "title": "dust_sweeper.rs skips the last page",
+      "summary": "src/jobs/dust_sweeper.rs stops one page early when the page count is a multiple of fifty.",
+      "reason": "The loop bound uses less-than where it needs less-or-equal.",
+      "files": ["src/jobs/dust_sweeper.rs"]
+    },
+    {
+      "key": "rule-short",
+      "group": "real_use",
+      "place": "harbor",
+      "kind": "rule",
+      "title": "Job names stay under thirty characters",
+      "summary": "Every queue job name must be shorter than thirty characters so the dashboard column does not wrap.",
+      "reason": "User asked."
+    },
+    {
+      "key": "gotcha-trap",
+      "group": "real_use",
+      "place": "harbor",
+      "kind": "gotcha",
+      "title": "make ember-sync loses its cursor",
+      "summary": "Running make ember-sync twice in a row resets the sync cursor and replays old rows.",
+      "reason": "The second run deletes the cursor file before it reads it.",
+      "fields": {
+        "symptom": "Old rows are replayed after a second make ember-sync.",
+        "cause": "The second run deletes the cursor file before it reads it.",
+        "fix": "Read the cursor first and write it back after the run."
+      },
+      "applies_when": {"commands": ["make ember-sync"]}
+    },
+    {
       "key": "outsider-secret",
       "place": "outsider",
       "kind": "procedure",
@@ -326,7 +387,63 @@
         "src/jobs/unrelated_bakery.rs",
         "src/jobs/unrelated_cinema.rs"
       ],
+      "muted_before": ["file-quartz"],
       "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "src/jobs/quartz_queue.rs"}}
+    },
+    {
+      "id": "ro1",
+      "group": "real_use",
+      "kind": "real_use_short_prompt",
+      "query": "how do I rebuild the zorbit search index after a schema change",
+      "gold": ["proc-reindex"],
+      "expect": {"baseline": "hit", "after": "hit", "step": 3, "why": "A short question recalls the seeded procedure today."},
+      "hook": {"event": "UserPromptSubmit", "prompt": "how do I rebuild the zorbit search index after a schema change"}
+    },
+    {
+      "id": "ro2",
+      "group": "real_use",
+      "kind": "real_use_instruction_added",
+      "query": "how do I rebuild the zorbit search index after a schema change",
+      "gold": ["proc-reindex"],
+      "expect": {"baseline": "miss", "after": "hit", "step": 3, "why": "The added instruction sentence dilutes word coverage under the prompt threshold (advisor O1)."},
+      "hook": {"event": "UserPromptSubmit", "prompt": "how do I rebuild the zorbit search index after a schema change? Answer in one short sentence and do not use any tools."}
+    },
+    {
+      "id": "rp1",
+      "group": "real_use",
+      "kind": "real_use_question_after_paste",
+      "query": "Why does the uploader retry flarn uploads three times?",
+      "gold": ["dec-paste"],
+      "expect": {"baseline": "miss", "after": "hit", "step": 3, "why": "About ninety unrelated pasted words come before the question; coverage is measured over the whole prompt."},
+      "hook": {"event": "UserPromptSubmit", "prompt": "Forwarded from the kitchen team: the Thursday rota is final. Mara opens at five, shapes the rye loaves, and hands over to Tobias at nine. Tobias handles the croissant lamination, the oat cookies and the afternoon deliveries to the three cafés on Mill Street. The flour order arrives Wednesday evening, so please check the sacks against the invoice before signing. The oven on the left still runs ten degrees cold, the engineer comes Friday, and until then bake the sourdough on the right deck. Closing checklist is on the fridge door. Thanks all, see you Thursday. Why does the uploader retry flarn uploads three times?"}
+    },
+    {
+      "id": "rb1",
+      "group": "real_use",
+      "kind": "real_use_fieldless_gotcha",
+      "query": "src/jobs/dust_sweeper.rs",
+      "gold": ["gotcha-bare"],
+      "expect": {"baseline": "miss", "after": "hit", "step": 2, "why": "Saved with no symptom, cause or fix, the save hint makes it rank=candidate, and a candidate is never pushed."},
+      "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "src/jobs/dust_sweeper.rs"}}
+    },
+    {
+      "id": "rr1",
+      "group": "real_use",
+      "kind": "real_use_short_reason_rule",
+      "query": "job names under thirty characters",
+      "gold": ["rule-short"],
+      "score_brief": true,
+      "expect": {"baseline": "miss", "after": "hit", "step": 2, "why": "A reason under twenty characters makes the rule rank=candidate, so the session brief leaves it out."},
+      "hook": {"event": "UserPromptSubmit", "prompt": "hello"}
+    },
+    {
+      "id": "ra1",
+      "group": "real_use",
+      "kind": "applies_when_matches_no_entity",
+      "query": "make ember-sync",
+      "gold": [],
+      "expect": {"baseline": "empty", "after": "empty", "step": 2, "why": "applies_when.commands only narrows recall and adds no command entity, so the note is never pushed for that command. Step 2 changes the save reply, not recall."},
+      "hook": {"event": "PostToolUseFailure", "tool_name": "Bash", "tool_input": {"command": "make ember-sync"}, "error": "make: *** [ember-sync] Error 1"}
     }
   ],
   "weak_queries": [
@@ -335,6 +452,9 @@
     {"id": "cw3", "query": "xyzzy plugh frobnicate widget", "hook": {"event": "UserPromptSubmit", "prompt": "xyzzy plugh frobnicate widget"}},
     {"id": "cw4", "query": "Premier League fixtures this weekend", "hook": {"event": "UserPromptSubmit", "prompt": "Premier League fixtures this weekend"}},
     {"id": "rw01", "query": "src/jobs/unrelated_astronomy.rs", "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "src/jobs/unrelated_astronomy.rs"}}},
-    {"id": "rw02", "query": "src/jobs/unrelated_bakery.rs", "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "src/jobs/unrelated_bakery.rs"}}}
+    {"id": "rw02", "query": "src/jobs/unrelated_bakery.rs", "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "src/jobs/unrelated_bakery.rs"}}},
+    {"id": "lw1", "group": "real_use", "query": "settings page sidebar breakpoints and dark theme contrast", "expect": {"baseline": "empty", "after": "empty", "step": 3, "why": "A long off-topic prompt must push nothing, before and after per-sentence recall."}, "hook": {"event": "UserPromptSubmit", "prompt": "Please look at the settings page in the web console. The sidebar collapses too early on tablet widths, the toggle button overlaps the page title, and the dark theme loses contrast on disabled inputs. Fix the breakpoints, keep the existing spacing tokens, and make sure the keyboard focus ring stays visible on every control. Do not touch the API client or the routing code."}},
+    {"id": "lw2", "group": "real_use", "query": "conference talk proposal email to the organisers", "expect": {"baseline": "empty", "after": "empty", "step": 3, "why": "A long off-topic prompt must push nothing, before and after per-sentence recall."}, "hook": {"event": "UserPromptSubmit", "prompt": "Draft a short email to the organisers of the autumn design conference. I would like to propose a twenty minute talk about onboarding flows for small teams, with a live walkthrough and two case studies. Mention that I can travel on Tuesday or Wednesday, that I need a projector with an HDMI input, and that my colleague Priya may join for the questions. Keep the tone friendly and professional, avoid jargon, and finish with a question about the speaker dinner and whether partners are invited."}},
+    {"id": "lw3", "group": "real_use", "query": "print shop job queue ordering by deadline", "expect": {"baseline": "empty", "after": "empty", "step": 3, "why": "A long off-topic prompt must push nothing, before and after per-sentence recall."}, "hook": {"event": "UserPromptSubmit", "prompt": "Our print shop takes orders from about forty customers. Each order becomes a job in a paper queue, and one operator picks the next job when the press is free. Lately the busy mornings pile up because posters and business cards share the same queue, and the operators argue about who goes first. Suggest a simple rule for ordering the work, maybe by deadline or by size, and explain how to present it to the staff without starting another argument. Add a table of example orders with deadlines, sizes and the order in which the press should run them."}}
   ]
 }
