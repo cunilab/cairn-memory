@@ -50,6 +50,8 @@ def self_check():
     for memory in spec["memories"]:
         assert KEY.match(memory["key"]), memory["key"]
         assert len(memory["title"]) <= 40, memory["key"]
+    rule_times = [memory["updated_at"] for memory in spec["memories"] if memory["kind"] == "rule"]
+    assert len(set(rule_times)) == len(rule_times), rule_times
     for question in spec["questions"]:
         for key in question.get("gold", []) + question.get("forbid_win", []) + question.get("never", []) + question.get("sibling", []):
             assert key in by_key, f"{question['id']}: unknown {key}"
@@ -71,6 +73,8 @@ def self_check():
     assert partial["hit"] == 1.0 and partial["recall_all"] == 0.0, partial
     safety = score_case(["other"], [], [], ["secret"])
     assert safety["safety"] and not safety["leaked"], safety
+    tied = [{"id": "mem_z", "text": "queue"}, {"id": "mem_a", "text": "queue"}]
+    assert _grep("queue", tied, {"mem_z": "first", "mem_a": "second"}) == ["mem_z", "mem_a"]
     text = "Cairn notes for a.rs:\n- Amber claims rows in batches: ten\n- Birch claims rows one by one: one"
     assert titles_in_order(text, ["Birch claims rows one by one", "Amber claims rows in batches"]) == [
         "Amber claims rows in batches",
@@ -405,13 +409,14 @@ def load_suite(http, session, device, repo, git_env, sql, embedded):
         ids[memory["key"]] = http.call("/remember", body, device)["id"]
 
     for memory in spec["memories"]:
-        when = memory.get("recorded_at")
-        if not when:
-            continue
-        memory_id = _sql_ident(ids[memory["key"]], "memory id")
-        updated = sql(f"UPDATE cairn.memories SET created_at = '{when}' WHERE memory_id = '{memory_id}'")
-        if updated != "UPDATE 1":
-            raise RuntimeError(f"could not backdate {memory['key']}: {updated}")
+        for field, column in (("recorded_at", "created_at"), ("updated_at", "updated_at")):
+            when = memory.get(field)
+            if not when:
+                continue
+            memory_id = _sql_ident(ids[memory["key"]], "memory id")
+            updated = sql(f"UPDATE cairn.memories SET {column} = '{when}' WHERE memory_id = '{memory_id}'")
+            if updated != "UPDATE 1":
+                raise RuntimeError(f"could not set {field} on {memory['key']}: {updated}")
     _settle(sql, embedded, len(ids))
     statuses = {}
     ranks = {}
@@ -696,7 +701,7 @@ def _fts_case(sql, person, harbor, question, ids, key_of, visible, weak):
 
 def _grep_case(question, visible, ids, key_of, weak):
     started = time.perf_counter()
-    found = _grep(question["query"], visible)
+    found = _grep(question["query"], visible, key_of)
     return _baseline_case(question, found, ids, key_of, visible, weak, (time.perf_counter() - started) * 1000)
 
 
@@ -754,7 +759,7 @@ def _fts(sql, person, harbor, query):
     return json.loads(raw or "[]")
 
 
-def _grep(query, rows):
+def _grep(query, rows, key_of):
     terms = set(re.findall(r"[a-z0-9_./:-]{3,}", query.lower()))
     terms.update(re.findall(r"[a-z0-9_]{3,}", query.lower()))
     ranked = []
@@ -762,9 +767,10 @@ def _grep(query, rows):
         hay = row["text"].lower()
         hits = sum(1 for term in terms if term in hay)
         if hits:
-            ranked.append((-hits, row["id"]))
+            memory_id = row["id"]
+            ranked.append((-hits, key_of[memory_id], memory_id))
     ranked.sort()
-    return [memory_id for _hits, memory_id in ranked[:5]]
+    return [memory_id for _hits, _key, memory_id in ranked[:5]]
 
 
 def _print(result):
