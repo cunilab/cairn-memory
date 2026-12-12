@@ -845,3 +845,31 @@ async fn a_repeated_save_says_when_the_note_is_not_shown_automatically() {
     );
     app.finish().await;
 }
+
+/// A symbol pushes a note on any file that reads it, so a `paths` selector on a symbol-only note is possible.
+#[tokio::test]
+async fn a_symbol_note_with_an_applies_when_path_is_not_called_unmatchable() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("symbol").await;
+    let device = app.device(&admin, "symbol-laptop").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/symbol-notes", "name": "E2E Symbol notes"}),
+            &device,
+        )
+        .await;
+    let mut body = note(
+        "gotcha",
+        "Queue workers ignore retry_budget",
+        "Workers that read `retry_budget` stop claiming jobs once the disk is full.",
+    );
+    body["reason"] = json!("Seen twice in production before the alert existed.");
+    body["fields"] =
+        json!({"symptom": "Jobs sit queued", "cause": "The disk is full", "fix": "Free space"});
+    body["context"] = json!({"project_id": project["project_id"]});
+    body["applies_when"] = json!({"paths": ["apps/web/app.ts"]});
+    let saved = app.post("remember", body, &device).await;
+    assert!(saved.get("hints").is_none(), "{saved}");
+    app.finish().await;
+}

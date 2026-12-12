@@ -37,12 +37,14 @@ impl AppliesWhen {
     }
 
     /// `applies_when` only narrows a push; it adds no entity. A `paths` or `commands` selector that
-    /// no entity of the note answers can never match, so the note is never pushed there.
+    /// no entity of the note answers can never match, so the note is never pushed there. A symbol
+    /// entity pushes the note on any file that reads the symbol, so it keeps `paths` possible.
     pub fn matches_no_entity(&self, entities: &[Entity]) -> bool {
         let any = |kind: EntityKind, test: &dyn Fn(&str) -> bool| {
             entities.iter().any(|e| e.kind == kind && test(&e.name))
         };
         let path_missed = !self.paths.is_empty()
+            && !entities.iter().any(|e| e.kind == EntityKind::Symbol)
             && !self.paths.iter().any(|path| {
                 let dir = path.trim_end_matches('/');
                 any(EntityKind::File, &|name| {
@@ -426,5 +428,9 @@ mod tests {
             json!({"paths":["crates/store/src/memory.rs"],"commands":["npm test"]})
         ));
         assert!(parsed(json!({"paths":["a.rs"]})).matches_no_entity(&[]));
+        // A symbol pushes the note on any file that reads it, and then the path is checked.
+        let symbol = [entity(EntityKind::Symbol, "save_from_session")];
+        assert!(!parsed(json!({"paths":["apps/web/app.ts"]})).matches_no_entity(&symbol));
+        assert!(parsed(json!({"commands":["npm test"]})).matches_no_entity(&symbol));
     }
 }
