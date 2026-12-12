@@ -2013,7 +2013,7 @@ pub(crate) async fn insert_memory(
         hints,
         related,
         suggest,
-        not_shown: not_shown_reason(new, new.applies_when.stored().as_ref(), &gates),
+        not_shown: not_shown_reason(new, new.applies_when.stored().as_ref(), &gates, true),
     })
 }
 
@@ -2024,16 +2024,18 @@ pub(crate) fn split_gates(hints: Vec<Hint>) -> (Vec<String>, Vec<&'static str>) 
 }
 
 /// Why an agent save will not be pushed on its own: a hint about its card, a group chat, the
-/// Library, or an `applies_when` that no entity of the note can answer.
+/// Library, or an `applies_when` that no entity of the note can answer. The group-chat reason holds
+/// only while the row is a candidate; the other reasons hold whatever its rank.
 fn not_shown_reason(
     new: &NewMemory,
     applies_when: Option<&AppliesWhen>,
     gates: &[&str],
+    candidate: bool,
 ) -> Option<String> {
     if new.origin != Origin::Agent || new.kind == Kind::Handoff {
         return None;
     }
-    if new.chat_candidate {
+    if new.chat_candidate && candidate {
         return Some("it came from a group chat and waits for a helpful vote".into());
     }
     if new.scope == Scope::Global {
@@ -2170,6 +2172,7 @@ async fn resolve_identity_conflict(
         new,
         stored_selector.as_ref(),
         if still_candidate { gates } else { &[] },
+        still_candidate,
     )
     .or_else(|| {
         (still_candidate && new.origin == Origin::Agent && new.kind != Kind::Handoff)

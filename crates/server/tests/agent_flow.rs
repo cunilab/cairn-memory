@@ -873,3 +873,41 @@ async fn a_symbol_note_with_an_applies_when_path_is_not_called_unmatchable() {
     assert!(saved.get("hints").is_none(), "{saved}");
     app.finish().await;
 }
+
+/// A group-chat note a helpful vote made normal is pushed, so a repeated save does not say it is hidden.
+#[tokio::test]
+async fn a_repeated_group_chat_save_of_a_voted_note_does_not_say_it_is_hidden() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("voted").await;
+    let device = app.device(&admin, "voted-laptop").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/voted-notes", "name": "E2E Voted notes"}),
+            &device,
+        )
+        .await;
+    let mut group = note(
+        "fact",
+        "Webhook handlers suppress repeat deliveries",
+        "An event ID table prevents double billing.",
+    );
+    group["scope"] = json!("project");
+    group["context"] = json!({
+        "project_id": project["project_id"],
+        "chat": {"platform": "matrix", "kind": "group", "chat_id_hash": "a".repeat(64)},
+    });
+    let saved = app.post("remember", group.clone(), &device).await;
+    assert_eq!(rank_of(&app, &saved).await, "candidate");
+    app.post(
+        "feedback",
+        json!({"id": saved["id"], "vote": "helpful"}),
+        &device,
+    )
+    .await;
+    assert_eq!(rank_of(&app, &saved).await, "normal");
+    let again = app.post("remember", group, &device).await;
+    assert_eq!(again["deduplicated"], true, "{again}");
+    assert!(again.get("hints").is_none(), "{again}");
+    app.finish().await;
+}
