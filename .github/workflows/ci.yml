@@ -188,6 +188,7 @@ jobs:
       # The smokes run with the pinned model so semantic search is on, as in production.
       # cairn-server reads CAIRN_EMBEDDING_MODEL_DIR (crates/server/src/main.rs).
       - run: python3 scripts/download_embedding_model.py "$RUNNER_TEMP/cairn-minilm"
+      - run: python3 scripts/test_smoke_wait.py
       - run: ./scripts/smoke_mcp.sh
         env:
           CAIRN_EMBEDDING_MODEL_DIR: ${{ runner.temp }}/cairn-minilm

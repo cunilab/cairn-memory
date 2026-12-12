@@ -30,6 +30,8 @@ Production deployment architecture uses three core services on a single domain (
 | `CAIRN_SCHEMA` | PostgreSQL schema name (defaults to `cairn`) | `cairn` |
 | `CAIRN_PUBLIC_URL` | Canonical agent endpoint displayed in console setup | `https://cairn.example.com/agent` |
 
+At startup the server opens and migrates PostgreSQL while it verifies and loads the configured embedding model. The health endpoint becomes available once both finish or the server falls back to lexical recall. Background re-checks run alongside the API.
+
 ### `cairn-web` configuration
 
 | Variable | Description | Value |

@@ -41,15 +41,10 @@ start_server() {
   "$bin_dir/cairn-server" --database-url "$CAIRN_TEST_DATABASE_URL" --schema "smoke_$$_$1" \
     --bind "127.0.0.1:$1" >"$smoke_dir/server.log" 2>&1 &
   server_pid=$!
-  for _ in $(seq 1 100); do
-    if curl -fsS "$base/cairn-memory/health" >/dev/null 2>&1; then
-      return 0
-    fi
-    sleep 0.1
-  done
-  printf '%s\n' "server did not become ready" >&2
-  cat "$smoke_dir/server.log" >&2
-  exit 1
+  if ! python3 scripts/smoke_wait.py "$base/cairn-memory/health" "$server_pid"; then
+    cat "$smoke_dir/server.log" >&2
+    exit 1
+  fi
 }
 
 # create_agent <name> <email> <bootstrap|register>: new account, one device token, and a CLI

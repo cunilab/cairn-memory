@@ -33,6 +33,7 @@ cd apps/web && npm run lint
 ```
 
 - **Database tests**: Require a running PostgreSQL 17 + pgvector instance (`CAIRN_TEST_DATABASE_URL`).
+- **Agent smoke readiness**: The CLI and MCP smokes give storage and the configured model up to 60 seconds to initialize. The probe stops early if the server exits. Each health request has at most one second.
 - **Local stack**: Use `./scripts/dev_up.sh` to start Compose services and `./scripts/dev_down.sh` (or `--wipe` to reset data) to stop them.
 - **Benchmarks**: Execute `scripts/bench.py` and `scripts/bench_write.py` to evaluate retrieval accuracy ([Benchmarks](../../../../bench/README.md)). CI also runs the [coding gate](../glossary.md#coding-gate). The floors are in [bench/README.md](../../../../bench/README.md) and on the [benchmarks](benchmarks.mdx) page.
 
