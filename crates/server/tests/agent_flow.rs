@@ -597,6 +597,38 @@ async fn a_weak_title_or_a_duplicate_hides_the_note_and_the_reply_says_so() {
     app.finish().await;
 }
 
+/// A project save from a group chat is not pushed on its own, and the reply says why.
+#[tokio::test]
+async fn a_group_chat_save_is_a_candidate_and_the_reply_says_so() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("group-chat").await;
+    let device = app.device(&admin, "hermes-gateway").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/group-chat", "name": "E2E Group chat"}),
+            &device,
+        )
+        .await;
+    let mut body = note(
+        "fact",
+        "Webhook handlers suppress repeat deliveries",
+        "An event ID table prevents double billing.",
+    );
+    body["scope"] = json!("project");
+    body["context"] = json!({
+        "project_id": project["project_id"],
+        "chat": {"platform": "matrix", "kind": "group", "chat_id_hash": "a".repeat(64)},
+    });
+    let saved = app.post("remember", body, &device).await;
+    assert_eq!(
+        saved["hints"].as_array().unwrap().last().unwrap(),
+        "Not shown automatically: it came from a group chat and waits for a helpful vote."
+    );
+    assert_eq!(rank_of(&app, &saved).await, "candidate");
+    app.finish().await;
+}
+
 /// A short reason and missing gotcha fields are advice: the reply keeps them, the note is not hidden.
 #[tokio::test]
 async fn advice_hints_stay_in_the_reply_and_do_not_hide_the_note() {

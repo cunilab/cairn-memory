@@ -3968,6 +3968,67 @@ async fn advice_hints_do_not_hide_a_note_from_the_file_topic_or_the_brief() {
     db.finish().await;
 }
 
+/// A candidate agent note from a Hermes device stays a candidate, even when its text passes.
+#[tokio::test]
+async fn the_recheck_leaves_a_hermes_device_note_alone() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("recheck-hermes").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/recheck-hermes", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    for (device, agent) in [("hermes-dev", "hermes"), ("claude-dev", "claude")] {
+        sqlx::query(
+            "INSERT INTO devices (device_id,person_id,name,token_hash,agent) VALUES ($1,$2,$1,$1,$3)",
+        )
+        .bind(device)
+        .bind(&me)
+        .bind(agent)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    let mut ids = Vec::new();
+    for (device, title) in [
+        ("hermes-dev", "Never retry a billing webhook inline"),
+        ("claude-dev", "Never retry a refund webhook inline"),
+    ] {
+        let id = store
+            .save_from(
+                &me,
+                save_input(serde_json::json!({
+                    "kind": "rule", "title": title,
+                    "summary": "Webhooks are retried by the queue, not by the handler.",
+                    "reason": "User asked.",
+                })),
+                &work,
+                Some(device),
+            )
+            .await
+            .unwrap()
+            .id;
+        // What 0.1.19 did: any hint made the note a candidate.
+        sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
+            .bind(&id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    // Only the note from the other device is checked, and its text passes.
+    assert_eq!(
+        store.recheck_hidden_agent_notes().await.unwrap(),
+        Some((1, 1))
+    );
+    assert_eq!(rank(store, &ids[0]).await, "candidate", "the Hermes note");
+    assert_eq!(rank(store, &ids[1]).await, "normal");
+    db.finish().await;
+}
+
 /// The one-time re-check promotes only the agent notes that hints alone hid, and runs once.
 #[tokio::test]
 async fn the_recheck_promotes_notes_hidden_only_by_advice_and_runs_once() {
