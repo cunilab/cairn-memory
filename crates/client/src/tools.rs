@@ -63,7 +63,7 @@ pub const TOOLS: [Tool; 5] = [
     },
     Tool {
         name: "memory_get",
-        description: "Fetch records by id. Detail is off by default.",
+        description: "Fetch IDs. Field and timeline need one ID.",
         cli: "get",
         route: "/get",
         schema: || {
@@ -255,10 +255,25 @@ pub fn call(client: &Client, tool: &Tool, mut args: Map<String, Value>) -> Resul
     {
         args.insert("context".to_owned(), context);
     }
-    client.post(
-        &format!("/cairn-memory{}", tool.route),
-        &Value::Object(args),
-    )
+    let body = Value::Object(args);
+    let result = client.post(&format!("/cairn-memory{}", tool.route), &body);
+    if let Err(Error::Status {
+        status: 400,
+        message,
+    }) = &result
+        && tool.name == "memory_get"
+        && body["detail"] == true
+        && body["ids"].as_array().is_some_and(|ids| ids.len() > 1)
+        && body["field"].is_null()
+        && body["timeline"] != true
+        && message == "detail, field and timeline are for one memory at a time"
+    {
+        return Err(Error::Input(
+            "Batch detail needs a Cairn server at 0.1.20 or later. Use one ID per call on this server."
+                .to_owned(),
+        ));
+    }
+    result
 }
 
 /// Repository, branch, worktree, commit and project id for an initialized folder or checkout.

@@ -35,7 +35,7 @@ Upgrade the server before the clients. A 0.1.16 client offers the `status` kind,
 | Tool | REST endpoint | Arguments | Description |
 | --- | --- | --- | --- |
 | `memory_search` | `POST /search` | `query` (str), `kind` (str, including `status`), `limit` (int 1–20, default 5), optional `recorded_from`, `recorded_to`, `branch`, `version`, `projects` (up to 5 ids) | Hybrid search. A card may include `why` and, for a project memory, `project`. Dates are explicit arguments, not guessed from the query. `projects` is refused when the caller is not a member. Explicit search shows your own memories from every project, including ones that apply only in another project. A held note is not returned. |
-| `memory_get` | `POST /get` | `ids` (list 1–10), `detail` (bool, default false), optional `field`, `timeline` (one id) | Retrieve records. `field` keeps one key. `timeline` is a short supersedes chain. |
+| `memory_get` | `POST /get` | `ids` (list 1–10), `detail` (bool, default false), optional `field` and `timeline` (single-ID only) | Retrieve records in request order. `field` keeps one key. `timeline` is a short supersedes chain. |
 | `memory_save` | `POST /remember` | `kind` (including `status`), `title` (80 characters suggested, 200 maximum), `summary` (240 suggested, 1,000 maximum), `reason`, `detail` (≤8,000 characters), `fields`, `evidence`, `supersedes`, `contradicts`, `scope`, `aliases`, `items` | The description below, exactly |
 | `memory_feedback` | `POST /feedback` | `id` (str), `vote` (`helpful` \| `wrong`) | Vote on memory accuracy to adjust confidence rankings |
 | `memory_forget` | `POST /forget` | `id` (str) | Hide an owned memory from normal retrieval. The row keeps its title and embedding. A version it replaced stays replaced while a newer one remains |
@@ -79,6 +79,7 @@ Tool output returns compact JSON directly in `content[0].text`:
   ```json
   {"memories":[{"id":"mem_123","kind":"decision","title":"...","summary":"...","reason":"...","detail_chars":1250}],"missing":[]}
   ```
+  `detail: true` includes up to 8,000 characters of detail per accessible record. Sending it with multiple IDs needs a 0.1.20 or newer server. Use one ID per call against an older server. Repeated IDs appear once, and `missing` lists unknown and inaccessible IDs together.
 - **`memory_save`**:
   ```json
   {"id":"mem_123","status":"active","deduplicated":false}

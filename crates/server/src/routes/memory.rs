@@ -135,6 +135,7 @@ pub struct Feedback {
 #[derive(Deserialize)]
 pub struct GetMany {
     ids: Vec<String>,
+    /// Include the bounded detail of each accessible record.
     #[serde(default)]
     detail: bool,
     /// One key of `fields`, or `reason` or `detail`. One id only. The reply keeps that text
@@ -435,9 +436,9 @@ pub async fn get_many(
             "ids: 1 to 10 ids of at most 128 characters",
         ));
     }
-    if (body.detail || body.field.is_some() || body.timeline) && body.ids.len() != 1 {
+    if (body.field.is_some() || body.timeline) && body.ids.len() != 1 {
         return Err(ApiError::invalid(
-            "detail, field and timeline are for one memory at a time",
+            "field and timeline are for one memory at a time",
         ));
     }
     let mut found: HashMap<String, Memory> = state

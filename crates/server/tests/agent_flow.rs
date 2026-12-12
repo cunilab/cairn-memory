@@ -43,6 +43,79 @@ fn statuses(body: &Value) -> Vec<&str> {
         .collect()
 }
 
+#[tokio::test]
+async fn batch_get_includes_detail_and_counts_each_accessible_id_once() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("batch-get").await;
+    let device = app.device(&admin, "reader").await;
+    let outsider = app.member(&admin, "batch-get-outsider").await;
+    let other_device = app.device(&outsider, "outsider").await;
+    let mut private = full_note();
+    private["detail"] = json!("Private detail");
+    let hidden = app.save(&other_device, private).await;
+    let mut ids = Vec::new();
+    for i in 0..10 {
+        let mut body = full_note();
+        body["title"] = json!(format!("Batch get note {i}"));
+        body["detail"] = json!("🪨".repeat(cairn_core::memory::validate::DETAIL_MAX));
+        ids.push(app.save(&device, body).await);
+    }
+    let pair = app
+        .post(
+            "get",
+            json!({"ids": [&ids[1], &ids[0]], "detail": true}),
+            &device,
+        )
+        .await;
+    assert_eq!(pair["memories"][0]["id"], ids[1]);
+    assert_eq!(pair["memories"][1]["id"], ids[0]);
+    let all = app
+        .post("get", json!({"ids": ids, "detail": true}), &device)
+        .await;
+    let records = all["memories"].as_array().unwrap();
+    assert_eq!(records.len(), 10);
+    for (record, id) in records.iter().zip(&ids) {
+        assert_eq!(record["id"], *id);
+        assert_eq!(
+            record["detail"].as_str().unwrap().chars().count(),
+            cairn_core::memory::validate::DETAIL_MAX
+        );
+    }
+    let mixed = app
+        .post(
+            "get",
+            json!({"ids": [&ids[0], &ids[0], "mem_missing", &hidden, &hidden], "detail": true}),
+            &device,
+        )
+        .await;
+    assert_eq!(mixed["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(mixed["memories"][0]["id"], ids[0]);
+    assert_eq!(mixed["missing"], json!(["mem_missing", hidden]));
+    for (i, id) in ids.iter().chain([&hidden]).enumerate() {
+        let counts: (i32, i32) = sqlx::query_as(
+            "SELECT COALESCE(fetched, 0), COALESCE(detail_opened, 0)
+               FROM memories LEFT JOIN usage USING (memory_id) WHERE memory_id = $1",
+        )
+        .bind(id)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap();
+        let expected = [3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 0][i];
+        assert_eq!(counts, (expected, expected), "{id}");
+    }
+    for selector in [json!({"field": "detail"}), json!({"timeline": true})] {
+        let mut body = selector;
+        body["ids"] = json!([&ids[0], &ids[1]]);
+        let (status, error) = app.send("POST", "get", body, Some(&device)).await;
+        assert_eq!(status, 400, "{error}");
+        assert!(
+            error["error"].as_str().unwrap().contains("one memory"),
+            "{error}"
+        );
+    }
+    app.finish().await;
+}
+
 /// Title and summary sizes past the suggestion save as sent with a size hint and no trust change; past the
 /// hard cap they are refused. Cards cut to the suggestion; memory_get returns the full text.
 #[tokio::test]

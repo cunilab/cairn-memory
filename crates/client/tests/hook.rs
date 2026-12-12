@@ -2294,6 +2294,34 @@ fn mcp_instructions(home: &Path, checkout: &Path, session_id: Option<&str>) -> S
 }
 
 #[test]
+fn mcp_explains_batch_detail_rejection_from_a_019_server() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/get") {
+            return (400, json!({"code": "validation", "error": "detail, field and timeline are for one memory at a time"}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("mcp-old-batch-detail", &server.url);
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
+    let get = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"memory_get","arguments":{"ids":["mem_a","mem_b"], "detail": true}}});
+    let output = with_stdin(
+        command(&env.home).current_dir(&env.repo).arg("mcp"),
+        &format!("{initialize}\n{get}"),
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let reply: Value =
+        serde_json::from_slice(output.stdout.split(|b| *b == b'\n').nth(1).unwrap()).unwrap();
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let message = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        message.contains("0.1.20 or later") && message.contains("one ID per call"),
+        "{message}"
+    );
+    assert_eq!(server.to("get").len(), 1);
+}
+
+#[test]
 fn hook_and_mcp_accept_the_negotiated_rules_ceiling() {
     let server = fake_with(|_, request| {
         if request.path.ends_with("/brief") {
