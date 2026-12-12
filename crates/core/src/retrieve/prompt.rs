@@ -97,12 +97,3 @@ pub fn named_preference<'a>(prompt: &'a str, title: &str, summary: &str) -> Opti
     }
     None
 }
-
-pub fn matching_word<'a>(prompt: &'a str, title: &str, summary: &str) -> Option<&'a str> {
-    [title, summary].into_iter().find_map(|text| {
-        words(prompt)
-            .filter(|word| word.len() <= 32 && word.chars().count() >= 3)
-            .filter(|word| words(text).any(|candidate| candidate.eq_ignore_ascii_case(word)))
-            .max_by_key(|word| word.len())
-    })
-}

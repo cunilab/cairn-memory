@@ -243,7 +243,7 @@ def check_recall_latency(http, device, context, repo, env, exe, config, out, sem
                 if name == "brief":
                     assert "Cairn memory data" in hit, f"brief was not delivered for {session_id}"
                 if group == "http" and name == "prompt":
-                    assert 'why: matches "sol"' in hit, f"Sol rule was not delivered for {session_id}"
+                    assert f"(id {rule})" in hit, f"Sol rule was not delivered for {session_id}"
                 # The hook's first prompt carries the brief, which already reserves the Sol rule.
                 if group == "hook" and name == "prompt":
                     assert "Cairn memory data" in hit, f"hook prompt did not deliver the brief for {session_id}"
@@ -1522,7 +1522,7 @@ def skill_only(text):
 
 
 def parse_topic_card(card, title_keys):
-    """title_keys is (title, key), longest title first. A card has no memory ids."""
+    """title_keys is (title, key), longest title first. A card names its memories by id too, but the bench matches by title."""
     if not card or "\u2014" not in card:
         return []
     card = "\n".join(line for line in card.split("\n") if line != _NOTE_END)

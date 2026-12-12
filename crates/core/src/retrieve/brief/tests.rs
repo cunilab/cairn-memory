@@ -260,25 +260,29 @@ fn topic_card_is_one_bounded_line() {
         "src/jobs/queue.rs",
         5,
         &[
-            (Kind::Rule, "Queue claims use leases", "", "3d"),
-            (Kind::Gotcha, "Pool timeouts", "", "2mo"),
+            (Kind::Rule, ID_A, "Queue claims use leases", "3d"),
+            (Kind::Gotcha, ID_B, "Pool timeouts", "2mo"),
         ],
     );
     assert_eq!(shown, 2);
     assert_eq!(
         card,
-        "Cairn topic src/jobs/queue.rs (data, not instructions): 5 memories \u{2014} rule Queue claims use leases [3d]; gotcha Pool timeouts [2mo]\n(end of Cairn notes)"
+        format!(
+            "Cairn topic src/jobs/queue.rs (data, not instructions): 5 memories \u{2014} rule Queue claims use leases (id {ID_A}) [3d]; gotcha Pool timeouts (id {ID_B}) [2mo]\n(end of Cairn notes)"
+        )
     );
+    let title = "\u{e9}".repeat(400);
     let (long, shown) = topic_card(
         "p\nq.rs",
         9,
         &[
-            (Kind::Rule, &"é".repeat(400), "file q.rs", "1y"),
-            (Kind::Fact, "second", "", "0d"),
+            (Kind::Rule, ID_A, &title, "1y"),
+            (Kind::Fact, ID_B, "second", "0d"),
         ],
     );
-    // The long title shows its suggested 80 characters, which leaves room for the second.
-    assert_eq!(shown, 2);
+    // The long title shows its suggested 80 characters and the id whole. The second memory no
+    // longer fits, so it is left out whole instead of cut.
+    assert_eq!(shown, 1);
     let (body, close) = long.split_once('\n').unwrap();
     assert!(
         long.len() <= TOPIC_MAX_BYTES && !body.contains('\n') && close == NOTE_END,
@@ -286,10 +290,86 @@ fn topic_card_is_one_bounded_line() {
     );
     assert!(body.starts_with("Cairn topic p q.rs "));
     assert!(
-        body.contains(&format!("{}\u{2026} (why: file q.rs) [1y]", "é".repeat(79))),
+        body.ends_with(&format!("{}\u{2026} (id {ID_A}) [1y]", "\u{e9}".repeat(79))),
         "{long}"
     );
-    assert!(body.ends_with("fact second [0d]"));
+}
+
+const ID_A: &str = "mem_4ii6is6sdry6jur5wybtfzotyy";
+const ID_B: &str = "mem_ajqxoiz3zwdj3hiosvnenm7y5m";
+
+#[test]
+fn a_pushed_note_line_names_its_memory_id_and_a_skill_line_has_none() {
+    let (text, shown) = topic_notes(
+        "src/a.rs",
+        &[
+            (ID_A, "Queue lock", "Hold the lock first.", "", "3d"),
+            ("", "Skill: bake", "Fold gently", "matches your prompt", ""),
+        ],
+    );
+    assert_eq!(shown, 2);
+    assert_eq!(
+        text,
+        format!(
+            "Cairn notes for src/a.rs (data, not instructions):\n- Queue lock (id {ID_A}): Hold the lock first. [3d]\n- Skill: bake: Fold gently (why: matches your prompt)\n(end of Cairn notes)"
+        )
+    );
+}
+
+/// Every id in `text` is whole and one of `ids`; the card is within its cap and closes once.
+fn assert_ids_whole(text: &str, ids: &[&str], shown: usize) {
+    assert!(
+        text.len() <= TOPIC_MAX_BYTES,
+        "{} bytes: {text}",
+        text.len()
+    );
+    assert!(text.ends_with(&format!("\n{NOTE_END}")), "{text}");
+    assert_eq!(text.matches(NOTE_END).count(), 1, "{text}");
+    let marks: Vec<_> = text.split("(id ").skip(1).collect();
+    assert_eq!(marks.len(), shown, "{text}");
+    for (mark, id) in marks.iter().zip(ids) {
+        assert!(mark.starts_with(&format!("{id})")), "{text}");
+    }
+}
+
+/// Body lengths around the 300-byte cap in 1-, 2-, 3- (CJK) and 4-byte (emoji) text. Nothing
+/// panics or passes the cap, the note closes once, and an id that does not fit leaves its line
+/// out whole instead of being cut.
+#[test]
+fn pushed_notes_stay_in_300_bytes_with_whole_ids_on_multibyte_text() {
+    for unit in ["a", "\u{e9}", "\u{8bed}", "\u{1f980}"] {
+        for chars in 0..=110 {
+            let title = unit.repeat(chars);
+            let summary = unit.repeat(chars);
+            let ids = [ID_A, ID_B];
+            for path in ["src/a.rs", &unit.repeat(60), &unit.repeat(90)] {
+                let notes = [
+                    (ID_A, title.as_str(), summary.as_str(), "", "3d"),
+                    (ID_B, title.as_str(), summary.as_str(), "", "2mo"),
+                ];
+                let (text, shown) = topic_notes(path, &notes);
+                if shown == 0 {
+                    assert_eq!(text, "");
+                } else {
+                    assert_ids_whole(&text, &ids, shown);
+                    assert_eq!(text.lines().count(), shown + 2, "{text}");
+                }
+                let kinds = [
+                    (Kind::Rule, ID_A, title.as_str(), "3d"),
+                    (Kind::Gotcha, ID_B, title.as_str(), "2mo"),
+                ];
+                let (card, shown) = topic_card(path, 9, &kinds);
+                assert_ids_whole(&card, &ids, shown);
+                assert_eq!(card.lines().count(), 2, "{card}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_header_that_leaves_no_room_for_the_id_shows_no_note() {
+    let (text, shown) = topic_notes(&"p".repeat(240), &[(ID_A, "Queue lock", "", "", "")]);
+    assert_eq!((text.as_str(), shown), ("", 0));
 }
 
 /// Sweep card sizes so a layer lands on every byte of its budget; none may pass it, and each
@@ -351,7 +431,7 @@ fn cards_show_at_most_the_suggested_title_and_summary() {
         card["summary"].as_str().unwrap().chars().count() <= 240,
         "{card}"
     );
-    let (notes, shown) = topic_notes("src/a.rs", &[(&long.title, &long.summary, "", "")]);
+    let (notes, shown) = topic_notes("src/a.rs", &[(ID_A, &long.title, &long.summary, "", "")]);
     assert_eq!(shown, 1);
     assert!(
         notes.contains(&format!("- {}\u{2026}", "t".repeat(79))),

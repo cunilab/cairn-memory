@@ -1290,11 +1290,12 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
     );
     for session in ["push-b", "push-c"] {
         let text = stored(person.clone(), session.to_owned(), query.to_owned()).await;
+        // A pushed note carries its memory id, so the agent can fetch or vote on it.
         assert!(
-            text.contains(r#"why: matches "effort" in your prompt"#),
+            text.contains(&format!("(id {id})")) && !text.contains("(why:"),
             "{text}"
         );
-        assert!(text.len() <= 300);
+        assert!(text.len() <= 300 && text.matches("(end of Cairn notes)").count() == 1);
         assert_eq!(
             stored(person.clone(), session.to_owned(), query.to_owned()).await,
             ""
@@ -1520,7 +1521,8 @@ async fn prompt_recall_narrows_candidates_before_the_hybrid_limit() {
         text.contains("Retain opal") && text.contains("Keep opal"),
         "{text}"
     );
-    assert_eq!(text.matches("(why:").count(), 2);
+    assert_eq!(text.matches("(id mem_").count(), 2, "{text}");
+    assert!(!text.contains("(why:"), "{text}");
     assert!(text.len() <= 300);
     let (again, _) = app
         .db

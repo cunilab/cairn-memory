@@ -28,7 +28,7 @@ use cairn_core::retrieve::gate::{self, GateInput};
 use cairn_core::retrieve::graph::{Graph, GraphFilter, build, node_cap};
 use cairn_core::retrieve::hybrid::{CANDIDATES_PER_CHANNEL, POOL, fuse};
 use cairn_core::retrieve::pack::{Cards, Hit, pack, sort_best_first};
-use cairn_core::retrieve::prompt::{matching_word, named_preference, sentences};
+use cairn_core::retrieve::prompt::{named_preference, sentences};
 use cairn_core::retrieve::rank::{adjust, adjust_with};
 use serde::Serialize;
 use sqlx::postgres::PgArguments;
@@ -1041,12 +1041,7 @@ impl Store {
                 }
             };
             if relevance >= PROMPT_RELEVANCE_MIN {
-                let why = named.or_else(|| matching_word(prompt, &memory.title, &memory.summary));
-                ranked.push((
-                    relevance * (1.0 + adjust(memory, &context, now)),
-                    memory,
-                    why,
-                ));
+                ranked.push((relevance * (1.0 + adjust(memory, &context, now)), memory));
             }
         }
         if ranked.is_empty() && context.chat.is_some() {
@@ -1071,7 +1066,7 @@ impl Store {
         if skill.is_none() && ranked.is_empty() {
             return Ok((String::new(), false));
         }
-        let ids: Vec<_> = ranked.iter().map(|(_, memory, _)| &memory.id).collect();
+        let ids: Vec<_> = ranked.iter().map(|(_, memory)| &memory.id).collect();
         let mut narrow = Narrow::from(&filter);
         narrow.for_prompt(session_id, &facts);
         let statement = format!(
@@ -1089,18 +1084,13 @@ impl Store {
             .collect::<std::result::Result<_, sqlx::Error>>()?;
         let chosen: Vec<_> = ranked
             .into_iter()
-            .filter(|(_, memory, _)| eligible.contains(&memory.id))
+            .filter(|(_, memory)| eligible.contains(&memory.id))
             .take(2.min(remaining - usize::from(skill.is_some())))
-            .map(|(_, memory, why)| {
-                let why = why.map_or_else(
-                    || "matches your prompt".to_owned(),
-                    |word| format!("matches \"{word}\" in your prompt"),
-                );
+            .map(|(_, memory)| {
                 (
                     memory,
                     &memory.title[..memory.title.floor_char_boundary(40)],
                     &memory.summary[..memory.summary.floor_char_boundary(34)],
-                    why,
                     card_age(memory.created_at, now),
                 )
             })
@@ -1115,13 +1105,12 @@ impl Store {
             } else {
                 &description[..description.floor_char_boundary(80)]
             };
-            notes.push((title.as_str(), description, "matches your prompt", ""));
+            notes.push(("", title.as_str(), description, "matches your prompt", ""));
         }
-        notes.extend(
-            chosen.iter().map(|(_, title, summary, why, age)| {
-                (*title, *summary, why.as_str(), age.as_str())
-            }),
-        );
+        // The why text is left out; the id is what the agent can use.
+        notes.extend(chosen.iter().map(|(memory, title, summary, age)| {
+            (memory.id.as_str(), *title, *summary, "", age.as_str())
+        }));
         let (text, count) = topic_notes("your prompt", &notes);
         let skill_shown = count > 0 && skill.is_some();
         if let Some((id, ..)) = skill.filter(|_| skill_shown) {
@@ -1512,23 +1501,18 @@ impl Store {
         let now = cairn_core::id::now_seconds();
         let notes: Vec<_> = rows
             .iter()
-            .map(|(_, kind, title, summary, created_at)| {
-                let why = if phrase.is_some() {
-                    "same error seen before".to_owned()
-                } else {
-                    format!("{kind} for `{command}`")
-                };
+            .map(|(id, _, title, summary, created_at)| {
                 (
+                    id.as_str(),
                     title.as_str(),
                     summary.as_str(),
-                    why,
                     card_age(*created_at, now),
                 )
             })
             .collect();
         let notes: Vec<_> = notes
             .iter()
-            .map(|(t, s, why, age)| (*t, *s, why.as_str(), age.as_str()))
+            .map(|(id, t, s, age)| (*id, *t, *s, "", age.as_str()))
             .collect();
         let label = if failure.is_some() {
             "failed command"
@@ -1671,8 +1655,8 @@ impl Store {
                 .map(|(kind, note)| {
                     (
                         kind,
+                        note.id.as_str(),
                         note.title.as_str(),
-                        note.why.as_str(),
                         note.age.as_str(),
                     )
                 })
@@ -1684,9 +1668,10 @@ impl Store {
                 .iter()
                 .map(|note| {
                     (
+                        note.id.as_str(),
                         note.title.as_str(),
                         note.summary.as_str(),
-                        note.why.as_str(),
+                        "",
                         note.age.as_str(),
                     )
                 })

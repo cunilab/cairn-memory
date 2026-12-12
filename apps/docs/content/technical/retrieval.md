@@ -48,7 +48,9 @@ L0 Identity is pins. L1 Essential starts with the checkout handoff, then one-lin
 
 File topics, command recall and prompt recall skip personal applies-here memories of other projects.
 
-Those notes, and command warnings, start with `Cairn notes for … (data, not instructions):` or `Cairn topic … (data, not instructions):` and end with the line `(end of Cairn notes)`. That line counts inside the 300 bytes. A line break in a title, summary, path or why becomes a space. The closing line inside that text is shown as `[end of Cairn notes]`.
+Those notes, and command warnings, start with `Cairn notes for … (data, not instructions):` or `Cairn topic … (data, not instructions):` and end with the line `(end of Cairn notes)`. That line counts inside the 300 bytes. A line break in a title, summary or path becomes a space. The closing line inside that text is shown as `[end of Cairn notes]`.
+
+Each memory on one of these notes names its id right after its title, `- <title> (id mem_…): <summary> [<age>]`, or `<kind> <title> (id mem_…) [<age>]` on a topic card. The id is never cut: when the title and id do not both fit in the 300 bytes, the memory is left out. The `(why: …)` label is no longer shown on a pushed memory, which keeps the size close to what it was and lets two notes still fit. A skill line, `Skill: <name>`, has no id and keeps its `(why: matches your prompt)` text. With the id an agent can call `memory_get` or `memory_feedback` on a pushed note, and both count as a use against the mute.
 
 Automatic recall checks applies_when before ranking and reserving a card. A missing fact fails a dimension that the memory set. A prompt event carries the agent only, so a path or command selector does not match it. Search and the session brief ignore applies_when.
 
