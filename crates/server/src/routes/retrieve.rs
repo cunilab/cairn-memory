@@ -163,7 +163,10 @@ async fn prompt_vectors(
     let mut vectors = match &state.embeddings {
         Some(model) => {
             // Each sentence is cut to 240 bytes (at a char boundary) for the embedding only.
-            let texts: Vec<&str> = parts.iter().map(|part| cut(part, 240)).collect();
+            let texts: Vec<&str> = parts
+                .iter()
+                .map(|part| &part[..part.floor_char_boundary(240)])
+                .collect();
             model.queries(&texts).await
         }
         None => None,
@@ -174,14 +177,6 @@ async fn prompt_vectors(
         .map(|part| (part.to_owned(), vectors.as_mut().and_then(Iterator::next)))
         .collect();
     (whole, parts)
-}
-
-fn cut(text: &str, max: usize) -> &str {
-    let end = (0..=max.min(text.len()))
-        .rev()
-        .find(|&i| text.is_char_boundary(i))
-        .unwrap_or(0);
-    &text[..end]
 }
 
 /// `/search`: cards, not rows.
@@ -681,18 +676,4 @@ pub async fn graph(
             )
             .await?,
     ))
-}
-
-#[cfg(test)]
-mod cut_tests {
-    use super::cut;
-
-    #[test]
-    fn a_cut_never_splits_a_character() {
-        assert_eq!(cut("short", 240), "short");
-        assert_eq!(cut("abcdef", 3), "abc");
-        // "é" is two bytes: a cut inside it backs up to the character before.
-        assert_eq!(cut("aéb", 2), "a");
-        assert_eq!(cut("aéb", 3), "aé");
-    }
 }
