@@ -55,7 +55,7 @@
       "name": "memory_search"
     },
     {
-      "description": "Fetch records by id. Detail is off by default.",
+      "description": "Fetch IDs. Field and timeline need one ID.",
       "inputSchema": {
         "properties": {
           "detail": {
