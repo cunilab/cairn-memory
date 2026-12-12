@@ -28,7 +28,7 @@ use cairn_core::retrieve::gate::{self, GateInput};
 use cairn_core::retrieve::graph::{Graph, GraphFilter, build, node_cap};
 use cairn_core::retrieve::hybrid::{CANDIDATES_PER_CHANNEL, POOL, fuse};
 use cairn_core::retrieve::pack::{Cards, Hit, pack, sort_best_first};
-use cairn_core::retrieve::prompt::{matching_word, named_preference};
+use cairn_core::retrieve::prompt::{matching_word, named_preference, sentences};
 use cairn_core::retrieve::rank::{adjust, adjust_with};
 use serde::Serialize;
 use sqlx::postgres::PgArguments;
@@ -61,7 +61,13 @@ pub struct Candidate {
     pub cosine: Option<f32>,
     /// Share of the query's lexemes the memory's text contains, 0.0..=1.0.
     pub coverage: f32,
+    /// Coverage and cosine against each prompt sentence, in order; empty unless prompt recall
+    /// passed sentences.
+    pub sentences: Vec<(f32, Option<f32>)>,
 }
+
+/// One sentence of a prompt with its query vector (`None` without an embedding model).
+type Sentence = (String, Option<Vec<f32>>);
 
 /// One fused candidate before the gate: the numbers calibration reads (`bench.py --dump-scores`).
 #[derive(Clone, Debug, Serialize)]
@@ -655,7 +661,7 @@ impl Store {
         query: &str,
         vector: Option<&[f32]>,
         filter: &Filter,
-        prompt_session: Option<(&str, &RecallFacts)>,
+        prompt_session: Option<(&str, &RecallFacts, &[Sentence])>,
         expand_lexical: bool,
     ) -> Result<Pool> {
         if query.trim().is_empty() {
@@ -671,9 +677,10 @@ impl Store {
         }
         let per_channel = CANDIDATES_PER_CHANNEL as i64;
         let mut narrow = Narrow::from(filter);
-        if let Some((session, facts)) = prompt_session {
+        if let Some((session, facts, _)) = prompt_session {
             narrow.for_prompt(session, facts);
         }
+        let sentences = prompt_session.map_or(&[][..], |(_, _, sentences)| sentences);
         let lexical = self
             .lexical_candidates_in(
                 person_id,
@@ -732,6 +739,7 @@ impl Store {
                 &ids,
                 query,
                 vector,
+                sentences,
                 prompt_session.is_none(),
             )
             .await?
@@ -757,10 +765,11 @@ impl Store {
         query: &str,
         vector: Option<&[f32]>,
     ) -> Result<Vec<Candidate>> {
-        self.load_candidates_inner(person_id, projects, ids, query, vector, true)
+        self.load_candidates_inner(person_id, projects, ids, query, vector, &[], true)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)] // the sentences ride the same query; a struct would only rename them
     async fn load_candidates_inner(
         &self,
         person_id: &str,
@@ -768,29 +777,50 @@ impl Store {
         ids: &[String],
         query: &str,
         vector: Option<&[f32]>,
+        sentences: &[Sentence],
         with_attachments: bool,
     ) -> Result<Vec<Candidate>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         // The gate sees the best of the memory's own vector and its aliases' (`least` skips NULLs).
-        let nearest = if ALIASES_IN_SEARCH {
-            "least(m.embedding <=> $4::vector,
-                   (SELECT min(a.embedding <=> $4::vector) FROM memory_aliases a
-                     WHERE a.memory_id = m.memory_id AND a.embedding IS NOT NULL))"
-        } else {
-            "(m.embedding <=> $4::vector)"
+        let nearest = |vector: &str| {
+            if ALIASES_IN_SEARCH {
+                format!(
+                    "least(m.embedding <=> {vector},
+                       (SELECT min(a.embedding <=> {vector}) FROM memory_aliases a
+                         WHERE a.memory_id = m.memory_id AND a.embedding IS NOT NULL))"
+                )
+            } else {
+                format!("(m.embedding <=> {vector})")
+            }
         };
-        let cosine =
-            format!("CASE WHEN $4::vector IS NULL THEN NULL ELSE (1 - {nearest})::float4 END");
+        let cosine = format!(
+            "CASE WHEN $4::vector IS NULL THEN NULL ELSE (1 - {})::float4 END",
+            nearest("$4::vector")
+        );
+        // The same two measures for each prompt sentence ($6 texts, $7 vectors, '' for none), in
+        // sentence order, in this one query.
+        let sentence_cosine = nearest("v.t::vector");
         let rows = sqlx::query(&format!(
             "WITH q AS (SELECT coalesce(array_agg(DISTINCT lexeme), '{{}}') AS lx
                           FROM unnest(to_tsvector('english', $3)))
+             , sq AS (SELECT s.ord,
+                             (SELECT coalesce(array_agg(DISTINCT lexeme), '{{}}')
+                                FROM unnest(to_tsvector('english', s.t))) AS lx
+                        FROM unnest($6::text[]) WITH ORDINALITY AS s(t, ord))
              {MEMORY_COLUMNS},
                     {cosine} AS cosine,
                     CASE WHEN cardinality(q.lx) = 0 THEN 0::float4 ELSE
                       ((SELECT count(*) FROM unnest({SEARCH_VECTOR}) t WHERE t.lexeme = ANY(q.lx))::float4
-                        / cardinality(q.lx))::float4 END AS coverage
+                        / cardinality(q.lx))::float4 END AS coverage,
+                    (SELECT coalesce(array_agg(CASE WHEN cardinality(sq.lx) = 0 THEN 0::float4 ELSE
+                              ((SELECT count(*) FROM unnest({SEARCH_VECTOR}) t WHERE t.lexeme = ANY(sq.lx))::float4
+                                / cardinality(sq.lx))::float4 END ORDER BY sq.ord), '{{}}')
+                       FROM sq) AS sentence_coverage,
+                    (SELECT coalesce(array_agg(CASE WHEN v.t = '' THEN NULL
+                              ELSE (1 - {sentence_cosine})::float4 END ORDER BY v.ord), '{{}}')
+                       FROM unnest($7::text[]) WITH ORDINALITY AS v(t, ord)) AS sentence_cosine
                FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id, q
               WHERE m.memory_id = ANY($2) AND {}",
             searchable("m", "$1", "$5")
@@ -800,6 +830,13 @@ impl Store {
         .bind(query)
         .bind(vector.map(vector_text))
         .bind(projects)
+        .bind(sentences.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>())
+        .bind(
+            sentences
+                .iter()
+                .map(|(_, vector)| vector.as_deref().map(vector_text).unwrap_or_default())
+                .collect::<Vec<_>>(),
+        )
         .fetch_all(&self.pool)
         .await?;
         let (sources, mut memories): (Vec<_>, Vec<_>) = rows
@@ -819,10 +856,13 @@ impl Store {
             .into_iter()
             .zip(memories)
             .map(|(row, memory)| {
+                let coverage: Vec<f32> = row.try_get("sentence_coverage")?;
+                let cosine: Vec<Option<f32>> = row.try_get("sentence_cosine")?;
                 Ok(Candidate {
                     memory,
                     cosine: row.try_get("cosine")?,
                     coverage: row.try_get("coverage")?,
+                    sentences: coverage.into_iter().zip(cosine).collect(),
                 })
             })
             .collect()
@@ -913,10 +953,25 @@ impl Store {
         prompt: &str,
         vector: Option<&[f32]>,
     ) -> Result<(String, bool)> {
-        self.prompt_recall_in(person_id, session_id, context, prompt, vector, None)
-            .await
+        let sentences = sentences(prompt);
+        let sentences: Vec<Sentence> = if sentences.len() > 1 {
+            sentences
+                .into_iter()
+                .map(|s| (s.to_owned(), None))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.prompt_recall_in(
+            person_id, session_id, context, prompt, vector, &sentences, None,
+        )
+        .await
     }
 
+    /// `sentences` are the prompt's scorable sentences with their vectors, or none when the
+    /// prompt has fewer than two. A note's relevance is the best of the whole prompt and each
+    /// sentence, so an added instruction or a long paste does not dilute a matching question.
+    #[allow(clippy::too_many_arguments)] // the route threads the prompt, its vector and its sentences; a struct would only rename them
     pub async fn prompt_recall_in(
         &self,
         person_id: &str,
@@ -924,6 +979,7 @@ impl Store {
         context: WorkContext,
         prompt: &str,
         vector: Option<&[f32]>,
+        sentences: &[Sentence],
         agent: Option<&str>,
     ) -> Result<(String, bool)> {
         let facts = RecallFacts {
@@ -940,7 +996,7 @@ impl Store {
                 prompt,
                 vector,
                 &filter,
-                Some((session_id, &facts)),
+                Some((session_id, &facts, sentences)),
                 false,
             )
             .await?;
@@ -964,10 +1020,25 @@ impl Store {
                 .flatten();
             let relevance = if named.is_some() {
                 gate::relevance(&input).max(gate::ENTITY_RELEVANCE)
-            } else if gate::keep(&input) {
-                gate::relevance(&input)
             } else {
-                continue;
+                // The best of the whole prompt and each sentence the gate keeps on its own. A
+                // sentence has no entity hit: the whole prompt carries that.
+                let whole = gate::keep(&input).then(|| gate::relevance(&input));
+                let each = candidate
+                    .sentences
+                    .iter()
+                    .filter_map(|&(coverage, cosine)| {
+                        let input = GateInput {
+                            entity_hit: false,
+                            coverage,
+                            cosine,
+                        };
+                        gate::keep(&input).then(|| gate::relevance(&input))
+                    });
+                match whole.into_iter().chain(each).max_by(f32::total_cmp) {
+                    Some(best) => best,
+                    None => continue,
+                }
             };
             if relevance >= PROMPT_RELEVANCE_MIN {
                 let why = named.or_else(|| matching_word(prompt, &memory.title, &memory.summary));

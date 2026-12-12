@@ -2853,3 +2853,65 @@ async fn debug_coefficients_match_live_order_and_can_reorder() {
     assert_eq!(seen_of(&app, &gold).await, seen);
     app.finish().await;
 }
+
+#[tokio::test]
+async fn prompt_recall_scores_each_sentence_of_the_prompt() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("sentence-recall").await;
+    let device = app.device(&admin, "sentence-recall").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "local:e2e-sentences", "name": "E2E sentences"}),
+            &device,
+        )
+        .await["project_id"]
+        .clone();
+    save(
+        &app,
+        &device,
+        json!({
+            // A rule is never muted, so the same note can be pushed in every session below.
+            "kind": "rule", "scope": "project", "title": "Deploy zorbit and roll it back",
+            "summary": "Deploy zorbit from the release tag, and roll it back to the previous tag.",
+            "reason": "The release tag is the only build that was tested.",
+            "context": {"project_id": project}
+        }),
+    )
+    .await;
+    let recall = |session: &str, text: &str| {
+        app.post(
+            "session/prompt-recall",
+            json!({"session_id": session, "prompt": text, "context": {"project_id": project}}),
+            &device,
+        )
+    };
+    let question = "How do we deploy zorbit and roll it back?";
+    let text = |session: &str, prompt: String| {
+        let recalled = recall(session, &prompt);
+        async move { recalled.await["text"].as_str().unwrap().to_owned() }
+    };
+    assert!(
+        text("s-question", question.to_owned())
+            .await
+            .contains("Deploy zorbit")
+    );
+    // The same question with an instruction after it: the added words no longer hide the note.
+    let with_instruction =
+        format!("{question} Answer in one short sentence and do not use any tools.");
+    let recalled = text("s-instruction", with_instruction).await;
+    assert!(recalled.contains("Deploy zorbit"), "{recalled}");
+    // The question after a longer paste, and before one.
+    let paste = "The kitchen rota is final. Mara opens at five and shapes the rye loaves. Tobias handles the croissants and the afternoon deliveries. The flour order arrives on Wednesday evening.";
+    for (session, prompt) in [
+        ("s-after", format!("{paste} {question}")),
+        ("s-before", format!("{question} {paste}")),
+    ] {
+        let recalled = text(session, prompt.clone()).await;
+        assert!(recalled.contains("Deploy zorbit"), "{prompt}");
+    }
+    // Several sentences that share one word with the note recall nothing.
+    let off_topic = "Please look at the settings page in the web console. The sidebar collapses too early on tablet widths. Fix the breakpoints and keep the spacing tokens. Do not deploy anything while you do that.";
+    assert_eq!(text("s-off", off_topic.to_owned()).await, "");
+    app.finish().await;
+}

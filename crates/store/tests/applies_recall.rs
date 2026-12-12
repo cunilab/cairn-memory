@@ -118,6 +118,7 @@ async fn unmatched_rows_do_not_spend_l2() {
             recall_prompt(&project),
             "Keep violet quartz scheduler",
             None,
+            &[],
             Some("grok"),
         )
         .await
@@ -131,6 +132,7 @@ async fn unmatched_rows_do_not_spend_l2() {
             recall_prompt(&other),
             "Keep violet quartz scheduler",
             None,
+            &[],
             Some("grok"),
         )
         .await
@@ -487,6 +489,7 @@ async fn manual_search_and_get_return_unmatched_rows() {
             work.clone(),
             "Codex only quartz rule",
             None,
+            &[],
             Some("grok"),
         )
         .await
@@ -569,6 +572,7 @@ async fn null_applies_when_rows_stay_eligible() {
             work.clone(),
             "Check the null quartz row",
             None,
+            &[],
             Some("grok"),
         )
         .await
