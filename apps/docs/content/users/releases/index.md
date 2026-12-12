@@ -11,6 +11,7 @@ Version history, breaking changes, database migrations, and upgrade instructions
 
 | Version | Key changes | Upgrade check |
 | --- | --- | --- |
+| [0.1.20](0.1.20.md) | Coding bench cases for real prompt shapes and agent saves, with a recorded baseline | No code change yet. |
 | [0.1.19](0.1.19.md) | File topics show the opened file first, and opening that file still shows a muted note | No migration. Upgrade the server, then the web console, then the clients. |
 | [0.1.18](0.1.18.md) | Grok restores the brief after a headless compact, a named project becomes a card, a failed command still shows its gotcha, a worker mark lasts seven days, first-prompt instructions are not corrections | No migration. Server and clients work with 0.1.17 both ways. Back up, then server, web console, then clients. |
 | [0.1.17](0.1.17.md) | applies_when, no new agent preference or note, stale as a label, brief on the first prompt, handoffs, restored brief after compaction, held notes, forget keeps the chain | Migrations 0034, 0035, and 0036; stop 0.1.16 server writers first; server, then web, then clients. |

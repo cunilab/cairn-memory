@@ -22,7 +22,23 @@ CI runs both question sets and the coding-memory suite. Each question set must r
 
 The v1 gate also requires at least 60% of durable fixture memories to have a link.
 
-The [coding gate](../glossary.md#coding-gate) runs on every change. A neutral first prompt takes the brief, and the hook score is only the next event. Floors are explicit MRR@5 0.79, recall-all@5 0.79, and weak-empty 0.6667, and hook MRR@5 0.60, recall-all@5 0.56, and weak-empty 0.6667. `unauthorized_shown` must be 0.
+The [coding gate](../glossary.md#coding-gate) runs on every change. A neutral first prompt takes the brief, and the hook score is only the next event. Floors, set over all cases, are explicit MRR@5 0.79, recall-all@5 0.83, and weak-empty 0.7778, and hook MRR@5 0.47, recall-all@5 0.45, and weak-empty 0.7778. `unauthorized_shown` must be 0. The nine `real_use` cases changed the denominators, so the floors were reset on purpose and rise as the 0.1.20 fixes land.
+
+Nine `real_use` cases in the same fixture match how people and agents really write. Each states, in the fixture, the hook result expected at baseline and after its 0.1.20 step. The result lists every case and whether its baseline expectation held.
+
+| Case | What it checks | Hook at 0.1.19 | Target |
+| --- | --- | --- | --- |
+| `ro1` | a short question recalls a seeded procedure | hit | stays a hit |
+| `ro2` | the same question plus `Answer in one short sentence and do not use any tools.` | miss: the added sentence lowers word coverage | hit after step 3 |
+| `rp1` | about 90 words of unrelated paste, then the question | miss: coverage is measured over the whole prompt | hit after step 3 |
+| `rb1` | a gotcha saved without symptom, cause or fix, then its file is read | miss: the save hint makes it a candidate, and a candidate is never pushed | hit after step 2 |
+| `rr1` | a rule saved with a reason under 20 characters, scored on the session brief | miss: it is a candidate, so the brief leaves it out | hit after step 2 |
+| `ra1` | a note whose `applies_when` command matches none of its entities, then that command fails | nothing pushed | nothing pushed; step 2 adds a save-reply line only |
+| `lw1` to `lw3` | long off-topic prompts of 64, 85 and 99 words; the last uses job and queue words about a print shop | nothing pushed | nothing pushed |
+
+The notes behind these cases are saved through `/remember`, the route agents use, so the save hints apply. The result records each save reply and each note's rank. A fixture note that names a path that does not exist turns stale and is never pushed, so the load fails when any coding note is stale. `c14` fails the run if its target is not muted before the final read. Every prompt is under 1,024 bytes, the length the hook sends, so a miss is about coverage and not about truncation.
+
+The result lists the totals, then `groups.legacy` (the 0.1.19 cases) and `groups.real_use`, so old and new numbers stay comparable. Measured on revision `cdff2ec` (the 0.1.19 code, no product change), MiniLM, semantic search on: the `legacy` group matches the 0.1.19 notes. Explicit search hit@5 0.8462, MRR@5 0.8462, recall-all@5 0.8462, weak-empty 4/6; hook recall hit@5 0.6923, MRR@5 0.6538, recall-all@5 0.6154, weak-empty 4/6; unauthorized_shown 0. Over all cases: explicit hit@5 0.8889, MRR@5 0.8444, recall-all@5 0.8889, weak-empty 7/9; hook hit@5 0.5556, MRR@5 0.5278, recall-all@5 0.5, weak-empty 7/9. The `real_use` group alone: explicit hit@5 1.0; hook hit@5 0.2 (one of five); weak-empty 3/3, so no false push on the long off-topic prompts.
 
 ## Decision harness
 
