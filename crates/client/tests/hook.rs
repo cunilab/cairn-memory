@@ -2263,6 +2263,67 @@ fn mcp_instructions(home: &Path, checkout: &Path, session_id: Option<&str>) -> S
 }
 
 #[test]
+fn hook_and_mcp_accept_the_negotiated_rules_ceiling() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            let (bytes, max_bytes) = match request.body["session_id"].as_str().unwrap() {
+                "at-ceiling" => (5896, 5896),
+                "over-ceiling" => (5897, 5896),
+                "old-at-ceiling" => (1800, 1800),
+                "old-over-ceiling" => (1801, 1800),
+                "compact-at-ceiling" => (6496, 5896),
+                "compact-over-ceiling" => (6497, 5896),
+                session => panic!("unexpected session {session}"),
+            };
+            return (
+                200,
+                json!({"brief": "Z".repeat(bytes), "max_bytes": max_bytes}).to_string(),
+            );
+        }
+        default_reply(request)
+    });
+    let env = Env::new("brief-rules-ceiling", &server.url);
+    for (session, bytes, accepted) in [
+        ("at-ceiling", 5896, true),
+        ("over-ceiling", 5897, false),
+        ("old-at-ceiling", 1800, true),
+        ("old-over-ceiling", 1801, false),
+    ] {
+        let hook = injected(&env.prompt(session, "hello")).unwrap_or_default();
+        let mcp = mcp_instructions(&env.home, &env.repo, Some(session));
+        let content = "Z".repeat(bytes);
+        assert_eq!(hook.contains(&content), accepted, "hook: {session}");
+        assert_eq!(mcp.contains(&content), accepted, "MCP: {session}");
+        if !accepted {
+            assert!(!hook.contains("ZZZZ") && !mcp.contains("ZZZZ"), "{session}");
+        }
+    }
+    for (session, accepted) in [
+        ("compact-at-ceiling", true),
+        ("compact-over-ceiling", false),
+    ] {
+        let hook = env.run(
+            "SessionStart",
+            &env.payload(session, json!({"source": "compact"})),
+        );
+        let hook = injected(&hook).unwrap_or_default();
+        assert_eq!(hook.contains(&"Z".repeat(6496)), accepted, "{session}");
+    }
+    let requests = server.to("brief");
+    assert_eq!(requests.len(), 10);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.body["rules_space"] == true)
+    );
+    assert!(
+        requests[8..]
+            .iter()
+            .all(|request| request.body["compact"] == true)
+    );
+}
+
+#[test]
 fn mcp_initialize_falls_back_to_static_instructions_on_brief_timeout() {
     let server = fake_with(|_, request| {
         if request.path.ends_with("/brief") {

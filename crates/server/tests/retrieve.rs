@@ -1752,11 +1752,21 @@ async fn legacy_brief_keeps_identity_and_packs_essentials_within_1200_bytes() {
 
     let body = json!({"session_id": "legacy-brief", "context": {"project_id": project_id}});
     let legacy = app.post("session/brief", body.clone(), &device).await;
+    let mut new_body = body.clone();
+    new_body["session_id"] = json!("rules-space-brief");
+    new_body["rules_space"] = json!(true);
+    let with_rules = app.post("session/brief", new_body.clone(), &device).await;
     let mut extended_body = body;
     extended_body["session_id"] = json!("extended-brief");
     extended_body["extended_brief"] = json!(true);
     let extended = app.post("session/brief", extended_body, &device).await;
     assert!(extended["brief"].as_str().unwrap().len() > 1200);
+    new_body["session_id"] = json!("rules-space-false");
+    new_body["extended_brief"] = json!(true);
+    new_body["rules_space"] = json!(false);
+    let without_rules = app.post("session/brief", new_body, &device).await;
+    assert_eq!(without_rules["brief"], extended["brief"]);
+    assert_eq!(without_rules["max_bytes"], extended["max_bytes"]);
 
     let decode = |reply: &serde_json::Value, max_bytes| -> serde_json::Value {
         assert_eq!(reply["max_bytes"], max_bytes);
@@ -1773,6 +1783,10 @@ async fn legacy_brief_keeps_identity_and_packs_essentials_within_1200_bytes() {
     };
     let legacy = decode(&legacy, 1200);
     let extended = decode(&extended, 1800);
+    let with_rules = decode(&with_rules, 5896);
+    assert_eq!(with_rules["L0 Identity"], extended["L0 Identity"]);
+    assert_eq!(with_rules["L1 Essential"], json!([]));
+    assert_eq!(with_rules["Rules"].as_array().unwrap().len(), 6);
     let legacy_l0_ids: Vec<_> = legacy["L0 Identity"]
         .as_array()
         .unwrap()
@@ -1806,6 +1820,16 @@ async fn legacy_brief_keeps_identity_and_packs_essentials_within_1200_bytes() {
         .collect();
     rendered.sort_unstable();
     assert_eq!(shown, rendered);
+    let rule_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT memory_id FROM session_shown WHERE session_id = 'rules-space-brief' AND source = 'brief' ORDER BY memory_id",
+    )
+    .fetch_all(app.db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        rule_ids,
+        (1..=8).map(|n| format!("brief_{n}")).collect::<Vec<_>>()
+    );
     app.finish().await;
 }
 

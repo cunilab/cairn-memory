@@ -117,6 +117,8 @@ pub struct Brief {
     recent_files: Vec<String>,
     #[serde(default)]
     extended_brief: bool,
+    #[serde(default)]
+    rules_space: bool,
     /// The host compacted the chat and is asking for the brief again.
     #[serde(default)]
     compact: bool,
@@ -412,7 +414,9 @@ pub async fn brief(
         }
         _ => None,
     };
-    let budget = if body.extended_brief {
+    let budget = if body.rules_space {
+        BriefBudget::RulesSpace
+    } else if body.extended_brief {
         BriefBudget::Extended
     } else {
         BriefBudget::Legacy

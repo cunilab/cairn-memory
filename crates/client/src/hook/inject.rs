@@ -4,8 +4,9 @@ use super::event::truncate;
 use cairn_core::instructions::MAX_INSTRUCTION_BYTES;
 use cairn_core::memory::validate::{TITLE_SUGGESTED, card_text};
 pub use cairn_core::retrieve::brief::{
-    NOTE_END, SESSION_BRIEF_MAX_BYTES as BRIEF_MAX_BYTES, TOPIC_MAX_BYTES, flatten_note,
-    topic_notes as topic,
+    NOTE_END, SESSION_BRIEF_MAX_BYTES as BRIEF_MAX_BYTES,
+    SESSION_BRIEF_WITH_RULES_MAX_BYTES as BRIEF_WITH_RULES_MAX_BYTES, TOPIC_MAX_BYTES,
+    flatten_note, topic_notes as topic,
 };
 use serde_json::{Value, json};
 
@@ -46,7 +47,7 @@ pub fn card(card: &str) -> String {
     format!("{}\n{NOTE_END}", truncate(&body, room))
 }
 
-/// The brief the hook injects, and the normalised L0 and L1 titles it shows. Rule and preference
+/// The brief the hook injects, and the normalised titles it shows. Rule and preference
 /// one-liners (`{id, title}` only) become one title line each, and `rules_not_shown` becomes the
 /// overflow line when N > 0. Hidden project lists and the overflow line are not titles.
 pub fn render_brief(text: &str) -> (String, Vec<String>) {
@@ -64,25 +65,27 @@ pub fn render_brief(text: &str) -> (String, Vec<String>) {
         return (text.to_owned(), Vec::new());
     }
     let visible = visible_titles(&value);
-    let Some(cards) = value.get_mut("L1 Essential").and_then(Value::as_array_mut) else {
-        return (text.to_owned(), Vec::new());
-    };
     let mut lines = Vec::new();
-    cards.retain(|card| {
-        let Some(obj) = card.as_object() else {
-            return true;
+    for key in ["L1 Essential", "Rules"] {
+        let Some(cards) = value.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
         };
-        if obj.len() == 2 && obj.contains_key("id") && obj.contains_key("title") {
-            if let Some(title) = obj["title"].as_str() {
-                let line = one_line(title);
-                if !line.is_empty() {
-                    lines.push(line);
+        cards.retain(|card| {
+            let Some(obj) = card.as_object() else {
+                return true;
+            };
+            if obj.len() == 2 && obj.contains_key("id") && obj.contains_key("title") {
+                if let Some(title) = obj["title"].as_str() {
+                    let line = one_line(title);
+                    if !line.is_empty() {
+                        lines.push(line);
+                    }
                 }
+                return false;
             }
-            return false;
-        }
-        true
-    });
+            true
+        });
+    }
     let overflow = value
         .get("rules_not_shown")
         .and_then(Value::as_u64)
@@ -92,6 +95,13 @@ pub fn render_brief(text: &str) -> (String, Vec<String>) {
     }
     if let Some(obj) = value.as_object_mut() {
         obj.remove("rules_not_shown");
+        if obj
+            .get("Rules")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            obj.remove("Rules");
+        }
     }
     let mut rendered = String::new();
     rendered.push_str(head);
@@ -110,11 +120,11 @@ pub fn render_brief(text: &str) -> (String, Vec<String>) {
     (rendered, visible)
 }
 
-/// Normalised card titles from the two layers a brief shows. A title is capped the way a card
+/// Normalised card titles from the brief. A title is capped the way a card
 /// displays it, so a stored title is never a prefix of a longer line.
 fn visible_titles(value: &Value) -> Vec<String> {
     let mut titles = Vec::new();
-    for key in ["L0 Identity", "L1 Essential"] {
+    for key in ["L0 Identity", "L1 Essential", "Rules"] {
         let Some(cards) = value.get(key).and_then(Value::as_array) else {
             continue;
         };
@@ -368,6 +378,7 @@ mod tests {
                 {"id": "r1", "title": "Alpha   rule"},
                 {"id": "long", "title": long}
             ],
+            "Rules": [{"id": "standalone-rule", "title": "Use \"quoted\" café names 😀"}],
             "rules_not_shown": 3,
             "projects": [{
                 "name": "Secret",
@@ -380,6 +391,11 @@ mod tests {
         );
         let (rendered, titles) = render_brief(&brief);
         assert!(rendered.contains("Alpha rule"), "{rendered}");
+        assert!(
+            rendered.contains("\nUse \"quoted\" café names 😀\n"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("standalone-rule"), "{rendered}");
         assert!(
             rendered.contains(
                 "3 more rules and preferences (memory_search kind=rule or kind=preference)"
@@ -394,6 +410,7 @@ mod tests {
                 "handoff: cairn".to_owned(),
                 "alpha rule".to_owned(),
                 expected_long,
+                "use \"quoted\" café names 😀".to_owned(),
             ]
         );
         assert!(titles.iter().all(|title| !title.contains("hidden project")));

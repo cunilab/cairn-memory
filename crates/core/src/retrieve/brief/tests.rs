@@ -14,6 +14,75 @@ fn decode_brief(text: &str) -> Value {
 }
 
 #[test]
+fn old_brief_formats_match_the_wire_text() {
+    let rule = memory("r", Kind::Rule, Scope::Personal);
+    let preference = memory("p", Kind::Preference, Scope::Personal);
+    let expected = format!(
+        "{BRIEF_OPEN}],\n\"L1 Essential\":[{{\"id\":\"r\",\"title\":{}}},{{\"id\":\"p\",\"title\":{}}}]\n}}\n```",
+        json!(rule.title),
+        json!(preference.title)
+    );
+    for budget in [BriefBudget::Legacy, BriefBudget::Extended] {
+        let brief = session_brief(&[], &[rule.clone(), preference.clone()], 0, 20, budget);
+        assert_eq!(brief.text, expected);
+        assert_eq!(brief.memory_ids, ["r", "p"]);
+    }
+}
+
+#[test]
+fn rules_space_has_its_own_byte_budget_and_keeps_essential_overflow() {
+    let mut essentials = (0..40)
+        .map(|i| {
+            let mut rule = memory(&format!("rule-{i:02}"), Kind::Rule, Scope::Project);
+            rule.title = format!("Rule {i}: \"{}{}\"", "界".repeat(48), "😀".repeat(18));
+            rule.updated_at = i;
+            if i == 0 {
+                rule.proof_count = PROVEN_SAVES;
+            }
+            rule
+        })
+        .collect::<Vec<_>>();
+    for i in 0..20 {
+        let mut preference = memory(&format!("pref-{i:02}"), Kind::Preference, Scope::Personal);
+        preference.title = "é".repeat(80);
+        essentials.push(preference);
+    }
+    let budget = BriefBudget::RulesSpace;
+    let alone = session_brief(&[], &essentials, 0, usize::MAX, budget);
+    let mut handoff = memory("h", Kind::Handoff, Scope::Project);
+    handoff.summary = "Follow the staging release checklist with its rollback steps. ".repeat(4);
+    essentials.push(handoff);
+    let restored = session_brief(&[], &essentials, 0, usize::MAX, budget);
+    let data = decode_brief(&restored.text);
+    let block = &data["Rules"];
+    assert_eq!(&decode_brief(&alone.text)["Rules"], block);
+    let rules = block.as_array().unwrap();
+    let l1 = data["L1 Essential"].as_array().unwrap();
+    assert_eq!(l1[0]["id"], "h");
+    assert!(
+        l1[1..]
+            .iter()
+            .all(|card| card["id"].as_str().unwrap().starts_with("pref-"))
+    );
+    assert_eq!(rules[0]["id"], "rule-00");
+    assert_eq!(rules[0]["title"], essentials[0].title);
+    assert_eq!(rules[1]["id"], "rule-39");
+    let ordered_ids = l1
+        .iter()
+        .chain(rules)
+        .map(|card| card["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(restored.memory_ids, ordered_ids);
+    assert_eq!(restored.rules_not_shown, 60 - (l1.len() - 1) - rules.len());
+    assert_eq!(data["rules_not_shown"], restored.rules_not_shown);
+    let bytes = ",\n\"Rules\":".len() + block.to_string().len();
+    assert!(bytes <= 4096 && bytes > 3800, "{bytes}");
+    assert!(restored.text.len() <= 5896);
+    let limited = session_brief(&[], &essentials, 0, 2, budget);
+    assert_eq!(limited.memory_ids, ["rule-00", "rule-39"]);
+}
+
+#[test]
 fn renders_independent_byte_budgets_and_only_records_shown_ids() {
     let make = |prefix, pinned: Option<i64>| {
         (0..12)

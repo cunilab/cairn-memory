@@ -1130,7 +1130,7 @@ impl Store {
         Ok((text, count == remaining))
     }
 
-    /// The session brief reserves only the cards rendered in L0 and L1.
+    /// The session brief reserves only the cards it renders.
     /// Brief cards count for deduplication and usage, not against `SESSION_PUSH_LIMIT`.
     pub async fn brief(
         &self,

@@ -13,7 +13,7 @@ The benchmark runner drives a real Cairn server with [fixture records](../../../
 
 ## CI gates
 
-CI runs both question sets and the coding-memory suite. Each question set must return zero hits on off-topic weak queries.
+CI runs both question sets and the coding-memory suite. Each question set must return zero hits on off-topic weak queries. The session brief check runs with 10 and 40 rules, each with and without a handoff. Both the startup hook and MCP must show all six older planted rules in every case.
 
 | Run | Questions | Distractors | Minimum hit@5 | Allowed weak-query hits |
 | --- | ---: | ---: | ---: | ---: |

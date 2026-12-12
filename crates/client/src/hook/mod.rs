@@ -848,16 +848,11 @@ impl Hook<'_> {
             "context": self.work_context(),
             "recent_files": if self.chat.is_some() { Vec::new() } else { git::recent_files(&self.cwd) },
             "extended_brief": true,
+            "rules_space": true,
         });
         if compact {
             body["compact"] = json!(true);
         }
-        let limit = inject::BRIEF_MAX_BYTES
-            + if compact {
-                cairn_core::process::distill::COMPACTION_CARD_MAX_BYTES
-            } else {
-                0
-            };
         let reply = match self.post("/cairn-memory/session/brief", &body) {
             Ok(reply) => reply,
             Err(error) => {
@@ -886,6 +881,15 @@ impl Hook<'_> {
                 return BriefFetch::failed(fallback);
             }
         };
+        let mut limit =
+            if reply["max_bytes"].as_u64() == Some(inject::BRIEF_WITH_RULES_MAX_BYTES as u64) {
+                inject::BRIEF_WITH_RULES_MAX_BYTES
+            } else {
+                inject::BRIEF_MAX_BYTES
+            };
+        if compact {
+            limit += cairn_core::process::distill::COMPACTION_CARD_MAX_BYTES;
+        }
         if let Some(check) = reply.get("check").filter(|check| check.is_object()) {
             let _ = self.check.set(check.clone());
         }

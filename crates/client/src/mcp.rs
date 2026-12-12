@@ -9,7 +9,7 @@ use crate::hook::git;
 use crate::{Client, Config, Error};
 use crate::{present, tools};
 use cairn_core::account::ClientKind;
-use cairn_core::retrieve::brief::SESSION_BRIEF_MAX_BYTES;
+use cairn_core::retrieve::brief::{SESSION_BRIEF_MAX_BYTES, SESSION_BRIEF_WITH_RULES_MAX_BYTES};
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
 use std::time::Duration;
@@ -202,11 +202,18 @@ impl McpServer {
             "context": git::work_context(&cwd, top.as_deref()),
             "recent_files": git::recent_files(&cwd),
             "extended_brief": true,
+            "rules_space": true,
         });
         let client = Client::identified(self.config.clone(), BRIEF_TIMEOUT, "", ClientKind::Mcp);
         let reply = client.post("/cairn-memory/session/brief", &body).ok()?;
         let text = reply["brief"].as_str()?;
-        (!text.is_empty() && text.len() <= SESSION_BRIEF_MAX_BYTES).then(|| text.to_owned())
+        let limit =
+            if reply["max_bytes"].as_u64() == Some(SESSION_BRIEF_WITH_RULES_MAX_BYTES as u64) {
+                SESSION_BRIEF_WITH_RULES_MAX_BYTES
+            } else {
+                SESSION_BRIEF_MAX_BYTES
+            };
+        (!text.is_empty() && text.len() <= limit).then(|| text.to_owned())
     }
 
     fn initialize(&mut self, id: Value, params: Option<Value>) -> String {
