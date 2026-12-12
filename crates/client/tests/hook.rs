@@ -10,7 +10,7 @@ use common::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -168,7 +168,7 @@ struct Req {
     body: Value,
 }
 
-type Responder = Arc<dyn Fn(usize, &Req) -> (u16, String) + Send + Sync>;
+type Responder = Arc<dyn Fn(usize, &Req, &mut TcpStream) -> (u16, String) + Send + Sync>;
 
 /// A scripted server on a random loopback port; every request is recorded. A 3xx answer sends
 /// the body as the `location` header.
@@ -193,6 +193,12 @@ fn default_reply(request: &Req) -> (u16, String) {
 }
 
 fn fake_with(responder: impl Fn(usize, &Req) -> (u16, String) + Send + Sync + 'static) -> Fake {
+    fake_serving(move |index, request, _| responder(index, request))
+}
+
+fn fake_serving(
+    responder: impl Fn(usize, &Req, &mut TcpStream) -> (u16, String) + Send + Sync + 'static,
+) -> Fake {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen: Arc<Mutex<Vec<Req>>> = Arc::default();
@@ -207,7 +213,7 @@ fn fake_with(responder: impl Fn(usize, &Req) -> (u16, String) + Send + Sync + 's
     Fake { url, seen }
 }
 
-fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Req>>, responder: &Responder) {
+fn serve(mut stream: TcpStream, log: &Mutex<Vec<Req>>, responder: &Responder) {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let (head_end, length) = loop {
@@ -263,7 +269,7 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Req>>, responder: &Res
         log.push(request.clone());
         log.len() - 1
     };
-    let (status, body) = responder(index, &request);
+    let (status, body) = responder(index, &request, &mut stream);
     if status == 0 {
         let _ = stream.shutdown(std::net::Shutdown::Both);
         return;
@@ -283,6 +289,36 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Req>>, responder: &Res
 
 fn fake() -> Fake {
     fake_with(|_, request| default_reply(request))
+}
+
+/// The stalled request sends no response. The watchdog only prevents a broken hook hanging the suite.
+fn stalled_server(
+    stalls: impl Fn(usize, &Req) -> bool + Send + Sync + 'static,
+) -> (Fake, mpsc::Receiver<bool>) {
+    let (cancelled, receiver) = mpsc::channel();
+    let server = fake_serving(move |index, request, stream| {
+        if !stalls(index, request) {
+            return default_reply(request);
+        }
+        withhold_reply(stream, &cancelled)
+    });
+    (server, receiver)
+}
+
+fn withhold_reply(stream: &mut TcpStream, cancelled: &mpsc::Sender<bool>) -> (u16, String) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    let disconnected = match stream.read(&mut [0]) {
+        Ok(n) => n == 0,
+        Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
+    };
+    let _ = cancelled.send(disconnected);
+    (500, "{}".to_owned())
+}
+
+fn assert_cancelled(receiver: mpsc::Receiver<bool>) {
+    assert_eq!(receiver.recv_timeout(Duration::from_secs(15)), Ok(true));
 }
 
 impl Fake {
@@ -2384,17 +2420,11 @@ fn hook_and_mcp_accept_the_negotiated_rules_ceiling() {
 
 #[test]
 fn mcp_initialize_falls_back_to_static_instructions_on_brief_timeout() {
-    let server = fake_with(|_, request| {
-        if request.path.ends_with("/brief") {
-            thread::sleep(Duration::from_secs(4));
-        }
-        default_reply(request)
-    });
+    let (server, cancelled) = stalled_server(|_, request| request.path.ends_with("/brief"));
     let env = Env::new("mcp-brief-timeout", &server.url);
-    let start = Instant::now();
     let instructions = mcp_instructions(&env.home, &env.repo, Some("timeout"));
     assert_eq!(instructions, cairn_client::tools::instructions());
-    assert!(start.elapsed() < Duration::from_secs(3));
+    assert_cancelled(cancelled);
     let requests = server.to("brief");
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].body["session_id"], "timeout");
@@ -3211,50 +3241,34 @@ fn replay_order_budget_and_401() {
     );
     assert_eq!(queued_ids(&env.outbox()), &ids[..3]);
 
-    // A stalled replay is bounded by the two second budget.
-    let slow = fake_with(|index, request| {
-        if index > 0 {
-            thread::sleep(Duration::from_millis(1500));
-        }
-        default_reply(request)
-    });
+    // A stalled replay cancels the request and preserves everything it has not sent.
+    let (slow, cancelled) =
+        stalled_server(|index, request| index > 0 && request.path.ends_with("/observe"));
     let env = Env::new("hook-replay-slow", &slow.url);
     write_outbox(&env.outbox(), &slow.url, TOKEN, &ids[..10]);
-    let started = Instant::now();
     env.prompt("s1", "trigger");
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
-    assert!(slow.observed().len() <= 3);
+    assert_cancelled(cancelled);
+    assert_eq!(slow.observed().len(), 2);
+    assert_eq!(queued_ids(&env.outbox()), &ids[..10]);
 }
 
 // ---- review findings -----------------------------------------------------------------------
 
 #[test]
 fn a_dead_server_costs_one_timeout_not_one_per_call() {
-    // The server accepts and never answers within the 2 s request timeout.
-    let server = fake_with(|_, request| {
-        thread::sleep(Duration::from_secs(5));
-        default_reply(request)
-    });
+    let (server, cancelled) = stalled_server(|_, _| true);
     let env = Env::new("hook-slow", &server.url);
     let first = env.edit("s1", "src/a.rs", "x");
     assert!(stderr(&first).contains("queued"), "{}", stderr(&first));
+    assert_cancelled(cancelled);
     assert_eq!(
         server.requests().len(),
         1,
         "no topic lookup after the capture timed out"
     );
-    // Marked down: the next hooks queue without asking, so none comes near the 2 s timeout.
+    // The next hooks queue without asking the server marked down.
     for i in 0..3 {
-        let started = Instant::now();
         env.prompt("s1", &format!("later {i}"));
-        assert!(
-            started.elapsed() < Duration::from_millis(1900),
-            "hook {i} waited on a server that is marked down"
-        );
     }
     assert_eq!(
         server.requests().len(),
@@ -3403,14 +3417,32 @@ fn an_edit_with_a_topic_note_runs_three_git_calls() {
 #[test]
 fn a_hanging_git_does_not_hold_the_hook() {
     use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
     let server = fake();
     let env = Env::new("hook-git-hang", &server.url);
     let bin = env.home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("git"), "#!/bin/sh\nexec sleep 8\n").unwrap();
+    let pipe = bin.join("git-input");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let _hold_open = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&pipe)
+        .unwrap();
+    let script = r#"#!/bin/bash
+printf '%s\n' "$$" >> "$0.log"
+read -r -t 15 < "$0-input"
+printf 'git exited itself\n' >> "$0.log"
+"#;
+    std::fs::write(bin.join("git"), script).unwrap();
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let started = Instant::now();
     let output = env.run_with(
         "SessionStart",
         &env.payload("s1", json!({"source": "startup"})),
@@ -3418,12 +3450,6 @@ fn a_hanging_git_does_not_hold_the_hook() {
         &[("PATH", &path)],
     );
     assert!(injected(&output).is_none(), "{}", stderr(&output));
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "git calls are bounded: {:?}",
-        started.elapsed()
-    );
-    let prompted = Instant::now();
     let prompt = env.run_with(
         "UserPromptSubmit",
         &env.payload("s1", json!({"prompt": "hello"})),
@@ -3436,11 +3462,21 @@ fn a_hanging_git_does_not_hold_the_hook() {
         "{}",
         stderr(&prompt)
     );
-    assert!(
-        prompted.elapsed() < Duration::from_secs(5),
-        "git calls are bounded: {:?}",
-        prompted.elapsed()
-    );
+    let calls = std::fs::read_to_string(bin.join("git.log")).unwrap();
+    let pids: Vec<u32> = calls
+        .lines()
+        .map(|line| line.parse().expect(&calls))
+        .collect();
+    assert_eq!(pids.len(), 2, "one git call per hook: {calls}");
+    for pid in pids {
+        let alive = Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "git process {pid} is still running");
+    }
 }
 
 // ---- real server ------------------------------------------------------------------------
@@ -5229,18 +5265,13 @@ fn antigravity_command_recall_allows_the_tool_and_delivers_failures_once() {
 
 #[test]
 fn prompt_hook_skips_noise_and_spent_budget_and_fails_silently_on_timeout() {
-    let server = fake_with(|_, request| {
+    let (cancelled, cancellation) = mpsc::channel();
+    let server = fake_serving(move |_, request, stream| {
         if request.path.ends_with("/prompt-recall") {
             let reply = match request.body["session_id"].as_str().unwrap() {
                 "match" => json!({"text": "Sol preference (why: matches \"sol\" in your prompt)"}),
                 "spent" => json!({"text": "", "budget_spent": true}),
-                "timeout" => {
-                    // Longer than the assertion below, so a hook that waited for
-                    // this reply would fail. The 1s recall deadline, the first-prompt
-                    // brief and process start sit inside the 3s bound.
-                    thread::sleep(Duration::from_secs(4));
-                    json!({"text": "This arrived after the deadline"})
-                }
+                "timeout" => return withhold_reply(stream, &cancelled),
                 _ => json!({"text": ""}),
             };
             return (200, reply.to_string());
@@ -5277,14 +5308,9 @@ fn prompt_hook_skips_noise_and_spent_budget_and_fails_silently_on_timeout() {
         Some(brief_and_hint().as_str())
     );
     assert!(injected(&run("spent", "Explain the linker failure afterwards")).is_none());
-    let start = Instant::now();
     let secret = format!("ghp_{}", "a".repeat(40));
     let out = run("timeout", &format!("Please continue with sol {secret}"));
-    let elapsed = start.elapsed();
-    assert!(
-        elapsed < Duration::from_secs(3),
-        "prompt recall waited {elapsed:?} for a server that sleeps 4s"
-    );
+    assert_cancelled(cancellation);
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
     assert_eq!(injected(&out).as_deref(), Some(brief_and_hint().as_str()));
     let calls = server.to("prompt-recall");
