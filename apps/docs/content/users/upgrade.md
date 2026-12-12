@@ -9,7 +9,7 @@ description: "Back up data, upgrade matching services and clients, then verify t
 
 Safely upgrade the Cairn server, console, and client devices across release versions without data loss.
 
-1. **Review release notes**: Read the [release notes](releases/index.md) for all intermediate versions, including [0.1.19](releases/0.1.19.md). Upgrading from the legacy 0.1.5 store requires a fresh database ([0.1.6 breaking changes](releases/0.1.6.md#breaking-changes)).
+1. **Review release notes**: Read the [release notes](releases/index.md) for all intermediate versions, including [0.1.20](releases/0.1.20.md). Upgrading from the legacy 0.1.5 store requires a fresh database ([0.1.6 breaking changes](releases/0.1.6.md#breaking-changes)).
 2. **Back up database**: Run a [PostgreSQL backup](../technical/backups.md) before updating. Migrations run automatically on server startup; there is no downgrade path.
 3. **Upgrade the server, then the web console**: Upgrade the server first so it can run migrations. Then upgrade `cairn-web` to the same release. Restart containers and verify health endpoints.
 4. **Update client devices** after the server and the web console: Preview updates with `cairn update --check`, then run `cairn update` on each machine.

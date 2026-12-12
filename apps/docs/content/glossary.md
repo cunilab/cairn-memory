@@ -159,7 +159,7 @@ A confidence label derived from the record's rank, status, and feedback. [Trust 
 
 ### New
 
-A record with candidate rank, such as a distilled candidate note or an unverified group-chat save. Candidates stay out of the session brief. New Library entries start as candidates.
+A record with candidate rank, such as a distilled candidate note, an unverified group-chat save, or an agent save with a weak title or summary or a likely duplicate. Candidates stay out of the session brief. New Library entries start as candidates.
 
 ### Candidate
 
@@ -315,7 +315,7 @@ A bounded queue on a device that retries delivery of captured events after trans
 
 ### Coding gate
 
-The coding-memory bench that CI runs on every change. A neutral first prompt takes the brief, and the hook score is only the next event. Floors, set over all cases, are explicit MRR@5 0.79, recall-all@5 0.83, and weak-empty 0.7778, and hook MRR@5 0.47, recall-all@5 0.45, and weak-empty 0.7778. `unauthorized_shown` must be 0. The floors were reset on purpose when the `real_use` cases joined, and rise as the 0.1.20 fixes land. The 0.1.19 cases are also gated on their own at their 0.1.19 values: explicit MRR@5 0.79 and recall-all@5 0.79, hook MRR@5 0.60 and recall-all@5 0.56, weak-empty 0.6667 for both. [Benchmarks](technical/benchmarks.mdx)
+The coding-memory bench that CI runs on every change. A neutral first prompt takes the brief, and the hook score is only the next event. Floors, set over all cases, are explicit MRR@5 0.83, recall-all@5 0.83, and weak-empty 0.7778, and hook MRR@5 0.58, recall-all@5 0.56, and weak-empty 0.7778. `unauthorized_shown` must be 0. The floors were reset on purpose when the `real_use` cases joined, and rise as the 0.1.20 fixes land. The 0.1.19 cases are also gated on their own at their 0.1.19 values: explicit MRR@5 0.79 and recall-all@5 0.79, hook MRR@5 0.60 and recall-all@5 0.56, weak-empty 0.6667 for both. [Benchmarks](technical/benchmarks.mdx)
 
 ## Skills and integrations
 

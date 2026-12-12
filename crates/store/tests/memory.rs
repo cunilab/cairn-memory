@@ -3900,3 +3900,70 @@ async fn another_teams_project_name_does_not_change_the_share_suggestion() {
     assert!(saved.suggest.is_some(), "{:?}", saved.suggest);
     db.finish().await;
 }
+
+/// A gotcha with no fields and a rule with a short reason are advice only: normal rank, so a file
+/// topic push and the session brief carry them.
+#[tokio::test]
+async fn advice_hints_do_not_hide_a_note_from_the_file_topic_or_the_brief() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("advice").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/advice", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let gotcha = db
+        .store
+        .save_from(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "gotcha", "title": "Queue workers stall on a full disk",
+                "summary": "Workers stop claiming jobs once the disk is full.",
+                "reason": "Seen twice in production before the alert existed.",
+                "evidence": ["src/queue.py"],
+            })),
+            &work,
+            None,
+        )
+        .await
+        .unwrap();
+    let rule = db
+        .store
+        .save_from(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule", "title": "Never retry a billing webhook inline",
+                "summary": "Billing webhooks are retried by the queue, not by the handler.",
+                "reason": "User asked.",
+            })),
+            &work,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!gotcha.hints.is_empty() && !rule.hints.is_empty());
+    assert!(gotcha.not_shown.is_none() && rule.not_shown.is_none());
+    assert_eq!(rank(&db.store, &gotcha.id).await, "normal");
+    assert_eq!(rank(&db.store, &rule.id).await, "normal");
+    let topic = db
+        .store
+        .topic_in(&me, "src/queue.py", &work, Some("advice-topic"), None)
+        .await
+        .unwrap();
+    assert_eq!(topic.memory_ids, std::slice::from_ref(&gotcha.id));
+    let brief = db
+        .store
+        .brief(
+            &me,
+            &work,
+            Some("advice-brief"),
+            cairn_core::retrieve::brief::BriefBudget::Extended,
+        )
+        .await
+        .unwrap();
+    assert!(brief.memory_ids.contains(&rule.id), "{}", brief.text);
+    db.finish().await;
+}

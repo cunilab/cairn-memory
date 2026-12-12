@@ -2,6 +2,7 @@
 //! A missing field and JSON null both mean unrestricted. They stay distinct until save.
 
 use crate::capture::redact_sensitive_content;
+use crate::memory::{Entity, EntityKind};
 use serde::Deserialize;
 use serde::de::Error as _;
 use serde_json::{Map, Value};
@@ -33,6 +34,32 @@ pub struct AppliesWhen {
 impl AppliesWhen {
     pub fn to_value(&self) -> Value {
         serde_json::to_value(self).expect("applies_when")
+    }
+
+    /// `applies_when` only narrows a push; it adds no entity. A `paths` or `commands` selector that
+    /// no entity of the note answers can never match, so the note is never pushed there.
+    pub fn matches_no_entity(&self, entities: &[Entity]) -> bool {
+        let any = |kind: EntityKind, test: &dyn Fn(&str) -> bool| {
+            entities.iter().any(|e| e.kind == kind && test(&e.name))
+        };
+        let path_missed = !self.paths.is_empty()
+            && !self.paths.iter().any(|path| {
+                let dir = path.trim_end_matches('/');
+                any(EntityKind::File, &|name| {
+                    name == path || (path.ends_with('/') && name.starts_with(path.as_str()))
+                }) || any(EntityKind::Module, &|name| {
+                    path.starts_with(&format!("{name}/")) || name.starts_with(dir)
+                })
+            });
+        let command_missed = !self.commands.is_empty()
+            && !self.commands.iter().any(|command| {
+                any(EntityKind::Command, &|name| {
+                    name == command
+                        || name.starts_with(&format!("{command} "))
+                        || command.starts_with(&format!("{name} "))
+                })
+            });
+        path_missed || command_missed
     }
 }
 
@@ -374,5 +401,30 @@ mod tests {
             "paths": many("a", path_len),
             "commands": many("b", command_len),
         })
+    }
+
+    #[test]
+    fn a_selector_no_entity_answers_matches_no_entity() {
+        let entity = |kind, name: &str| Entity {
+            kind,
+            name: name.into(),
+        };
+        let entities = [
+            entity(EntityKind::File, "crates/store/src/memory.rs"),
+            entity(EntityKind::Module, "crates/store/src"),
+            entity(EntityKind::Command, "cargo test -p"),
+        ];
+        let missed = |value| parsed(value).matches_no_entity(&entities);
+        assert!(!missed(json!({"paths":["crates/store/src/memory.rs"]})));
+        assert!(!missed(json!({"paths":["crates/store/"]})));
+        assert!(!missed(json!({"paths":["crates/store/src/a.rs"]})));
+        assert!(!missed(json!({"commands":["cargo test"]})));
+        assert!(!missed(json!({"agents":["codex"]})));
+        assert!(missed(json!({"paths":["apps/web/app.ts"]})));
+        assert!(missed(json!({"commands":["npm test"]})));
+        assert!(missed(
+            json!({"paths":["crates/store/src/memory.rs"],"commands":["npm test"]})
+        ));
+        assert!(parsed(json!({"paths":["a.rs"]})).matches_no_entity(&[]));
     }
 }

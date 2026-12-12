@@ -144,7 +144,8 @@ async fn coaches_each_save_and_clean_supersede_replaces_candidate() {
         first["hints"],
         json!([
             "Use at least three specific words in the title to name the lesson.",
-            "Write a summary of at least five words that adds to the title."
+            "Write a summary of at least five words that adds to the title.",
+            "Not shown automatically: its title is too weak and its summary is too weak."
         ])
     );
     assert_eq!(
@@ -158,7 +159,9 @@ async fn coaches_each_save_and_clean_supersede_replaces_candidate() {
         third.get("hints").is_none() && third.get("improve").is_none(),
         "{third}"
     );
-    for item in [first, second] {
+    // The first hides the note (weak title and summary). The second has only advice (a short
+    // reason, no decision context): it is saved normal, and the reply still coaches.
+    for (item, expected) in [(first, "candidate"), (second, "normal")] {
         let id = item["id"].as_str().unwrap();
         assert_eq!(
             item["improve"],
@@ -169,7 +172,7 @@ async fn coaches_each_save_and_clean_supersede_replaces_candidate() {
             .fetch_one(app.db.store.pool())
             .await
             .unwrap();
-        assert_eq!(rank, "candidate");
+        assert_eq!(rank, expected);
     }
 
     let mut correction = note(
@@ -535,5 +538,178 @@ async fn a_decision_with_alternatives_as_text_is_400() {
             .contains("alternatives must be a list of texts"),
         "{body}"
     );
+    app.finish().await;
+}
+
+async fn rank_of(app: &App, saved: &Value) -> String {
+    sqlx::query_scalar("SELECT rank FROM memories WHERE memory_id = $1")
+        .bind(saved["id"].as_str().unwrap())
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap()
+}
+
+/// Only the hints about what a pushed card shows hide a note, and the reply says when one is hidden.
+#[tokio::test]
+async fn a_weak_title_or_a_duplicate_hides_the_note_and_the_reply_says_so() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("hidden").await;
+    let device = app.device(&admin, "hidden-laptop").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/hidden-notes", "name": "E2E Hidden notes"}),
+            &device,
+        )
+        .await;
+    let context = json!({"project_id": project["project_id"]});
+
+    let mut weak = note(
+        "fact",
+        "Queue retries",
+        "Retries wait for the queue to drain first.",
+    );
+    weak["context"] = context.clone();
+    let saved = app.post("remember", weak, &device).await;
+    let last = saved["hints"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last, "Not shown automatically: its title is too weak.");
+    assert_eq!(rank_of(&app, &saved).await, "candidate");
+
+    let mut first = note(
+        "fact",
+        "Webhook handlers suppress repeat deliveries",
+        "An event ID table prevents double billing.",
+    );
+    first["context"] = context.clone();
+    let original = app.post("remember", first.clone(), &device).await;
+    assert!(original.get("hints").is_none(), "{original}");
+    assert_eq!(rank_of(&app, &original).await, "normal");
+    first["summary"] = json!("The event ID table prevents double billing.");
+    let twin = app.post("remember", first, &device).await;
+    let hints = twin["hints"].as_array().unwrap();
+    assert_eq!(hints.len(), 2, "{twin}");
+    assert!(hints[0].as_str().unwrap().starts_with("Looks like "));
+    assert_eq!(
+        hints[1],
+        "Not shown automatically: it looks like a duplicate of another note."
+    );
+    assert_eq!(rank_of(&app, &twin).await, "candidate");
+    app.finish().await;
+}
+
+/// A short reason and missing gotcha fields are advice: the reply keeps them, the note is not hidden.
+#[tokio::test]
+async fn advice_hints_stay_in_the_reply_and_do_not_hide_the_note() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("advice").await;
+    let device = app.device(&admin, "advice-laptop").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/advice-notes", "name": "E2E Advice notes"}),
+            &device,
+        )
+        .await;
+    let context = json!({"project_id": project["project_id"]});
+    let mut gotcha = note(
+        "gotcha",
+        "Queue workers stall on a full disk",
+        "Workers stop claiming jobs once the disk is full.",
+    );
+    gotcha["context"] = context.clone();
+    let mut rule = note(
+        "rule",
+        "Never retry a billing webhook inline",
+        "Billing webhooks are retried by the queue, not by the handler.",
+    );
+    rule["reason"] = json!("User asked.");
+    rule["context"] = context;
+    for body in [gotcha, rule] {
+        let saved = app.post("remember", body, &device).await;
+        let hints = saved["hints"].as_array().unwrap();
+        assert!(!hints.is_empty(), "{saved}");
+        assert!(
+            hints
+                .iter()
+                .all(|hint| !hint.as_str().unwrap().starts_with("Not shown")),
+            "{saved}"
+        );
+        assert!(saved["improve"].is_string(), "{saved}");
+        assert_eq!(rank_of(&app, &saved).await, "normal", "{saved}");
+    }
+    app.finish().await;
+}
+
+/// `applies_when` adds no entity: a selector the note's own text and evidence never answer is never pushed.
+#[tokio::test]
+async fn an_applies_when_with_no_matching_entity_says_so_and_a_library_save_says_it_is_not_pushed()
+{
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("trap").await;
+    let device = app.device(&admin, "trap-laptop").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/trap-notes", "name": "E2E Trap notes"}),
+            &device,
+        )
+        .await;
+    let line = "Not shown automatically: its applies_when matches none of the note's own files or commands, and applies_when adds none: name them in the text or evidence.";
+    let trapped = |extra: Value| {
+        let mut body = json!({
+            "kind": "gotcha",
+            "title": "Queue workers stall on a full disk",
+            "summary": "Workers stop claiming jobs once the disk is full.",
+            "reason": "Seen twice in production before the alert existed.",
+            "fields": {"symptom": "Jobs sit queued", "cause": "The disk is full", "fix": "Free space"},
+            "context": {"project_id": project["project_id"]},
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    let saved = app
+        .post(
+            "remember",
+            trapped(json!({"applies_when": {"commands": ["npm test"]}})),
+            &device,
+        )
+        .await;
+    assert_eq!(saved["hints"], json!([line]), "{saved}");
+    assert_eq!(rank_of(&app, &saved).await, "normal");
+
+    let saved = app
+        .post(
+            "remember",
+            trapped(json!({
+                "title": "Cache warmers need a jittered start",
+                "summary": "Warmers that start together hit the origin in one burst.",
+                "fields": {"symptom": "Origin spikes", "cause": "Same start time", "fix": "Add jitter"},
+                "applies_when": {"agents": ["codex"]},
+            })),
+            &device,
+        )
+        .await;
+    assert!(saved.get("hints").is_none(), "{saved}");
+
+    let library = app
+        .post(
+            "remember",
+            json!({
+                "kind": "fact",
+                "scope": "global",
+                "title": "Retries need a backoff and a cap",
+                "summary": "A retry loop without a cap hammers the service it waits for.",
+                "reason": "Seen in more than one outage of unrelated services.",
+            }),
+            &device,
+        )
+        .await;
+    assert_eq!(
+        library["hints"].as_array().unwrap().last().unwrap(),
+        "Not shown automatically: a Library entry is found by search, never pushed."
+    );
+    assert_eq!(rank_of(&app, &library).await, "candidate");
     app.finish().await;
 }

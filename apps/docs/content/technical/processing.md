@@ -49,7 +49,7 @@ Asynchronous background workers manage compute-intensive tasks via a PostgreSQL 
 ```mermaid
 flowchart TD
   accTitle: Agent save pipeline
-  accDescr: Agent preference and note saves are rejected. A valid save is checked, and a correction inherits omitted detail and applies_when. A global save must pass the Library guard. Hints, a chat, or the Library can mark it candidate. A forgotten identity conflicts. An exact duplicate returns the original id, and a held note becomes active. A new row enqueues embed, and embed enqueues consolidate.
+  accDescr: Agent preference and note saves are rejected. A valid save is checked, and a correction inherits omitted detail and applies_when. A global save must pass the Library guard. A weak title or summary, a likely duplicate, a group chat, or the Library can mark it candidate. Reason and field hints are advice only. A forgotten identity conflicts. An exact duplicate returns the original id, and a held note becomes active. A new row enqueues embed, and embed enqueues consolidate.
   IN[Save] --> GUARD{Agent create?}
   GUARD -->|preference or note| NO[Reject with the fix-it line]
   GUARD -->|other kind| PREP[Validate fields and text]
@@ -57,7 +57,7 @@ flowchart TD
   CORR --> LIB{Global agent save?}
   LIB -->|names a project, path, or id| DENY[Library guard rejects it]
   LIB -->|ok| HINT[Coaching hints]
-  HINT --> RANK[Candidate if hints, chat, or Library]
+  HINT --> RANK[Candidate if a title, summary or duplicate hint, chat, or Library]
   RANK --> ID{Same identity?}
   ID -->|forgotten| CONFLICT[Conflict, no new row]
   ID -->|exact duplicate| OLD[Return the original id. A held note becomes active]
@@ -67,6 +67,8 @@ flowchart TD
   EMB --> CONS[Enqueue consolidate]
 ```
 
+- **Card-visible gate**: A pushed card shows only the title, the summary, the reason and the age, so only the hints about them hide a note: a weak title, a weak summary and a likely duplicate. The reason hint and the field hints stay in the save reply and leave the rank alone. The reply ends with `Not shown automatically: <reason>.` when the note will not be pushed on its own.
+- **Typed lines**: Distillation keeps a typed `Gotcha:` line only when a `Fix:` line follows it, and a typed `Procedure:` line only with two `Step:` lines. Without them the strict check drops the note.
 - **Nightly pass**: The nightly pass is the Fixes detectors. Consolidation runs when an embedding is written.
 - **Similarity hint**. Each distinct save creates a row. When the supplied embedding has a cosine similarity of at least 0.85 to the closest active memory of the same kind in the same cohort, the reply adds `Similar to <id> '<title>': if this is the same lesson, save again with supersedes=<id>; otherwise keep both.` The personal cohort has the same owner and chat, and the same project except for rules and preferences. The project cohort has the same project. Handoffs, statuses, global and system saves, exact duplicates, and saves with `supersedes` or `contradicts` get no similarity hint. Only exact duplicates can raise `proof_count`. The hint does not affect rank.
 - **Rule terms**: A rule save stores each all-caps acronym of 3 to 12 characters, with at least one capital, as a lowercased `term` entity. Queries look those terms up.
