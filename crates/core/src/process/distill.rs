@@ -522,7 +522,7 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
             }
             // A request may name a command with its --flags; only the markers skip such lines.
             if request.is_none() && !is_next_step(&line) && is_request(&line) {
-                request = Some(clip(line.trim_end_matches(['.', ':', ' ']), TASK_MAX));
+                request = Some(line.trim_end_matches(['.', ':', ' ']).to_owned());
             }
             if is_boilerplate(&line) {
                 continue;
@@ -592,7 +592,11 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
     if next_steps.is_empty()
         && let Some(request) = last_request.filter(|request| Some(request) != task.as_ref())
     {
-        push_unique(&mut next_steps, &format!("Last request: {request}"));
+        // Stored and hashed with the note: the plain cut stays. Only the summary cuts at a word.
+        push_unique(
+            &mut next_steps,
+            &format!("Last request: {}", clip(&request, TASK_MAX)),
+        );
     }
     let outside = observations
         .iter()
@@ -881,6 +885,21 @@ fn clip(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+/// Cut `text` to `max_chars` at a word, with `\u{2026}`, only for display. A cut that would drop
+/// more than half of the budget (one long word) is a plain cut. Not for stored or hashed text.
+fn clip_at_word(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(max_chars - 1).collect();
+    let at_word_end = text[head.len()..].starts_with(char::is_whitespace);
+    let cut = match head.rfind(char::is_whitespace) {
+        Some(at) if !at_word_end && head[..at].chars().count() > max_chars / 2 => &head[..at],
+        _ => head.as_str(),
+    };
+    format!("{}\u{2026}", cut.trim_end())
+}
+
 /// A command, heading, quote or option line. A pasted brief (an agent preamble, a README) is full
 /// of them, and their "blocked" or "should" is not the person's own open item.
 fn is_boilerplate(line: &str) -> bool {
@@ -917,7 +936,7 @@ fn handoff_parts(
 ) -> Vec<String> {
     let mut parts = Vec::new();
     if let Some(task) = task.map(str::trim).filter(|task| !task.is_empty()) {
-        parts.push(format!("Task: {}", clip(task, TASK_MAX)));
+        parts.push(format!("Task: {}", clip_at_word(task, TASK_MAX)));
     }
     if let Some(step) = next_step.map(str::trim).filter(|step| !step.is_empty()) {
         parts.push(summary_next(step));
@@ -953,11 +972,13 @@ fn summary_next(step: &str) -> String {
     } else {
         format!("Next: {step}")
     };
-    clip(&labelled, NEXT_SUMMARY_MAX)
+    clip_at_word(&labelled, NEXT_SUMMARY_MAX)
 }
 
+/// A stop, or a stop followed by a closing quote or bracket: `done.)`, `"done."`.
 fn ends_with_stop(text: &str) -> bool {
-    matches!(text.chars().next_back(), Some('.' | '!' | '?'))
+    text.trim_end_matches([')', ']', '}', '"', '\'', '\u{201d}', '\u{2019}', '\u{bb}'])
+        .ends_with(['.', '!', '?', '\u{2026}'])
 }
 
 fn join_summary(parts: &[String]) -> String {
@@ -1717,7 +1738,7 @@ mod tests {
         let task = h
             .summary
             .strip_prefix("Task: ")
-            .and_then(|rest| rest.split_once(". "))
+            .and_then(|rest| rest.split_once("\u{2026} "))
             .map(|(task, _)| task)
             .unwrap_or("");
         assert!(task.chars().count() <= 100, "{task}");
@@ -1752,7 +1773,7 @@ mod tests {
         let shown_task = handoff
             .summary
             .strip_prefix("Task: ")
-            .and_then(|rest| rest.split_once(". "))
+            .and_then(|rest| rest.split_once("\u{2026} "))
             .map(|(task, _)| task)
             .expect(&handoff.summary);
         assert!(
@@ -1764,7 +1785,12 @@ mod tests {
             !handoff.summary.contains(&"é".repeat(80)),
             "the task cap did not apply"
         );
-        let shown_next = handoff.summary.split(". ").nth(1).expect(&handoff.summary);
+        let shown_next = handoff
+            .summary
+            .split_once("\u{2026} Next: ")
+            .and_then(|(_, rest)| rest.split_once(" 0 open"))
+            .map(|(next, _)| format!("Next: {next}"))
+            .expect(&handoff.summary);
         assert!(shown_next.starts_with("Next: "), "{shown_next}");
         assert_eq!(shown_next.chars().count(), 90, "{shown_next}");
         assert!(
@@ -1778,6 +1804,77 @@ mod tests {
         let detail = handoff.detail.expect("uncut source");
         assert!(detail.chars().count() > handoff.summary.chars().count());
         assert!(detail.contains("Last activity: 2026-09-21"), "{detail}");
+    }
+
+    #[test]
+    fn handoff_task_and_next_step_end_at_a_word() {
+        // Real test O3: the task was cut inside "you" and read `...Then finish you.`
+        let request = "Create the file notes.txt in the project folder using the Write tool with the exact text from the brief. Then finish your turn.";
+        let h = distill(&[
+            prompt("p1", request),
+            edit("e1", "src/a.rs"),
+            assistant("a1", "Next: do nothing else until the reviewer has read the whole diff and answered every question"),
+        ])
+        .handoff
+        .expect("handoff");
+        let task = h
+            .summary
+            .strip_prefix("Task: ")
+            .and_then(|rest| rest.split_once("\u{2026} "))
+            .map(|(task, _)| task)
+            .expect(&h.summary);
+        assert!(task.chars().count() <= 99, "{task}");
+        assert!(request.starts_with(task), "{task}");
+        assert!(
+            request[task.len()..].starts_with(' '),
+            "cut inside a word: {task}"
+        );
+        // `…` is a stop: the next part follows with a space, and no `.` is added.
+        assert!(
+            h.summary.contains("\u{2026} Next: do nothing"),
+            "{}",
+            h.summary
+        );
+        assert!(!h.summary.contains("\u{2026}."), "{}", h.summary);
+        let next_shown = h.summary.split(" 0 open").next().unwrap();
+        assert!(next_shown.ends_with('\u{2026}'), "{next_shown}");
+        // The stored next step and the identity of the note keep the plain cut.
+        assert!(
+            h.fields.unwrap()["next_steps"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("Next: do nothing")
+        );
+
+        // A short task is shown as it is.
+        let h = distill(&[
+            prompt("p1", "Fix the queue so it prints ok"),
+            edit("e1", "a.rs"),
+        ])
+        .handoff
+        .expect("handoff");
+        assert!(
+            h.summary
+                .starts_with("Task: Fix the queue so it prints ok. 0 open"),
+            "{}",
+            h.summary
+        );
+    }
+
+    #[test]
+    fn a_closing_quote_or_bracket_after_a_stop_is_a_stop() {
+        for part in [
+            "Task: fix it (done.)",
+            "Task: say \"done.\"",
+            "Task: wait\u{2026})",
+            "Task: ok!'",
+        ] {
+            let joined = join_summary(&[part.to_owned(), "0 open items".to_owned()]);
+            assert_eq!(joined, format!("{part} 0 open items."), "{joined}");
+        }
+        // A bracket after a word is not a stop.
+        let joined = join_summary(&["Task: fix (it)".to_owned(), "0 open items".to_owned()]);
+        assert_eq!(joined, "Task: fix (it). 0 open items.");
     }
 
     #[test]
