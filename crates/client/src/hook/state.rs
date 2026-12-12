@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const TOPICS_MAX: usize = 64;
-const DELIVERED_TITLES_MAX: usize = 64;
+// A single brief can include more than 64 short titles.
+const DELIVERED_TITLES_MAX: usize = 128;
 const EDITED_MAX: usize = 64;
 const HASHES_MAX: usize = 512;
 const STALE: Duration = Duration::from_secs(7 * 86_400);
@@ -144,7 +145,7 @@ impl SessionState {
         }
     }
 
-    /// Keeps the most recent 64 unique titles. A repeat moves to the end.
+    /// Keeps the most recent unique titles. A repeat moves to the end.
     pub fn remember_titles(&mut self, titles: &[String]) {
         for title in titles {
             if title.is_empty() {
@@ -444,16 +445,18 @@ mod tests {
     }
 
     #[test]
-    fn delivered_titles_keep_the_most_recent_64() {
+    fn delivered_titles_keep_the_most_recent_titles() {
         let mut state = SessionState::default();
-        let titles: Vec<_> = (0..70).map(|index| format!("title {index}")).collect();
+        let titles: Vec<_> = (0..DELIVERED_TITLES_MAX + 6)
+            .map(|index| format!("title {index}"))
+            .collect();
         state.remember_titles(&titles);
-        assert_eq!(state.delivered_titles.len(), 64);
-        assert_eq!(state.delivered_titles[0], "title 6");
-        assert_eq!(state.delivered_titles[63], "title 69");
+        assert_eq!(state.delivered_titles, titles[6..]);
         state.remember_titles(&["title 6".to_owned()]);
-        assert_eq!(state.delivered_titles.len(), 64);
+        assert_eq!(state.delivered_titles.len(), DELIVERED_TITLES_MAX);
         assert_eq!(state.delivered_titles.last().unwrap(), "title 6");
-        assert!(!state.delivered_titles[..63].contains(&"title 6".to_owned()));
+        assert!(
+            !state.delivered_titles[..DELIVERED_TITLES_MAX - 1].contains(&"title 6".to_owned())
+        );
     }
 }

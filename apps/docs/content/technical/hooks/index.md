@@ -74,6 +74,7 @@ flowchart TD
   WORD -->|no| NEXT
 ```
 
+- **Recent titles** help the hook recognize pasted rules. The hook keeps up to 128 delivered titles in its session state so a later prompt that repeats one does not count it as a correction.
 - **Nudge overrides**: Project instructions override global instructions, which override default prompts. Set Stop text to `off` to disable. Set `nudge: false` in config or `CAIRN_NO_NUDGE=1` to disable all nudges.
 
 ## Injection budget
