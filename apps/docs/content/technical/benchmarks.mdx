@@ -22,7 +22,7 @@ CI runs both question sets and the coding-memory suite. Each question set must r
 
 The v1 gate also requires at least 60% of durable fixture memories to have a link.
 
-The [coding gate](../glossary.md#coding-gate) runs on every change. A neutral first prompt takes the brief, and the hook score is only the next event. Floors, set over all cases, are explicit MRR@5 0.79, recall-all@5 0.83, and weak-empty 0.7778, and hook MRR@5 0.47, recall-all@5 0.45, and weak-empty 0.7778. `unauthorized_shown` must be 0. The nine `real_use` cases changed the denominators, so the floors were reset on purpose and rise as the 0.1.20 fixes land.
+The [coding gate](../glossary.md#coding-gate) runs on every change. A neutral first prompt takes the brief, and the hook score is only the next event. Floors, set over all cases, are explicit MRR@5 0.79, recall-all@5 0.83, and weak-empty 0.7778, and hook MRR@5 0.47, recall-all@5 0.45, and weak-empty 0.7778. `unauthorized_shown` must be 0. The nine `real_use` cases changed the denominators, so the floors were reset on purpose and rise as the 0.1.20 fixes land. The 0.1.19 cases are also gated on their own at their 0.1.19 values: explicit MRR@5 0.79 and recall-all@5 0.79, hook MRR@5 0.60 and recall-all@5 0.56, weak-empty 0.6667 for both.
 
 Nine `real_use` cases in the same fixture match how people and agents really write. Each states, in the fixture, the hook result expected at baseline and after its 0.1.20 step. The result lists every case and whether its baseline expectation held.
 
