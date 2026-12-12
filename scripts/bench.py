@@ -339,11 +339,17 @@ def main():
                         help="load the corpus and distractors with no aliases (A/B against the alias run)")
     parser.add_argument("--budget", type=int, help="pass this token budget to memory_search (default: the server default)")
     parser.add_argument("--dump-injected", help="also write the text each hook event injected to this file (contains random memory ids)")
-    parser.add_argument("--coding", action="store_true",
-                        help="run the coding-memory suite (bench/fixtures/coding-memory.json) instead of the frozen question sets")
-    parser.add_argument("--decision", choices=("e1", "e2", "e4", "e3"),
-                        help="offline decision experiment (e1, e2, e4, and e3)")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--coding", action="store_true",
+                       help="run the coding-memory suite (bench/fixtures/coding-memory.json) instead of the frozen question sets")
+    suite.add_argument("--rule-delivery", action="store_true", help="measure the hook and MCP session briefs")
+    suite.add_argument("--decision", choices=("e1", "e2", "e4", "e3"),
+                       help="offline decision experiment (e1, e2, e4, and e3)")
+    parser.add_argument("--min-planted-rules", type=int, choices=range(7),
+                        help="minimum planted rules shown by each brief surface in each case (a CI gate)")
     args = parser.parse_args()
+    if args.min_planted_rules is not None and not args.rule_delivery:
+        parser.error("--min-planted-rules requires --rule-delivery")
 
     # Metric checks before any build or server, including the CI bench.
     metric_self_check()
@@ -370,9 +376,10 @@ def main():
             distractors = []
         else:
             distractors = bench_distractors.make(args.distractors)
-    elif args.coding:
-        import bench_coding
-        bench_coding.self_check()
+    elif args.coding or args.rule_delivery:
+        if args.coding:
+            import bench_coding
+            bench_coding.self_check()
         corpus, questions, weak = [], [], []
         strict = False
         holdout = {"questions": [], "weak_queries": []}
@@ -598,9 +605,18 @@ def main():
         (repo / "README.md").write_text("harbor\n")
         run(["git", "add", "README.md"], cwd=repo, env=git_env)
         run(["git", "commit", "-q", "-m", "init"], cwd=repo, env=git_env)
-        run([cairn_exe, "init", "E2E Recall Latency" if args.check_recall_latency else "Harbor"], cwd=repo, env=env)
+        project_name = "Harbor"
+        if args.rule_delivery:
+            project_name = "E2E Rule Delivery"
+        elif args.check_recall_latency:
+            project_name = "E2E Recall Latency"
+        run([cairn_exe, "init", project_name], cwd=repo, env=env)
         project_id = json.loads((repo / ".cairn" / "project.json").read_text())["project_id"]
         context = {"project_id": project_id, "repository": "example.test/bench/harbor"}
+        if args.rule_delivery:
+            import bench_rules
+            bench_rules.run(repo, env, git_env, cairn_exe, config_file, sql, project_id, args)
+            return
 
         # Load the corpus through the same /remember route the save tools use.
         ids = {}

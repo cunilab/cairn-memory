@@ -475,6 +475,7 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
             "recall_all_at_5": "every gold id is in that acceptable top 5",
             "weak_empty_rate": "share of weak queries that delivered no card",
             "bytes_delivered": "explicit and hook: text the agent received; FTS and grep: title and summary bytes of the top 5",
+            "hook_brief_bytes": "first-prompt bytes across all coding questions, including the session instruction",
             "p95_ms": "explicit: MCP call; hook: cairn hook process; FTS: docker exec psql, not server latency; grep: in-process",
             "unauthorized_shown": "delivered lists that contained a never-id",
             "old_wins": "delivered lists where a forbid_win id ranked above gold",
@@ -484,6 +485,7 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
         "corpus": {"coding_memories": len(spec["memories"]), "distractors": loaded["distractors"],
                    "questions": len(spec["questions"]), "weak_queries": len(spec["weak_queries"])},
         "semantic_channel": {"server_health": semantic, "embedding_model": "pinned all-MiniLM-L6-v2" if embedded else None},
+        "hook_brief_bytes": sum(row["brief_bytes"] for row in hooks),
         **_summaries(explicit, hooks, fts, grep_rows),
         "groups": {
             group: _summaries(*[[row for row in rows if row["group"] == group] for rows in (explicit, hooks, fts, grep_rows)])
@@ -675,6 +677,7 @@ def _hook_case(exe, config, repo, env, git_env, question, ids, titles, sql, pers
     ranked = [title_of[title] for title in order if title in title_of]
     row = _row(question, ranked, bench.blen(injected), elapsed, weak)
     row["injected_titles"] = order
+    row["brief_bytes"] = bench.blen(brief)
     row["hook_eligible"] = hook_eligible(question)
     return row
 
