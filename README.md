@@ -46,7 +46,7 @@ For a first run, start the server and console, connect a device, then [save and 
 
 ### 1. Run the server and web console
 
-Use Docker with Compose for a local trial. The published server and web images run on Linux amd64 and arm64. For a standalone server, use PostgreSQL 17 with pgvector 0.8.0 or newer and follow the [deployment guide](https://cunilab.github.io/cairn-memory/docs/technical/deployment/). Development and CI use `pgvector/pgvector:pg17`.
+Use Docker with Compose for a local trial. The published server and web images run on Linux amd64 and arm64. For a standalone server, use PostgreSQL with pgvector 0.8.0 or newer and follow the [deployment guide](https://cunilab.github.io/cairn-memory/docs/technical/deployment/). Development and CI use PostgreSQL 17 with `pgvector/pgvector:pg17`.
 
 Save this as `compose.yaml`. Set `POSTGRES_PASSWORD` in your environment to a password that is safe to use in a URL.
 
