@@ -2013,7 +2013,7 @@ pub(crate) async fn insert_memory(
         hints,
         related,
         suggest,
-        not_shown: not_shown_reason(new, &gates),
+        not_shown: not_shown_reason(new, new.applies_when.stored().as_ref(), &gates),
     })
 }
 
@@ -2025,7 +2025,11 @@ pub(crate) fn split_gates(hints: Vec<Hint>) -> (Vec<String>, Vec<&'static str>) 
 
 /// Why an agent save will not be pushed on its own: a hint about its card, a group chat, the
 /// Library, or an `applies_when` that no entity of the note can answer.
-fn not_shown_reason(new: &NewMemory, gates: &[&str]) -> Option<String> {
+fn not_shown_reason(
+    new: &NewMemory,
+    applies_when: Option<&AppliesWhen>,
+    gates: &[&str],
+) -> Option<String> {
     if new.origin != Origin::Agent || new.kind == Kind::Handoff {
         return None;
     }
@@ -2038,8 +2042,7 @@ fn not_shown_reason(new: &NewMemory, gates: &[&str]) -> Option<String> {
     if !gates.is_empty() {
         return Some(gates.join(" and "));
     }
-    new.applies_when
-        .stored()
+    applies_when
         .filter(|selector| selector.matches_no_entity(&new.entities))
         .map(|_| {
             "its applies_when matches none of the note's own files or commands, and applies_when adds none: name them in the text or evidence".into()
@@ -2156,6 +2159,22 @@ async fn resolve_identity_conflict(
         hints.clear();
     }
     save_links(tx, person_id, &existing_id, project_id, new).await?;
+    // The reason the first save would get, from the row as it is stored now.
+    let still_candidate: bool =
+        sqlx::query_scalar("SELECT rank = 'candidate' FROM memories WHERE memory_id = $1")
+            .bind(&existing_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let stored_selector = applies_when_from_row(&existing)?;
+    let not_shown = not_shown_reason(
+        new,
+        stored_selector.as_ref(),
+        if still_candidate { gates } else { &[] },
+    )
+    .or_else(|| {
+        (still_candidate && new.origin == Origin::Agent && new.kind != Kind::Handoff)
+            .then(|| "it is new and waits for a helpful vote".into())
+    });
     Ok(Some(Saved {
         id: existing_id,
         status,
@@ -2163,9 +2182,7 @@ async fn resolve_identity_conflict(
         hints: std::mem::take(hints),
         related: Vec::new(),
         suggest: None,
-        not_shown: coached
-            .then(|| gates.join(" and "))
-            .filter(|r| !r.is_empty()),
+        not_shown,
     }))
 }
 

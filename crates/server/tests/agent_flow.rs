@@ -745,3 +745,103 @@ async fn an_applies_when_with_no_matching_entity_says_so_and_a_library_save_says
     assert_eq!(rank_of(&app, &library).await, "candidate");
     app.finish().await;
 }
+
+/// A repeated save gets the reason the first save would get, from the stored row; a normal note gets none.
+#[tokio::test]
+async fn a_repeated_save_says_when_the_note_is_not_shown_automatically() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("repeat").await;
+    let device = app.device(&admin, "repeat-laptop").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({"repository": "github.com/acme/repeat-notes", "name": "E2E Repeat notes"}),
+            &device,
+        )
+        .await;
+    let context = json!({"project_id": project["project_id"]});
+    let last_hint = |saved: &Value| {
+        saved["hints"]
+            .as_array()
+            .and_then(|hints| hints.last())
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    // The Library.
+    let library = json!({
+        "kind": "fact", "scope": "global",
+        "title": "Retries need a backoff and a cap",
+        "summary": "A retry loop without a cap hammers the service it waits for.",
+        "reason": "Seen in more than one outage of unrelated services.",
+    });
+    app.post("remember", library.clone(), &device).await;
+    let again = app.post("remember", library, &device).await;
+    assert_eq!(again["status"], "active", "{again}");
+    assert_eq!(again["deduplicated"], true, "{again}");
+    assert_eq!(
+        last_hint(&again),
+        "Not shown automatically: a Library entry is found by search, never pushed."
+    );
+
+    // A group chat save in the project.
+    let mut group = note(
+        "fact",
+        "Webhook handlers suppress repeat deliveries",
+        "An event ID table prevents double billing.",
+    );
+    group["scope"] = json!("project");
+    group["context"] = json!({
+        "project_id": project["project_id"],
+        "chat": {"platform": "matrix", "kind": "group", "chat_id_hash": "a".repeat(64)},
+    });
+    app.post("remember", group.clone(), &device).await;
+    let again = app.post("remember", group, &device).await;
+    assert_eq!(again["deduplicated"], true, "{again}");
+    assert_eq!(
+        last_hint(&again),
+        "Not shown automatically: it came from a group chat and waits for a helpful vote."
+    );
+
+    // A selector no entity of the note answers.
+    let mut trapped = note(
+        "gotcha",
+        "Queue workers stall on a full disk",
+        "Workers stop claiming jobs once the disk is full.",
+    );
+    trapped["reason"] = json!("Seen twice in production before the alert existed.");
+    trapped["fields"] =
+        json!({"symptom": "Jobs sit queued", "cause": "The disk is full", "fix": "Free space"});
+    trapped["context"] = context.clone();
+    trapped["applies_when"] = json!({"commands": ["npm test"]});
+    app.post("remember", trapped.clone(), &device).await;
+    let again = app.post("remember", trapped, &device).await;
+    assert_eq!(again["deduplicated"], true, "{again}");
+    assert_eq!(
+        last_hint(&again),
+        "Not shown automatically: its applies_when matches none of the note's own files or commands, and applies_when adds none: name them in the text or evidence."
+    );
+
+    // A normal note says nothing, and an old candidate with no other reason waits for a vote.
+    let mut normal = note(
+        "fact",
+        "Cache warmers need a jittered start",
+        "Warmers that start together hit the origin in one burst.",
+    );
+    normal["context"] = context;
+    let first = app.post("remember", normal.clone(), &device).await;
+    let again = app.post("remember", normal.clone(), &device).await;
+    assert_eq!(again["deduplicated"], true, "{again}");
+    assert!(again.get("hints").is_none(), "{again}");
+    sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
+        .bind(first["id"].as_str().unwrap())
+        .execute(app.db.store.pool())
+        .await
+        .unwrap();
+    let again = app.post("remember", normal, &device).await;
+    assert_eq!(
+        last_hint(&again),
+        "Not shown automatically: it is new and waits for a helpful vote."
+    );
+    app.finish().await;
+}
