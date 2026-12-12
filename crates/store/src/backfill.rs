@@ -88,7 +88,10 @@ impl Store {
     /// Runs once per database. Re-checks the agent notes that hints alone hid with the card-visible
     /// rule: a note with no hint left about its title, summary or a likely duplicate becomes
     /// `normal`. Nothing else changes. Chat and global saves and notes from a Hermes device are left
-    /// alone, because a group-chat save in a project has no stored marker. `None`: already done.
+    /// alone. A group-chat save in a project has no stored marker, and `devices.agent` follows the
+    /// latest client, so a project note is also left alone when it has no device or its device ever
+    /// had a group-chat session (`sessions.device_id` and `memories.device_id` are set from the same
+    /// token). `None`: already done.
     /// Otherwise the counts: (checked, promoted). The cursor row lock keeps two servers apart.
     pub async fn recheck_hidden_agent_notes(&self) -> Result<Option<(usize, usize)>> {
         let mut tx = self.pool.begin().await?;
@@ -111,6 +114,9 @@ impl Store {
               WHERE m.origin = 'agent' AND m.rank = 'candidate' AND m.status = 'active'
                 AND m.scope <> 'global' AND m.chat_id_hash IS NULL
                 AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.device_id = m.device_id AND d.agent = 'hermes')
+                AND (m.scope <> 'project' OR (m.device_id IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM sessions s
+                         WHERE s.device_id = m.device_id AND s.context->'chat'->>'kind' = 'group')))
               ORDER BY m.memory_id",
         )
         .fetch_all(&mut *tx)

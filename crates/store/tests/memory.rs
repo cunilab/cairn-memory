@@ -4029,6 +4029,131 @@ async fn the_recheck_leaves_a_hermes_device_note_alone() {
     db.finish().await;
 }
 
+/// A device that had a group chat keeps its project candidates, even after the device reports
+/// another agent. A device with no group chat still gets its notes promoted.
+#[tokio::test]
+async fn the_recheck_leaves_project_notes_alone_on_a_device_with_a_group_chat() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("recheck-group").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/recheck-group", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    for (device, agent) in [("shared-dev", "hermes"), ("plain-dev", "claude")] {
+        sqlx::query(
+            "INSERT INTO devices (device_id,person_id,name,token_hash,agent) VALUES ($1,$2,$1,$1,$3)",
+        )
+        .bind(device)
+        .bind(&me)
+        .bind(agent)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    let chat: cairn_core::capture::ChatContext = serde_json::from_value(serde_json::json!({
+        "platform": "telegram", "kind": "group", "chat_id_hash": "d".repeat(64),
+    }))
+    .unwrap();
+    // A Hermes group-chat save in the project: a candidate with no chat marker.
+    let group_note = store
+        .save_from(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "rule", "title": "Never retry a billing webhook inline",
+                "summary": "Billing webhooks are retried by the queue, not by the handler.",
+                "reason": "User asked.",
+            })),
+            &WorkContext {
+                chat: Some(chat.clone()),
+                project_id: Some(project.project_id.clone()),
+                ..WorkContext::default()
+            },
+            Some("shared-dev"),
+        )
+        .await
+        .unwrap()
+        .id;
+    // Its chat captures come from the same device, with no project.
+    store
+        .capture_from(
+            &me,
+            serde_json::from_value(serde_json::json!({
+                "event_id": "g1", "session_id": format!("hchat_{}", "1".repeat(32)),
+                "content": "hello", "kind": "assistant",
+                "context": {"chat": chat},
+            }))
+            .unwrap(),
+            Some("shared-dev"),
+        )
+        .await
+        .unwrap();
+    // The same token later reports another agent: `devices.agent` follows the latest client.
+    sqlx::query("UPDATE devices SET agent = 'claude' WHERE device_id = 'shared-dev'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let save = |device: &'static str, title: &'static str, summary: &'static str| {
+        let (me, work) = (me.clone(), work.clone());
+        async move {
+            let id = store
+                .save_from(
+                    &me,
+                    save_input(serde_json::json!({
+                        "kind": "fact", "title": title, "summary": summary,
+                        "reason": "Seen twice in production before the alert existed.",
+                    })),
+                    &work,
+                    Some(device),
+                )
+                .await
+                .unwrap()
+                .id;
+            // What 0.1.19 did: any hint made the note a candidate.
+            sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
+                .bind(&id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            id
+        }
+    };
+    let claude_on_shared = save(
+        "shared-dev",
+        "Retries drain the queue first",
+        "Retries wait for the queue to drain before the handler runs again.",
+    )
+    .await;
+    let plain = save(
+        "plain-dev",
+        "Handlers wait for a drained queue",
+        "A handler starts only once the queue behind it is empty.",
+    )
+    .await;
+    assert_eq!(rank(store, &group_note).await, "candidate");
+
+    // Only the note from the device with no group chat is checked, and its text passes.
+    assert_eq!(
+        store.recheck_hidden_agent_notes().await.unwrap(),
+        Some((1, 1))
+    );
+    assert_eq!(
+        rank(store, &group_note).await,
+        "candidate",
+        "the group note"
+    );
+    assert_eq!(
+        rank(store, &claude_on_shared).await,
+        "candidate",
+        "a Claude note on a device that had a group chat"
+    );
+    assert_eq!(rank(store, &plain).await, "normal");
+    db.finish().await;
+}
+
 /// The one-time re-check promotes only the agent notes that hints alone hid, and runs once.
 #[tokio::test]
 async fn the_recheck_promotes_notes_hidden_only_by_advice_and_runs_once() {
@@ -4042,11 +4167,19 @@ async fn the_recheck_promotes_notes_hidden_only_by_advice_and_runs_once() {
         .await
         .unwrap();
     let work = in_project(&project.project_id);
+    // A project note with no device is left alone, so these notes come from a device.
+    sqlx::query(
+        "INSERT INTO devices (device_id,person_id,name,token_hash,agent) VALUES ('recheck-dev',$1,'recheck-dev','recheck-dev','claude')",
+    )
+    .bind(&me)
+    .execute(store.pool())
+    .await
+    .unwrap();
     let save = |value: serde_json::Value| {
         let (me, work) = (me.clone(), work.clone());
         async move {
             store
-                .save_from(&me, save_input(value), &work, None)
+                .save_from(&me, save_input(value), &work, Some("recheck-dev"))
                 .await
                 .unwrap()
                 .id
