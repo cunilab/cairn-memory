@@ -1143,8 +1143,7 @@ impl Store {
             .await
     }
 
-    /// `compact` prepends the restored label and this session's card. The L0 and L1 budgets
-    /// stay as they are; the card is extra and capped.
+    /// `compact` restores eligible cards and prepends this session's work card within its own cap.
     pub async fn brief_for(
         &self,
         person_id: &str,
@@ -1165,7 +1164,12 @@ impl Store {
             None
         };
         let mut tx = self.pool.begin().await?;
-        let mut shown = already_shown(&mut tx, person_id, session_id).await?.ids;
+        let shown = already_shown(&mut tx, person_id, session_id).await?.ids;
+        let (mut excluded, previously_shown) = if compact {
+            (Vec::new(), shown)
+        } else {
+            (shown, Vec::new())
+        };
 
         let visible = visible("m", "$1");
         let project = "(m.scope = 'project' AND m.project_id = $2 AND EXISTS (
@@ -1176,11 +1180,11 @@ impl Store {
             &mut *tx,
             person_id,
             context.project_id.as_deref(),
-            &shown,
+            &excluded,
             context.chat.as_ref(),
         )
         .await?;
-        shown.extend(pins.iter().map(|pin| pin.id.clone()));
+        excluded.extend(pins.iter().map(|pin| pin.id.clone()));
 
         let unmuted = unmuted("m", "$1");
         let mut handoff = if context.repository.is_some() || context.chat.is_some() {
@@ -1247,7 +1251,7 @@ impl Store {
         .bind(person_id)
         .bind(&context.project_id)
         .bind(&context.branch)
-        .bind(&shown)
+        .bind(&excluded)
         .bind(handoff)
         .bind(chat_key(context.chat.as_ref()))
         .fetch_all(&mut *tx)
@@ -1263,15 +1267,25 @@ impl Store {
             usize::MAX,
             budget,
         );
-        if compact {
+        let new_ids;
+        let record_ids = if compact {
             brief.text = cairn_core::process::distill::restored_text(&brief.text, card.as_deref());
-        }
+            new_ids = brief
+                .memory_ids
+                .iter()
+                .filter(|id| !previously_shown.contains(id))
+                .cloned()
+                .collect();
+            &new_ids
+        } else {
+            &brief.memory_ids
+        };
         finish_push(
             tx,
             person_id,
             session_id,
             Lookup::Brief.as_str(),
-            &brief.memory_ids,
+            record_ids,
         )
         .await?;
         Ok(brief)

@@ -146,7 +146,7 @@ A command warning does not block the failed-command card for the same memory. A 
 
 ## Compaction by host
 
-After compaction, each host that can compact receives the [restored brief](../../glossary.md#restored-brief) once. It starts with "Restored after compaction." When the session has observations, the handoff summary and up to five file paths follow. That card is outside the L0 and L1 budgets and adds at most 600 bytes.
+After compaction, each host that can compact receives the [restored brief](../../glossary.md#restored-brief) once. It brings back eligible pins, essentials and rules the session already saw. It starts with "Restored after compaction." When the session has observations, the handoff summary and up to five file paths follow. That card adds at most 600 bytes outside the brief budget.
 
 | Host | After compaction |
 | --- | --- |

@@ -62,4 +62,4 @@ python3 scripts/bench.py --lexical-only --rule-delivery --min-planted-rules 6 \
   --out /tmp/bench-rules.json
 ```
 
-The check uses a fresh database and measures 10 and 40 eligible rules, each with and without a long handoff. Six older personal and project rules are planted in each case. The hook must show their titles and MCP must show their IDs and titles. The check compares them with `session_shown` and records the planted count, total delivered, overflow and brief bytes for each case. CI requires all six planted rules on both surfaces in every case.
+The check uses a fresh database and measures 10 and 40 eligible rules, each with and without a long handoff. Six older personal and project rules are planted in each case. The hook must show their titles on the first prompt and after compaction in the same session. MCP must show their IDs and titles. The check compares the opening briefs with `session_shown` and records the planted count, total delivered, overflow and brief bytes for each case. CI requires all six planted rules in all three briefs.

@@ -1,4 +1,4 @@
-"""Rule delivery through the real first-prompt hook and MCP initialize response."""
+"""Rule delivery through the first-prompt and compact hooks and MCP initialize."""
 
 import json
 import re
@@ -82,6 +82,9 @@ def run(repo, env, git_env, exe, config, sql, project, args):
             hook_session, mcp_session = label + "-hook", label + "-mcp"
             _run_hook(exe, config, repo, hook_env, hook_session, {"event": "SessionStart", "source": "startup"})
             hook, _ = _run_hook(exe, config, repo, hook_env, hook_session, prompt)
+            restored, _ = _run_hook(exe, config, repo, hook_env, hook_session,
+                                    {"event": "SessionStart", "source": "compact"})
+            assert "Restored after compaction." in restored, label
             mcp = bench.Mcp(exe, repo, env)
             try:
                 init = mcp.rpc("initialize", {"protocolVersion": "2025-06-18", "_meta": {"sessionId": mcp_session}})
@@ -93,6 +96,7 @@ def run(repo, env, git_env, exe, config, sql, project, args):
             hook_report = re.search(r"(?m)^(\d+) more rules and preferences", hook)
             hook_omitted = int(hook_report[1]) if hook_report else hook_data.get("rules_not_shown", 0)
             hook_hits = {i for i, title in enumerate(rules[:total]) if title in hook}
+            restored_hits = {i for i, title in enumerate(rules[:total]) if title in restored}
             cards = {(item.get("id"), item.get("title")) for layer in mcp_data.values()
                      if isinstance(layer, list) for item in layer}
             mcp_hits = {i for i in range(total) if (ids[i], rules[i]) in cards}
@@ -107,7 +111,8 @@ def run(repo, env, git_env, exe, config, sql, project, args):
                 ledgers["hook" if session == hook_session else "mcp"] = _score(ledger_hits, total, total - len(ledger_hits))
             cases.append({"rules": total, "handoff": handoff, "session_shown": ledgers,
                           "hook": _score(hook_hits, total, hook_omitted, hook),
-                          "mcp": _score(mcp_hits, total, mcp_omitted, mcp_text)})
+                          "mcp": _score(mcp_hits, total, mcp_omitted, mcp_text),
+                          "compact": _score(restored_hits, total, total - len(restored_hits), restored)})
 
     revision = bench.run(["git", "rev-parse", "HEAD"], cwd=bench.ROOT).stdout.strip()
     out = Path(args.out)
@@ -117,9 +122,9 @@ def run(repo, env, git_env, exe, config, sql, project, args):
         print(f"{case['rules']:2} rules, handoff={case['handoff']}: " + ", ".join(
             f"{surface} {case[surface]['planted_delivered']}/{len(PLANTED)} planted, "
             f"{case[surface]['all_delivered']} all, {case[surface]['rules_not_shown']} omitted, "
-            f"{case[surface]['brief_bytes']} bytes" for surface in ("hook", "mcp")))
+            f"{case[surface]['brief_bytes']} bytes" for surface in ("hook", "mcp", "compact")))
     if args.min_planted_rules is not None and any(
         case[surface]["planted_delivered"] < args.min_planted_rules
-        for case in cases for surface in ("hook", "mcp")
+        for case in cases for surface in ("hook", "mcp", "compact")
     ):
         raise SystemExit(f"rule delivery below {args.min_planted_rules} planted rules in at least one case")

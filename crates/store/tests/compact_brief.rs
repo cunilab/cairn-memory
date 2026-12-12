@@ -147,6 +147,106 @@ fn assert_card(text: &str) {
 }
 
 #[tokio::test]
+async fn compact_brief_restores_cards_without_counting_them_twice() {
+    let Some(db) = cairn_store::testing::TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("me").await;
+    let mut context = work();
+    let (project, _) = store
+        .init_project(
+            &person,
+            context.repository.as_deref().unwrap(),
+            Some("E2E Compact brief"),
+        )
+        .await
+        .unwrap();
+    context.project_id = Some(project.project_id);
+    sqlx::query(
+        "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary,
+                               evidence_hash, identity_hash, repo, repo_branch, repo_worktree)
+         SELECT id, $1, $2, scope, kind, title, 'Context for the compact brief test',
+                'fixture', id, $3, $4, $5
+           FROM (VALUES ('pin', 'project', 'rule', 'Pinned identity for the brief'),
+                        ('rule', 'project', 'rule', 'Keep all release notes together'),
+                        ('preference', 'personal', 'preference', 'Prefer short release notes'),
+                        ('status', 'project', 'status', 'Draft ready for review'),
+                        ('handoff', 'project', 'handoff', 'Handoff from a previous session'))
+             AS fixture(id, scope, kind, title)",
+    )
+    .bind(&person)
+    .bind(&context.project_id)
+    .bind(&context.repository)
+    .bind(&context.branch)
+    .bind(&context.worktree)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    store.set_pinned(&person, "pin", true).await.unwrap();
+    session(store, &person, "s1", None).await;
+
+    let budget = BriefBudget::RulesSpace;
+    let first = store
+        .brief(&person, &context, Some("s1"), budget)
+        .await
+        .unwrap();
+    for id in ["pin", "rule", "preference", "status", "handoff"] {
+        assert!(
+            first.memory_ids.iter().any(|shown| shown == id),
+            "{}",
+            first.text
+        );
+    }
+    let data: serde_json::Value = serde_json::from_str(
+        first
+            .text
+            .split_once("```json\n")
+            .unwrap()
+            .1
+            .strip_suffix("\n```")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(data["Rules"][0]["id"], "rule");
+
+    let ledger = || {
+        sqlx::query_as::<_, (String, i32, i32)>(
+            "SELECT s.memory_id, u.shown, p.pushed FROM session_shown s
+               JOIN usage u USING (memory_id)
+               JOIN push_usage p ON p.memory_id = s.memory_id AND p.person_id = s.person_id
+              WHERE s.session_id = 's1' AND s.source = 'brief' ORDER BY s.memory_id",
+        )
+        .fetch_all(store.pool())
+    };
+    let before = ledger().await.unwrap();
+    assert_eq!(before.len(), 5);
+    assert!(
+        before
+            .iter()
+            .all(|(_, shown, pushed)| (*shown, *pushed) == (1, 1))
+    );
+
+    let restored = store
+        .brief_for(&person, &context, Some("s1"), budget, true)
+        .await
+        .unwrap();
+    assert_eq!(restored.memory_ids, first.memory_ids, "{}", restored.text);
+    assert!(restored.text.starts_with(RESTORED_LABEL));
+    assert!(restored.text.ends_with(&first.text), "{}", restored.text);
+    assert!(restored.text.len() <= budget.max_bytes() + COMPACTION_CARD_MAX_BYTES);
+    assert_eq!(ledger().await.unwrap(), before);
+
+    let repeat = store
+        .brief(&person, &context, Some("s1"), budget)
+        .await
+        .unwrap();
+    assert!(repeat.text.is_empty(), "{}", repeat.text);
+    assert_eq!(ledger().await.unwrap(), before);
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn compact_brief_shows_the_card_before_distill() {
     // A session with observations shows the card without waiting for the distill job.
     let Some(db) = cairn_store::testing::TestDb::new().await else {
