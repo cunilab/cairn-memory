@@ -42,7 +42,7 @@ The result lists the totals, then `groups.legacy` (the 0.1.19 cases) and `groups
 
 ## Decision harness
 
-The decision harness is offline and is not a CI gate. `scripts/bench.py --decision e1|e2|e3|e4` runs it. E1, E2, and E3 use the frozen v1 questions. E2 and E3 add no distractors. E1 can still add distractors. The weight replay calls debug search with `vote_coeff` and `proof_coeff`. That path runs only when the server was started with `CAIRN_DEBUG_SCORES=1` and the body sets `debug` plus at least one coefficient. Other requests keep 0.05 and 0.02. The agent tool schema does not advertise the fields.
+The decision harness is offline and is not a CI gate. `scripts/bench.py --decision e1|e2|e3|e4` runs it. E1, E2, and E3 use the frozen v1 questions. E2 and E3 add no distractors. E1 can still add distractors. The weight replay calls debug search with `vote_coeff` and `proof_coeff`. That path runs only when the server was started with `CAIRN_DEBUG_SCORES=1` and the body sets `debug` plus at least one coefficient. Other requests keep 0.05 and 0.02. The agent tool schema does not advertise the fields. Since 0.1.20 a push card for three or more memories has no `(why: …)` label, so `--decision e2` reads no evidence (file, symbol or module) for those items; the harness is unchanged.
 
 ### Measured release performance (0.1.9 Shipped)
 
