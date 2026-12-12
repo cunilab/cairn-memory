@@ -140,7 +140,7 @@ def real_use_check(spec, by_key):
         prompt = (question.get("hook") or {}).get("prompt", "")
         # Under the 1024-byte prompt cut, so a miss is about coverage and not about truncation.
         assert len(prompt.encode()) <= 1024, question["id"]
-    assert by_id["ro2"]["hook"]["prompt"] == by_id["ro1"]["hook"]["prompt"] + " Answer in one short sentence and do not use any tools."
+    assert by_id["ro2"]["hook"]["prompt"] == by_id["ro1"]["hook"]["prompt"] + "? Answer in one short sentence and do not use any tools."
     assert by_id["ro1"]["gold"] == by_id["ro2"]["gold"] == ["proc-reindex"] and by_key["proc-reindex"]["kind"] == "procedure"
     paste = by_id["rp1"]["hook"]["prompt"].removesuffix(" " + by_id["rp1"]["query"])
     assert 60 <= len(paste.split()) <= 120 and by_id["rp1"]["hook"]["prompt"].endswith(by_id["rp1"]["query"])

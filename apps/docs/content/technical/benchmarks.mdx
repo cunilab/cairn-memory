@@ -29,7 +29,7 @@ Nine `real_use` cases in the same fixture match how people and agents really wri
 | Case | What it checks | Hook at 0.1.19 | Target |
 | --- | --- | --- | --- |
 | `ro1` | a short question recalls a seeded procedure | hit | stays a hit |
-| `ro2` | the same question plus `Answer in one short sentence and do not use any tools.` | miss: the added sentence lowers word coverage | hit after step 3 |
+| `ro2` | the same question, then a question mark, then `Answer in one short sentence and do not use any tools.` | miss: the added sentence lowers word coverage | hit after step 3 |
 | `rp1` | about 90 words of unrelated paste, then the question | miss: coverage is measured over the whole prompt | hit after step 3 |
 | `rb1` | a gotcha saved without symptom, cause or fix, then its file is read | miss: the save hint makes it a candidate, and a candidate is never pushed | hit after step 2 (measured: hit) |
 | `rr1` | a rule saved with a reason under 20 characters, scored on the session brief | miss: it is a candidate, so the brief leaves it out | hit after step 2 (measured: hit) |

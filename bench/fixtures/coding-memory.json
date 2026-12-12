@@ -406,7 +406,7 @@
       "query": "how do I rebuild the zorbit search index after a schema change",
       "gold": ["proc-reindex"],
       "expect": {"baseline": "miss", "after": "hit", "step": 3, "why": "The added instruction sentence dilutes word coverage under the prompt threshold (advisor O1)."},
-      "hook": {"event": "UserPromptSubmit", "prompt": "how do I rebuild the zorbit search index after a schema change Answer in one short sentence and do not use any tools."}
+      "hook": {"event": "UserPromptSubmit", "prompt": "how do I rebuild the zorbit search index after a schema change? Answer in one short sentence and do not use any tools."}
     },
     {
       "id": "rp1",
