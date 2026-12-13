@@ -560,6 +560,12 @@ fn grok_wrapped_mcp_save_means_no_reminder() {
             "toolInput": {"tool_name": "cairn__memory_save", "tool_input": input}, "toolResult": result}),
         ),
         (
+            "held-batch",
+            json!({"toolName": "cairn__memory_save", "toolInput": input,
+            "toolResult": {"type": "MCP", "tool_name": "memory_save", "server_name": "cairn",
+                           "output": {"OkayOutput": "{\"results\":[{\"id\":\"mem_held_example\",\"status\":\"held\"}]}"}}}),
+        ),
+        (
             "refused",
             json!({"toolName": "cairn__memory_save", "toolInput": input,
             "toolResult": {"type": "MCP", "tool_name": "memory_save", "server_name": "cairn",

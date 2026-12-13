@@ -352,7 +352,11 @@ impl Tool<'_> {
         let has_id = |item: &Value| item["id"].as_str().is_some_and(|id| !id.is_empty());
         if let Some(items) = result["results"].as_array() {
             return items.iter().any(|item| {
-                has_id(item) && matches!(item["status"].as_str(), Some("saved" | "duplicate"))
+                has_id(item)
+                    && matches!(
+                        item["status"].as_str(),
+                        Some("saved" | "duplicate" | "held")
+                    )
             });
         }
         has_id(&result) && result["deduplicated"].is_boolean()
