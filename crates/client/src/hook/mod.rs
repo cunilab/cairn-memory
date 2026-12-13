@@ -27,7 +27,7 @@ use cairn_core::process::entities::{
     ENTITY_CAP, command_prefixes, command_signature, is_symbol, normalize_command,
 };
 use cairn_core::retrieve::command::error_tail;
-use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, should_recall};
+use cairn_core::retrieve::prompt::{bounded_query, should_recall};
 use event::{Capture, Payload};
 use serde_json::{Value, json};
 use state::{Locked, SessionState};
@@ -1272,13 +1272,13 @@ impl Hook<'_> {
             return None;
         }
         let prompt = redact_sensitive_content(text);
-        let prompt = event::truncate(&prompt, PROMPT_QUERY_MAX_BYTES);
+        let prompt = bounded_query(&prompt);
         let wanted = self.with_state(|s| {
             if s.prompt_budget_spent {
                 return false;
             }
             if self.event == "PreInvocation" {
-                let key = sha256_hex(&[prompt]);
+                let key = sha256_hex(&[&prompt]);
                 if s.last_prompt_recall.as_ref() == Some(&key) {
                     return false;
                 }

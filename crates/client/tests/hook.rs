@@ -5402,6 +5402,48 @@ fn prompt_hook_skips_noise_and_spent_budget_and_fails_silently_on_timeout() {
 }
 
 #[test]
+fn long_prompt_recall_keeps_either_question_on_the_legacy_wire() {
+    const QUESTION: &str = "Where does cerulean quartz reserve the queue?";
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/prompt-recall") {
+            // A 0.1.19 server denies unknown fields and ignores prompts over 1,024 bytes.
+            let body = request.body.as_object().unwrap();
+            assert_eq!(body.len(), 3);
+            assert!(body.contains_key("session_id") && body.contains_key("context"));
+            let prompt = body["prompt"].as_str().unwrap();
+            let text = if prompt.len() <= 1024 && prompt.contains(QUESTION) {
+                "Quartz reserve note"
+            } else {
+                ""
+            };
+            return (200, json!({"text": text}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("long-prompt-recall", &server.url);
+    let paste = "Érable pousse près de la rivière.\n".repeat(400);
+    for (session, prompt) in [
+        ("question-first", format!("{QUESTION}\n{paste}")),
+        ("question-last", format!("{paste}{QUESTION}")),
+        ("off-topic", paste),
+    ] {
+        let out = env.prompt(session, &prompt);
+        let result = injected(&out).unwrap();
+        assert_eq!(
+            result.contains("Quartz reserve note"),
+            session != "off-topic",
+            "{session}: {result}"
+        );
+    }
+    let calls = server.to("prompt-recall");
+    assert_eq!(calls.len(), 3);
+    for request in calls {
+        let text = request.body["prompt"].as_str().unwrap();
+        assert!(text.len() <= 1024 && text.contains("Érable"));
+    }
+}
+
+#[test]
 fn grok_delivers_prompt_recall_once_on_the_next_tool_result() {
     let server = fake_with(|_, request| {
         if request.path.ends_with("/prompt-recall") {

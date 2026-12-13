@@ -101,3 +101,20 @@ fn sentences_keep_the_first_and_the_last_three() {
         2
     );
 }
+
+#[test]
+fn overlong_query_keeps_both_ends_at_utf8_boundaries() {
+    let line = format!("Façade réservoir Québec {}.", "é".repeat(900));
+    let query =
+        format!("Where is the first answer?\n{line}\n{line}\n{line}\nWhere is the last answer?");
+    let bounded = bounded_query(&query);
+    assert!(bounded.len() <= PROMPT_QUERY_MAX_BYTES);
+    assert!(bounded.starts_with("Where is the first answer?\n"));
+    assert!(bounded.ends_with("\nWhere is the last answer?"));
+    assert_eq!(bounded.lines().count(), 4);
+    assert!(bounded.lines().nth(1).unwrap().ends_with('é'));
+    assert_eq!(
+        bounded_query("Leave this prompt intact."),
+        "Leave this prompt intact."
+    );
+}

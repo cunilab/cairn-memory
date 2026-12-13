@@ -1,4 +1,6 @@
 //! Bounds and text evidence for automatic prompt recall.
+use std::borrow::Cow;
+
 pub const PROMPT_QUERY_MAX_BYTES: usize = 1024;
 
 #[cfg(test)]
@@ -23,6 +25,9 @@ pub fn sentences(prompt: &str) -> Vec<&str> {
     let mut cut = |from: usize, to: usize| {
         let part = prompt[from..to].trim();
         if words(part).take(4).count() == 4 {
+            if kept.len() == MAX_SENTENCES {
+                kept.remove(1);
+            }
             kept.push(part);
         }
     };
@@ -37,10 +42,26 @@ pub fn sentences(prompt: &str) -> Vec<&str> {
         }
     }
     cut(start, prompt.len());
-    if kept.len() > MAX_SENTENCES {
-        kept.drain(1..kept.len() - (MAX_SENTENCES - 1));
-    }
     kept
+}
+
+/// Select from the entire prompt and preserve the old server's request size and shape.
+pub fn bounded_query(prompt: &str) -> Cow<'_, str> {
+    if prompt.len() <= PROMPT_QUERY_MAX_BYTES {
+        return Cow::Borrowed(prompt);
+    }
+    let parts = sentences(prompt);
+    if parts.is_empty() {
+        return Cow::Borrowed(&prompt[..prompt.floor_char_boundary(PROMPT_QUERY_MAX_BYTES)]);
+    }
+    let part_limit = (PROMPT_QUERY_MAX_BYTES + 1) / parts.len() - 1;
+    Cow::Owned(
+        parts
+            .into_iter()
+            .map(|part| &part[..part.floor_char_boundary(part_limit)])
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 pub fn should_recall(prompt: &str) -> bool {
