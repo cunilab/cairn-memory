@@ -1,12 +1,14 @@
 //! Claude Code: hooks and MCP permissions, the MCP entry and the global `CLAUDE.md` block.
 
 use super::{
-    Ctx, KEEP_NATIVE_MEMORY, MANAGED_FLAG, Plan, R, hooks_text, instruction_file, jsonc, mcp_text,
-    read,
+    Ctx, KEEP_NATIVE_MEMORY, MANAGED_FLAG, Plan, R, edit_json, hooks_text, instruction_file, jsonc,
+    mcp_text, read, write_private,
 };
 use crate::claude_memory;
 use serde_json::{Value, json};
 use std::path::Path;
+
+pub(crate) const SAVE_TOOL: &str = "mcp__cairn__memory_save";
 
 pub(super) const EVENTS: [(&str, u32); 8] = [
     ("SessionStart", 10),
@@ -58,6 +60,61 @@ pub(crate) fn keeps_native_memory(settings: &Path) -> bool {
         .flatten()
         .filter_map(|handler| handler["command"].as_str())
         .any(|command| command.ends_with(&format!(" {MANAGED_FLAG} {KEEP_NATIVE_MEMORY}")))
+}
+
+/// Repairs older managed installs without rewriting other hook settings or MCP registrations.
+pub(crate) fn repair_save_matcher(settings: &Path) -> R<bool> {
+    let mut changed = false;
+    let after = edit_json(settings, |text, root| {
+        let path = ["hooks", "PreToolUse"];
+        let Some(groups) = root
+            .get("hooks")
+            .and_then(|hooks| hooks["PreToolUse"].as_array())
+        else {
+            return Ok(text.to_owned());
+        };
+        let managed = |handler: &&Value| {
+            handler["command"]
+                .as_str()
+                .is_some_and(|command| command.contains(MANAGED_FLAG))
+        };
+        let mut older = None;
+        for (index, group) in groups.iter().enumerate() {
+            let Some(handlers) = group["hooks"].as_array() else {
+                continue;
+            };
+            let ours: Vec<_> = handlers.iter().filter(managed).collect();
+            if ours.is_empty() {
+                continue;
+            }
+            let matcher = group["matcher"].as_str().unwrap_or_default();
+            if matcher.is_empty()
+                || matcher == ".*"
+                || matcher.split('|').any(|name| name == SAVE_TOOL)
+            {
+                return Ok(text.to_owned());
+            }
+            older = Some((index, matcher, ours, handlers.len()));
+        }
+        let Some((index, matcher, ours, count)) = older else {
+            return Ok(text.to_owned());
+        };
+        changed = true;
+        if ours.len() == count {
+            jsonc::put(
+                text,
+                &["hooks", "PreToolUse", &index.to_string(), "matcher"],
+                &json!(format!("{matcher}|{SAVE_TOOL}")),
+            )
+        } else {
+            jsonc::push(text, &path, &json!({"matcher": SAVE_TOOL, "hooks": ours}))
+        }
+    })?;
+    if !changed {
+        return Ok(false);
+    }
+    write_private(settings, after.as_bytes()).map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 fn permissions_text(mut text: String, remove: bool) -> R<String> {

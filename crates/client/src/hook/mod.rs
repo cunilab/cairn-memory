@@ -9,7 +9,7 @@ mod inject;
 mod outbox;
 mod read_symbols;
 mod readonly;
-mod state;
+pub(crate) mod state;
 
 use crate::{Client, Config, Error, claude_memory, selected_config_path, update, write_private};
 use cairn_core::account::ClientKind;
@@ -165,7 +165,10 @@ fn session(options: &Options) -> Result<(), String> {
     } else {
         None
     };
-    if options.event == "PreToolUse" {
+    let claude_save = options.event == "PreToolUse"
+        && options.agent == "claude"
+        && payload.text("tool_name") == Some(crate::setup::claude::SAVE_TOOL);
+    if options.event == "PreToolUse" && !claude_save {
         // A running Hermes plugin from before the update may still call this and discard stdout.
         if options.agent == "hermes" {
             return Ok(());
@@ -179,7 +182,7 @@ fn session(options: &Options) -> Result<(), String> {
             }
             return Ok(());
         }
-    } else {
+    } else if !claude_save {
         crate::warn_ignored_legacy_config();
     }
     let path = options.config_path().map_err(|e| e.to_string())?;
@@ -209,6 +212,13 @@ fn session(options: &Options) -> Result<(), String> {
     let local = chat.is_none() && !gateway_instruction;
     let top = local.then(|| git::top_level(&cwd)).flatten();
     if local && git::ignored(&cwd, top.as_deref()) {
+        return Ok(());
+    }
+    if claude_save {
+        if let (Some(tool_use_id), Some(session_id)) = (payload.tool_use_id(), payload.session_id())
+        {
+            state::record_claude_save(&config, tool_use_id, session_id)?;
+        }
         return Ok(());
     }
     if options.event == "Instruction" {

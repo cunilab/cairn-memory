@@ -4821,6 +4821,180 @@ fn origins_for(server: &Fake, session: &str) -> Vec<Value> {
 }
 
 #[test]
+fn host_metadata_binds_mcp_saves_to_the_session_that_made_them() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = team(&server.url, "mcp-save-session");
+    let dir = temp_dir("mcp-save-checkout");
+    let hook = |agent: &str, event: &str, payload: Value| {
+        let output = with_stdin(
+            command(&team.owner.home)
+                .args(["hook", event, "--agent", agent])
+                .current_dir(&dir),
+            &payload.to_string(),
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+    };
+    for (agent, automated, normal) in [
+        ("claude", "claude-automated", "claude-normal"),
+        ("codex", "codex-automated", "codex-normal"),
+        ("opencode", "ses_worker", "ses_normal"),
+    ] {
+        for (session, prompt) in [(automated, ORCA_WORKER_PROMPT), (normal, "Save a note")] {
+            hook(
+                agent,
+                "UserPromptSubmit",
+                json!({
+                    "session_id": session, "cwd": dir, "prompt": prompt
+                }),
+            );
+        }
+    }
+    for (id, session) in [
+        ("toolu_worker", "claude-automated"),
+        ("toolu_normal", "claude-normal"),
+    ] {
+        hook(
+            "claude",
+            "PreToolUse",
+            json!({
+                "session_id": session, "cwd": dir, "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__cairn__memory_save", "tool_use_id": id, "tool_input": {}
+            }),
+        );
+    }
+    let mut mcp = team.owner.mcp_in(&dir);
+    for (host, title, meta, forged, saved_in, status) in [
+        (
+            "claude-code",
+            "Keep automated harbor observations",
+            json!({"claudecode/toolUseId": "toolu_worker"}),
+            None,
+            Some("claude-automated"),
+            "held",
+        ),
+        (
+            "claude-code",
+            "Review invoices every morning",
+            json!({"claudecode/toolUseId": "toolu_normal"}),
+            Some("claude-automated"),
+            Some("claude-normal"),
+            "active",
+        ),
+        (
+            "claude-code",
+            "Store quarterly receipts securely",
+            json!({"claudecode/toolUseId": "toolu_missing"}),
+            None,
+            None,
+            "active",
+        ),
+        (
+            "claude-code",
+            "Publish the weekly stock count",
+            json!({}),
+            Some("claude-automated"),
+            None,
+            "active",
+        ),
+        (
+            "codex-mcp-client",
+            "Index automated harbor receipts",
+            json!({"threadId": "codex-automated", "sessionId": "app-session"}),
+            None,
+            Some("codex-automated"),
+            "held",
+        ),
+        (
+            "codex-mcp-client",
+            "Review delivery tickets daily",
+            json!({"threadId": "codex-normal", "sessionId": "app-session"}),
+            Some("codex-automated"),
+            Some("codex-normal"),
+            "active",
+        ),
+        (
+            "codex-mcp-client",
+            "Archive new harbor receipts",
+            json!({"sessionId": "codex-automated"}),
+            Some("codex-automated"),
+            None,
+            "active",
+        ),
+        (
+            "opencode",
+            "Store automated package records",
+            json!({"ai.opencode/sessionID": "ses_worker"}),
+            None,
+            Some("ses_worker"),
+            "held",
+        ),
+        (
+            "opencode",
+            "Count incoming supply crates",
+            json!({"ai.opencode/sessionID": "ses_normal"}),
+            Some("ses_worker"),
+            Some("ses_normal"),
+            "active",
+        ),
+        (
+            "opencode",
+            "Track supplies at closing",
+            json!({}),
+            Some("ses_worker"),
+            None,
+            "active",
+        ),
+    ] {
+        mcp.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18", "clientInfo": {"name": host, "version": "1"}
+            }),
+        );
+        let mut args = json!({
+            "kind": "fact", "scope": "personal", "title": title,
+            "summary": "The operations team verified this process using a weekly audit.",
+            "reason": "It was confirmed during the audit.",
+        });
+        if let Some(forged) = forged {
+            args["session_id"] = json!(forged);
+        }
+        let response = mcp.request(
+            "tools/call",
+            json!({
+                "name": "memory_save", "arguments": args, "_meta": meta
+            }),
+        );
+        assert!(
+            response["result"]["isError"].is_null(),
+            "{host}: {response}"
+        );
+        let receipt: Value =
+            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        let id = receipt["id"].as_str().unwrap();
+        let row = server.block_on(async {
+            sqlx::query_as::<_, (String, Option<String>)>(
+                "SELECT m.status, ms.session_id FROM memories m
+                 LEFT JOIN memory_sessions ms ON ms.memory_id = m.memory_id WHERE m.memory_id = $1",
+            )
+            .bind(id)
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+        });
+        assert_eq!(
+            (row.0.as_str(), row.1.as_deref()),
+            (status, saved_in),
+            "{host}: {title}"
+        );
+    }
+}
+
+#[test]
 fn orca_worker_first_prompt_is_automated_and_still_gets_the_brief() {
     // The marker on the first prompt marks the session, is sent to the server, and the brief and recall still arrive.
     let server = fake_with(|_, request| {

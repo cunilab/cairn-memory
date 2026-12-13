@@ -56,6 +56,8 @@ flowchart TD
 ## Corrections, links and forgetting
 
 - **Supersede**: Pass `supersedes: "<old_id>"` when saving an update. The same title and summary with a changed reason or detail creates a new version (a new id, `deduplicated: false`). The old record stays superseded and keeps its old text. An exact duplicate replies `deduplicated: true`. Omitting `detail` on a reason-only correction keeps the stored detail within the same scope and project, including a correction by another project member. An empty string clears it. A save that widens scope does not carry the detail. Correcting a version that was already replaced is refused: `<target> is no longer the current version; get its current version and save again with supersedes set to it.` A save whose text matches an older, already replaced version cannot supersede anything.
+  An explicit save is held when the [host links the save to a recorded automated session](../reference/mcp.md#session-on-a-save). Ordinary save rules apply if Cairn cannot link the call to that session.
+
   A held correction leaves the earlier version active. Cairn checks the target again on acceptance. If the target changed or can no longer be corrected, the note stays held.
   A wrong vote can label the earlier version stale. While it is still active, accepting a held correction can supersede it.
 - **Contradict**: Save a `contradicts: "<id>"` link when disputing a record owned by another person or project.

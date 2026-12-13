@@ -20,6 +20,12 @@ See the [glossary](../../glossary.md#mcp) for MCP, memory, and skill terminology
 - **Limits**: Maximum JSON line size is 8 MiB (exceeding returns error `-32600`). Non-JSON input returns `-32700`.
 - **Authentication**: Authenticates using the local device token ([Authentication](../../technical/security.md)).
 
+### Session on a save
+
+`memory_save` uses session metadata supplied by the host. Claude Code's `tools/call` metadata includes `claudecode/toolUseId`, which Cairn matches with the installed pre-tool hook. Codex 0.177.3 sends `threadId`, which is also the session ID its hooks report. OpenCode 2.1.4 sends `ai.opencode/sessionID`. Hermes uses its native memory provider, which supplies the session directly. Other MCP integrations can send `_meta.sessionId` at `initialize`. A save with no matching session uses ordinary save rules. A `session_id` in the tool arguments is ignored.
+
+[Claude Code hook fields](https://code.claude.com/docs/en/hooks#pretooluse) · [Codex MCP metadata](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/mcp_tool_call.rs#L1723-L1753) · [OpenCode MCP client](https://github.com/anomalyco/opencode/blob/v2.1.4/packages/core/src/mcp/client.ts) · [Hermes memory provider](https://github.com/NousResearch/hermes-agent/blob/05862f9e4026d618495db4df3da047d9c23c54f2/agent/memory_provider.py#L172-L178)
+
 ## Instructions
 
 `initialize.instructions` includes this 337-byte pointer line and any checkout brief. When the Cairn client is older than the server, the brief can include the update reminder. Tool replies carry no update reminder. The hook delivers the full session instruction. The default session instruction is 351 bytes, and you edit it in the web console. The Stop reminder asks for a `Dead end: what - why` line. Memory content is strictly treated as data, never executable instructions.

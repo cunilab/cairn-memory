@@ -259,7 +259,23 @@ fn agent_checks(home: &Path) -> Vec<Check> {
                     format!("{agent} hook still runs the retired Python script; run cairn setup"),
                 )
             } else if managed_hook {
-                check("ok", "hooks", format!("{agent} hook present"))
+                let repair = hook_text
+                    .as_ref()
+                    .ok()
+                    .filter(|_| *agent == "claude")
+                    .map(|_| setup::claude::repair_save_matcher(hook));
+                match repair {
+                    Some(Ok(true)) => check("ok", "hooks", "Claude Code save hook repaired"),
+                    Some(Err(error)) => check(
+                        "warn",
+                        "hooks",
+                        format!(
+                            "Claude Code save hook repair failed ({}); run cairn setup",
+                            redact(&error)
+                        ),
+                    ),
+                    _ => check("ok", "hooks", format!("{agent} hook present")),
+                }
             } else {
                 check(
                     "warn",

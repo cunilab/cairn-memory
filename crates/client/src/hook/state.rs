@@ -2,8 +2,8 @@
 //! credentials. One JSON file per session under `<config_dir>/hook-state/`, changed
 //! only while holding `<file>.lock` (apps/docs/content/technical/hooks/index.md).
 
-use crate::{create_private_dir, write_private};
-use cairn_core::id::sha256_hex;
+use crate::{Config, create_private_dir, write_private};
+use cairn_core::id::{now_seconds, sha256_hex};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -17,6 +17,16 @@ const HASHES_MAX: usize = 512;
 const STALE: Duration = Duration::from_secs(7 * 86_400);
 const LOCK_STALE: Duration = Duration::from_secs(86_400);
 const LOCK_WAIT: Duration = Duration::from_secs(1);
+const SAVE_CALLS_KEY: &str = "claude-save-calls";
+const SAVE_CALLS_MAX: usize = 64;
+const SAVE_CALL_SECONDS: i64 = 600;
+
+#[derive(Serialize, Deserialize)]
+struct SaveCall {
+    key: String,
+    session_id: String,
+    recorded_at: i64,
+}
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct SessionState {
@@ -171,6 +181,82 @@ pub fn key(origin: &str, token: &str, agent: &str, session_id: &str) -> String {
     sha256_hex(&[origin, token, agent, session_id])[..32].to_owned()
 }
 
+pub(crate) fn valid_session_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 512 && !id.contains('\0')
+}
+
+pub(crate) fn record_claude_save(
+    config: &Config,
+    tool_use_id: &str,
+    session_id: &str,
+) -> Result<(), String> {
+    let Some(dir) = config.path().and_then(Path::parent) else {
+        return Ok(());
+    };
+    if !valid_session_id(tool_use_id) || !valid_session_id(session_id) {
+        return Ok(());
+    }
+    let key = key(&config.url, &config.token, "claude-save", tool_use_id);
+    let now = now_seconds();
+    let dir = dir.join("hook-state");
+    let _lock = lock_state(&dir, &format!("{SAVE_CALLS_KEY}.lock"), "hook save index")?;
+    let path = dir.join(format!("{SAVE_CALLS_KEY}.json"));
+    let mut calls = save_calls(&path);
+    calls.retain(|call| call.key != key && call.recorded_at > now - SAVE_CALL_SECONDS);
+    calls.drain(..(calls.len() + 1).saturating_sub(SAVE_CALLS_MAX));
+    calls.push(SaveCall {
+        key,
+        session_id: session_id.to_owned(),
+        recorded_at: now,
+    });
+    let body = serde_json::to_vec(&calls).map_err(|error| error.to_string())?;
+    write_private(&path, &body).map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+pub(crate) fn claude_save_session(config: &Config, tool_use_id: &str) -> Option<String> {
+    if !valid_session_id(tool_use_id) {
+        return None;
+    }
+    let dir = config.path()?.parent()?.join("hook-state");
+    let path = dir.join(format!("{SAVE_CALLS_KEY}.json"));
+    // Writers replace the file atomically. A lookup does not need to acquire the write lock.
+    let key = key(&config.url, &config.token, "claude-save", tool_use_id);
+    let fresh_after = now_seconds() - SAVE_CALL_SECONDS;
+    save_calls(&path).into_iter().find_map(|call| {
+        (call.key == key && call.recorded_at > fresh_after && valid_session_id(&call.session_id))
+            .then_some(call.session_id)
+    })
+}
+
+fn save_calls(path: &Path) -> Vec<SaveCall> {
+    fs::read(path)
+        .ok()
+        .and_then(|body| serde_json::from_slice(&body).ok())
+        .unwrap_or_default()
+}
+
+fn lock_state(dir: &Path, filename: &str, description: &str) -> Result<File, String> {
+    create_private_dir(dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    let path = dir.join(filename);
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let lock = options
+        .open(&path)
+        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+    let started = std::time::Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return Err(format!("{description} is busy")),
+        }
+    }
+}
+
 /// One session's first-brief attempt. The file ends in `.lock`, so `sweep` drops it once it is a
 /// day old and its own state file is gone. The session state stays `<key>.json`.
 pub struct BriefLock {
@@ -180,26 +266,7 @@ pub struct BriefLock {
 impl BriefLock {
     /// Waits up to a second. The process exit drops the file, which releases the lock.
     pub fn acquire(dir: &Path, key: &str) -> Result<Self, String> {
-        create_private_dir(dir)
-            .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-        let lock_path = dir.join(format!("{key}.brief.lock"));
-        let mut options = OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let lock = options
-            .open(&lock_path)
-            .map_err(|error| format!("cannot open {}: {error}", lock_path.display()))?;
-        let started = std::time::Instant::now();
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => return Err("hook brief is busy".to_owned()),
-            }
-        }
+        let lock = lock_state(dir, &format!("{key}.brief.lock"), "hook brief")?;
         Ok(Self { _lock: lock })
     }
 }
@@ -216,26 +283,7 @@ pub struct Locked {
 impl Locked {
     /// Waits up to a second for the lock; a corrupt file starts over empty.
     pub fn open(dir: &Path, key: &str) -> Result<Self, String> {
-        create_private_dir(dir)
-            .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-        let lock_path = dir.join(format!("{key}.lock"));
-        let mut options = OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let lock = options
-            .open(&lock_path)
-            .map_err(|error| format!("cannot open {}: {error}", lock_path.display()))?;
-        let started = std::time::Instant::now();
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => return Err("hook state is busy".to_owned()),
-            }
-        }
+        let lock = lock_state(dir, &format!("{key}.lock"), "hook state")?;
         let path = dir.join(format!("{key}.json"));
         let state: SessionState = fs::read_to_string(&path)
             .ok()

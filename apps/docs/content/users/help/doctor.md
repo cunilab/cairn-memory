@@ -29,7 +29,7 @@ Outputs line-by-line checks prefixed with `ok`, `warn`, or `fail`. Exits with co
 
 ## Automated fixes
 
-Before running its checks, doctor tries pending device fixes from the server. It can update Cairn, refresh Cairn-managed agent integrations, or create a missing `.cairn/project.json` in the matching checkout. To list pending fixes or apply one yourself, run:
+Before running its checks, doctor tries pending device fixes from the server. It can update Cairn, refresh Cairn-managed agent integrations, or create a missing `.cairn/project.json` in the matching checkout. Doctor also repairs the older managed Claude Code hook matcher so saves can link to their sessions. To list pending fixes or apply one yourself, run:
 
 ```sh
 # List pending fixes

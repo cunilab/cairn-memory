@@ -197,8 +197,12 @@ pub(crate) fn hooks_text(path: &Path, ctx: &Ctx, events: &[(&str, u32)]) -> R<St
             }
             if event == "PreToolUse" {
                 group["matcher"] = json!(match ctx.agent {
-                    "claude" if !ctx.keep_native_memory =>
-                        format!("Bash|{}", crate::claude_memory::WRITE_TOOLS),
+                    "claude" if !ctx.keep_native_memory => format!(
+                        "Bash|{}|{}",
+                        crate::claude_memory::WRITE_TOOLS,
+                        claude::SAVE_TOOL
+                    ),
+                    "claude" => format!("Bash|{}", claude::SAVE_TOOL),
                     _ => "Bash".to_owned(),
                 });
             }

@@ -981,7 +981,7 @@ fn claude_install_remove_keeps_others() {
     }
     assert_eq!(
         settings["hooks"]["PreToolUse"][0]["matcher"],
-        "Bash|Write|Edit|MultiEdit|NotebookEdit"
+        "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__cairn__memory_save"
     );
     let block = fs::read_to_string(&global).unwrap();
     assert!(block.starts_with(instructions));
@@ -1044,11 +1044,35 @@ fn claude_native_memory_opt_out_removes_only_cairns_guard() {
     setup(Some("--keep-native-memory"));
     let settings = home.json("custom-claude/settings.json");
     assert_eq!(settings["hooks"]["PreToolUse"][0], user);
-    assert_eq!(settings["hooks"]["PreToolUse"][1]["matcher"], "Bash");
+    assert_eq!(
+        settings["hooks"]["PreToolUse"][1]["matcher"],
+        "Bash|mcp__cairn__memory_save"
+    );
     assert!(command_of(&settings["hooks"]["PreToolUse"][1]).ends_with(" --keep-native-memory"));
     assert!(command_of(&settings["hooks"]["SessionStart"][0]).ends_with(" --keep-native-memory"));
     assert!(custom.join("CLAUDE.md").is_file());
     assert!(!home.dir.join(".claude/CLAUDE.md").exists());
+}
+
+#[test]
+fn doctor_repairs_only_the_old_claude_save_matcher() {
+    let home = Home::new("claude-doctor-save", false);
+    home.ok("claude", false);
+    let path = ".claude/settings.json";
+    let mut settings = home.json(path);
+    let old_matcher = "Bash|Write|Edit|MultiEdit|NotebookEdit";
+    let new_matcher = "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__cairn__memory_save";
+    settings["hooks"]["PreToolUse"][0]["matcher"] = json!(old_matcher);
+    settings["theme"] = json!("dark");
+    let before = serde_json::to_string_pretty(&settings).unwrap();
+    let file = home.write(path, &before);
+    let output = home.doctor().output().unwrap();
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Claude Code save hook repaired"));
+    let after = fs::read_to_string(file).unwrap();
+    assert_eq!(after, before.replace(old_matcher, new_matcher));
+    let output = home.doctor().output().unwrap();
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Claude Code save hook repaired"));
+    assert_eq!(after, read(&home, path));
 }
 
 #[test]
@@ -1643,7 +1667,7 @@ fn refresh_adds_command_hooks_to_every_existing_install() {
         if agent == "claude" {
             assert_eq!(
                 installed[group]["PreToolUse"][0]["matcher"],
-                "Bash|Write|Edit|MultiEdit|NotebookEdit"
+                "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__cairn__memory_save"
             );
             assert_eq!(
                 command_of(&installed[group]["PostToolUseFailure"][0]),

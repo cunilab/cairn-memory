@@ -5,7 +5,7 @@
 //! `notifications/initialized`, `tools/list`, `tools/call`, and `ping`. The tool table and
 //! its REST mapping live in [`crate::tools`]; this module only speaks the protocol.
 
-use crate::hook::git;
+use crate::hook::{git, state};
 use crate::{Client, Config, Error};
 use crate::{present, tools};
 use cairn_core::account::ClientKind;
@@ -63,6 +63,7 @@ pub struct McpServer {
     config: Config,
     initialized: bool,
     session_id: Option<String>,
+    codex: bool,
 }
 
 impl McpServer {
@@ -72,6 +73,7 @@ impl McpServer {
             config,
             initialized: false,
             session_id: None,
+            codex: false,
         }
     }
 
@@ -218,6 +220,11 @@ impl McpServer {
 
     fn initialize(&mut self, id: Value, params: Option<Value>) -> String {
         self.initialized = true;
+        self.codex = params
+            .as_ref()
+            .and_then(|params| params.pointer("/clientInfo/name"))
+            .and_then(Value::as_str)
+            == Some("codex-mcp-client");
         let requested_version = params
             .as_ref()
             .and_then(|params| params.get("protocolVersion"))
@@ -228,7 +235,7 @@ impl McpServer {
             .as_ref()
             .and_then(|params| params.pointer("/_meta/sessionId"))
             .and_then(Value::as_str)
-            .filter(|id| !id.trim().is_empty() && id.len() <= 512 && !id.contains('\0'))
+            .filter(|id| state::valid_session_id(id))
             .map(str::to_owned);
         let mut instructions = tools::instructions().to_owned();
         if let Some(brief) = self.checkout_brief(self.session_id.as_deref()) {
@@ -271,7 +278,28 @@ impl McpServer {
             Some(Value::Object(arguments)) => arguments.clone(),
             Some(_) => return rpc_error(id, -32602, "tool arguments must be an object"),
         };
-        if let Some(session) = &self.session_id
+        let save_session = if name == "memory_save" {
+            // A model can supply arbitrary arguments. Only the host can name the session.
+            arguments.remove("session_id");
+            let meta = params.get("_meta");
+            let id = |key| meta.and_then(|meta| meta.get(key)).and_then(Value::as_str);
+            let session = if self.codex {
+                // Codex's hook session_id is its thread ID. Its MCP sessionId identifies the app session.
+                id("threadId")
+            } else {
+                id("ai.opencode/sessionID")
+            };
+            session
+                .filter(|id| state::valid_session_id(id))
+                .map(str::to_owned)
+                .or_else(|| {
+                    id("claudecode/toolUseId")
+                        .and_then(|id| state::claude_save_session(&self.config, id))
+                })
+        } else {
+            None
+        };
+        if let Some(session) = save_session.as_deref().or(self.session_id.as_deref())
             && matches!(name, "memory_get" | "memory_feedback" | "memory_save")
         {
             arguments.insert("session_id".to_owned(), json!(session));
