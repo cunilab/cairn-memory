@@ -1566,7 +1566,7 @@ async fn topic_notes_match_the_file_entity_exactly_and_prefer_the_project() {
     assert!(topic.notes.is_empty());
     let card = topic.card.expect("card");
     assert!(
-        card.contains(&format!("4 memories \u{2014} rule Project rule (id {ours}) [0d]; fact Personal three (id {newest}) [0d]")),
+        card.contains(&format!("2/4 shown \u{2014} rule Project rule (id {ours}) [0d]; fact Personal three (id {newest}) [0d]")),
         "{card}"
     );
     for (who, path) in [(&me, "src/a"), (&stranger, "src/a.rs")] {
@@ -1987,7 +1987,7 @@ async fn topic_own_file_mute_exception_stops_at_the_project() {
         "{from_a:?}"
     );
     let card = from_a.card.expect("three notes make a card");
-    assert!(card.contains(": 3 memories"), "{card}");
+    assert!(card.contains(": 2/3 shown"), "{card}");
 
     // With no project, only the note with no project keeps the exception; B's open note is last.
     let none = store
@@ -2047,7 +2047,7 @@ async fn topic_card_leads_with_a_muted_own_file_note_and_charges_only_what_it_sh
         .unwrap()
     };
     let work = on_file(Some(&project), path);
-    let lead = ": 3 memories \u{2014} decision Muted own-file decision";
+    let lead = "\u{2014} decision Muted own-file decision";
 
     // A full budget shows two notes: the own file first, then the newest folder note.
     let topic = store
@@ -2055,7 +2055,7 @@ async fn topic_card_leads_with_a_muted_own_file_note_and_charges_only_what_it_sh
         .await
         .unwrap();
     let card = topic.card.expect("three candidates make a card");
-    assert!(card.contains(lead), "{card}");
+    assert!(card.contains(&format!("2/3 shown {lead}")), "{card}");
     assert_eq!(topic.memory_ids, [own.clone(), gotchas[1].clone()]);
     assert_eq!(pushed(own.clone()).await, Some(4));
     assert_eq!(pushed(gotchas[1].clone()).await, Some(1));
@@ -2096,7 +2096,7 @@ async fn topic_card_leads_with_a_muted_own_file_note_and_charges_only_what_it_sh
         .await
         .unwrap();
     let card = topic.card.expect("three candidates make a card");
-    assert!(card.contains(lead), "{card}");
+    assert!(card.contains(&format!("1/3 shown {lead}")), "{card}");
     assert_eq!(topic.memory_ids, std::slice::from_ref(&own));
     assert_eq!(pushed(own).await, Some(5));
     assert_eq!(pushed(gotchas[1].clone()).await, Some(1));
@@ -5196,5 +5196,53 @@ async fn a_stale_label_stays_searchable_and_out_of_push() {
     ] {
         assert!(!error.contains(title), "{title} was pushed: {error}");
     }
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn prompt_recall_puts_more_than_34_bytes_of_summary_on_one_card() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("prompt-card-text").await;
+    let (project, _) = store
+        .init_project(
+            &me,
+            "local:e2e-prompt-card-text",
+            Some("E2E prompt card text"),
+        )
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project.project_id),
+        ..WorkContext::default()
+    };
+    let summary = "Rebuild the quartz claim index after schema changes and verify the worker logs";
+    let saved = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "decision", "scope": "project", "title": "Quartz claim index recovery",
+                "summary": summary, "reason": "Recovery depends on rebuilding the old index.",
+                "fields": {"context": "The worker fails on an old schema."},
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
+    let (text, _) = store
+        .prompt_recall(&me, "prompt-card-text", work, summary, None)
+        .await
+        .unwrap();
+    assert!(
+        text.contains("Rebuild the quartz claim index after"),
+        "{text}"
+    );
+    assert!(text.contains(&format!("(id {})", saved.id)), "{text}");
+    assert!(
+        text.ends_with("(end of Cairn notes)") && text.len() <= 300,
+        "{text}"
+    );
     db.finish().await;
 }

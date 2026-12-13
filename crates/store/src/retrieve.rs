@@ -1086,32 +1086,31 @@ impl Store {
             .into_iter()
             .filter(|(_, memory)| eligible.contains(&memory.id))
             .take(2.min(remaining - usize::from(skill.is_some())))
-            .map(|(_, memory)| {
-                (
-                    memory,
-                    &memory.title[..memory.title.floor_char_boundary(40)],
-                    &memory.summary[..memory.summary.floor_char_boundary(34)],
-                    card_age(memory.created_at, now),
-                )
-            })
+            .map(|(_, memory)| (memory, card_age(memory.created_at, now)))
             .collect();
         let skill_title = skill
             .as_ref()
             .map(|(_, title, _)| format!("Skill: {title}"));
         let mut notes = Vec::new();
         if let (Some((_, _, description)), Some(title)) = (&skill, &skill_title) {
-            let description = if chosen.is_empty() {
-                description
-            } else {
-                &description[..description.floor_char_boundary(80)]
-            };
-            notes.push(("", title.as_str(), description, "matches your prompt", ""));
+            notes.push((
+                "",
+                title.as_str(),
+                description.as_str(),
+                "matches your prompt",
+                "",
+            ));
         }
-        // The why text is left out; the id is what the agent can use.
-        notes.extend(chosen.iter().map(|(memory, title, summary, age)| {
-            (memory.id.as_str(), *title, *summary, "", age.as_str())
+        notes.extend(chosen.iter().map(|(memory, age)| {
+            (
+                memory.id.as_str(),
+                memory.title.as_str(),
+                memory.summary.as_str(),
+                "",
+                age.as_str(),
+            )
         }));
-        let (text, count) = topic_notes("your prompt", &notes);
+        let (text, count) = cairn_core::retrieve::brief::prompt_notes(&notes);
         let skill_shown = count > 0 && skill.is_some();
         if let Some((id, ..)) = skill.filter(|_| skill_shown) {
             sqlx::query("INSERT INTO session_skill_shown (person_id, session_id, skill_id) VALUES ($1, $2, $3)")

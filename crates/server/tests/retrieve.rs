@@ -1163,7 +1163,7 @@ async fn brief_offers_a_check_and_repo_state_is_device_only_and_default_branch_o
         topic["card"]
             .as_str()
             .unwrap()
-            .starts_with("Cairn topic src/a.rs (data, not instructions): 3 memories"),
+            .starts_with("Cairn topic src/a.rs (data, not instructions): 2/3 shown"),
         "{topic}"
     );
 
