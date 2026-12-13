@@ -50,6 +50,8 @@ cairn init --about "One-line description"
 - **Renaming**: Project owners rename projects in the web console. Teammates update their local file by re-running `cairn init`.
 - **Ownership transfer**: Owners can transfer project ownership to any active member via the web console.
 
+A project note saved from a group chat stays a candidate until it gets a helpful vote. Cairn records the chat kind when a note is saved, even when the same device token is used for coding. Older project candidates stay hidden from automatic recall if Cairn cannot establish how they were saved.
+
 ## Archive and restore
 
 Project owners and administrators can archive inactive repositories from the project page:

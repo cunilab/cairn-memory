@@ -475,7 +475,7 @@ impl Store {
                 person_id,
                 note.input,
                 &note_work,
-                SaveSource::System,
+                &SaveSource::System,
                 device,
                 session_project.as_deref(),
                 None,

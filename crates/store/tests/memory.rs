@@ -1460,7 +1460,7 @@ async fn save_near(
     vector: Option<Vec<f32>>,
 ) -> cairn_store::memory::Saved {
     store
-        .save_from_session_with_embedding(person, input, work, None, None, vector)
+        .save_from_session_with_embedding(person, input, work, None, None, None, vector)
         .await
         .unwrap()
 }
@@ -3968,9 +3968,9 @@ async fn advice_hints_do_not_hide_a_note_from_the_file_topic_or_the_brief() {
     db.finish().await;
 }
 
-/// A candidate agent note from a Hermes device stays a candidate, even when its text passes.
+/// A historical project save without a chat marker can be proven non-chat if it predates chat support.
 #[tokio::test]
-async fn the_recheck_leaves_a_hermes_device_note_alone() {
+async fn the_recheck_does_not_guess_from_the_devices_latest_agent() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -4019,20 +4019,27 @@ async fn the_recheck_leaves_a_hermes_device_note_alone() {
             .unwrap();
         ids.push(id);
     }
-    // Only the note from the other device is checked, and its text passes.
+    sqlx::query(
+        "UPDATE memories SET created_at = (SELECT applied_at - interval '1 second'
+           FROM schema_version WHERE version = '0023_hermes_chat') WHERE memory_id = $1",
+    )
+    .bind(&ids[0])
+    .execute(store.pool())
+    .await
+    .unwrap();
+    // The pre-chat note is eligible even though the last request from its device used Hermes.
     assert_eq!(
         store.recheck_hidden_agent_notes().await.unwrap(),
-        Some((1, 1))
+        Some((1, 1, 1))
     );
-    assert_eq!(rank(store, &ids[0]).await, "candidate", "the Hermes note");
-    assert_eq!(rank(store, &ids[1]).await, "normal");
+    assert_eq!(rank(store, &ids[0]).await, "normal");
+    assert_eq!(rank(store, &ids[1]).await, "candidate");
     db.finish().await;
 }
 
-/// A device that had a group chat keeps its project candidates, even after the device reports
-/// another agent. A device with no group chat still gets its notes promoted.
+/// Recorded origin decides which project candidates to check on a shared device.
 #[tokio::test]
-async fn the_recheck_leaves_project_notes_alone_on_a_device_with_a_group_chat() {
+async fn the_recheck_uses_the_saved_chat_kind_on_a_shared_device() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -4135,10 +4142,19 @@ async fn the_recheck_leaves_project_notes_alone_on_a_device_with_a_group_chat() 
     .await;
     assert_eq!(rank(store, &group_note).await, "candidate");
 
-    // Only the note from the device with no group chat is checked, and its text passes.
+    sqlx::query("UPDATE memories SET save_chat_kind = 'none' WHERE memory_id = $1")
+        .bind(&claude_on_shared)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE memories SET save_chat_kind = 'group' WHERE memory_id = $1")
+        .bind(&group_note)
+        .execute(store.pool())
+        .await
+        .unwrap();
     assert_eq!(
         store.recheck_hidden_agent_notes().await.unwrap(),
-        Some((1, 1))
+        Some((1, 1, 1))
     );
     assert_eq!(
         rank(store, &group_note).await,
@@ -4147,10 +4163,10 @@ async fn the_recheck_leaves_project_notes_alone_on_a_device_with_a_group_chat() 
     );
     assert_eq!(
         rank(store, &claude_on_shared).await,
-        "candidate",
-        "a Claude note on a device that had a group chat"
+        "normal",
+        "a proven coding note on a device that had a group chat"
     );
-    assert_eq!(rank(store, &plain).await, "normal");
+    assert_eq!(rank(store, &plain).await, "candidate");
     db.finish().await;
 }
 
@@ -4186,12 +4202,13 @@ async fn the_recheck_promotes_notes_hidden_only_by_advice_and_runs_once() {
         }
     };
     let hide = |id: String| async move {
-        // What 0.1.19 did: any hint made the note a candidate.
-        sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
-            .bind(&id)
-            .execute(store.pool())
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE memories SET rank = 'candidate', save_chat_kind = 'none' WHERE memory_id = $1",
+        )
+        .bind(&id)
+        .execute(store.pool())
+        .await
+        .unwrap();
         id
     };
     let advice = hide(
@@ -4297,10 +4314,19 @@ async fn the_recheck_promotes_notes_hidden_only_by_advice_and_runs_once() {
             .unwrap();
 
     // advice, weak_title and twin are checked; only the advice-only note passes.
-    assert_eq!(
-        store.recheck_hidden_agent_notes().await.unwrap(),
-        Some((3, 1))
+    sqlx::query(
+        "INSERT INTO server_state (key, value) VALUES ('recheck_hidden_agent_notes', 'done')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let (a, b) = tokio::join!(
+        store.recheck_hidden_agent_notes(),
+        store.recheck_hidden_agent_notes()
     );
+    let mut runs = [a.unwrap(), b.unwrap()];
+    runs.sort_unstable();
+    assert_eq!(runs, [None, Some((3, 1, 0))]);
     let after: Vec<(String, String, String)> =
         sqlx::query_as("SELECT memory_id, rank, status FROM memories ORDER BY memory_id")
             .fetch_all(store.pool())

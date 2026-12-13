@@ -320,6 +320,7 @@ pub(crate) async fn account_is_admin<'e>(db: impl PgExecutor<'e>, person_id: &st
 #[derive(Clone)]
 pub(crate) enum SaveSource {
     Agent,
+    Request(Option<cairn_core::account::ClientInfo>),
     StrictAgent,
     ImportedChat(cairn_core::capture::ChatHash),
     System,
@@ -466,7 +467,8 @@ impl Store {
         .await
     }
 
-    /// `save_from_session`, plus the caller's embedding of this save. `None` inserts as today.
+    /// An authenticated save, with the parsed request client and optional embedding.
+    #[allow(clippy::too_many_arguments)]
     pub async fn save_from_session_with_embedding(
         &self,
         person_id: &str,
@@ -474,13 +476,14 @@ impl Store {
         work: &WorkContext,
         device_id: Option<&str>,
         session_id: Option<&str>,
+        client: Option<cairn_core::account::ClientInfo>,
         embedding: Option<Vec<f32>>,
     ) -> Result<Saved> {
         self.save_as(
             person_id,
             input,
             work,
-            SaveSource::Agent,
+            SaveSource::Request(client),
             device_id,
             session_id,
             embedding,
@@ -530,19 +533,50 @@ impl Store {
             project_id =
                 resolve_chat_project(&mut *tx, person_id, work.project_id.as_deref()).await?;
         }
-        let count_supersede = matches!(source, SaveSource::Agent | SaveSource::StrictAgent);
+        let count_supersede = matches!(
+            source,
+            SaveSource::Request(_) | SaveSource::Agent | SaveSource::StrictAgent
+        );
         let superseded = input.supersedes.clone();
         let saved = save_in_tx(
             &mut tx,
             person_id,
             input,
             work,
-            source,
+            &source,
             device_id,
             project_id.as_deref(),
             embedding.as_deref(),
         )
         .await?;
+        if !saved.deduplicated
+            && let SaveSource::Request(client) = source
+        {
+            let agent = client.as_ref().and_then(|client| client.agent.as_deref());
+            let kind = if device_id.is_none() {
+                Some("web")
+            } else {
+                client
+                    .as_ref()
+                    .and_then(|client| client.kind)
+                    .map(|kind| kind.as_str())
+            };
+            let chat = match work.chat.as_ref().map(|chat| chat.kind) {
+                Some(cairn_core::capture::ChatKind::Group) => "group",
+                Some(cairn_core::capture::ChatKind::Dm) => "dm",
+                None => "none",
+            };
+            sqlx::query(
+                "UPDATE memories SET save_agent = $2, save_client_kind = $3, save_chat_kind = $4
+                 WHERE memory_id = $1",
+            )
+            .bind(&saved.id)
+            .bind(agent)
+            .bind(kind)
+            .bind(chat)
+            .execute(&mut *tx)
+            .await?;
+        }
         if !saved.deduplicated
             && let Some(session_id) = session_id.map(str::trim).filter(|id| !id.is_empty())
         {
@@ -1525,7 +1559,7 @@ pub(crate) async fn save_in_tx(
     person_id: &str,
     mut input: SaveInput,
     work: &WorkContext,
-    source: SaveSource,
+    source: &SaveSource,
     device_id: Option<&str>,
     project_id: Option<&str>,
     embedding: Option<&[f32]>,
@@ -1536,8 +1570,8 @@ pub(crate) async fn save_in_tx(
         .map(|alias| cairn_core::capture::redact_sensitive_content(alias.trim()))
         .collect();
     input.aliases = aliases.clone();
-    let mut new = match &source {
-        SaveSource::Agent => {
+    let mut new = match source {
+        SaveSource::Agent | SaveSource::Request(_) => {
             if input.kind == Kind::Preference {
                 return Err(StoreError::Validation(
                     "Use kind=rule and scope=personal. Put an example in detail.".into(),
@@ -1565,7 +1599,7 @@ pub(crate) async fn save_in_tx(
             now_seconds(),
         )?,
     };
-    if let SaveSource::ImportedChat(hash) = &source {
+    if let SaveSource::ImportedChat(hash) = source {
         new.tag_chat(hash.clone(), true);
     }
     let effective_project = if new.scope == Scope::Global || new.chat_id_hash.is_some() {
@@ -1613,7 +1647,7 @@ pub(crate) async fn save_in_tx(
         &new,
         None,
         device_id,
-        matches!(source, SaveSource::Agent),
+        matches!(source, SaveSource::Agent | SaveSource::Request(_)),
         embedding,
     )
     .await?;

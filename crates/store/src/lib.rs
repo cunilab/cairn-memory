@@ -176,6 +176,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0036_held_notes",
         include_str!("../../../migrations/0036_held_notes.sql"),
     ),
+    (
+        "0037_save_provenance",
+        include_str!("../../../migrations/0037_save_provenance.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on

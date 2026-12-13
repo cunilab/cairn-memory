@@ -357,6 +357,7 @@ async fn paraphrase_gives_a_hint_on_save() {
             &cairn_core::capture::WorkContext::default(),
             None,
             None,
+            None,
             Some(again),
         )
         .await

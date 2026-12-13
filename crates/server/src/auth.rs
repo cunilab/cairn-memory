@@ -10,7 +10,9 @@ use crate::error::ApiError;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, header::USER_AGENT};
-use cairn_core::account::{ADMIN_ONLY_ERROR, Account, DEVICE_TOKEN_PREFIX, parse_user_agent};
+use cairn_core::account::{
+    ADMIN_ONLY_ERROR, Account, ClientInfo, DEVICE_TOKEN_PREFIX, parse_user_agent,
+};
 
 /// The text sent with `session_required`; the code, not the text, is what clients switch on.
 const EXPIRED_SESSION: &str = "account session is expired or revoked";
@@ -38,6 +40,7 @@ pub fn web_token(headers: &HeaderMap) -> Result<&str, ApiError> {
 pub struct Caller {
     pub account: Account,
     pub device_id: Option<String>,
+    pub client: Option<ClientInfo>,
 }
 
 /// An account reached by an active device token.
@@ -54,14 +57,16 @@ impl AppState {
             return Ok(Caller {
                 account,
                 device_id: None,
+                client: None,
             });
         }
         match self.store.authenticate_device(token).await {
             Ok((device, account)) => {
-                self.note_client(headers, &device.device_id).await;
+                let client = self.note_client(headers, &device.device_id).await;
                 Ok(Caller {
                     account,
                     device_id: Some(device.device_id),
+                    client,
                 })
             }
             Err(_) if token.starts_with(DEVICE_TOKEN_PREFIX) => {
@@ -127,17 +132,15 @@ impl AppState {
 
     /// Remembers which client a device is (`User-Agent: cairn/<version> (<agent>; <kind>)`), for
     /// the console's device health. Never fails a request.
-    async fn note_client(&self, headers: &HeaderMap, device_id: &str) {
-        let Some(info) = headers
+    async fn note_client(&self, headers: &HeaderMap, device_id: &str) -> Option<ClientInfo> {
+        let info = headers
             .get(USER_AGENT)
             .and_then(|value| value.to_str().ok())
-            .and_then(parse_user_agent)
-        else {
-            return;
-        };
+            .and_then(parse_user_agent)?;
         if let Err(error) = self.store.note_client(device_id, &info).await {
             eprintln!("could not record the device client: {error}");
         }
+        Some(info)
     }
 }
 

@@ -182,8 +182,8 @@ pub fn spawn(state: &AppState) {
         // Once per database: the store keeps a `done` marker, so a restart does nothing.
         match recheck.store.recheck_hidden_agent_notes().await {
             Ok(None) => {}
-            Ok(Some((checked, promoted))) => println!(
-                "re-checked hidden agent notes: checked {checked}, promoted {promoted}, kept {}",
+            Ok(Some((checked, promoted, ambiguous))) => println!(
+                "re-checked hidden agent notes v2: checked {checked}, promoted {promoted}, kept {}, unknown origin {ambiguous}",
                 checked - promoted
             ),
             Err(error) => eprintln!(

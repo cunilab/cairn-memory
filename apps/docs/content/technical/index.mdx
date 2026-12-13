@@ -43,6 +43,8 @@ flowchart LR
 
 ## Decisions and why
 
+- **Save provenance**. The server records the authenticated save request’s parsed Cairn agent and client kind, plus the validated chat kind, on the memory when it is created. Repeated saves leave the original metadata in place. The hidden-note re-check uses this provenance and keeps historical project notes hidden when their chat origin is unknown. A device’s last reported agent is for device health.
+
 - **Single admin model**: The initial account created during bootstrap is the sole administrator.
 - **Project membership via file**: Possessing `.cairn/project.json` grants membership; Git remotes alone do not grant access.
 - **Hermes instructions**: The provider puts configured instructions into Hermes's cached system prompt. The gateway reads only the global chat instruction. CLI checkouts retain the session brief's project membership check. Hermes can reuse the parent prompt in background reviews and plugin forks.

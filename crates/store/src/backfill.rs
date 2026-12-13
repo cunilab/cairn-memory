@@ -12,7 +12,7 @@ use sqlx::Row;
 /// `server_state` key: the last memory id scanned, or `done`.
 const EVIDENCE_KEY: &str = "backfill_evidence_entities";
 /// `server_state` key: `done` once the hidden agent notes were re-checked.
-const RECHECK_KEY: &str = "recheck_hidden_agent_notes";
+const RECHECK_KEY: &str = "recheck_hidden_agent_notes_v2";
 const SCRIPT_RECHECK_KEY: &str = "recheck_script_coaching_candidates";
 /// Memories scanned per call; each call is one short transaction.
 pub const EVIDENCE_BATCH: i64 = 200;
@@ -88,13 +88,10 @@ impl Store {
 
     /// Runs once per database. Re-checks the agent notes that hints alone hid with the card-visible
     /// rule: a note with no hint left about its title, summary or a likely duplicate becomes
-    /// `normal`. Nothing else changes. Chat and global saves and notes from a Hermes device are left
-    /// alone. A group-chat save in a project has no stored marker, and `devices.agent` follows the
-    /// latest client, so a project note is also left alone when it has no device or its device ever
-    /// had a group-chat session (`sessions.device_id` and `memories.device_id` are set from the same
-    /// token). `None`: already done.
-    /// Otherwise the counts: (checked, promoted). The cursor row lock keeps two servers apart.
-    pub async fn recheck_hidden_agent_notes(&self) -> Result<Option<(usize, usize)>> {
+    /// `normal`. Personal chat saves always have a chat marker. Project chat saves before 0037
+    /// cannot be distinguished from coding saves unless they predate chat support (0023).
+    /// `None` means already done. The state row lock serializes concurrent starts.
+    pub async fn recheck_hidden_agent_notes(&self) -> Result<Option<(usize, usize, usize)>> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("INSERT INTO server_state (key, value) VALUES ($1, '') ON CONFLICT DO NOTHING")
             .bind(RECHECK_KEY)
@@ -110,20 +107,28 @@ impl Store {
         }
         let rows = sqlx::query(
             "SELECT m.memory_id, m.owner_id, m.scope, m.project_id, m.kind, m.title, m.summary,
-                    m.reason, m.fields, m.identity_hash, m.repo_branch
+                    m.reason, m.fields, m.identity_hash, m.repo_branch,
+                    CASE WHEN m.save_chat_kind IS NOT NULL THEN m.save_chat_kind = 'none'
+                         WHEN m.scope = 'personal' OR m.created_at < (
+                             SELECT applied_at FROM schema_version WHERE version = '0023_hermes_chat')
+                         THEN true END AS non_chat
                FROM memories m
               WHERE m.origin = 'agent' AND m.rank = 'candidate' AND m.status = 'active'
-                AND m.scope <> 'global' AND m.chat_id_hash IS NULL
-                AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.device_id = m.device_id AND d.agent = 'hermes')
-                AND (m.scope <> 'project' OR (m.device_id IS NOT NULL AND NOT EXISTS (
-                        SELECT 1 FROM sessions s
-                         WHERE s.device_id = m.device_id AND s.context->'chat'->>'kind' = 'group')))
-              ORDER BY m.memory_id",
+                AND m.stale_cause IS NULL AND m.scope <> 'global' AND m.chat_id_hash IS NULL
+              ORDER BY m.memory_id FOR UPDATE OF m",
         )
         .fetch_all(&mut *tx)
         .await?;
-        let mut promoted = 0;
+        let (mut checked, mut promoted, mut ambiguous) = (0, 0, 0);
         for row in &rows {
+            match row.try_get::<Option<bool>, _>("non_chat")? {
+                Some(true) => checked += 1,
+                Some(false) => continue,
+                None => {
+                    ambiguous += 1;
+                    continue;
+                }
+            }
             let id: String = row.try_get("memory_id")?;
             let owner: String = row.try_get("owner_id")?;
             let project: Option<String> = row.try_get("project_id")?;
@@ -177,7 +182,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(Some((rows.len(), promoted)))
+        Ok(Some((checked, promoted, ambiguous)))
     }
 
     /// Re-check only rows whose stored text and scope rule out the other 0.1.19 candidate causes.
@@ -203,7 +208,7 @@ impl Store {
                 AND m.stale_cause IS NULL AND m.scope = 'personal' AND m.chat_id_hash IS NULL
                 AND m.updated_at = m.created_at
                 AND cardinality(tsvector_to_array(to_tsvector('english', m.title || ' ' || m.summary))) < $1
-                AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.device_id = m.device_id AND d.agent = 'hermes')
+                AND (m.save_chat_kind IS NULL OR m.save_chat_kind = 'none')
               ORDER BY m.memory_id FOR UPDATE OF m",
         )
         .bind(SAVE_DUPLICATE_MIN_LEXEMES)

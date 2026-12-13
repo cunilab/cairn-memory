@@ -207,7 +207,6 @@ pub async fn remember(
     caller: Caller,
     Json(mut body): Json<Value>,
 ) -> Result<Response, ApiError> {
-    let account = caller.account;
     let session_id = match body.get("session_id") {
         None | Some(Value::Null) => None,
         Some(Value::String(value)) => Some(value.clone()),
@@ -229,15 +228,7 @@ pub async fn remember(
         }
     };
     if body.get("items").is_some() {
-        return save_items(
-            &state,
-            &account.person_id,
-            caller.device_id.as_deref(),
-            &context,
-            session_id.as_deref(),
-            body,
-        )
-        .await;
+        return save_items(&state, &caller, &context, session_id.as_deref(), body).await;
     }
     let input: SaveInput =
         serde_json::from_value(body).map_err(|e| ApiError::invalid(e.to_string()))?;
@@ -246,11 +237,12 @@ pub async fn remember(
     let mut saved = state
         .store
         .save_from_session_with_embedding(
-            &account.person_id,
+            &caller.account.person_id,
             input,
             &context,
             caller.device_id.as_deref(),
             session_id.as_deref(),
+            caller.client,
             embedding,
         )
         .await?;
@@ -268,8 +260,7 @@ pub async fn remember(
 /// Each item is saved on its own. A bad item is one `error` result; the others still save.
 async fn save_items(
     state: &AppState,
-    person_id: &str,
-    device_id: Option<&str>,
+    caller: &Caller,
     context: &WorkContext,
     session_id: Option<&str>,
     body: Value,
@@ -295,7 +286,7 @@ async fn save_items(
     }
     let mut results = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
-        let mut result = save_item(state, person_id, device_id, context, session_id, item).await;
+        let mut result = save_item(state, caller, context, session_id, item).await;
         result.error = result.error.map(|error| format!("items[{index}]: {error}"));
         results.push(result);
     }
@@ -304,8 +295,7 @@ async fn save_items(
 
 async fn save_item(
     state: &AppState,
-    person_id: &str,
-    device_id: Option<&str>,
+    caller: &Caller,
     context: &WorkContext,
     session_id: Option<&str>,
     item: &Value,
@@ -328,7 +318,13 @@ async fn save_item(
     match state
         .store
         .save_from_session_with_embedding(
-            person_id, input, context, device_id, session_id, embedding,
+            &caller.account.person_id,
+            input,
+            context,
+            caller.device_id.as_deref(),
+            session_id,
+            caller.client.clone(),
+            embedding,
         )
         .await
     {
