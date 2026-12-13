@@ -4,8 +4,7 @@ use crate::error::{ApiError, ApiResult};
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use axum::http::header::USER_AGENT;
-use cairn_core::account::{ClientKind, parse_user_agent, version_older};
+use cairn_core::account::ClientKind;
 use cairn_core::capture::{ChatContext, WorkContext, redact_sensitive_content};
 use cairn_core::instructions::MAX_INSTRUCTION_BYTES;
 use cairn_core::memory::{Kind, Relation, Scope};
@@ -33,42 +32,11 @@ const COMMAND_RECALL_MAX_BYTES: usize = 800;
 
 /// The current request's integration, and only when the client says it is the hook.
 fn hook_agent(headers: &HeaderMap) -> Option<String> {
-    let info = headers
-        .get(USER_AGENT)
-        .and_then(|value| value.to_str().ok())
-        .and_then(parse_user_agent)?;
+    let info = super::instructions::client_info(headers)?;
     if info.kind != Some(ClientKind::Hook) {
         return None;
     }
     info.agent
-}
-
-/// One line for a hook whose Cairn client is older than this server.
-/// Hermes caches the instruction in its system prompt, so it is not reminded here.
-/// The configured text is never cut to make the line fit.
-fn update_reminder(headers: &HeaderMap, instruction: &str) -> Option<String> {
-    if instruction.is_empty() {
-        return None;
-    }
-    let info = headers
-        .get(USER_AGENT)
-        .and_then(|value| value.to_str().ok())
-        .and_then(parse_user_agent)?;
-    if info.kind != Some(ClientKind::Hook) || info.agent.as_deref() == Some("hermes") {
-        return None;
-    }
-    let client = info.version.as_deref()?;
-    if !version_older(client, crate::VERSION) {
-        return None;
-    }
-    let reminder = format!(
-        "Cairn {client} is older than the server {}. Ask the user to run cairn update.",
-        crate::VERSION
-    );
-    if instruction.len() + 1 + reminder.len() > MAX_INSTRUCTION_BYTES {
-        return None;
-    }
-    Some(reminder)
 }
 
 fn five() -> usize {
@@ -465,6 +433,11 @@ pub async fn brief(
         BriefBudget::Legacy
     };
     let mut reply = json!({"max_bytes": budget.max_bytes()});
+    let client = super::instructions::client_info(&headers);
+    let kind = client.as_ref().and_then(|info| info.kind);
+    let hermes = kind == Some(ClientKind::Hook)
+        && client.as_ref().and_then(|info| info.agent.as_deref()) == Some("hermes");
+    let version = client.as_ref().and_then(|info| info.version.as_deref());
     if context.chat.is_some() {
         reply["instructions"] = json!({
             "chat_instruction": state.store.chat_instruction().await?,
@@ -476,9 +449,14 @@ pub async fn brief(
             .effective_instructions(&account.person_id, context.project_id.as_deref())
             .await?;
         let mut session_instruction = instructions.session_instruction.text;
-        if let Some(reminder) = update_reminder(&headers, &session_instruction) {
-            session_instruction.push(' ');
-            session_instruction.push_str(&reminder);
+        // The Hermes project provider asks for just the instruction without a session id.
+        if kind == Some(ClientKind::Hook) && (!hermes || session_id.is_none() && !body.compact) {
+            super::instructions::append_update_reminder(
+                &mut session_instruction,
+                version,
+                ' ',
+                MAX_INSTRUCTION_BYTES,
+            );
         }
         reply["instructions"] = json!({
             "session_instruction": session_instruction,
@@ -514,7 +492,13 @@ pub async fn brief(
         )
         .await?;
     let hit = !brief.text.is_empty();
-    reply["brief"] = json!(brief.text);
+    let mut text = brief.text;
+    // Existing MCP clients read only this field at initialize. Gateway prefetch also reads
+    // the first chat brief, with its system-prompt instruction kept separate.
+    if !body.compact && (kind == Some(ClientKind::Mcp) || hermes && in_chat) {
+        super::instructions::append_update_reminder(&mut text, version, '\n', budget.max_bytes());
+    }
+    reply["brief"] = json!(text);
     if brief.pins_not_shown > 0 {
         reply["pins_not_shown"] = json!(brief.pins_not_shown);
     }

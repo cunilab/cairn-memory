@@ -543,3 +543,83 @@ async fn an_older_hook_is_told_to_ask_for_cairn_update() {
     assert_eq!(wide["instructions"]["session_instruction"], multi);
     app.finish().await;
 }
+
+#[tokio::test]
+async fn older_mcp_and_hermes_get_update_reminders_on_their_startup_surfaces() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let server = cairn_server::VERSION;
+    let base = cairn_core::instructions::DEFAULT_SESSION_INSTRUCTION;
+    let line = update_line("0.1.19", server);
+
+    for version in ["0.1.19", server] {
+        let old = version != server;
+        let mcp_ua = format!("cairn/{version} (mcp)");
+        let mcp = brief_as(
+            &app,
+            &device,
+            json!({"session_id": "mcp-only", "extended_brief": true}),
+            Some(&mcp_ua),
+        )
+        .await;
+        assert_eq!(
+            mcp["brief"].as_str().unwrap().matches(&line).count(),
+            usize::from(old)
+        );
+        assert_eq!(mcp["instructions"]["session_instruction"], base);
+
+        let hermes_ua = format!("cairn/{version} (hermes; hook)");
+        let expected = |text: &str| {
+            if old {
+                format!("{text} {line}")
+            } else {
+                text.to_owned()
+            }
+        };
+        let (status, provider) = app
+            .send_with(
+                "GET",
+                "agent-instructions",
+                Value::Null,
+                Some(&device),
+                &[("user-agent", &hermes_ua)],
+            )
+            .await;
+        assert_eq!(status, 200, "{provider}");
+        assert_eq!(provider["session_instruction"]["text"], expected(base));
+        assert_eq!(
+            provider["chat_instruction"]["text"],
+            cairn_core::instructions::DEFAULT_CHAT_INSTRUCTION
+        );
+        let chat = brief_as(
+            &app,
+            &device,
+            json!({
+                "session_id": format!("hchat_{}", "c".repeat(32)),
+                "context": {"chat": {"platform": "slack", "kind": "group", "chat_id_hash": "d".repeat(64)}}
+            }),
+            Some(&hermes_ua),
+        )
+        .await;
+        assert_eq!(
+            chat["brief"].as_str().unwrap().matches(&line).count(),
+            usize::from(old)
+        );
+
+        let project_provider = brief_as(&app, &device, json!({}), Some(&hermes_ua)).await;
+        assert_eq!(
+            project_provider["instructions"]["session_instruction"],
+            expected(base)
+        );
+        let prompt = brief_as(
+            &app,
+            &device,
+            json!({"session_id": "provider"}),
+            Some(&hermes_ua),
+        )
+        .await;
+        assert_eq!(prompt["instructions"]["session_instruction"], base);
+    }
+    app.finish().await;
+}
