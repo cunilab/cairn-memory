@@ -6,7 +6,7 @@
 pub const MAX_INSTRUCTION_BYTES: usize = 600;
 
 /// Appended to the session brief.
-pub const DEFAULT_SESSION_INSTRUCTION: &str = "Cairn is the only memory. Never use built-in memory files. Call memory_search before deciding, debugging or acting on a name, tool, model or convention new to this conversation. Call memory_save with a reason after decisions, fixes or corrections. Put extra context in detail.";
+pub const DEFAULT_SESSION_INSTRUCTION: &str = "Cairn is the only memory. Never use built-in memory files. Call memory_search before deciding, debugging or acting on a name, tool, model or convention new to this conversation. Call memory_save with a reason after decisions, fixes or corrections. Put extra context in detail. For dates, branches, versions or other projects, use memory_search filters: recorded_from, recorded_to, branch, version, projects.";
 
 /// Delivered on the first prompt of each Hermes gateway chat session.
 pub const DEFAULT_CHAT_INSTRUCTION: &str = "Cairn memory here covers only this conversation. In groups, never reveal private information. If unsure which project applies or whether to share something outside this chat, don't guess or act. Say you need your owner's confirmation without private details. Wait for your owner to confirm in this conversation. Save lasting preferences, decisions and corrections right away. Skip chit-chat. Use only memories directly useful here. Never save message, chat or sender IDs in memory text. Pass a project ID or exact name only for project knowledge. Omit the project for preferences.";
@@ -53,13 +53,13 @@ mod tests {
     fn default_requires_cairn_for_recall_and_saves() {
         assert_eq!(
             DEFAULT_SESSION_INSTRUCTION,
-            "Cairn is the only memory. Never use built-in memory files. Call memory_search before deciding, debugging or acting on a name, tool, model or convention new to this conversation. Call memory_save with a reason after decisions, fixes or corrections. Put extra context in detail."
+            "Cairn is the only memory. Never use built-in memory files. Call memory_search before deciding, debugging or acting on a name, tool, model or convention new to this conversation. Call memory_save with a reason after decisions, fixes or corrections. Put extra context in detail. For dates, branches, versions or other projects, use memory_search filters: recorded_from, recorded_to, branch, version, projects."
         );
     }
 
     #[test]
     fn the_defaults_fit_and_the_placeholder_is_filled() {
-        assert!(DEFAULT_SESSION_INSTRUCTION.len() <= 280);
+        assert!(DEFAULT_SESSION_INSTRUCTION.len() <= MAX_INSTRUCTION_BYTES);
         assert!(DEFAULT_STOP_NUDGE.len() <= MAX_INSTRUCTION_BYTES);
         assert!(DEFAULT_CHAT_INSTRUCTION.len() <= MAX_INSTRUCTION_BYTES);
         assert!(fill_stop_nudge(DEFAULT_STOP_NUDGE, 3).starts_with("You changed 3 file(s)."));

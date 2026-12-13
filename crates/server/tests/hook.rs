@@ -726,7 +726,7 @@ fn subagent_corrections_ignored() {
     );
 }
 
-const EXPECTED_INSTRUCTION: &str = "Cairn is the only memory. Never use built-in memory files. Call memory_search before deciding, debugging or acting on a name, tool, model or convention new to this conversation. Call memory_save with a reason after decisions, fixes or corrections. Put extra context in detail.";
+const EXPECTED_INSTRUCTION: &str = "Cairn is the only memory. Never use built-in memory files. Call memory_search before deciding, debugging or acting on a name, tool, model or convention new to this conversation. Call memory_save with a reason after decisions, fixes or corrections. Put extra context in detail. For dates, branches, versions or other projects, use memory_search filters: recorded_from, recorded_to, branch, version, projects.";
 
 fn hook_text(env: &Env, session: &str, event: &str, extra: Value) -> String {
     let output = env.run(event, &env.payload(session, extra), &[]);

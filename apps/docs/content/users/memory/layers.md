@@ -7,7 +7,7 @@ description: "See which context Cairn delivers automatically and what agents can
 
 # Recall layers
 
-L0, L1 and the rules block form the opening [session brief](../../glossary.md#session-brief). L2 delivers context as the agent works. L3 answers explicit search requests.
+L0, L1 and the rules block form the opening [session brief](../../glossary.md#session-brief). L2 delivers context as the agent works. L3 answers explicit search requests. For questions about dates, branches, versions or other projects, the default session instruction tells agents to call `memory_search` with the matching filters. Use `recorded_from` and `recorded_to` for dates, and `branch`, `version` or `projects` for the other selectors.
 
 ## Automatic recall
 
