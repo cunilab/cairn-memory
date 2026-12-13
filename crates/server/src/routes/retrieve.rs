@@ -26,6 +26,8 @@ const RECALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750
 const SENTENCE_EMBED_MAX_BYTES: usize = 240;
 /// Keeps the short inputs in a batch with less model padding on mixed-length prompts.
 const SHORT_SENTENCE_BYTES: usize = 85;
+/// Require independent title evidence for a push that has no shared lexemes.
+const PARAPHRASE_TITLE_COSINE_MIN: f32 = 0.38;
 /// Command-recall input byte bound. A longer command fact is omitted by the hook and refused here.
 const COMMAND_RECALL_MAX_BYTES: usize = 800;
 
@@ -658,7 +660,7 @@ pub async fn prompt_recall(
         let (embedding, sentences) = prompt_vectors(&state, &prompt).await;
         state
             .store
-            .prompt_recall_in(
+            .prompt_recall_with_semantics(
                 &account.person_id,
                 &body.session_id,
                 context,
@@ -666,6 +668,12 @@ pub async fn prompt_recall(
                 embedding.as_deref(),
                 &sentences,
                 hook_agent(&headers).as_deref(),
+                async |title, query| {
+                    vector(&state, title).await.is_some_and(|title| {
+                        title.iter().zip(query).map(|(a, b)| a * b).sum::<f32>()
+                            >= PARAPHRASE_TITLE_COSINE_MIN
+                    })
+                },
             )
             .await
     };

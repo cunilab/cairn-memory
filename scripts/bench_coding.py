@@ -19,8 +19,8 @@ c09 stays scored: the prompt carries the same content, and a fact stays out of
 prompt recall. PreToolUse is not scored yet.
 
 A case marked `"group": "real_use"` is reported on its own (`groups.real_use`) as well as in the
-totals; the older cases are `groups.legacy`. Real-use cases are not part of `coding_groups`, so the
-decision experiments keep their splits. A real-use case carries `expect`: the hook result at
+totals. The newer paraphrase and hard negative cases also appear in `groups.semantic`.
+`coding_groups` keeps the original `groups.legacy` cases for the decision experiments. A real-use case carries `expect`: the hook result at
 baseline (`hit`, `miss` or `empty`), the target once its plan step lands, and why. The result lists
 each case with whether its baseline expectation held.
 """
@@ -292,7 +292,7 @@ def coding_groups(spec):
     positive (non-empty gold) or weak. Within a stratum, sorted group ids alternate
     fit, holdout, fit... A stratum with fewer than two groups is current.
     """
-    questions = [question for question in spec["questions"] if question.get("group") != "real_use"]
+    questions = [question for question in spec["questions"] if question.get("group", "legacy") == "legacy"]
     parent = {question["id"]: question["id"] for question in questions}
 
     def find(item):
@@ -345,7 +345,7 @@ def coding_groups(spec):
     for members in buckets.values():
         add_group(members)
     for question in spec.get("weak_queries") or []:
-        if question.get("group") != "real_use":
+        if question.get("group", "legacy") == "legacy":
             add_group([question])
 
     strata = {}
@@ -494,7 +494,7 @@ def run(http, session, device, repo, env, git_env, exe, config, sql, embedded, s
         **_summaries(explicit, hooks, fts, grep_rows),
         "groups": {
             group: _summaries(*[[row for row in rows if row["group"] == group] for rows in (explicit, hooks, fts, grep_rows)])
-            for group in ("legacy", "real_use")
+            for group in ("legacy", "real_use", "semantic")
         },
         "real_use_cases": _real_use_cases(spec, explicit, hooks),
         "save_replies": loaded["save_replies"],

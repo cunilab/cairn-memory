@@ -292,9 +292,17 @@ def check_coding_floors(args):
         (explicit, "weak_empty_rate", args.min_legacy_weak_empty_rate, "--min-legacy-weak-empty-rate", False, "legacy"),
         (hook, "weak_empty_rate", args.min_legacy_hook_weak_empty_rate, "--min-legacy-hook-weak-empty-rate", False, "legacy"),
     )
-    if all(check[2] is None for check in checks):
+    if not args.require_semantic_hook and all(check[2] is None for check in checks):
         return
     result = json.loads(Path(args.out).read_text())
+    if args.require_semantic_hook:
+        failures = [
+            row["id"] for row in result["hook_questions"]
+            if (row["group"] == "semantic" or row["id"] == "c04")
+            and (row["bytes"] != 0 if row["weak"] else row["recall_all"] != 1.0)
+        ]
+        if failures:
+            raise SystemExit("semantic hook cases failed: " + ", ".join(failures))
     for surface, key, bound, flag, upper, group in checks:
         if bound is None:
             continue
@@ -333,6 +341,8 @@ def main():
     parser.add_argument("--min-legacy-weak-empty-rate", type=float, help="exit 1 when the 0.1.19 coding cases alone have explicit_search weak-empty rate below this (a CI gate)")
     parser.add_argument("--min-legacy-hook-weak-empty-rate", type=float, help="exit 1 when the 0.1.19 coding cases alone have hook_recall weak-empty rate below this (a CI gate)")
     parser.add_argument("--max-unauthorized-shown", type=int, help="exit 1 when coding explicit_search or hook_recall unauthorized_shown is above this (a CI gate)")
+    parser.add_argument("--require-semantic-hook", action="store_true",
+                        help="require every coding hook paraphrase hit and every hard negative empty")
     parser.add_argument("--dump-scores", help="write gold cosine and coverage per main question and the top candidate cosines per weak query "
                         "(calibration input; starts the server with CAIRN_DEBUG_SCORES=1)")
     parser.add_argument("--no-aliases", action="store_true",
@@ -2292,7 +2302,7 @@ def run_e2(http, device, context, questions, weak, holdout, ids, key_of, budget,
     ordered = [question["id"] for question in spec["questions"]] + [question["id"] for question in spec["weak_queries"]]
     for question_id in ordered:
         question = questions_by_id.get(question_id) or weak_by_id[question_id]
-        if question.get("group") == "real_use":
+        if question.get("group", "legacy") != "legacy":
             continue  # These cases are outside the frozen decision split.
         weak_row = question_id in weak_by_id
         group = by_group[question_id]

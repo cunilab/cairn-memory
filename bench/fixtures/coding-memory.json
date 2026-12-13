@@ -446,6 +446,21 @@
       "gold": [],
       "expect": {"baseline": "empty", "after": "empty", "step": 2, "why": "applies_when.commands only narrows recall and adds no command entity, so the note is never pushed for that command. Step 2 changes the save reply, not recall."},
       "hook": {"event": "PostToolUseFailure", "tool_name": "Bash", "tool_input": {"command": "make ember-sync"}, "error": "make: *** [ember-sync] Error 1"}
+    },
+    {
+      "id": "sp1",
+      "group": "semantic",
+      "kind": "paraphrase",
+      "query": "How can billing typography remain self-contained?",
+      "gold": ["time-jan"]
+    },
+    {
+      "id": "sp2",
+      "group": "semantic",
+      "kind": "paraphrase",
+      "query": "Should billing PDFs bundle typography locally?",
+      "gold": ["time-jan"],
+      "hook": {"event": "UserPromptSubmit", "prompt": "The oven is still cold after lunch. Should billing PDFs bundle typography locally?"}
     }
   ],
   "weak_queries": [
@@ -457,6 +472,11 @@
     {"id": "rw02", "query": "src/jobs/unrelated_bakery.rs", "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "src/jobs/unrelated_bakery.rs"}}},
     {"id": "lw1", "group": "real_use", "query": "settings page sidebar breakpoints and dark theme contrast", "expect": {"baseline": "empty", "after": "empty", "step": 3, "why": "A long off-topic prompt must push nothing, before and after per-sentence recall."}, "hook": {"event": "UserPromptSubmit", "prompt": "Please look at the settings page in the web console. The sidebar collapses too early on tablet widths, the toggle button overlaps the page title, and the dark theme loses contrast on disabled inputs. Fix the breakpoints, keep the existing spacing tokens, and make sure the keyboard focus ring stays visible on every control. Do not touch the API client or the routing code."}},
     {"id": "lw2", "group": "real_use", "query": "conference talk proposal email to the organisers", "expect": {"baseline": "empty", "after": "empty", "step": 3, "why": "A long off-topic prompt must push nothing, before and after per-sentence recall."}, "hook": {"event": "UserPromptSubmit", "prompt": "Draft a short email to the organisers of the autumn design conference. I would like to propose a twenty minute talk about onboarding flows for small teams, with a live walkthrough and two case studies. Mention that I can travel on Tuesday or Wednesday, that I need a projector with an HDMI input, and that my colleague Priya may join for the questions. Keep the tone friendly and professional, avoid jargon, and finish with a question about the speaker dinner and whether partners are invited."}},
-    {"id": "lw3", "group": "real_use", "query": "print shop job queue ordering by deadline", "expect": {"baseline": "empty", "after": "empty", "step": 3, "why": "A long off-topic prompt must push nothing, before and after per-sentence recall."}, "hook": {"event": "UserPromptSubmit", "prompt": "Our print shop takes orders from about forty customers. Each order becomes a job in a paper queue, and one operator picks the next job when the press is free. Lately the busy mornings pile up because posters and business cards share the same queue, and the operators argue about who goes first. Suggest a simple rule for ordering the work, maybe by deadline or by size, and explain how to present it to the staff without starting another argument. Add a table of example orders with deadlines, sizes and the order in which the press should run them."}}
+    {"id": "lw3", "group": "real_use", "query": "print shop job queue ordering by deadline", "expect": {"baseline": "empty", "after": "empty", "step": 3, "why": "A long off-topic prompt must push nothing, before and after per-sentence recall."}, "hook": {"event": "UserPromptSubmit", "prompt": "Our print shop takes orders from about forty customers. Each order becomes a job in a paper queue, and one operator picks the next job when the press is free. Lately the busy mornings pile up because posters and business cards share the same queue, and the operators argue about who goes first. Suggest a simple rule for ordering the work, maybe by deadline or by size, and explain how to present it to the staff without starting another argument. Add a table of example orders with deadlines, sizes and the order in which the press should run them."}},
+    {"id": "sw1", "group": "semantic", "query": "How can concurrent executors fairly distribute separate tasks?"},
+    {"id": "sw2", "group": "semantic", "query": "How can concurrent meeting planners reserve the same room?"},
+    {"id": "sw3", "group": "semantic", "query": "Should receipts use decorative lettering on glossy paper?"},
+    {"id": "sw4", "group": "semantic", "query": "How can library patrons stop duplicate book reservations?"},
+    {"id": "sw5", "group": "semantic", "query": "How does kitchen inventory avoid double counting goods?"}
   ]
 }

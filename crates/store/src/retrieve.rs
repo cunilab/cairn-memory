@@ -40,6 +40,10 @@ use std::collections::{HashMap, HashSet};
 const NEIGHBOUR_SEEDS: usize = 32;
 // The normal gate admits half-coverage and cosine-only hits. A push needs stronger evidence.
 const PROMPT_RELEVANCE_MIN: f32 = 0.60;
+/// A paraphrase can qualify if both its full-note cosine and its independently embedded title
+/// match. The coding gate includes a neighbouring job-scheduling question that passes this
+/// full-note threshold but fails the title check.
+const PROMPT_PARAPHRASE_COSINE_MIN: f32 = 0.41;
 /// The proven and normal cases of Memory::trust, applied before any SQL limit.
 const PUSH_TRUST: &str =
     "m.stale_cause IS NULL AND m.rank <> 'candidate' AND coalesce(u.wrong, 0) = 0";
@@ -982,6 +986,31 @@ impl Store {
         sentences: &[Sentence],
         agent: Option<&str>,
     ) -> Result<(String, bool)> {
+        self.prompt_recall_with_semantics(
+            person_id,
+            session_id,
+            context,
+            prompt,
+            vector,
+            sentences,
+            agent,
+            async |_, _| false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // semantic verification is supplied by the model-owning server
+    pub async fn prompt_recall_with_semantics(
+        &self,
+        person_id: &str,
+        session_id: &str,
+        context: WorkContext,
+        prompt: &str,
+        vector: Option<&[f32]>,
+        sentences: &[Sentence],
+        agent: Option<&str>,
+        verify_title: impl AsyncFnOnce(&str, &[f32]) -> bool,
+    ) -> Result<(String, bool)> {
         let facts = RecallFacts {
             agent: agent.map(str::to_owned),
             ..RecallFacts::default()
@@ -1002,6 +1031,7 @@ impl Store {
             .await?;
         let now = cairn_core::id::now_seconds();
         let mut ranked = Vec::new();
+        let mut paraphrase: Option<(f32, &Memory, &[f32])> = None;
         for (id, _) in &pool.fused {
             let Some(candidate) = pool.by_id.get(id) else {
                 continue;
@@ -1019,30 +1049,43 @@ impl Store {
                 .then(|| named_preference(prompt, &memory.title, &memory.summary))
                 .flatten();
             let relevance = if named.is_some() {
-                gate::relevance(&input).max(gate::ENTITY_RELEVANCE)
+                Some(gate::relevance(&input).max(gate::ENTITY_RELEVANCE))
             } else {
-                // The best of the whole prompt and each sentence the gate keeps on its own. A
-                // sentence has no entity hit: the whole prompt carries that.
-                let whole = gate::keep(&input).then(|| gate::relevance(&input));
-                let each = candidate
-                    .sentences
-                    .iter()
-                    .filter_map(|&(coverage, cosine)| {
+                let each = candidate.sentences.iter().zip(sentences).map(
+                    |(&(coverage, cosine), (_, vector))| {
                         let input = GateInput {
                             entity_hit: false,
                             coverage,
                             cosine,
                         };
+                        (input, vector.as_deref())
+                    },
+                );
+                std::iter::once((input, vector))
+                    .chain(each)
+                    .filter_map(|(input, vector)| {
+                        if input.coverage == 0.0
+                            && let (Some(cosine), Some(vector)) = (input.cosine, vector)
+                            && cosine >= PROMPT_PARAPHRASE_COSINE_MIN
+                            && paraphrase.is_none_or(|(best, ..)| cosine > best)
+                        {
+                            paraphrase = Some((cosine, memory, vector));
+                        }
                         gate::keep(&input).then(|| gate::relevance(&input))
-                    });
-                match whole.into_iter().chain(each).max_by(f32::total_cmp) {
-                    Some(best) => best,
-                    None => continue,
-                }
+                    })
+                    .max_by(f32::total_cmp)
             };
-            if relevance >= PROMPT_RELEVANCE_MIN {
+            if let Some(relevance) =
+                relevance.filter(|relevance| *relevance >= PROMPT_RELEVANCE_MIN)
+            {
                 ranked.push((relevance * (1.0 + adjust(memory, &context, now)), memory));
             }
+        }
+        if ranked.is_empty()
+            && let Some((cosine, memory, vector)) = paraphrase
+            && verify_title(&memory.title, vector).await
+        {
+            ranked.push((cosine, memory));
         }
         if ranked.is_empty() && context.chat.is_some() {
             return Ok((String::new(), false));
