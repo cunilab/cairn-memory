@@ -170,7 +170,7 @@ CHAT_TOOLS = [
           "type": ["object", "null"],
           "minProperties": 1,
           "additionalProperties": False,
-          "description": "Limits automatic recall to matching event paths, command prefixes, and agents. Each entry is at most 128 UTF-8 bytes; the object is at most 2048 bytes.",
+          "description": "Automatic recall for matching paths, command prefixes and agents. Entries <=128 UTF-8 bytes, object <=2048 bytes.",
           "properties": {
               "paths": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": True,
                         "items": {"type": "string", "maxLength": 128}},

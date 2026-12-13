@@ -36,7 +36,7 @@ fn applies_when_schema() -> Value {
         "type": ["object", "null"],
         "minProperties": 1,
         "additionalProperties": false,
-        "description": "Automatic recall for matching paths, command prefixes or agents. Entries <=128 UTF-8 bytes, object <=2048 bytes.",
+        "description": "Automatic recall for matching paths, command prefixes and agents. Entries <=128 UTF-8 bytes, object <=2048 bytes.",
         "properties": {"paths": selector_list(), "commands": selector_list(), "agents": agents},
         "examples": [{"paths":["crates/store/"],"commands":["cargo test"],"agents":["codex"]}]
     })
@@ -77,7 +77,7 @@ pub const TOOLS: [Tool; 5] = [
     },
     Tool {
         name: "memory_save",
-        description: "Save verified knowledge. Title <=10 words, ~80 chars (200 max). One-sentence summary <=30 words, ~240 chars (1000 max). Put context and an example in detail. Required reason explains why (1000 chars max). fields by kind ([] = text list): decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}. Status replaces older. supersedes=<id> replaces a version; contradicts=<id> links a conflict you cannot replace. Default scope is project in an initialized repo, otherwise personal. No secrets, logs or guesses. items takes up to 3 notes. aliases: up to 5 short questions this answers. Save preferences as personal rules.",
+        description: "Save verified knowledge. Title <=10 words, ~80 chars (200 max). One-sentence summary <=30 words, ~240 chars (1000 max). Put context and an example in detail. Required reason explains why (1000 chars max). fields by kind ([] = text list): decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}. Status replaces older. supersedes=<id> replaces a version; contradicts=<id> links a conflict you cannot replace. Default scope is project in an initialized repo, otherwise personal. No secrets, logs or guesses. items: up to 3 notes in one call. aliases: up to 5 short questions this answers. Save preferences as personal rules.",
         cli: "save",
         route: "/remember",
         schema: || {
@@ -454,7 +454,7 @@ mod tests {
         assert_eq!(top["additionalProperties"], false);
         assert_eq!(
             top["description"],
-            "Automatic recall for matching paths, command prefixes or agents. Entries <=128 UTF-8 bytes, object <=2048 bytes."
+            "Automatic recall for matching paths, command prefixes and agents. Entries <=128 UTF-8 bytes, object <=2048 bytes."
         );
         for key in ["paths", "commands", "agents"] {
             let property = &top["properties"][key];
