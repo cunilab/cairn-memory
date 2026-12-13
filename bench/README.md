@@ -1,6 +1,6 @@
 # Cairn benchmarks
 
-`scripts/bench.py` drives the real server and measures retrieval, weak-query results, latency and agent-context size. Fixtures are under `bench/fixtures/`. The script reads the sample aliases in `bench/aliases-0.1.9.md`; keep the markers and file in place. `scripts/bench_write.py` exercises capture, handoffs, digests and the save ask.
+`scripts/bench.py` drives the real server and measures retrieval, weak-query results, latency and agent-context size. Fixtures are under `bench/fixtures/`. The script reads the sample aliases in `bench/aliases-0.1.9.md`; keep the markers and file in place. `scripts/bench_write.py` exercises capture, handoffs, digests and the save ask. It checks the exact observed file list and preserves the shell-only deletion as command evidence.
 
 CI runs v2 with 2,000 distractors, a hit@5 floor of 0.65 and no weak-query hits. It also runs v1 with a hit@5 floor of 0.88. Coding suite floors, set over all cases: explicit MRR@5 0.83, recall-all@5 0.83, weak-empty 0.7778; hook MRR@5 0.70, recall-all@5 0.67, weak-empty 0.7778; unauthorized_shown 0. The nine `real_use` cases changed the denominators, so the floors were reset on purpose and rose with the 0.1.20 fixes. The 0.1.19 cases are also gated on their own at their 0.1.19 values: explicit MRR@5 0.79 and recall-all@5 0.79, hook MRR@5 0.60 and recall-all@5 0.56, weak-empty 0.6667 for both. These are fixture measurements, not a guarantee of performance on other data.
 
