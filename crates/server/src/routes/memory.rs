@@ -43,8 +43,13 @@ impl Coaching {
     /// The store's coaching and similarity hints, plus size notes.
     fn from_saved(saved: &mut Saved, title: &str, summary: &str) -> Option<Self> {
         if saved.status == Status::Held {
+            let hints = if saved.deduplicated && !saved.hints.is_empty() {
+                std::mem::take(&mut saved.hints)
+            } else {
+                vec!["Held because this save came from an automated worker session. A normal session can save it again exactly with the same reason, detail and links, or its owner can accept it in the console.".into()]
+            };
             return Some(Self {
-                hints: vec!["Held because this save came from an automated worker session. A normal session can save the same note, or its owner can accept it in the console.".into()],
+                hints,
                 improve: None,
             });
         }

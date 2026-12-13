@@ -106,8 +106,9 @@ async fn explicit_worker_saves_wait_for_a_normal_save_or_console_acceptance() {
         app.get(&format!("memories/{id}"), &owner).await["status"],
         "active"
     );
+    let detail = json!("Keep this example for later.");
     let mut same_text = rule("Round the credit before posting");
-    same_text["detail"] = json!("Keep this example for later.");
+    same_text["detail"] = detail.clone();
     let same_target = app.save(&device, same_text.clone()).await;
     let mut reason_only = same_text.clone();
     reason_only["reason"] = json!("Settlement reports use rounded credits.");
@@ -122,6 +123,7 @@ async fn explicit_worker_saves_wait_for_a_normal_save_or_console_acceptance() {
         same_target
     );
     reason_only["session_id"] = json!("interactive");
+    reason_only["detail"] = detail;
     let same_released = app.post("remember", reason_only, &device).await;
     assert_eq!(same_released["status"], "active");
     assert_eq!(same_released["id"], same_held["id"]);
@@ -166,6 +168,192 @@ async fn explicit_worker_saves_wait_for_a_normal_save_or_console_acceptance() {
     assert_eq!(
         app.get(&format!("memories/{stale_id}"), &owner).await["status"],
         "held"
+    );
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn a_normal_save_leaves_a_different_worker_correction_held() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("held-corrections").await;
+    let device = app.device(&owner, "worker-device").await;
+    app.post(
+        "observe",
+        json!({"event_id":"prompt","session_id":"worker","kind":"prompt",
+               "content":"Check the invoice pool","context":{"origin":"automation"}}),
+        &device,
+    )
+    .await;
+    for (index, (changed, replacement)) in [
+        ("supersedes", Value::Null),
+        ("supersedes", json!("different")),
+        ("contradicts", Value::Null),
+        ("detail", Value::Null),
+        ("detail", json!("Use a different example.")),
+        ("reason", json!("Normal reasoning for the correction.")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let title = format!("Receipt correction {index} {changed}");
+        let target = app.save(&device, rule(&format!("{title} original"))).await;
+        let other = app.save(&device, rule(&format!("{title} other"))).await;
+        let mut proposal = rule(&title);
+        proposal["detail"] = json!("The worker's example remains on its own note.");
+        proposal["supersedes"] = json!(target);
+        proposal["contradicts"] = json!(other);
+        let held = app
+            .post(
+                "remember",
+                json!({"session_id":"worker","items":[proposal]}),
+                &device,
+            )
+            .await;
+        let held_id = held["results"][0]["id"].as_str().expect("a held id");
+        assert_eq!(held["results"][0]["status"], "held");
+
+        let mut ordinary = proposal;
+        if replacement.is_null() {
+            ordinary.as_object_mut().unwrap().remove(changed);
+        } else if changed == "supersedes" {
+            ordinary[changed] = json!(other);
+            ordinary.as_object_mut().unwrap().remove("contradicts");
+        } else {
+            ordinary[changed] = replacement;
+        }
+        let supersedes_original = ordinary["supersedes"] == target;
+        let result = app.post("remember", ordinary, &device).await;
+        assert_eq!(result["status"], "active", "{title}: {result}");
+        assert_ne!(result["id"], held_id, "{title}: {result}");
+        assert_eq!(
+            app.get(&format!("memories/{held_id}"), &owner).await["status"],
+            "held",
+            "{title}"
+        );
+        assert_eq!(
+            app.get(&format!("memories/{target}"), &owner).await["status"],
+            if supersedes_original {
+                "superseded"
+            } else {
+                "active"
+            },
+            "{title}"
+        );
+    }
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn a_normal_batch_leaves_different_worker_duplicates_held() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("held-duplicates").await;
+    let device = app.device(&owner, "worker-device").await;
+    app.post(
+        "observe",
+        json!({"event_id":"prompt","session_id":"worker","kind":"prompt",
+               "content":"Check the receipt schedule","context":{"origin":"automation"}}),
+        &device,
+    )
+    .await;
+    let target = app
+        .save(&device, rule("Check the old receipt schedule"))
+        .await;
+    let contradiction = app
+        .save(&device, rule("Check the other receipt schedule"))
+        .await;
+    let mut proposal = rule("Use the newer receipt schedule");
+    proposal["detail"] = json!("The receipt schedule changed in July.");
+    proposal["contradicts"] = json!(target);
+    let response = app
+        .post(
+            "remember",
+            json!({"session_id":"worker","items":[proposal]}),
+            &device,
+        )
+        .await;
+    let held = response["results"][0]["id"].as_str().expect("a held id");
+    assert_eq!(response["results"][0]["status"], "held");
+
+    for (changed, replacement) in [
+        ("detail", Value::Null),
+        ("detail", json!("The receipt schedule changed in June.")),
+        (
+            "reason",
+            json!("Check the updated schedule from accounting."),
+        ),
+        ("contradicts", Value::Null),
+        ("contradicts", json!(contradiction)),
+    ] {
+        let mut ordinary = proposal.clone();
+        if replacement.is_null() {
+            ordinary.as_object_mut().unwrap().remove(changed);
+        } else {
+            ordinary[changed] = replacement;
+        }
+        let response = app
+            .post("remember", json!({"items":[ordinary]}), &device)
+            .await;
+        let result = &response["results"][0];
+        assert_eq!(result["id"], held, "{changed}: {result}");
+        assert_eq!(result["status"], "held", "{changed}: {result}");
+        assert!(
+            result["hints"]
+                .to_string()
+                .contains("same reason, detail and links"),
+            "{result}"
+        );
+        let stored = app.get(&format!("memories/{held}"), &owner).await;
+        assert_eq!(stored["status"], "held");
+        assert_eq!(stored["reason"], proposal["reason"]);
+        assert_eq!(stored["links"], json!([]));
+    }
+
+    let response = app
+        .post("remember", json!({"items":[proposal]}), &device)
+        .await;
+    assert_eq!(response["results"][0]["status"], "duplicate", "{response}");
+    assert_eq!(response["results"][0]["id"], held);
+    let stored = app.get(&format!("memories/{held}"), &owner).await;
+    assert_eq!(stored["status"], "active");
+    assert_eq!(stored["links"].as_array().unwrap().len(), 1);
+    assert_eq!(stored["links"][0]["relation"], "contradicts");
+    assert_eq!(stored["links"][0]["other"]["id"], target);
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn the_owner_can_accept_a_worker_correction_after_voting_wrong() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("held-wrong").await;
+    let device = app.device(&owner, "worker-device").await;
+    let target = app.save(&device, rule("Use the old checksum format")).await;
+    app.post(
+        "observe",
+        json!({"event_id":"prompt","session_id":"worker","kind":"prompt",
+               "content":"Check the checksum format","context":{"origin":"automation"}}),
+        &device,
+    )
+    .await;
+    let mut proposal = rule("Use the new checksum format");
+    proposal["supersedes"] = json!(target);
+    proposal["session_id"] = json!("worker");
+    let held = app.post("remember", proposal, &device).await;
+    assert_eq!(held["status"], "held");
+    let held_id = held["id"].as_str().unwrap();
+    let vote = app
+        .post("feedback", json!({"id":target,"vote":"wrong"}), &device)
+        .await;
+    assert_eq!(vote["status"], "active");
+    assert_eq!(vote["stale_cause"], "feedback");
+    app.post(&format!("memories/{held_id}/accept"), json!({}), &owner)
+        .await;
+    assert_eq!(
+        app.get(&format!("memories/{target}"), &owner).await["status"],
+        "superseded"
+    );
+    assert_eq!(
+        app.get(&format!("memories/{held_id}"), &owner).await["status"],
+        "active"
     );
     app.finish().await;
 }

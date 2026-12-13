@@ -203,7 +203,7 @@ A record hidden from normal retrieval by its owner. The row keeps its title and 
 
 ### Held
 
-A note saved or distilled from a recorded automated session, including an Orca worker. Search, automatic recall, and the dashboard leave it out. Choose Held in Memories or open it from the session page. The owner can accept it there, or a normal session can save the same note. Either action keeps the ID and makes the note active. A proposed correction takes effect on acceptance if its target still qualifies.
+A note saved or distilled from a recorded automated session, including an Orca worker. Search, automatic recall, and the dashboard leave it out. Choose Held in Memories or open it from the session page. The owner can accept it there, or a normal session can repeat the save with the same identity, reason, detail and links. Either action keeps the ID and makes the note active. A proposed correction takes effect on acceptance if its target still qualifies.
 
 ### Feedback
 

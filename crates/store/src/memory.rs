@@ -599,7 +599,10 @@ impl Store {
                 .await?;
         }
         tx.commit().await?;
-        if count_supersede && let Some(target) = superseded.filter(|target| target != &saved.id) {
+        if count_supersede
+            && saved.status != Status::Held
+            && let Some(target) = superseded.filter(|target| target != &saved.id)
+        {
             self.mark_fetched(std::slice::from_ref(&target)).await?;
             self.record_push_use(person_id, session_id, std::slice::from_ref(&target), true)
                 .await?;
@@ -1635,18 +1638,21 @@ pub(crate) async fn save_in_tx(
         .await?;
     }
     let chat_hash = new.chat_id_hash.as_ref().map(|hash| hash.as_str());
-    let pending = if !hold && new.origin == Origin::Agent {
+    let pending = if !hold && new.origin == Origin::Agent && new.supersedes.is_some() {
         sqlx::query_scalar::<_, String>(
             "SELECT memory_id FROM memories WHERE owner_id = $1 AND scope = $2
                AND coalesce(project_id, '') = coalesce($3, '') AND identity_hash = $4 AND status = 'held'
-               AND reason = $5 AND ($6::text IS NULL OR detail = $6)",
+               AND reason = $5 AND detail = $6
+               AND held_supersedes IS NOT DISTINCT FROM $7 AND held_contradicts IS NOT DISTINCT FROM $8",
         )
         .bind(person_id)
         .bind(new.scope.as_str())
         .bind(effective_project)
         .bind(held_correction_identity(&new.identity_hash))
         .bind(&new.reason)
-        .bind(new.detail.as_deref())
+        .bind(new.detail.as_deref().unwrap_or_default())
+        .bind(new.supersedes.as_deref())
+        .bind(new.contradicts.as_deref())
         .fetch_optional(&mut *tx)
         .await?
     } else {
@@ -2353,6 +2359,18 @@ async fn resolve_identity_conflict(
     if status == Status::Forgotten {
         return Err(StoreError::Conflict("forgotten".into()));
     }
+    let accepting_held = !hold && status == Status::Held && new.origin != Origin::System;
+    if accepting_held
+        && (existing.try_get::<&str, _>("reason")? != new.reason
+            || existing.try_get::<&str, _>("detail")? != new.detail.as_deref().unwrap_or_default()
+            || existing.try_get::<Option<&str>, _>("held_supersedes")? != new.supersedes.as_deref()
+            || existing.try_get::<Option<&str>, _>("held_contradicts")?
+                != new.contradicts.as_deref())
+    {
+        let mut saved = duplicate_receipt(existing.try_get("memory_id")?, status);
+        saved.hints.push("This matches a held note from an automated session. Accept it in the web console, or save it again exactly with the same reason, detail and links.".into());
+        return Ok(Some(saved));
+    }
     if new.applies_when.is_explicit() {
         let stored = applies_when_from_row(&existing)?;
         if stored != new.applies_when.stored() {
@@ -2374,7 +2392,7 @@ async fn resolve_identity_conflict(
         }
         return Ok(Some(duplicate_receipt(existing_id, status)));
     }
-    if status == Status::Held && new.origin != Origin::System {
+    if accepting_held {
         accept_held_in_tx(tx, person_id, &existing_id, None, None).await?;
         status = Status::Active;
     }
@@ -2436,7 +2454,9 @@ async fn resolve_identity_conflict(
     if !coached {
         hints.clear();
     }
-    save_links(tx, person_id, &existing_id, project_id, new).await?;
+    if !accepting_held {
+        save_links(tx, person_id, &existing_id, project_id, new).await?;
+    }
     // The reason the first save would get, from the row as it is stored now.
     let still_candidate: bool =
         sqlx::query_scalar("SELECT rank = 'candidate' FROM memories WHERE memory_id = $1")
