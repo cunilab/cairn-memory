@@ -533,10 +533,24 @@ impl Store {
             project_id =
                 resolve_chat_project(&mut *tx, person_id, work.project_id.as_deref()).await?;
         }
-        let count_supersede = matches!(
-            source,
-            SaveSource::Request(_) | SaveSource::Agent | SaveSource::StrictAgent
-        );
+        let hold = if let Some(session_id) = session_id.map(str::trim) {
+            sqlx::query_scalar(
+                "SELECT COALESCE(context->>'origin' = 'automation', false)
+                 FROM sessions WHERE person_id = $1 AND session_id = $2",
+            )
+            .bind(person_id)
+            .bind(session_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or(false)
+        } else {
+            false
+        };
+        let count_supersede = !hold
+            && matches!(
+                source,
+                SaveSource::Request(_) | SaveSource::Agent | SaveSource::StrictAgent
+            );
         let superseded = input.supersedes.clone();
         let saved = save_in_tx(
             &mut tx,
@@ -547,6 +561,7 @@ impl Store {
             device_id,
             project_id.as_deref(),
             embedding.as_deref(),
+            hold,
         )
         .await?;
         if !saved.deduplicated
@@ -1469,20 +1484,21 @@ async fn correction_row(
 async fn correction_target(
     tx: &mut PgConnection,
     person_id: &str,
-    new: &NewMemory,
+    target: Option<&str>,
+    source_scope: Scope,
     project_id: Option<&str>,
+    chat_hash: Option<&str>,
 ) -> Result<Option<Target>> {
-    let Some(target) = new.supersedes.as_deref() else {
+    let Some(target) = target else {
         return Ok(None);
     };
     // The project being written is refused before a hidden target looks missing.
     // No row lock here: project locks are taken below, in id order, after this read.
-    if new.scope == Scope::Project
+    if source_scope == Scope::Project
         && let Some(id) = project_id
     {
         crate::project::reject_archived_project(tx, id).await?;
     }
-    let chat_hash = new.chat_id_hash.as_ref().map(|hash| hash.as_str());
     let row = correction_row(tx, person_id, target, chat_hash, false)
         .await?
         .ok_or_else(|| StoreError::NotFound(format!("memory {target}")))?;
@@ -1490,7 +1506,7 @@ async fn correction_target(
     let scope: Scope = parse(&row, "scope")?;
     let target_project: Option<String> = row.try_get("project_id")?;
     let same_project = scope == Scope::Project
-        && new.scope == Scope::Project
+        && source_scope == Scope::Project
         && target_project.as_deref() == project_id;
     if owner != person_id && !same_project {
         return Err(StoreError::Forbidden(
@@ -1499,7 +1515,7 @@ async fn correction_target(
     }
     // Lock order: status place, projects, then memory rows, the same order archive uses.
     let mut project_ids: Vec<&str> = Vec::new();
-    if new.scope == Scope::Project
+    if source_scope == Scope::Project
         && let Some(id) = project_id
     {
         project_ids.push(id);
@@ -1563,6 +1579,7 @@ pub(crate) async fn save_in_tx(
     device_id: Option<&str>,
     project_id: Option<&str>,
     embedding: Option<&[f32]>,
+    hold: bool,
 ) -> Result<Saved> {
     let aliases: Vec<String> = input
         .aliases
@@ -1617,7 +1634,35 @@ pub(crate) async fn save_in_tx(
         )
         .await?;
     }
-    if let Some(target) = correction_target(tx, person_id, &new, effective_project).await? {
+    let chat_hash = new.chat_id_hash.as_ref().map(|hash| hash.as_str());
+    let pending = if !hold && new.origin == Origin::Agent {
+        sqlx::query_scalar::<_, String>(
+            "SELECT memory_id FROM memories WHERE owner_id = $1 AND scope = $2
+               AND coalesce(project_id, '') = coalesce($3, '') AND identity_hash = $4 AND status = 'held'
+               AND reason = $5 AND ($6::text IS NULL OR detail = $6)",
+        )
+        .bind(person_id)
+        .bind(new.scope.as_str())
+        .bind(effective_project)
+        .bind(held_correction_identity(&new.identity_hash))
+        .bind(&new.reason)
+        .bind(new.detail.as_deref())
+        .fetch_optional(&mut *tx)
+        .await?
+    } else {
+        None
+    };
+    if pending.is_none()
+        && let Some(target) = correction_target(
+            tx,
+            person_id,
+            new.supersedes.as_deref(),
+            new.scope,
+            effective_project,
+            chat_hash,
+        )
+        .await?
+    {
         // A reason-only correction keeps the detail, but never carries it into a wider scope.
         if new.detail.is_none()
             && target.status == Status::Active
@@ -1640,6 +1685,19 @@ pub(crate) async fn save_in_tx(
             "Library entries must not name projects, repo files or memory ids ({reason}); save it with scope project instead."
         )));
     }
+    if let Some(id) = pending {
+        accept_held_in_tx(
+            tx,
+            person_id,
+            &id,
+            new.supersedes.as_deref(),
+            new.applies_when
+                .is_explicit()
+                .then(|| new.applies_when.stored()),
+        )
+        .await?;
+        return Ok(duplicate_receipt(id, Status::Active));
+    }
     let saved = insert_memory(
         tx,
         person_id,
@@ -1649,6 +1707,7 @@ pub(crate) async fn save_in_tx(
         device_id,
         matches!(source, SaveSource::Agent | SaveSource::Request(_)),
         embedding,
+        hold,
     )
     .await?;
     if !saved.deduplicated {
@@ -1706,6 +1765,7 @@ async fn retire_identity_holder(
     Ok(false)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert_memory_row(
     tx: &mut PgConnection,
     id: &str,
@@ -1714,12 +1774,21 @@ async fn insert_memory_row(
     new: &NewMemory,
     device_id: Option<&str>,
     rank: &str,
+    hold: bool,
 ) -> Result<Option<String>> {
+    let pending = new.supersedes.as_deref().filter(|_| hold);
+    let identity = if pending.is_some() {
+        held_correction_identity(&new.identity_hash)
+    } else {
+        new.identity_hash.clone()
+    };
     Ok(sqlx::query_scalar(
         "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary, reason, fields,
                                evidence, evidence_count, evidence_hash, identity_hash,
-                               repo, repo_branch, repo_worktree, repo_commit, expires_at, origin, device_id, rank, detail, chat_id_hash, applies_here, applies_when)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, to_timestamp($18), $19, $20, $21, $22, $23, $24, $25)
+                               repo, repo_branch, repo_worktree, repo_commit, expires_at, origin, device_id, rank, detail, chat_id_hash, applies_here, applies_when,
+                               status, held_supersedes, held_identity_hash, held_contradicts)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, to_timestamp($18), $19, $20, $21, $22, $23, $24, $25,
+                 CASE WHEN $26 THEN 'held' ELSE 'active' END, $27, $28, $29)
          ON CONFLICT (owner_id, scope, (coalesce(project_id, '')), identity_hash) DO NOTHING
          RETURNING memory_id",
     )
@@ -1735,7 +1804,7 @@ async fn insert_memory_row(
     .bind(&new.evidence)
     .bind(new.evidence.len() as i32)
     .bind(&new.evidence_hash)
-    .bind(&new.identity_hash)
+    .bind(identity)
     .bind(&new.context.repo)
     .bind(&new.context.branch)
     .bind(&new.context.worktree)
@@ -1748,6 +1817,10 @@ async fn insert_memory_row(
     .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
     .bind(new.applies_here)
     .bind(new.applies_when.stored_value())
+    .bind(hold)
+    .bind(pending)
+    .bind(pending.map(|_| new.identity_hash.as_str()))
+    .bind(new.contradicts.as_deref().filter(|_| hold))
     .fetch_optional(&mut *tx)
     .await?)
 }
@@ -1926,6 +1999,7 @@ pub(crate) async fn insert_memory(
     device_id: Option<&str>,
     coach: bool,
     embedding: Option<&[f32]>,
+    hold: bool,
 ) -> Result<Saved> {
     lock_project_memory(tx, new.scope, project_id).await?;
     let project_id = if new.scope == Scope::Global || new.chat_id_hash.is_some() {
@@ -1976,6 +2050,7 @@ pub(crate) async fn insert_memory(
         new,
         device_id,
         rank.as_str(),
+        hold,
     )
     .await?
     .is_none()
@@ -1990,6 +2065,7 @@ pub(crate) async fn insert_memory(
             coach,
             &mut hints,
             &gates,
+            hold,
         )
         .await?
     {
@@ -2010,13 +2086,23 @@ pub(crate) async fn insert_memory(
         .bind(&id)
         .execute(&mut *tx)
         .await?;
-    save_links(tx, person_id, &id, project_id, new).await?;
+    if !hold {
+        save_links(tx, person_id, &id, project_id, new).await?;
+    }
     enqueue_tx(tx, JobKind::Embed, &id).await?;
-    if new.kind != Kind::Handoff {
+    if !hold && new.kind != Kind::Handoff {
         enqueue_tx(tx, JobKind::Link, &id).await?;
     }
-    if new.kind == Kind::Status {
-        supersede_older_statuses(tx, &id, new, project_id, person_id).await?;
+    if !hold && new.kind == Kind::Status {
+        supersede_older_statuses(
+            tx,
+            &id,
+            new.scope,
+            project_id,
+            new.chat_id_hash.as_ref().map(|hash| hash.as_str()),
+            person_id,
+        )
+        .await?;
     }
     if let Some(vector) = embedding
         && let Some((similar_id, title)) =
@@ -2039,10 +2125,14 @@ pub(crate) async fn insert_memory(
         }
         _ => Vec::new(),
     };
-    let suggest = share_suggestion(tx, person_id, &id, new).await?;
+    let suggest = if hold {
+        None
+    } else {
+        share_suggestion(tx, person_id, &id, new).await?
+    };
     Ok(Saved {
         id,
-        status: Status::Active,
+        status: if hold { Status::Held } else { Status::Active },
         deduplicated: false,
         hints,
         related,
@@ -2085,6 +2175,146 @@ fn not_shown_reason(
         })
 }
 
+impl Store {
+    /// The owner can accept a held save, including one distilled by the system.
+    pub async fn accept_held(&self, person_id: &str, id: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        accept_held_in_tx(&mut tx, person_id, id, None, None).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+async fn accept_held_in_tx(
+    tx: &mut PgConnection,
+    owner: &str,
+    id: &str,
+    supplied_target: Option<&str>,
+    supplied_selector: Option<Option<AppliesWhen>>,
+) -> Result<()> {
+    let row = sqlx::query(&format!(
+        "SELECT m.scope, m.kind, m.project_id, m.chat_id_hash, m.held_supersedes,
+                m.held_identity_hash, m.held_contradicts, m.applies_when, m.status
+         FROM memories m WHERE m.memory_id = $1 AND m.owner_id = $2 AND {}
+           AND (m.scope <> 'project' OR EXISTS (SELECT 1 FROM project_members
+                WHERE project_id = m.project_id AND person_id = $2))",
+        visible("m", "$2")
+    ))
+    .bind(id)
+    .bind(owner)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| StoreError::NotFound("memory".into()))?;
+    if parse::<Status>(&row, "status")? != Status::Held {
+        return Err(StoreError::Conflict("the memory is no longer held".into()));
+    }
+    let scope: Scope = parse(&row, "scope")?;
+    let kind: Kind = parse(&row, "kind")?;
+    let project: Option<&str> = row.try_get("project_id")?;
+    let chat: Option<&str> = row.try_get("chat_id_hash")?;
+    let target: Option<&str> = row.try_get("held_supersedes")?;
+    let contradicts: Option<&str> = row.try_get("held_contradicts")?;
+    if supplied_target.is_some_and(|supplied| Some(supplied) != target) {
+        return Err(StoreError::Conflict(
+            "the held note proposes a different correction".into(),
+        ));
+    }
+    if let Some(selector) = supplied_selector
+        && selector != applies_when_from_row(&row)?
+    {
+        return Err(StoreError::Conflict(
+            "applies_when differs from the stored memory".into(),
+        ));
+    }
+    if kind == Kind::Status {
+        lock_status_place(tx, scope, project, chat, owner).await?;
+    }
+    if let (Some(target), Some(identity)) = (
+        target,
+        row.try_get::<Option<&str>, _>("held_identity_hash")?,
+    ) {
+        let current = correction_target(tx, owner, Some(target), scope, project, chat).await?;
+        if let Some(project) = current
+            .as_ref()
+            .filter(|target| target.scope == Scope::Project)
+            .and_then(|target| target.project_id.as_deref())
+        {
+            sqlx::query(
+                "SELECT 1 FROM project_members WHERE project_id = $1 AND person_id = $2 FOR SHARE",
+            )
+            .bind(project)
+            .bind(owner)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| StoreError::NotFound(format!("memory {target}")))?;
+        }
+        let occupant: Option<String> = sqlx::query_scalar(
+            "SELECT memory_id FROM memories WHERE owner_id = $1 AND scope = $2
+              AND coalesce(project_id, '') = coalesce($3, '') AND identity_hash = $4 FOR UPDATE",
+        )
+        .bind(owner)
+        .bind(scope.as_str())
+        .bind(project)
+        .bind(identity)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(occupant) = occupant {
+            if occupant != target {
+                return Err(StoreError::Conflict(
+                    "the held correction matches another memory".into(),
+                ));
+            }
+            retire_identity_holder(tx, owner, scope.as_str(), project, identity, target).await?;
+        }
+    } else {
+        lock_project_memory(tx, scope, project).await?;
+    }
+    let done = sqlx::query(
+        "UPDATE memories SET status = 'active', status_changed_at = now(), updated_at = now(),
+                identity_hash = COALESCE(held_identity_hash, identity_hash),
+                held_identity_hash = NULL, held_supersedes = NULL, held_contradicts = NULL
+         WHERE memory_id = $1 AND status = 'held'",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(StoreError::Conflict("the memory is no longer held".into()));
+    }
+    for (target, relation) in [
+        (target, Relation::Supersedes),
+        (contradicts, Relation::Contradicts),
+    ] {
+        if let Some(target) = target {
+            link_tx(tx, owner, id, scope, project, target, relation).await?;
+        }
+    }
+    if kind != Kind::Handoff {
+        enqueue_tx(tx, JobKind::Link, id).await?;
+        enqueue_tx(tx, JobKind::Consolidate, id).await?;
+    }
+    if kind == Kind::Status {
+        supersede_older_statuses(tx, id, scope, project, chat, owner).await?;
+    }
+    Ok(())
+}
+
+fn held_correction_identity(identity: &str) -> String {
+    cairn_core::id::sha256_hex(&["held-correction", identity])
+}
+
+fn duplicate_receipt(id: String, status: Status) -> Saved {
+    Saved {
+        id,
+        status,
+        deduplicated: true,
+        hints: Vec::new(),
+        related: Vec::new(),
+        suggest: None,
+        not_shown: None,
+    }
+}
+
 /// The same owner, scope, effective project, and chat-hash identity returns the original ID.
 /// Forgotten rows conflict. No new row and no new job.
 ///
@@ -2101,31 +2331,27 @@ async fn resolve_identity_conflict(
     coach: bool,
     hints: &mut Vec<String>,
     gates: &[&'static str],
+    hold: bool,
 ) -> Result<Option<Saved>> {
+    let identity = if hold && new.supersedes.is_some() {
+        held_correction_identity(&new.identity_hash)
+    } else {
+        new.identity_hash.clone()
+    };
     let existing = sqlx::query(
-        "SELECT memory_id, status, origin, rank, reason, detail, applies_when FROM memories
-          WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '') AND identity_hash = $4",
+        "SELECT memory_id, status, origin, rank, reason, detail, applies_when, held_supersedes, held_contradicts FROM memories
+          WHERE owner_id = $1 AND scope = $2 AND coalesce(project_id, '') = coalesce($3, '') AND identity_hash = $4
+          FOR UPDATE",
     )
     .bind(person_id)
     .bind(new.scope.as_str())
     .bind(project_id)
-    .bind(&new.identity_hash)
+    .bind(identity)
     .fetch_one(&mut *tx)
     .await?;
     let mut status: Status = parse(&existing, "status")?;
     if status == Status::Forgotten {
         return Err(StoreError::Conflict("forgotten".into()));
-    }
-    // An agent save of the same note accepts a held row and keeps its id.
-    if status == Status::Held && new.origin != Origin::System {
-        sqlx::query(
-            "UPDATE memories SET status = 'active', status_changed_at = now(), updated_at = now()
-              WHERE memory_id = $1 AND status = 'held'",
-        )
-        .bind(existing.try_get::<String, _>("memory_id")?)
-        .execute(&mut *tx)
-        .await?;
-        status = Status::Active;
     }
     if new.applies_when.is_explicit() {
         let stored = applies_when_from_row(&existing)?;
@@ -2136,6 +2362,22 @@ async fn resolve_identity_conflict(
         }
     }
     let existing_id: String = existing.try_get("memory_id")?;
+    if hold {
+        let pending: Option<&str> = existing.try_get("held_supersedes")?;
+        let contradicts: Option<&str> = existing.try_get("held_contradicts")?;
+        if pending != new.supersedes.as_deref()
+            || (status == Status::Held && contradicts != new.contradicts.as_deref())
+        {
+            return Err(StoreError::Conflict(
+                "the held note proposes a different correction".into(),
+            ));
+        }
+        return Ok(Some(duplicate_receipt(existing_id, status)));
+    }
+    if status == Status::Held && new.origin != Origin::System {
+        accept_held_in_tx(tx, person_id, &existing_id, None, None).await?;
+        status = Status::Active;
+    }
     let coached = parse::<Origin>(&existing, "origin")? == Origin::Agent
         && parse::<Rank>(&existing, "rank")? == Rank::Candidate;
     if status == Status::Superseded && new.supersedes.is_some() {
@@ -2265,9 +2507,12 @@ async fn reinsert_changed_correction(
     if new.detail.is_none() {
         let mut successor = new.clone();
         successor.detail = Some(old_detail.to_owned());
-        insert_memory_row(tx, id, person_id, project_id, &successor, device_id, rank).await
+        insert_memory_row(
+            tx, id, person_id, project_id, &successor, device_id, rank, false,
+        )
+        .await
     } else {
-        insert_memory_row(tx, id, person_id, project_id, new, device_id, rank).await
+        insert_memory_row(tx, id, person_id, project_id, new, device_id, rank, false).await
     }
 }
 
@@ -2277,8 +2522,9 @@ async fn reinsert_changed_correction(
 async fn supersede_older_statuses(
     tx: &mut PgConnection,
     id: &str,
-    new: &NewMemory,
+    scope: Scope,
     project_id: Option<&str>,
+    chat_hash: Option<&str>,
     person_id: &str,
 ) -> Result<()> {
     // The newest status of a place replaces the older ones.
@@ -2291,9 +2537,9 @@ async fn supersede_older_statuses(
           FOR UPDATE",
     )
     .bind(id)
-    .bind(new.scope.as_str())
+    .bind(scope.as_str())
     .bind(project_id)
-    .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
+    .bind(chat_hash)
     .bind(person_id)
     .fetch_all(&mut *tx)
     .await?;
@@ -2521,6 +2767,11 @@ impl Store {
         .await?
         .ok_or_else(|| StoreError::NotFound("memory".into()))?;
         let mut old = memory_from_row(&row)?;
+        if old.status == Status::Held {
+            return Err(StoreError::Conflict(
+                "accept the held memory before rewriting it".into(),
+            ));
+        }
         if old.status == Status::Forgotten {
             return Err(StoreError::Conflict(
                 "forgotten memories cannot be rewritten".into(),
@@ -2617,6 +2868,7 @@ impl Store {
             None,
             false,
             None,
+            false,
         )
         .await?;
         if saved.deduplicated {

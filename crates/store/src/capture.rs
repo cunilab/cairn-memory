@@ -479,6 +479,7 @@ impl Store {
                 device,
                 session_project.as_deref(),
                 None,
+                automated,
             )
             .await
             {
@@ -487,16 +488,6 @@ impl Store {
                     if saved.deduplicated {
                         notes_deduplicated += 1;
                     } else {
-                        // A worker's new note is history until an agent saves the same text.
-                        if automated {
-                            sqlx::query(
-                                "UPDATE memories SET status = 'held', status_changed_at = now()
-                                  WHERE memory_id = $1 AND status = 'active'",
-                            )
-                            .bind(&saved.id)
-                            .execute(&mut *tx)
-                            .await?;
-                        }
                         notes_created += 1;
                         crate::provenance::record_output(
                             &mut tx,
@@ -595,6 +586,7 @@ impl Store {
                 device,
                 false,
                 None,
+                false,
             )
             .await
             {
@@ -899,6 +891,8 @@ async fn upsert_session<'e>(
                                   ELSE sessions.project_id END,
                 device_id = COALESCE(EXCLUDED.device_id, sessions.device_id),
                 context = sessions.context || COALESCE($4::jsonb, '{}'::jsonb) || CASE
+                    WHEN sessions.context->>'origin' = 'automation' THEN '{\"origin\":\"automation\"}'::jsonb
+                    ELSE '{}'::jsonb END || CASE
                     WHEN NOT $5 THEN '{}'::jsonb
                     WHEN sessions.context->>'capture_project_id' = $3::text OR (
                         NOT (sessions.context ? 'capture_project_id') AND NOT EXISTS (

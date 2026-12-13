@@ -224,7 +224,7 @@ Search returns a memory ID. Run `cairn get <id>` to read that record, or open **
 
 In a coding checkout the session brief brings back pins, the checkout handoff, and short entries for current status, preferences and memories that agents keep re-learning. In clients that request the separate rules block, eligible unpinned rules have up to 4,096 UTF-8 bytes after those entries. Read [how recall works](https://cunilab.github.io/cairn-memory/docs/users/memory/layers/) for delivery timing and [the host hook guide](https://cunilab.github.io/cairn-memory/docs/technical/hooks/#compaction-by-host) for how each agent restores context after compaction.
 
-Hooks can capture work and suggest saving useful notes. A note distilled from an automated session, such as an Orca worker session, stays held and out of search until an agent saves the same note. See [capture controls](https://cunilab.github.io/cairn-memory/docs/users/daily-use/#capture-controls) and [how Cairn handles corrections](https://cunilab.github.io/cairn-memory/docs/users/memory/trust/).
+Hooks can capture work and suggest saving useful notes. A note saved or distilled from a recorded automated session stays held and out of search until a normal session saves it or its owner accepts it in the console. See [capture controls](https://cunilab.github.io/cairn-memory/docs/users/daily-use/#capture-controls) and [how Cairn handles corrections](https://cunilab.github.io/cairn-memory/docs/users/memory/trust/).
 
 ### Find tools and review memories
 

@@ -42,6 +42,12 @@ struct Coaching {
 impl Coaching {
     /// The store's coaching and similarity hints, plus size notes.
     fn from_saved(saved: &mut Saved, title: &str, summary: &str) -> Option<Self> {
+        if saved.status == Status::Held {
+            return Some(Self {
+                hints: vec!["Held because this save came from an automated worker session. A normal session can save the same note, or its owner can accept it in the console.".into()],
+                improve: None,
+            });
+        }
         let mut hints = std::mem::take(&mut saved.hints);
         // A similar-memory hint asks the agent to choose, not to improve this save.
         let coaching = hints.iter().any(|hint| !hint.starts_with("Similar to "));
@@ -331,7 +337,9 @@ async fn save_item(
         Ok(mut saved) => ItemResult {
             coaching: Coaching::from_saved(&mut saved, &title, &summary),
             id: Some(saved.id),
-            status: if saved.deduplicated {
+            status: if saved.status == Status::Held {
+                "held"
+            } else if saved.deduplicated {
                 "duplicate"
             } else {
                 "saved"
@@ -701,6 +709,15 @@ pub async fn session(
 }
 
 /// Forget: the owner's memory stays, hidden from search, with its text kept.
+pub async fn accept_held(
+    State(state): State<AppState>,
+    Web(account): Web,
+    Path(id): Path<String>,
+) -> ApiResult<Value> {
+    state.store.accept_held(&account.person_id, &id).await?;
+    Ok(Json(json!({"id": id, "status": "active"})))
+}
+
 pub async fn forget(
     State(state): State<AppState>,
     caller: Caller,

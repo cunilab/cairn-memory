@@ -11,7 +11,11 @@ impl Memory {
 
         let usage = &self.usage;
         if self.status == Status::Held {
-            return (New, "held · system note".to_owned());
+            let source = match self.origin {
+                Origin::System => "system note",
+                Origin::Agent => "automated worker save",
+            };
+            return (New, format!("held · {source}"));
         }
         if (self.status == Status::Active && self.stale_cause.is_some()) || usage.wrong > 0 {
             let reason = if self.status == Status::Active

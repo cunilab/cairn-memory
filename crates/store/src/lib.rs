@@ -180,6 +180,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0037_save_provenance",
         include_str!("../../../migrations/0037_save_provenance.sql"),
     ),
+    (
+        "0038_held_corrections",
+        include_str!("../../../migrations/0038_held_corrections.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on
