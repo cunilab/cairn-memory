@@ -43,6 +43,8 @@ Seamlessly continue development across machines or teammates:
 
 ## Capture controls
 
+The Stop reminder can ask the agent to save a correction made during a conversation, including the first prompt after a resume or compaction. One bullet or number can precede an English or Indonesian correction. A line starting with “Do not” needs a correction sign or a reference back in the same prompt.
+
 Control how Cairn records development activity:
 
 - **[Automatic capture](../glossary.md#capture)**: Hooks capture prompts, code edits, and non-read-only terminal commands.

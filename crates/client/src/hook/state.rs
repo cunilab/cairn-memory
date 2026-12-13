@@ -98,13 +98,11 @@ pub struct SessionState {
     /// removes the file after seven days.
     #[serde(default)]
     pub automated: bool,
-    /// The first user prompt has been seen. Only that prompt can set `automated` from the
-    /// Orca preamble. A Grok `subagentType` event can set it on its own.
+    /// The session has started its conversation. Only its first prompt can set `automated`
+    /// from the Orca preamble. A resume or compaction also marks the conversation as started.
     #[serde(default)]
     pub saw_prompt: bool,
-    /// sha256 of the redacted first prompt since the last session end. A repeat of that
-    /// prompt is not a later instruction. Absent after a resume or compaction, so the next
-    /// prompt counts as a first prompt.
+    /// SHA-256 of the first prompt of a new session, for hosts that resend that prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_prompt: Option<String>,
     /// The first user correction this session, clipped to 95 bytes. Not set for an automated
@@ -265,7 +263,7 @@ impl Locked {
             .map_err(|error| format!("cannot write {}: {error}", self.path.display()))
     }
 
-    /// SessionEnd: the state goes. The lock file stays (another process may be waiting on it);
+    /// When there is no state to retain, the lock file stays (another process may be waiting on it);
     /// `sweep` removes it later.
     pub fn delete(self) {
         let _ = fs::remove_file(&self.path);

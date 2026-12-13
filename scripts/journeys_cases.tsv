@@ -226,14 +226,14 @@ D18-WEB-7	server::d18_web_7_apply_after_the_secret_is_gone_keeps_the_summary	C
 D18-WEB-8	server::d18_web_8_old_owner_cannot_archive	A
 D18-WEB-9	server::d18_web_9_dry_run_import_creates_nothing_until_commit	C
 D18-WEB-10	server::d18_web_10_colon_ids_stay_distinct_edges	C
-D19-EDIT-1	client::d19_edit_1_bullet_is_not_a_correction_prefix	E
+D19-EDIT-1	client::d19_edit_1_bullet_counts_after_the_initial_task	E
 D19-EDIT-2	crates/core/src/process/distill.rs::delivered_title_skips_to_next_correction	D
 D19-EDIT-3	crates/core/src/process/distill.rs::push_unique	E
 D19-EDIT-4	crates/core/src/process/distill.rs::pasted_brief_consumes_the_overflow_line	D
 D19-EDIT-5	crates/core/src/process/distill.rs::malformed_brief_json_does_not_swallow_the_next_correction	D
 D19-EDIT-6	crates/core/src/process/distill.rs::truncated_title_prefix_is_not_a_known_title	E
 D19-EDIT-7	crates/core/src/process/distill.rs::truncated_title_prefix_is_not_a_known_title	E
-D19-EDIT-8	client::d19_edit_8_english_prefix_counts_and_indonesian_does_not	E
+D19-EDIT-8	client::d19_edit_8_indonesian_prefix_counts	E
 D19-EDIT-9	crates/core/src/process/distill.rs::correction_inside_and_after_paste	E
 D19-EDIT-10	crates/core/src/process/distill.rs::correction_inside_and_after_paste	E
 D20-OPS-1	crates/server/tests/fixes.rs::forgotten_memory_rewrite_is_rejected_without_writes	B

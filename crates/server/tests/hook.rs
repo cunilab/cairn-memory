@@ -569,6 +569,7 @@ fn off_text_asks_nothing() {
     let server = fake_brief(r#"{"brief":"BRIEF","instructions":{"stop_nudge":"off"}}"#);
     let env = Env::new("ask-off", &server.url);
     env.run("SessionStart", &env.payload("s", json!({})), &[]);
+    prompt(&env, "s", "Prepare the package update", json!({}), &[]);
     prompt(&env, "s", "No, never use npm here", json!({}), &[]);
     env.edit("s", &[]);
     let reason = env.stop_reason("Stop", "s", json!({}), &[]);
@@ -588,6 +589,7 @@ fn prompt(env: &Env, session: &str, text: &str, extra: Value, envs: &[(&str, &st
 fn correction_alone_triggers_rule_ask() {
     let (_server, env) = harness("corr-alone");
     let long = format!("No, never use npm here {}", "x".repeat(120));
+    prompt(&env, "s", "Prepare the package update", json!({}), &[]);
     prompt(&env, "s", &long, json!({}), &[]);
     prompt(&env, "s", "always run bun test first", json!({}), &[]);
     let reason = env
@@ -667,6 +669,7 @@ fn correction_quote_and_max_files_stay_within_366_bytes() {
     assert!(!line.is_char_boundary(keep), "byte {keep} falls inside é");
     line.push_str(" and then some more text past the cap");
     assert!(line.len() > 95, "{} bytes", line.len());
+    prompt(&env, "s", "Prepare the package update", json!({}), &[]);
     prompt(&env, "s", &line, json!({}), &[]);
     for index in 0..64 {
         env.edit_path("s", &format!("f{index}.rs"), &[]);
@@ -700,6 +703,7 @@ fn correction_quote_and_max_files_stay_within_366_bytes() {
 #[test]
 fn subagent_corrections_ignored() {
     let (_server, env) = harness("corr-sub");
+    prompt(&env, "child", "Prepare the package update", json!({}), &[]);
     prompt(
         &env,
         "child",

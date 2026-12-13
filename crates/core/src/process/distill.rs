@@ -281,14 +281,22 @@ pub fn has_typed_line(text: &str) -> bool {
     })
 }
 
-/// Count in any prompt.
-const STRONG_PREFIXES: &[&str] = &["no,", "no ", "wrong", "that's wrong", "i told you"];
+const STRONG_PREFIXES: &[&str] = &[
+    "no,",
+    "wrong",
+    "that's wrong",
+    "i told you",
+    "i said",
+    "stop doing",
+    "jangan",
+    "bukan begitu",
+    "salah",
+    "sudah saya bilang",
+];
 
-/// Count only in a prompt that differs from the session's first.
 const DIRECTIVE_PREFIXES: &[&str] = &[
     "don't ",
     "dont ",
-    "do not ",
     "never ",
     "always ",
     "stop ",
@@ -297,67 +305,71 @@ const DIRECTIVE_PREFIXES: &[&str] = &[
     "please always ",
 ];
 
-/// Ordinary replies that share a correction prefix. Matched at the start of the line only.
 const ORDINARY_PHRASES: &[&str] = &[
     "no problem",
     "no worries",
+    "no, thanks",
+    "no, thank you",
+    "no, no problem",
     "don't worry",
     "dont worry",
     "never mind",
     "nevermind",
     "stop here",
+    "jangan khawatir",
+    "salah satu",
 ];
 
-/// A correction starts with a strong or directive prefix (lower-case, start of the line).
-/// `wrong` must end the word, so `wrongly` does not count. An ordinary reply does not either.
-/// Callers that must ignore instruction words in a first prompt use [`first_correction`].
+/// Checks a single line as a possible correction in an ongoing conversation.
 pub fn is_correction(line: &str) -> bool {
-    matches_correction(line, true)
+    first_correction(line, &[], true).is_some()
 }
 
-fn matches_correction(line: &str, directives: bool) -> bool {
-    let lower = line.trim().to_ascii_lowercase();
-    if ordinary_phrase(&lower) {
-        return false;
+fn strip_list_marker(line: &str) -> &str {
+    if let Some(line) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+        return line;
     }
-    STRONG_PREFIXES
-        .iter()
-        .any(|prefix| prefix_matches(&lower, prefix))
-        || (directives
-            && DIRECTIVE_PREFIXES
-                .iter()
-                .any(|prefix| prefix_matches(&lower, prefix)))
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0
+        && let Some(line) = line[digits..].strip_prefix(". ")
+    {
+        return line;
+    }
+    line
 }
 
-fn ordinary_phrase(lower: &str) -> bool {
-    ORDINARY_PHRASES.iter().any(|phrase| {
-        let Some(rest) = lower.strip_prefix(phrase) else {
-            return false;
-        };
-        rest.is_empty() || !rest.starts_with(|c: char| c.is_ascii_alphanumeric())
+fn prefix_matches(lower: &str, prefix: &str) -> bool {
+    lower.strip_prefix(prefix).is_some_and(|rest| {
+        prefix.ends_with([',', ' ']) || !rest.starts_with(char::is_alphanumeric)
     })
 }
 
-/// `wrong` / `that's wrong` match only when `wrong` is the whole word.
-fn prefix_matches(lower: &str, prefix: &str) -> bool {
-    let Some(rest) = lower.strip_prefix(prefix) else {
-        return false;
-    };
-    if prefix.ends_with("wrong") {
-        return rest.is_empty() || !rest.starts_with(|c: char| c.is_ascii_alphabetic());
-    }
-    true
+fn strong_correction(lower: &str) -> bool {
+    STRONG_PREFIXES
+        .iter()
+        .any(|prefix| prefix_matches(lower, prefix))
+}
+
+fn refers_back(lower: &str) -> bool {
+    lower.starts_with("again,")
+        || ((lower.starts_with("do not ") || lower.starts_with("you "))
+            && lower
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| word == "again"))
 }
 
 /// The first correction line in a prompt. Fenced code, boilerplate, a closed `<pasted>` block,
 /// and a pasted Cairn brief are skipped. A known title is skipped wherever it stands, and
-/// scanning continues. `known_titles` are already normalised. Strong openings always count.
-/// Instruction words count only when `directives` is true.
-pub fn first_correction(text: &str, known_titles: &[String], directives: bool) -> Option<String> {
+/// scanning continues. `known_titles` are already normalised. The initial task is never scanned.
+pub fn first_correction(text: &str, known_titles: &[String], ongoing: bool) -> Option<String> {
+    if !ongoing {
+        return None;
+    }
     let raw: Vec<&str> = text.lines().collect();
     let lines: Vec<String> = raw.iter().copied().map(normalize_line).collect();
     let mut index = 0;
     let mut fenced = false;
+    let mut eligible = Vec::new();
     while index < lines.len() {
         let line = &lines[index];
         if is_fence(line) {
@@ -388,12 +400,29 @@ pub fn first_correction(text: &str, known_titles: &[String], directives: bool) -
             index += 1;
             continue;
         }
-        if matches_correction(line, directives) {
-            return Some(line.clone());
+        let line = strip_list_marker(line);
+        if !is_known_title(line, known_titles) {
+            let lower = line.to_ascii_lowercase();
+            if !ORDINARY_PHRASES
+                .iter()
+                .any(|phrase| prefix_matches(&lower, phrase))
+            {
+                eligible.push((line, lower));
+            }
         }
         index += 1;
     }
-    None
+    let sign = eligible
+        .iter()
+        .any(|(_, lower)| strong_correction(lower) || refers_back(lower));
+    eligible.into_iter().find_map(|(line, lower)| {
+        (strong_correction(&lower)
+            || (sign && lower.starts_with("do not "))
+            || DIRECTIVE_PREFIXES
+                .iter()
+                .any(|prefix| prefix_matches(&lower, prefix)))
+        .then(|| line.to_owned())
+    })
 }
 
 fn normalize_line(raw: &str) -> String {
@@ -1173,6 +1202,10 @@ fn push_unique(list: &mut Vec<String>, value: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "distill/tests.rs"]
+mod correction_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::capture::{CaptureKind, WorkContext};
@@ -1351,16 +1384,15 @@ mod tests {
             "Do not call memory_save",
         ] {
             assert_eq!(first_correction(line, &[], false), None, "{line}");
+            assert!(!is_correction(line), "{line}");
+        }
+        for line in [
+            "no, dont use red-widget, use blue-widget",
+            "I told you to use pnpm",
+        ] {
+            assert_eq!(first_correction(line, &[], false), None);
             assert!(is_correction(line), "{line}");
         }
-        assert_eq!(
-            first_correction("no, dont use red-widget, use blue-widget", &[], false).as_deref(),
-            Some("no, dont use red-widget, use blue-widget")
-        );
-        assert_eq!(
-            first_correction("I told you to use pnpm", &[], false).as_deref(),
-            Some("I told you to use pnpm")
-        );
         assert_eq!(
             first_correction("don't use X", &[], true).as_deref(),
             Some("don't use X")

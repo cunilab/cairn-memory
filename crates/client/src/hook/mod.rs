@@ -572,9 +572,10 @@ impl Hook<'_> {
             }
             "PreCompact" => {
                 // Grok's fixtures send PreCompact, and it drops SessionStart output.
-                if self.agent == "grok" {
-                    self.with_state(|state| state.restore_after_compact = true);
-                }
+                self.with_state(|state| {
+                    state.saw_prompt = true;
+                    state.restore_after_compact |= self.agent == "grok";
+                });
                 if let Some(generation) = self
                     .with_state(|s| s.worked.then_some(s.generation))
                     .flatten()
@@ -771,6 +772,7 @@ impl Hook<'_> {
         };
         self.with_state(|state| {
             state.baseline_dirty = dirty;
+            state.saw_prompt |= matches!(self.payload.text("source"), Some("resume" | "compact"));
         });
         // A normal startup records the baseline and does not fetch the brief. Compaction does,
         // without taking or clearing the first-prompt claim. Grok drops this output, so the
@@ -1089,16 +1091,12 @@ impl Hook<'_> {
             if Self::env_automated() || grok_child {
                 state.automated = true;
             }
-            if let Some(hash) = prompt_hash {
-                if state.first_prompt.is_none() {
-                    state.first_prompt = Some(hash);
-                }
-                if !state.saw_prompt {
-                    state.saw_prompt = true;
-                    if worker {
-                        state.automated = true;
-                    }
-                }
+            if let Some(hash) = prompt_hash
+                && !state.saw_prompt
+            {
+                state.saw_prompt = true;
+                state.first_prompt = Some(hash);
+                state.automated |= worker;
             }
         });
     }
@@ -1128,8 +1126,8 @@ impl Hook<'_> {
                 return;
             }
             let hash = sha256_hex(&[content]);
-            let directives = state.first_prompt.as_deref() != Some(hash.as_str());
-            let Some(line) = first_correction(content, &state.delivered_titles, directives) else {
+            let ongoing = state.saw_prompt && state.first_prompt.as_deref() != Some(hash.as_str());
+            let Some(line) = first_correction(content, &state.delivered_titles, ongoing) else {
                 return;
             };
             state.correction = Some(event::clip(&line, 95));
@@ -1632,34 +1630,20 @@ impl Hook<'_> {
         if let Ok(mut locked) = Locked::open(&self.state_dir(), &self.key) {
             // Hermes ends the session at every CLI exit: a held Stop ask waits for `--resume`.
             // Grok's headless `/compact` exits here too; the next tool result still needs the flag.
-            // An automated session keeps the worker mark for this session id. `sweep` drops it.
-            let worker = locked.state.automated;
-            let keep = if let Some(ask) = locked.state.pending_stop_nudge.take() {
-                Some(SessionState {
-                    nudged: true,
-                    pending_stop_nudge: Some(ask),
-                    automated: worker,
-                    saw_prompt: worker,
+            // A resumed session keeps its prompt and worker markers. `sweep` drops them.
+            let saw_prompt = locked.state.saw_prompt || locked.state.first_prompt.is_some();
+            let pending_stop_nudge = locked.state.pending_stop_nudge.take();
+            let restore_after_compact = self.agent == "grok" && locked.state.restore_after_compact;
+            let automated = locked.state.automated;
+            if saw_prompt || automated || pending_stop_nudge.is_some() || restore_after_compact {
+                locked.state = SessionState {
+                    saw_prompt,
+                    automated,
+                    nudged: pending_stop_nudge.is_some(),
+                    pending_stop_nudge,
+                    restore_after_compact,
                     ..SessionState::default()
-                })
-            } else if self.agent == "grok" && locked.state.restore_after_compact {
-                Some(SessionState {
-                    restore_after_compact: true,
-                    automated: worker,
-                    saw_prompt: worker,
-                    ..SessionState::default()
-                })
-            } else if worker {
-                Some(SessionState {
-                    automated: true,
-                    saw_prompt: true,
-                    ..SessionState::default()
-                })
-            } else {
-                None
-            };
-            if let Some(state) = keep {
-                locked.state = state;
+                };
                 if let Err(message) = locked.save() {
                     eprintln!("cairn hook: {message}");
                 }

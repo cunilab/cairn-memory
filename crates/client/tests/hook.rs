@@ -797,6 +797,7 @@ fn hermes_stop_ask_arrives_with_the_next_prompt_once() {
     );
 
     // A correction alone is phrased the same way.
+    prompt("h2", "Review the parser.");
     prompt("h2", "No, keep the old parser for now.");
     invoke("h2", "Stop", json!({"assistant_response": "Kept it."}));
     assert!(
@@ -1465,8 +1466,7 @@ fn skipped_oversized_brief_does_not_hide_a_later_correction() {
     assert!(reason.contains(OBSERVED_CORRECTION), "{reason}");
 }
 
-/// Instruction words in the first prompt are not corrections. A later prompt, and a clear
-/// correction word, still are. A resume or compaction starts that count again.
+/// The first prompt is the task. The first prompt after resuming or compacting can correct it.
 #[test]
 fn first_prompt_instructions_are_not_corrections() {
     let server = fake();
@@ -1490,8 +1490,10 @@ fn first_prompt_instructions_are_not_corrections() {
         let reason = ask(session).expect(session);
         assert!(reason.contains(text), "{session}: {reason}");
     };
+    env.prompt("strong-no", "Prepare the widgets.");
     env.prompt("strong-no", "no, dont use red-widget, use blue-widget");
     kept("strong-no", "no, dont use red-widget, use blue-widget");
+    env.prompt("strong-told", "Prepare the packages.");
     env.prompt("strong-told", "I told you to use pnpm");
     kept("strong-told", "I told you to use pnpm");
     env.prompt("later-dont", "Prepare the harbor notes");
@@ -1533,9 +1535,8 @@ fn first_prompt_instructions_are_not_corrections() {
 
     env.prompt("resume", "hello");
     env.run("SessionEnd", &env.payload("resume", json!({})));
-    quiet("resume", "don't use X");
-    env.prompt("resume", "never edit migrations");
-    kept("resume", "never edit migrations");
+    env.prompt("resume", "don't use X");
+    kept("resume", "don't use X");
 
     let grok = "grok-compact";
     grok_hook(&env, "UserPromptSubmit", grok, json!({"prompt": "hello"}));
@@ -1547,16 +1548,8 @@ fn first_prompt_instructions_are_not_corrections() {
         grok,
         json!({"prompt": "don't use X"}),
     );
-    let skipped = grok_hook(&env, "Stop", grok, json!({}));
-    assert!(blocked(&skipped).is_none(), "{}", stderr(&skipped));
-    grok_hook(
-        &env,
-        "UserPromptSubmit",
-        grok,
-        json!({"prompt": "never edit migrations"}),
-    );
-    let reason = blocked(&grok_hook(&env, "Stop", grok, json!({}))).expect("grok later prompt");
-    assert!(reason.contains("never edit migrations"), "{reason}");
+    let reason = blocked(&grok_hook(&env, "Stop", grok, json!({}))).expect("grok resumed prompt");
+    assert!(reason.contains("don't use X"), "{reason}");
 }
 
 #[test]
@@ -1588,7 +1581,7 @@ fn first_prompt_injects_brief_and_session_end_cleans_up() {
     assert_eq!(brief.body["recent_files"], json!([]));
     assert_eq!(brief.body["extended_brief"], true);
 
-    // No work: SessionEnd closes nothing on the server and removes the state.
+    // No work: SessionEnd closes nothing on the server and retains only the conversation marker.
     env.run("SessionEnd", &env.payload("s1", json!({})));
     assert!(server.to("end").is_empty());
 
@@ -1596,19 +1589,20 @@ fn first_prompt_injects_brief_and_session_end_cleans_up() {
     assert!(injected(&env.run("SessionEnd", &env.payload("s2", json!({})))).is_none());
     assert_eq!(server.to("end").len(), 1);
     assert_eq!(server.to("end")[0].body["session_id"], "s2");
-    // The lock files stay for `sweep`; the state itself is gone.
-    let left = std::fs::read_dir(env.state_dir())
+    let states: Vec<_> = std::fs::read_dir(env.state_dir())
         .unwrap()
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .unwrap()
-                .path()
-                .extension()
-                .is_some_and(|e| e == "json")
-        })
-        .count();
-    assert_eq!(left, 0, "state files are deleted at SessionEnd");
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    assert_eq!(
+        states.len(),
+        1,
+        "only the session with a prompt retains state"
+    );
+    let state: Value = serde_json::from_slice(&std::fs::read(&states[0]).unwrap()).unwrap();
+    assert_eq!(state["saw_prompt"], true);
+    assert_eq!(state["brief_delivered"], false);
+    assert!(state.get("first_prompt").is_none());
 }
 
 #[test]
@@ -4923,7 +4917,7 @@ fn automated_mark_survives_session_end() {
         "{origins:?}"
     );
 
-    let before = hook_state_json(&env).len();
+    let before = hook_state_json(&env);
     let plain = "plain-end";
     host_prompt(
         &env,
@@ -4932,13 +4926,15 @@ fn automated_mark_survives_session_end() {
         plain,
         json!({"prompt": "Please review the harbor notes today"}),
     );
-    assert_eq!(hook_state_json(&env).len(), before + 1);
+    assert_eq!(hook_state_json(&env).len(), before.len() + 1);
     env.run("SessionEnd", &env.payload(plain, json!({})));
-    assert_eq!(
-        hook_state_json(&env).len(),
-        before,
-        "a normal session's SessionEnd deletes the state"
-    );
+    let kept = added(&before);
+    assert_eq!(kept.len(), 1, "the conversation marker survives SessionEnd");
+    let state = read(&kept[0]);
+    assert_eq!(state["saw_prompt"], true, "{state}");
+    assert_eq!(state["automated"], false, "{state}");
+    assert_eq!(state["brief_delivered"], false, "{state}");
+    assert!(state.get("first_prompt").is_none(), "{state}");
 }
 
 #[test]
@@ -6126,4 +6122,56 @@ fn claude_post_tool_use_failure_follows_the_command_warning() {
         failed.contains("Violet latch pin missing (id mem_"),
         "{failed}"
     );
+}
+
+#[test]
+fn correction_detection_keeps_logical_session_boundaries() {
+    let server = fake();
+    let env = Env::new("correction-boundaries", &server.url);
+    with_project(&env);
+    let reminder = |session: &str| blocked(&stop(&env, session, json!({})));
+    env.prompt("new", "No, use pnpm");
+    assert!(reminder("new").is_none());
+    env.prompt(
+        "new",
+        "Do not modify the fixtures.\n- Do not rename the snapshots.",
+    );
+    assert!(reminder("new").is_none());
+    env.prompt("new", "Do not change the fixtures again.");
+    assert!(
+        reminder("new")
+            .unwrap()
+            .contains("Do not change the fixtures again.")
+    );
+
+    env.prompt("resume", "Prepare the fixtures");
+    env.run("SessionEnd", &env.payload("resume", json!({})));
+    env.run(
+        "SessionStart",
+        &env.payload("resume", json!({"source": "resume"})),
+    );
+    env.prompt("resume", "1. Jangan hapus hasil pengujian");
+    assert!(
+        reminder("resume")
+            .unwrap()
+            .contains("Jangan hapus hasil pengujian")
+    );
+
+    let grok = "grok-correction-compact";
+    grok_hook(
+        &env,
+        "UserPromptSubmit",
+        grok,
+        json!({"prompt": "Prepare the fixtures"}),
+    );
+    grok_hook(&env, "PreCompact", grok, json!({"source": "manual"}));
+    grok_hook(&env, "SessionEnd", grok, json!({"reason": "shutdown"}));
+    grok_hook(
+        &env,
+        "UserPromptSubmit",
+        grok,
+        json!({"prompt": "never edit migrations"}),
+    );
+    let reason = blocked(&grok_hook(&env, "Stop", grok, json!({}))).unwrap();
+    assert!(reason.contains("never edit migrations"), "{reason}");
 }
