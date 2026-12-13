@@ -6059,7 +6059,8 @@ fn grok_host_g9_failed_command_follows_the_warning() {
     );
 }
 
-/// Grok 1.0.106 does not fire `SessionStart` or `Stop` for a subagent's own session. Its first
+/// Replay of the Grok 1.0.106 parent and child hook payloads with fixture paths and text.
+/// Grok does not fire `SessionStart` or `Stop` for a subagent's own session. Its first
 /// event is `UserPromptSubmit`, and every event it sends carries `subagentType`. The parent keeps
 /// sending events without `subagentType` after the child ended.
 /// The child is automated: its notes are held and the developer's handoff stays.
@@ -6185,6 +6186,26 @@ fn grok_subagent_child_is_automated_and_keeps_the_developer_handoff() {
         json!({"lastAssistantMessage": "Next: add a retry test for the latch"}),
     );
     run("SessionEnd", developer, json!({"reason": "shutdown"}));
+    let stored_marks: Vec<(String, Option<String>)> = server.block_on(async {
+        sqlx::query_as(
+            "SELECT session_id, context->>'origin' FROM sessions
+             WHERE person_id = $1 AND session_id IN ($2, $3)
+             ORDER BY session_id",
+        )
+        .bind(&team.owner_id)
+        .bind(child)
+        .bind(developer)
+        .fetch_all(server.store.pool())
+        .await
+        .unwrap()
+    });
+    assert_eq!(
+        stored_marks,
+        vec![
+            (child.to_owned(), Some("automation".to_owned())),
+            (developer.to_owned(), None),
+        ]
+    );
     server.distill(&team.owner_id, developer);
     server.distill(&team.owner_id, child);
 
