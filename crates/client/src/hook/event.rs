@@ -458,7 +458,7 @@ impl Tool<'_> {
         (self.name == "Read").then(|| self.file_path()).flatten()
     }
 
-    /// The structured path argument; the file itself is never read.
+    /// The structured path argument, without reading or interpreting the tool response.
     fn file_path(&self) -> Option<&str> {
         [
             "file_path",

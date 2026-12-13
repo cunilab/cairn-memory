@@ -213,8 +213,8 @@ jobs:
       - run: python3 scripts/bench.py --skip-build --out "$RUNNER_TEMP/bench-v1.json" --model-dir "$RUNNER_TEMP/cairn-minilm" --min-hit5 0.88 --max-weak-hits 0 --min-link-ratio 0.60
       # A neutral prompt takes the brief first. All-case floors use the original step 3 measurement:
       # MRR@5 and recall-all@5 minus 0.05 rounded down, the measured weak-empty rate, and zero unauthorized.
-      # The semantic cases also carry a per-case check. The 0.1.19 cases keep their own original floors.
-      - run: python3 scripts/bench.py --skip-build --coding --require-semantic-hook --out "$RUNNER_TEMP/bench-coding.json" --model-dir "$RUNNER_TEMP/cairn-minilm" --min-mrr5 0.83 --min-hook-mrr5 0.70 --min-recall-all5 0.83 --min-hook-recall-all5 0.67 --min-weak-empty-rate 0.7778 --min-hook-weak-empty-rate 0.7778 --max-unauthorized-shown 0 --min-legacy-mrr5 0.79 --min-legacy-hook-mrr5 0.60 --min-legacy-recall-all5 0.79 --min-legacy-hook-recall-all5 0.56 --min-legacy-weak-empty-rate 0.6667 --min-legacy-hook-weak-empty-rate 0.6667
+      # Paraphrases, hard negatives, and file symbol recall carry per-case checks. The 0.1.19 cases keep their own original floors.
+      - run: python3 scripts/bench.py --skip-build --coding --require-coding-cases --out "$RUNNER_TEMP/bench-coding.json" --model-dir "$RUNNER_TEMP/cairn-minilm" --min-mrr5 0.83 --min-hook-mrr5 0.70 --min-recall-all5 0.83 --min-hook-recall-all5 0.67 --min-weak-empty-rate 0.7778 --min-hook-weak-empty-rate 0.7778 --max-unauthorized-shown 0 --min-legacy-mrr5 0.79 --min-legacy-hook-mrr5 0.60 --min-legacy-recall-all5 0.79 --min-legacy-hook-recall-all5 0.56 --min-legacy-weak-empty-rate 0.6667 --min-legacy-hook-weak-empty-rate 0.6667
       - run: python3 scripts/bench_write.py --skip-build --out "$RUNNER_TEMP/bench-write.json"
       # All six planted rules must appear in the brief. A relevant overflow rule must push on each recall surface.
       - run: python3 scripts/bench.py --skip-build --lexical-only --rule-delivery --min-planted-rules 6 --min-overflow-rules 1 --out "$RUNNER_TEMP/bench-rules.json"

@@ -2642,6 +2642,21 @@ fn topic_lookups_per_session_are_capped_even_when_no_path_has_notes() {
 fn a_read_shows_the_topic_note_once_and_is_never_captured() {
     let server = fake_with(|_, request| notes_reply(request));
     let env = Env::new("hook-topic-read", &server.url);
+    std::fs::create_dir_all(env.repo.join("src")).unwrap();
+    std::fs::write(
+        env.repo.join("src/a.rs"),
+        r####"// fn comment_marker() {}
+/* Outer /* Nested */
+fn hidden_in_comment() {}
+*/
+let sample = r##"Some text ends in "#
+fn hidden_in_string() {}
+"##;
+pub fn queue_claim() { ordinary_call(); }
+pub struct Queue;
+"####,
+    )
+    .unwrap();
     let read = |path: &str| {
         let call = json!({"tool_name": "Read", "tool_input": {"file_path": path},
                           "tool_response": {"content": "x"}, "tool_use_id": path});
@@ -2653,7 +2668,75 @@ fn a_read_shows_the_topic_note_once_and_is_never_captured() {
     // The edit that follows does not repeat it, and the read itself is not a capture.
     assert!(injected(&env.edit("s1", "src/a.rs", "x")).is_none());
     assert_eq!(server.to("topic").len(), 1);
+    assert_eq!(
+        server.to("topic")[0].body["context"]["symbols"],
+        json!(["queue_claim", "Queue"])
+    );
     assert_eq!(server.to("observe").len(), 1, "only the edit is captured");
+}
+
+#[test]
+fn reads_send_only_bounded_definitions_from_small_code_files() {
+    let server = fake();
+    let env = Env::new("hook-read-contents", &server.url);
+    let busy = (0..40)
+        .map(|index| format!("fn defined_{index}() {{ private_call(); }}\n"))
+        .collect::<String>();
+    let files = [
+        ("busy.rs", busy.into_bytes()),
+        ("large.rs", format!("fn too_big() {{}}\n{}", " ".repeat(65_536)).into_bytes()),
+        ("binary.rs", b"fn binary_secret() {}\n\0".to_vec()),
+        ("notes.md", b"fn text_secret() {}".to_vec()),
+        ("sample.py", b"\"\"\"\ndef docstring_secret(): ...\n\"\"\"\nclass QueueWorker:\n    async def take_job(self): ...".to_vec()),
+        ("sample.ts", b"/*\nclass commentSecret {}\n*/\nexport interface QueueWorker {}\nexport async function takeJob() {}".to_vec()),
+    ];
+    for (path, contents) in files {
+        std::fs::write(env.repo.join(path), contents).unwrap();
+    }
+    for path in [
+        "busy.rs",
+        "large.rs",
+        "binary.rs",
+        "notes.md",
+        "missing.rs",
+        "sample.py",
+        "sample.ts",
+    ] {
+        let call = json!({"tool_name": "Read", "tool_input": {"file_path": path},
+                          "tool_response": {"content": "private_reply"}, "tool_use_id": path});
+        env.run("PostToolUse", &env.payload("s1", call));
+    }
+    let requests = server.to("topic");
+    assert_eq!(requests.len(), 7);
+    assert_eq!(
+        requests[0].body["context"]["symbols"],
+        json!(
+            (0..32)
+                .map(|index| format!("defined_{index}"))
+                .collect::<Vec<_>>()
+        )
+    );
+    for request in &requests[1..5] {
+        assert_eq!(
+            request.body["context"]["symbols"],
+            json!([]),
+            "{}",
+            request.body
+        );
+    }
+    assert_eq!(
+        requests[5].body["context"]["symbols"],
+        json!(["QueueWorker", "take_job"])
+    );
+    assert_eq!(
+        requests[6].body["context"]["symbols"],
+        json!(["QueueWorker", "takeJob"])
+    );
+    for request in requests {
+        let text = request.body.to_string();
+        assert!(!text.contains("private_call") && !text.contains("private_reply"));
+    }
+    assert!(server.to("observe").is_empty());
 }
 
 #[test]

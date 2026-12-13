@@ -26,7 +26,7 @@ const RECALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750
 const SENTENCE_EMBED_MAX_BYTES: usize = 240;
 /// Keeps the short inputs in a batch with less model padding on mixed-length prompts.
 const SHORT_SENTENCE_BYTES: usize = 85;
-/// Require independent title evidence for a push that has no shared lexemes.
+/// Require independent title evidence for a paraphrase with no shared lexemes.
 const PARAPHRASE_TITLE_COSINE_MIN: f32 = 0.38;
 /// Command-recall input byte bound. A longer command fact is omitted by the hook and refused here.
 const COMMAND_RECALL_MAX_BYTES: usize = 800;
@@ -153,6 +153,12 @@ async fn vector(state: &AppState, query: &str) -> Option<Vec<f32>> {
         Some(model) => model.query(query).await,
         None => None,
     }
+}
+
+async fn confirms_text(state: &AppState, text: &str, query: &[f32]) -> Option<bool> {
+    vector(state, text).await.map(|text| {
+        text.iter().zip(query).map(|(a, b)| a * b).sum::<f32>() >= PARAPHRASE_TITLE_COSINE_MIN
+    })
 }
 
 /// The prompt's vector, and with two or more scorable sentences each distinct sentence with its
@@ -310,13 +316,22 @@ pub async fn search(
     } else {
         state
             .store
-            .search(
+            .search_ranked(
                 &account.person_id,
                 &body.query,
                 vector.as_deref(),
                 limit,
                 budget,
                 &filter,
+                None,
+                async |title, summary, query| {
+                    let matched = confirms_text(&state, title, query).await;
+                    match (matched, summary) {
+                        // A hit already over the ordinary cosine gate can corroborate from its summary.
+                        (Some(false), Some(summary)) => confirms_text(&state, summary, query).await,
+                        _ => matched,
+                    }
+                },
             )
             .await?
     };
@@ -677,12 +692,7 @@ pub async fn prompt_recall(
                 embedding.as_deref(),
                 &sentences,
                 hook_agent(&headers).as_deref(),
-                async |title, query| {
-                    vector(&state, title).await.is_some_and(|title| {
-                        title.iter().zip(query).map(|(a, b)| a * b).sum::<f32>()
-                            >= PARAPHRASE_TITLE_COSINE_MIN
-                    })
-                },
+                async |title, query| confirms_text(&state, title, query).await.unwrap_or(false),
             )
             .await
     };

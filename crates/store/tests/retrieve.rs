@@ -1786,6 +1786,88 @@ async fn topic_ranks_a_symbol_ahead_of_a_folder_match() {
     db.finish().await;
 }
 
+#[tokio::test]
+async fn a_busy_file_keeps_its_file_note_and_best_visible_symbol_inside_the_topic_budget() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("busy-topic").await;
+    let other = db.person("private-topic").await;
+    let project = e2e_project(store, &me, "topic-busy").await;
+    let private = e2e_project(store, &other, "topic-private").await;
+    let file = "src/jobs/busy.rs";
+    let file_note = store
+        .save(
+            &me,
+            topic_save("decision", "project", "Lock before reserving a queue entry"),
+            &on_file(Some(&project), file),
+        )
+        .await
+        .unwrap();
+    let mut best = None;
+    let mut symbols = Vec::new();
+    for index in 0..12 {
+        let name = format!("busy_symbol_{index}_call");
+        symbols.push(name.clone());
+        let kind = if index == 3 { "gotcha" } else { "fact" };
+        let saved = store
+            .save(
+                &me,
+                topic_save(
+                    kind,
+                    "project",
+                    &format!("Handle queue symbol number {index}"),
+                ),
+                &WorkContext {
+                    project_id: Some(project.clone()),
+                    symbols: vec![name],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        if index == 3 {
+            best = Some(saved.id);
+        }
+    }
+    let hidden = store
+        .save(
+            &other,
+            topic_save("rule", "project", "Private project busy symbol rule"),
+            &WorkContext {
+                project_id: Some(private),
+                symbols: vec![symbols[3].clone()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project),
+        symbols,
+        ..Default::default()
+    };
+    let topic = store
+        .topic_in(&me, file, &work, Some("busy-read"), None)
+        .await
+        .unwrap();
+    let card = topic.card.as_deref().unwrap();
+    assert!(card.len() <= 300 && !card.contains(&hidden.id), "{card}");
+    assert_eq!(topic.memory_ids, [file_note.id, best.unwrap()], "{card}");
+    let repeat = store
+        .topic_in(&me, file, &work, Some("busy-read"), None)
+        .await
+        .unwrap();
+    assert!(
+        repeat
+            .memory_ids
+            .iter()
+            .all(|id| !topic.memory_ids.contains(id))
+    );
+    db.finish().await;
+}
+
 /// The same relative path in another project does not outrank this project's folder note.
 #[tokio::test]
 async fn topic_ranks_this_project_ahead_of_another_projects_file() {

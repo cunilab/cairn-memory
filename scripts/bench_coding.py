@@ -388,6 +388,7 @@ def load_suite(http, session, device, repo, git_env, sql, embedded):
                 path.write_text("\n")
     (repo / "src").mkdir(parents=True, exist_ok=True)
     (repo / "src" / "unrelated.rs").write_text("fn unused() {}\n")
+    (repo / "src/jobs/quartz_queue.rs").write_text("fn quartz_claim() {}\n")
     for name in ("feature/amber", "feature/birch"):
         if subprocess.run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{name}"], cwd=repo, env=git_env).returncode != 0:
             bench.run(["git", "branch", name], cwd=repo, env=git_env)

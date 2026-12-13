@@ -7,6 +7,7 @@ mod event;
 pub(crate) mod git;
 mod inject;
 mod outbox;
+mod read_symbols;
 mod readonly;
 mod state;
 
@@ -1223,7 +1224,7 @@ impl Hook<'_> {
                     .input_text("symbol")
                     .filter(|symbol| symbol.len() <= 200);
                 let text = symbol.map(redact_sensitive_content).unwrap_or_default();
-                self.topic(&path, &text)
+                self.topic(&path, &text, true)
             }));
         }
         if tool.is_read_only() {
@@ -1260,7 +1261,7 @@ impl Hook<'_> {
                     .map_or("", |(_, text)| text)
                     .to_owned();
                 self.capture(Some(capture))?;
-                notes.extend(self.topic(&path, &text));
+                notes.extend(self.topic(&path, &text, false));
             }
             return Ok((!notes.is_empty()).then(|| notes.join("\n")));
         }
@@ -1377,8 +1378,8 @@ impl Hook<'_> {
         (!text.is_empty() && text.len() <= inject::TOPIC_MAX_BYTES).then(|| text.to_owned())
     }
 
-    /// The note text for the first edit of `path`, within the per-session caps.
-    fn topic(&self, path: &str, tool_text: &str) -> Option<String> {
+    /// The note text for the first read or edit of `path`, within the per-session caps.
+    fn topic(&self, path: &str, tool_text: &str, read: bool) -> Option<String> {
         if matches!(self.agent, "antigravity" | "hermes") {
             return None; // The host discards context returned from PostToolUse.
         }
@@ -1407,6 +1408,21 @@ impl Hook<'_> {
                 context.symbols.push(token.to_owned());
                 if context.symbols.len() == ENTITY_CAP {
                     break;
+                }
+            }
+        }
+        if read
+            && let Some(names) = self
+                .top
+                .as_deref()
+                .and_then(|top| read_symbols::names(&top.join(path)))
+        {
+            for name in names {
+                if context.symbols.len() == ENTITY_CAP {
+                    break;
+                }
+                if !context.symbols.contains(&name) {
+                    context.symbols.push(name);
                 }
             }
         }

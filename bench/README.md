@@ -55,7 +55,7 @@ The result lists the totals, then `groups.legacy` (the 0.1.19 cases) and `groups
 
 CI floors are set over all cases: explicit MRR@5 0.83, recall-all@5 0.83, weak-empty 0.7778, and hook MRR@5 0.70, recall-all@5 0.67, weak-empty 0.7778. unauthorized_shown must be 0. Weak-empty stays at the measured rate. Each other floor is the measured rate minus 0.05, rounded down to two decimals. The new cases changed the denominators, so the hook floors and the explicit recall-all floor were reset on purpose, not lowered for the old cases. They rose with the 0.1.20 fixes. The 0.1.19 cases are also gated on their own at their 0.1.19 values: explicit MRR@5 0.79 and recall-all@5 0.79, hook MRR@5 0.60 and recall-all@5 0.56, weak-empty 0.6667 for both. This suite gates CI.
 
-The semantic hook gate checks the original zero-word paraphrase (`c04`), two new billing typography paraphrases (`sp1`, `sp2`), and five related or off-topic negatives (`sw1`–`sw5`). The new cases have their own `groups.semantic` results and count in the overall metrics. The older floor denominators in `groups.legacy` stay fixed.
+The coding gate checks `c04`, `sp1`, and `sp2` for paraphrase recall and `sw1`–`sw5` for empty results on both search and the hook. The added semantic cases have their own `groups.semantic` results and count in the totals. The older floor denominators in `groups.legacy` stay fixed. In `c10`, the Read hook must return both the file and symbol notes when the request names only the path.
 
 ## Session brief rule delivery
 

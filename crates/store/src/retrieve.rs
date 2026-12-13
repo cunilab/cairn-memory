@@ -43,7 +43,7 @@ const PROMPT_RELEVANCE_MIN: f32 = 0.60;
 /// A paraphrase can qualify if both its full-note cosine and its independently embedded title
 /// match. The coding gate includes a neighbouring job-scheduling question that passes this
 /// full-note threshold but fails the title check.
-const PROMPT_PARAPHRASE_COSINE_MIN: f32 = 0.41;
+const PARAPHRASE_COSINE_MIN: f32 = 0.41;
 /// The proven and normal cases of Memory::trust, applied before any SQL limit.
 const PUSH_TRUST: &str =
     "m.stale_cause IS NULL AND m.rank <> 'candidate' AND coalesce(u.wrong, 0) = 0";
@@ -613,10 +613,75 @@ impl Store {
         filter: &Filter,
         weights: Option<(f32, f32)>,
     ) -> Result<Cards> {
+        self.search_ranked(
+            person_id,
+            query,
+            vector,
+            limit,
+            budget,
+            filter,
+            weights,
+            async |_, _, _| None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // title confirmation is provided by the model-owning server
+    pub async fn search_ranked(
+        &self,
+        person_id: &str,
+        query: &str,
+        vector: Option<&[f32]>,
+        limit: usize,
+        budget: usize,
+        filter: &Filter,
+        weights: Option<(f32, f32)>,
+        confirm: impl AsyncFnOnce(&str, Option<&str>, &[f32]) -> Option<bool>,
+    ) -> Result<Cards> {
         let pool = self
             .candidate_pool(person_id, query, vector, filter, None, true)
             .await?;
         let mut hits = rank(&pool, filter, cairn_core::id::now_seconds(), query, weights);
+        if let Some(vector) = vector
+            && hits.iter().all(|hit| {
+                let input = gate_input(&pool, &hit.memory.id, &pool.by_id[&hit.memory.id]);
+                !input.entity_hit && input.coverage == 0.0
+            })
+            && let Some(candidate) = pool
+                .fused
+                .iter()
+                .filter_map(|(id, _)| pool.by_id.get(id))
+                .filter(|c| {
+                    c.coverage == 0.0
+                        && matches(&c.memory, filter)
+                        && cairn_core::retrieve::filter::within_selectors(&c.memory, filter)
+                        && c.cosine
+                            .is_some_and(|cosine| cosine >= PARAPHRASE_COSINE_MIN)
+                })
+                .max_by(|a, b| {
+                    a.cosine
+                        .unwrap_or_default()
+                        .total_cmp(&b.cosine.unwrap_or_default())
+                })
+            && let Some(verified) = confirm(
+                &candidate.memory.title,
+                candidate
+                    .cosine
+                    .filter(|&cosine| cosine >= gate::COSINE_STRONG)
+                    .map(|_| candidate.memory.summary.as_str()),
+                vector,
+            )
+            .await
+        {
+            hits.retain(|hit| verified && hit.memory.id == candidate.memory.id);
+            if verified && hits.is_empty() {
+                hits.push(Hit {
+                    score: gate::relevance(&gate_input(&pool, &candidate.memory.id, candidate)),
+                    memory: candidate.memory.clone(),
+                    why: cairn_core::retrieve::query::match_reason(false, false, true, None),
+                });
+            }
+        }
         hits = current_project_first(hits, filter);
         if filter.kind == Some(Kind::Handoff) {
             hits = one_handoff_per_checkout(hits);
@@ -1066,7 +1131,7 @@ impl Store {
                     .filter_map(|(input, vector)| {
                         if input.coverage == 0.0
                             && let (Some(cosine), Some(vector)) = (input.cosine, vector)
-                            && cosine >= PROMPT_PARAPHRASE_COSINE_MIN
+                            && cosine >= PARAPHRASE_COSINE_MIN
                             && paraphrase.is_none_or(|(best, ..)| cosine > best)
                         {
                             paraphrase = Some((cosine, memory, vector));
