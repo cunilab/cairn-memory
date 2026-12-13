@@ -149,7 +149,7 @@ Command warnings and failed-command cards match complete leading arguments. The 
 
 ## Compaction by host
 
-After compaction, each host that can compact receives the [restored brief](../../glossary.md#restored-brief) once. It brings back eligible pins, essentials and rules the session already saw. It starts with "Restored after compaction." When the session has observations, the handoff summary and up to five file paths follow. That card adds at most 600 bytes outside the brief budget.
+After compaction, a host that signals compaction receives the [restored brief](../../glossary.md#restored-brief) once. It brings back eligible pins, essentials and rules the session already saw. It starts with "Restored after compaction." When the session has observations, the handoff summary and up to five file paths follow. That card adds at most 600 bytes outside the brief budget.
 
 | Host | After compaction |
 | --- | --- |
@@ -158,7 +158,7 @@ After compaction, each host that can compact receives the [restored brief](../..
 | **Grok Build** | Grok sends no compact `SessionStart`. `PreCompact` arms the restored brief and prints nothing. The flag survives the compact process's `SessionEnd`. The next tool result in that session, in the same process or after a resume, delivers the restored brief once. The tool result after that one does not. |
 | **OpenCode** | The compaction hook checkpoints with `Stop`, then sends `SessionStart` with source `compact` and puts the restored brief in the compaction context. |
 | **Hermes** | Compression does not send a second `SessionStart`. The next `prefetch` returns the restored brief once, for the session that did the work. A gateway chat gets none. `on_pre_compress` checkpoints and adds nothing to the summary prompt. |
-| **Antigravity** | Compact and session-end events are not available, so there is no restored brief. |
+| **Antigravity** | The CLI can compact, but it exposes no compaction event or marker in existing hooks. See [Antigravity hook details](antigravity.md). |
 
 ```mermaid
 flowchart TD

@@ -23,6 +23,7 @@ Supply the device token on stdin. On a previously configured device, run `cairn 
 
 - **Hooks registered**: Registers `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, and `Stop` hooks.
 - **MCP permissions**: Automatically grants `mcp(cairn/*)` in `~/.gemini/antigravity-cli/settings.json`. Explicit host ask/deny rules take precedence.
+- **Compaction**: Antigravity can compact the conversation. Its hook API gives Cairn no signal to restore the session brief. [Antigravity hook events](https://antigravity.google/docs/hooks/?tab=cli#supported-events).
 - **Restart**: Restart the CLI after setup to load updated MCP schemas.
 
 See [Antigravity CLI hook details](../../technical/hooks/antigravity.md).
