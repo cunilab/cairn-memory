@@ -30,7 +30,9 @@ pub(super) fn names(path: &Path) -> Option<Vec<String>> {
         ),
         _ => return None,
     };
-    // Skip special files that may block on open. A concurrent ancestor swap requires local checkout write access and is out of scope.
+    // Skip special files that may block on open. Concurrent changes to the final file or any
+    // ancestor require local write access as the same user, who can already read those files.
+    // Such changes are out of scope.
     if !fs::symlink_metadata(path).ok()?.is_file() {
         return None;
     }

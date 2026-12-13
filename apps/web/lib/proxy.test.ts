@@ -184,12 +184,15 @@ const mutationCases: [string, Record<string, string>, number][] = [
   ["same-site fetch", { origin: consoleUrl, "sec-fetch-site": "same-site" }, 403],
   ["no browser headers", {}, 204],
   ["forwarded host", { origin: consoleUrl, "x-forwarded-host": "console.example.test, internal.test", host: "internal.test" }, 204],
+  ["forwarded default HTTPS port", { origin: consoleUrl, "x-forwarded-host": "console.example.test:443", "x-forwarded-proto": "https, http", host: "internal.test" }, 204],
+  ["HTTP origin against an HTTPS console", { origin: "http://console.example.test" }, 403],
+  ["different non-default port", { origin: "https://console.example.test:8443" }, 403],
   ["internal origin behind proxy", { origin: "https://internal.test", "x-forwarded-host": "console.example.test", host: "internal.test" }, 403],
 ];
 
 for (const [name, headers, status] of mutationCases) {
   test(`console mutations handle ${name}`, async () => {
-    const base = headers.host ? "https://internal.test" : consoleUrl;
+    const base = headers.host ? `http${headers["x-forwarded-proto"] ? "" : "s"}://internal.test` : consoleUrl;
     for (const path of ["memories/m1/accept", "auth/login", "auth/logout"]) {
       const { calls, fetchImpl } = upstream(() =>
         path === "auth/login" ? json({ token: "test", expires_at: 1100 }) : new Response(null, { status: 204 }),

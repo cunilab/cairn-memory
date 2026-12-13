@@ -108,7 +108,8 @@ impl Store {
         let rows = sqlx::query(
             "SELECT m.memory_id, m.owner_id, m.scope, m.project_id, m.kind, m.title, m.summary,
                     m.reason, m.fields, m.identity_hash, m.repo_branch,
-                    CASE WHEN m.save_chat_kind = 'none' AND m.save_agent = 'hermes' THEN NULL
+                    CASE WHEN m.save_chat_kind = 'none'
+                              AND (m.save_agent IS NULL OR m.save_agent = 'hermes') THEN NULL
                          WHEN m.save_chat_kind IS NOT NULL THEN m.save_chat_kind = 'none'
                          WHEN m.scope = 'personal' OR m.created_at < (
                              SELECT applied_at FROM schema_version WHERE version = '0023_hermes_chat')
@@ -207,7 +208,7 @@ impl Store {
         let rows = sqlx::query(
             "SELECT m.memory_id, m.kind, m.title, m.summary, m.reason, m.fields,
                     (m.save_chat_kind IS NOT DISTINCT FROM 'none'
-                        AND m.save_agent IS NOT DISTINCT FROM 'hermes') AS ambiguous
+                        AND (m.save_agent IS NULL OR m.save_agent = 'hermes')) AS ambiguous
                FROM memories m
               WHERE m.origin = 'agent' AND m.rank = 'candidate' AND m.status = 'active'
                 AND m.stale_cause IS NULL AND m.scope = 'personal' AND m.chat_id_hash IS NULL

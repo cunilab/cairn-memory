@@ -47,7 +47,8 @@ function sameOriginMutation(request: Request): boolean {
   const origin = request.headers.get("origin");
   if (origin === null) return true;
   try {
-    return new URL(origin).host === consoleHost(request).toLowerCase();
+    const proto = first(request.headers.get("x-forwarded-proto")) ?? new URL(request.url).protocol.slice(0, -1);
+    return new URL(origin).origin === new URL(`${proto}://${consoleHost(request)}`).origin;
   } catch {
     return false;
   }
