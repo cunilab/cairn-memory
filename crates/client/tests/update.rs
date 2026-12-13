@@ -224,7 +224,7 @@ fn update_points_the_installed_hook_commands_at_the_new_executable() {
         serde_json::json!(["mcp__cairn"])
     );
     let warning = &settings["hooks"]["PreToolUse"][0];
-    assert_eq!(warning["matcher"], "Bash");
+    assert_eq!(warning["matcher"], "Bash|mcp__cairn__memory_save");
     let command = warning["hooks"][0]["command"].as_str().unwrap();
     assert!(command.starts_with(&format!("{} hook PreToolUse ", copy.display())));
     assert!(command.ends_with(" --keep-native-memory"));
