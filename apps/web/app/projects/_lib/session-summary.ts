@@ -1,6 +1,8 @@
-/** Summary line above the sessions table: "N sessions, M with a handoff, K with saves" */
-export function summaryLine(total: number, withHandoff: number, withSaves: number): string {
-  return `${total} sessions, ${withHandoff} with a handoff, ${withSaves} with saves`;
+/** Summary line above the sessions table, with the current filter. */
+export function summaryLine(total: number, withHandoff: number, withSaves: number, showNoActivity: boolean): string {
+  const included = showNoActivity ? " (includes sessions with no activity)" : " with activity";
+  const noun = total === 1 ? "session" : "sessions";
+  return `${total} ${noun}${included}, ${withHandoff} with a handoff, ${withSaves} with saves`;
 }
 
 /** Whether the session has saves (notes created during distill or saves during the session). */

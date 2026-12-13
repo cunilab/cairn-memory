@@ -595,7 +595,7 @@ async fn brief_session_keeps_recent_files_across_captures() {
     };
     let files = vec!["src/a.rs".to_owned(), "password=hunter2".to_owned()];
     db.store
-        .record_session_files(&me, "s1", &work, &files)
+        .record_session_files(&me, "s1", &work, &files, None)
         .await
         .unwrap();
     db.store

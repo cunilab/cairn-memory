@@ -242,6 +242,7 @@ impl Store {
         session_id: &str,
         work: &WorkContext,
         recent_files: &[String],
+        project_id: Option<&str>,
     ) -> Result<()> {
         if session_id.trim().is_empty() {
             return Err(StoreError::Validation(
@@ -259,7 +260,7 @@ impl Store {
             session_id,
             &redact_work_context(work),
             SessionTouch {
-                project_id: None,
+                project_id,
                 recent_files: &files,
                 pending: false,
                 device_id: None,
@@ -894,7 +895,8 @@ async fn upsert_session<'e>(
          VALUES ($1, $2, $3, COALESCE($4::jsonb, '{}'::jsonb) || CASE WHEN $5 THEN jsonb_build_object('capture_project_id', $3::text) ELSE '{}'::jsonb END,
                  CASE WHEN $5 THEN now() END, $6)
          ON CONFLICT (person_id, session_id) DO UPDATE
-            SET project_id = COALESCE(EXCLUDED.project_id, sessions.project_id),
+            SET project_id = CASE WHEN $5 THEN COALESCE(EXCLUDED.project_id, sessions.project_id)
+                                  ELSE sessions.project_id END,
                 device_id = COALESCE(EXCLUDED.device_id, sessions.device_id),
                 context = sessions.context || COALESCE($4::jsonb, '{}'::jsonb) || CASE
                     WHEN NOT $5 THEN '{}'::jsonb

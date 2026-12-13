@@ -72,6 +72,7 @@ export function SessionInspector() {
           <TabsTrigger value="fixes">Related fixes</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="space-y-2 text-sm">
+          {report.session.no_activity ? <p>No activity</p> : null}
           <p>Started <Time value={report.session.started_at} /></p>
           <p>Ended <Time value={report.session.ended_at} /></p>
           <p>Branch {report.session.branch ?? "—"}</p>

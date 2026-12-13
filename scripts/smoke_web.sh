@@ -590,16 +590,23 @@ curl -fsS -H 'content-type: application/json' \
   -H "authorization: Bearer ${device_token}" \
   -d "{\"event_id\":\"evt-listed-session\",\"session_id\":\"web-listed-session\",\"kind\":\"prompt\",\"content\":\"listed on the project\",\"context\":{\"project_id\":\"${project_id}\",\"repository\":\"cairn-demo\"}}" \
   "${api}/cairn-memory/observe" >/dev/null
+curl -fsS -H 'content-type: application/json' \
+  -H "authorization: Bearer ${device_token}" \
+  -d "{\"session_id\":\"web-brief-only\",\"context\":{\"project_id\":\"${project_id}\",\"branch\":\"brief-only\"}}" \
+  "${api}/cairn-memory/session/brief" >/dev/null
 sessions_body="$workdir/sessions.body"
-curl -fsS -o "$sessions_body" -b "$owner_jar" "${web}/api/cairn/projects/${project_id}/sessions?days=30"
-SESSIONS="$sessions_body" python3 - <<'PY'
-import json, os
-text = open(os.environ["SESSIONS"], encoding="utf-8").read()
-rows = json.loads(text)
-assert isinstance(rows, list), rows
-assert text.count("web-listed-session") == 1, text
-assert [row["session_id"] for row in rows].count("web-listed-session") == 1, rows
+for include in false true; do
+  curl -fsS -o "$sessions_body" -b "$owner_jar" "${web}/api/cairn/projects/${project_id}/sessions?days=30&include_no_activity=$include"
+  python3 - "$sessions_body" "$include" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    rows = json.load(stream)
+listed = [row["no_activity"] for row in rows if row["session_id"] == "web-listed-session"]
+brief = [row["no_activity"] for row in rows if row["session_id"] == "web-brief-only"]
+assert listed == [False], rows
+assert brief == ([True] if sys.argv[2] == "true" else []), rows
 PY
+done
 (
   cd apps/web
   node <<'JS'

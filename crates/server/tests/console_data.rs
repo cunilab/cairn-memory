@@ -1054,3 +1054,84 @@ async fn held_notes_stay_off_the_default_list_until_the_held_filter() {
     assert!(stats["memories"]["by_status"].get("held").is_none());
     app.finish().await;
 }
+
+#[tokio::test]
+async fn brief_only_project_sessions_can_be_hidden_without_losing_the_row() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("empty-session").await;
+    let device = app.device(&admin, "session-device").await;
+    let project = app
+        .project(&device, "https://example.test/e2e/sessions")
+        .await;
+    let list = format!("projects/{project}/sessions");
+    let context = json!({"project_id": project, "branch": "main"});
+    for session in ["empty", "active", "saved-only"] {
+        app.post(
+            "session/brief",
+            json!({"session_id": session, "context": context}),
+            &device,
+        )
+        .await;
+    }
+    app.post("session/end", json!({"session_id": "empty"}), &device)
+        .await;
+    app.post(
+        "observe",
+        json!({
+            "event_id": "active-prompt", "session_id": "active", "kind": "prompt",
+            "context": context, "content": "How should the ledger record credits?"
+        }),
+        &device,
+    )
+    .await;
+    let mut note = rule("Always record the ledger credit");
+    note["context"] = context;
+    note["session_id"] = json!("saved-only");
+    app.save(&device, note).await;
+
+    let all = app
+        .get(&format!("{list}?include_no_activity=true"), &admin)
+        .await;
+    let flags: std::collections::BTreeMap<_, _> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["session_id"].as_str().unwrap(),
+                row["no_activity"].as_bool(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            ("active", Some(false)),
+            ("empty", Some(true)),
+            ("saved-only", Some(false))
+        ]
+        .into()
+    );
+    let active = app
+        .get(&format!("{list}?include_no_activity=false"), &admin)
+        .await;
+    assert_eq!(active.as_array().unwrap().len(), 2);
+    assert!(
+        active
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["no_activity"] == false)
+    );
+    let inspection = app
+        .get(
+            &format!(
+                "memories/session?person_id={}&session_id=empty",
+                all.as_array().unwrap()[0]["person_id"].as_str().unwrap()
+            ),
+            &admin,
+        )
+        .await;
+    assert_eq!(inspection["session"]["no_activity"], true);
+    app.finish().await;
+}

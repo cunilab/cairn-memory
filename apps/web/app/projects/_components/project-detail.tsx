@@ -67,6 +67,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const [projectData, setData] = useState<Loaded | null>(null);
   const [sessions, setSessions] = useState<SessionReport[] | null>(null);
   const [sessionsError, setSessionsError] = useState(false);
+  const [showNoActivity, setShowNoActivity] = useState(false);
   const data = projectData ? { ...projectData, sessions } : null;
   const [error, setError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -128,7 +129,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   useEffect(() => {
     let cancelled = false;
     const expected = generation.current;
-    cairn<SessionReport[]>(`${path}/sessions?days=30`)
+    cairn<SessionReport[]>(`${path}/sessions?days=30&include_no_activity=${showNoActivity}`)
       .then((result) => {
         if (!cancelled && generation.current === expected) { setSessions(result); setSessionsError(false); }
       })
@@ -138,7 +139,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
         else setSessionsError(true);
       });
     return () => { cancelled = true; };
-  }, [path, router, attempt]);
+  }, [path, router, attempt, showNoActivity]);
 
   const submit = useCallback(
     async (write: () => Promise<unknown>, success: string) => {
@@ -342,14 +343,14 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 empty={<p className="p-6 text-sm text-muted-foreground">Nothing is stale in this project.</p>}
               />
             ) : null}
-            {sessionsError ? <ErrorAlert message="Sessions could not be loaded." /> : data.sessions ? <ProjectSessions sessions={data.sessions} initialFilter={branchFilter} recent /> : <LoadingBlock label="Loading sessions…" />}
+            {sessionsError ? <ErrorAlert message="Sessions could not be loaded." /> : data.sessions ? <ProjectSessions sessions={data.sessions} initialFilter={branchFilter} showNoActivity={showNoActivity} onShowNoActivityChange={setShowNoActivity} recent /> : <LoadingBlock label="Loading sessions…" />}
           </TabsContent>
           <TabsContent value="memories">
             <MemoryTable projectId={projectId} />
           </TabsContent>
           <TabsContent value="sessions" className="space-y-6">
             <ProjectBranches branches={data.branches} />
-            {sessionsError ? <ErrorAlert message="Sessions could not be loaded." /> : data.sessions ? <ProjectSessions sessions={data.sessions} initialFilter={branchFilter} /> : <LoadingBlock label="Loading sessions…" />}
+            {sessionsError ? <ErrorAlert message="Sessions could not be loaded." /> : data.sessions ? <ProjectSessions sessions={data.sessions} initialFilter={branchFilter} showNoActivity={showNoActivity} onShowNoActivityChange={setShowNoActivity} /> : <LoadingBlock label="Loading sessions…" />}
           </TabsContent>
           <TabsContent value="settings" className="space-y-6">
             <DataTable

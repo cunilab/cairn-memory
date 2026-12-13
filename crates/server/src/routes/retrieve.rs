@@ -421,7 +421,16 @@ pub async fn brief(
         validate_chat_session(session_id, context.chat.as_ref())?;
         state
             .store
-            .record_session_files(&account.person_id, session_id, &context, &body.recent_files)
+            .record_session_files(
+                &account.person_id,
+                session_id,
+                &context,
+                &body.recent_files,
+                resolved
+                    .project_id
+                    .as_deref()
+                    .filter(|_| context.chat.is_none()),
+            )
             .await?;
     }
     let check = match (&context.project_id, &context.branch) {
