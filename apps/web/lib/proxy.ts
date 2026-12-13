@@ -37,6 +37,22 @@ const AGENT_PREFIX = "/agent";
 
 const first = (value: string | null): string | null => value?.split(",")[0].trim() || null;
 
+function consoleHost(request: Request): string {
+  return first(request.headers.get("x-forwarded-host")) ?? first(request.headers.get("host")) ?? new URL(request.url).host;
+}
+
+function sameOriginMutation(request: Request): boolean {
+  const site = request.headers.get("sec-fetch-site");
+  if (site !== null && site !== "same-origin") return false;
+  const origin = request.headers.get("origin");
+  if (origin === null) return true;
+  try {
+    return new URL(origin).host === consoleHost(request).toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 const isLoopback = (host: string): boolean => /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$/.test(host);
 
 /**
@@ -46,7 +62,7 @@ const isLoopback = (host: string): boolean => /^(localhost|127\.\d+\.\d+\.\d+|\[
  */
 export function forwardedHeaders(request: Request): Record<string, string> {
   const url = new URL(request.url);
-  const host = first(request.headers.get("x-forwarded-host")) ?? first(request.headers.get("host")) ?? url.host;
+  const host = consoleHost(request);
   if (isLoopback(host)) return {};
   const proto = first(request.headers.get("x-forwarded-proto")) ?? url.protocol.replace(":", "");
   return { "x-forwarded-host": host, "x-forwarded-proto": proto, "x-forwarded-prefix": AGENT_PREFIX };
@@ -102,6 +118,10 @@ export async function handleProxy(
   fetchImpl: typeof fetch = fetch,
   nowSeconds: number = Math.floor(Date.now() / 1000),
 ): Promise<Response> {
+  const readOnly = request.method === "GET" || request.method === "HEAD";
+  if (!readOnly && !sameOriginMutation(request)) {
+    return Response.json({ code: "cross_origin" }, { status: 403 });
+  }
   const target = upstreamPath(path);
   if (target === null) {
     return Response.json({ error: "path not allowed", code: "path_not_allowed" }, { status: 400 });
@@ -114,7 +134,7 @@ export async function handleProxy(
   if (token) headers.set("authorization", `Bearer ${token}`);
   const secure = (first(request.headers.get("x-forwarded-proto")) ?? new URL(request.url).protocol.replace(":", "")) === "https";
 
-  const rawBody = request.method === "GET" || request.method === "HEAD" ? undefined : await request.text();
+  const rawBody = readOnly ? undefined : await request.text();
   let upstream: Response;
   try {
     upstream = await fetchImpl(upstreamUrl(apiUrl, target, new URL(request.url).search), {

@@ -11,6 +11,7 @@ description: "Account and device credentials, project visibility and data handli
 
 - **Bootstrap**: The first registered account becomes the sole administrator. Open signups are disabled.
 - **Humans**: Web console users authenticate via cookie-backed sessions. Passwords are hashed with Argon2. Resetting a password revokes active web sessions without invalidating device tokens.
+- **Console mutations**: For requests other than GET and HEAD, the console checks any `Origin` header against its public host, using the forwarded host behind a reverse proxy. Any `Sec-Fetch-Site` header must be `same-origin`. The console returns 403 `cross_origin` if a check fails. Login and logout use this rule too. Scripts and curl can omit both headers.
 - **Role separation**: Account administration, audit viewing, and Fixes management require an administrator session.
 
 ## Device tokens

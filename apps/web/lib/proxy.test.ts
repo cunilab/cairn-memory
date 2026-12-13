@@ -174,3 +174,34 @@ test("a body goes through on POST and a null-body status stays empty", async () 
   assert.equal(calls[0].init.body, '{"deviceId":"d"}');
   assert.equal(sent(calls[0]).get("content-type"), "application/json");
 });
+
+const consoleUrl = "https://console.example.test";
+const mutationCases: [string, Record<string, string>, number][] = [
+  ["same origin", { origin: consoleUrl, "sec-fetch-site": "same-origin" }, 204],
+  ["foreign origin", { origin: "https://foreign.test" }, 403],
+  ["sibling origin", { origin: "https://other.example.test" }, 403],
+  ["opaque origin", { origin: "null" }, 403],
+  ["same-site fetch", { origin: consoleUrl, "sec-fetch-site": "same-site" }, 403],
+  ["no browser headers", {}, 204],
+  ["forwarded host", { origin: consoleUrl, "x-forwarded-host": "console.example.test, internal.test", host: "internal.test" }, 204],
+  ["internal origin behind proxy", { origin: "https://internal.test", "x-forwarded-host": "console.example.test", host: "internal.test" }, 403],
+];
+
+for (const [name, headers, status] of mutationCases) {
+  test(`console mutations handle ${name}`, async () => {
+    const base = headers.host ? "https://internal.test" : consoleUrl;
+    for (const path of ["memories/m1/accept", "auth/login", "auth/logout"]) {
+      const { calls, fetchImpl } = upstream(() =>
+        path === "auth/login" ? json({ token: "test", expires_at: 1100 }) : new Response(null, { status: 204 }),
+      );
+      const request = new Request(`${base}/api/cairn/${path}`, { method: "POST", headers, body: "{}" });
+      const response = await handleProxy(request, path.split("/"), API, fetchImpl, 1000);
+      assert.equal(response.status, status === 204 && path === "auth/login" ? 200 : status, path);
+      if (status === 403) {
+        assert.deepEqual(await response.json(), { code: "cross_origin" });
+        assert.equal(response.headers.get("set-cookie"), null);
+      }
+      assert.equal(calls.length, status === 403 ? 0 : 1, path);
+    }
+  });
+}
