@@ -638,7 +638,7 @@ const session = { session_id: "s1", started_at: 1720000000, ended_at: null, bran
   distilled_at: null, notes_written: null, digest_written: null, handoff_outcome: null, why_none: null,
   files_changed: null, captures: 1, agent_saves: 2 };
 const html = renderToStaticMarkup(React.createElement(ProjectSessions, { sessions: [session] }));
-for (const expected of ["project sessions", "1 sessions, 0 with a handoff, 1 with saves", "main", "open"]) {
+for (const expected of ["project sessions", "1 session with activity, 0 with a handoff, 1 with saves", "main", "open"]) {
   if (!html.includes(expected)) throw new Error(`project sessions table missing ${expected}`);
 }
 if (!fs.readFileSync("app/projects/_components/project-detail.tsx", "utf8").includes("<ProjectSessions sessions={data.sessions}")) {

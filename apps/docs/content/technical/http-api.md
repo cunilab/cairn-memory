@@ -79,6 +79,7 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 | `/projects` | GET | Web | None | List accessible projects |
 | `/projects/init` | POST | Device | `name`, `project_id?`, `about?` | Initialize or register a project. `about` is `cairn init --about`: any member, last write wins, at most 240 bytes, redacted |
 | `/projects/{id}` | GET | Web | None | Fetch project details, members and sessions, including `about` and `is_test` |
+| `/projects/{id}/sessions` | GET | Web | `days?`, `limit?`, `include_no_activity?` | List project sessions. Rows include `no_activity`. Set `include_no_activity=false` to omit brief-only sessions. |
 | `/projects/{id}/about` | POST | Web | `about` | Set the one-line about text. A project member's write is stored and the last write wins. The project page shows Edit about to the owner |
 | `/projects/{id}/archive` | POST | Web | None | Archive project (pauses agent recall). Archiving a test project forgets its handoffs |
 | `/projects/{id}/restore` | POST | Web | None | Restore archived project |
