@@ -26,7 +26,7 @@ The [glossary](../glossary.md#web-console) defines the records and tools you see
 
 Search matches the exact phrase in one field and highlights it. Pinned shows personal and project quotas (3 and 4). Every list uses the same numbered pager, with 25, 50, or 100 rows. Phones show `2 / 5`. Row links share one look. The list does not append with Load more.
 
-The Overview health card ends with one report line, `Not pushed automatically: N new (wait for a helpful vote), N muted (pushed 3 times, never used), N voted wrong.` It counts active memories you can see that are not stale, because automatic recall skips them. The line is a report: the console has no curation screen. A memory in two groups counts in each.
+The Overview health card ends with one report line, `Not pushed automatically: N new (wait for a helpful vote), N muted (pushed 3 times, never used), N still live with a wrong vote.` It counts active memories you can see that are not stale, because automatic recall skips them. The line is a report: the console has no curation screen. A memory in two groups counts in each. An owner's own wrong vote withdraws the memory from this count immediately by marking it stale.
 
 - **New**: a [new](../glossary.md#new) memory (rank candidate). It leaves the group with a helpful vote, an exact repeat save with no weak-title hint, or a correction that supersedes it. A `memory_get` also promotes a note the system distilled.
 - **Muted**: muted for you after 3 pushes with no use ([Recall layers](memory/layers.md#automatic-recall)); muting is per person. It leaves the group when you fetch it with `memory_get`, or vote helpful on it, by the id the pushed note shows. A rule, a preference and a pinned memory are never muted.
