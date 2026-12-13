@@ -36,7 +36,7 @@ fn applies_when_schema() -> Value {
         "type": ["object", "null"],
         "minProperties": 1,
         "additionalProperties": false,
-        "description": "Limits automatic recall to matching event paths, command prefixes, and agents. Each entry is at most 128 UTF-8 bytes; the object is at most 2048 bytes.",
+        "description": "Automatic recall for matching paths, command prefixes or agents. Entries <=128 UTF-8 bytes, object <=2048 bytes.",
         "properties": {"paths": selector_list(), "commands": selector_list(), "agents": agents},
         "examples": [{"paths":["crates/store/"],"commands":["cargo test"],"agents":["codex"]}]
     })
@@ -45,7 +45,7 @@ fn applies_when_schema() -> Value {
 pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "memory_search",
-        description: "Search Cairn memory for past decisions, rules, gotchas and procedures. Returns cards {id,kind,title,summary,score,why}.",
+        description: "Search Cairn memories. Cards {id,kind,title,summary,score,why}.",
         cli: "search",
         route: "/search",
         schema: || {
@@ -53,11 +53,11 @@ pub const TOOLS: [Tool; 5] = [
                 "query":{"type":"string"},
                 "kind":{"type":"string","enum":["decision","rule","gotcha","procedure","fact","preference","note","handoff","status"]},
                 "limit":{"type":"integer","minimum":1,"maximum":20,"description":"default 5"},
-                "recorded_from":{"type":"string"},
-                "recorded_to":{"type":"string"},
-                "branch":{"type":"string"},
-                "version":{"type":"string"},
-                "projects":{"type":"array","maxItems":5,"items":{"type":"string"}}},
+                "recorded_from":{"type":"string","description":"Earliest ISO date for when questions."},
+                "recorded_to":{"type":"string","description":"Latest ISO date for when questions."},
+                "branch":{"type":"string","description":"Exact Git branch."},
+                "version":{"type":"string","description":"Version text in a note."},
+                "projects":{"type":"array","maxItems":5,"items":{"type":"string"},"description":"Other project names or IDs."}},
               "required":["query"]})
         },
     },
@@ -77,7 +77,7 @@ pub const TOOLS: [Tool; 5] = [
     },
     Tool {
         name: "memory_save",
-        description: "Save verified, reusable knowledge. Per note: title <=10 words, about 80 chars (200 max); summary one sentence, <=30 words, about 240 chars (1000 max). Extra context goes in detail. reason: why true or chosen (required), <=1,000 chars. fields by kind (only these keys; [] = list of texts): decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}. status: newest replaces older. supersedes=<id> replaces an older version. contradicts=<id> for a conflict you cannot replace. Default scope: project in initialized repos, personal otherwise. No secrets, logs or guesses. items: up to 3 notes in one call. aliases: up to 5 short questions this answers. Use a personal rule for a preference. Put an example in detail.",
+        description: "Save verified knowledge. Title <=10 words, ~80 chars (200 max). One-sentence summary <=30 words, ~240 chars (1000 max). Put context and an example in detail. Required reason explains why (1000 chars max). fields by kind ([] = text list): decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}. Status replaces older. supersedes=<id> replaces a version; contradicts=<id> links a conflict you cannot replace. Default scope is project in an initialized repo, otherwise personal. No secrets, logs or guesses. items takes up to 3 notes. aliases: up to 5 short questions this answers. Save preferences as personal rules.",
         cli: "save",
         route: "/remember",
         schema: || {
@@ -454,7 +454,7 @@ mod tests {
         assert_eq!(top["additionalProperties"], false);
         assert_eq!(
             top["description"],
-            "Limits automatic recall to matching event paths, command prefixes, and agents. Each entry is at most 128 UTF-8 bytes; the object is at most 2048 bytes."
+            "Automatic recall for matching paths, command prefixes or agents. Entries <=128 UTF-8 bytes, object <=2048 bytes."
         );
         for key in ["paths", "commands", "agents"] {
             let property = &top["properties"][key];

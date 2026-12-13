@@ -34,7 +34,7 @@ Upgrade the server before the clients. A 0.1.16 client offers the `status` kind,
 
 | Tool | REST endpoint | Arguments | Description |
 | --- | --- | --- | --- |
-| `memory_search` | `POST /search` | `query` (str), `kind` (str, including `status`), `limit` (int 1–20, default 5), optional `recorded_from`, `recorded_to`, `branch`, `version`, `projects` (up to 5 ids) | Hybrid search. A card may include `why` and, for a project memory, `project`. Dates are explicit arguments, not guessed from the query. `projects` is refused when the caller is not a member. Explicit search shows your own memories from every project, including ones that apply only in another project. A held note is not returned. |
+| `memory_search` | `POST /search` | `query` (str), `kind` (str, including `status`), `limit` (int 1–20, default 5), optional `recorded_from`, `recorded_to`, `branch`, `version`, `projects` (up to 5 names or IDs) | Hybrid search. A card may include `why` and, for a project memory, `project`. Dates are explicit arguments, not guessed from the query. `projects` is refused when the caller is not a member. Explicit search shows your own memories from every project, including ones that apply only in another project. A held note is not returned. |
 | `memory_get` | `POST /get` | `ids` (list 1–10), `detail` (bool, default false), optional `field` and `timeline` (single-ID only) | Retrieve records in request order. `field` keeps one key. `timeline` is a short supersedes chain. |
 | `memory_save` | `POST /remember` | `kind` (including `status`), `title` (80 characters suggested, 200 maximum), `summary` (240 suggested, 1,000 maximum), `reason`, `detail` (≤8,000 characters), `fields`, `evidence`, `supersedes`, `contradicts`, `scope`, `aliases`, `items` | The description below, exactly |
 | `memory_feedback` | `POST /feedback` | `id` (str), `vote` (`helpful` \| `wrong`) | Vote on memory accuracy to adjust confidence rankings |
@@ -44,11 +44,13 @@ Upgrade the server before the clients. A 0.1.16 client offers the `status` kind,
 | `skill_save` | `POST /skills/save` | `name`, `title`, `description`, `body`, `change_note` | Publish or append an immutable revision to a skill |
 | `skill_feedback` | `POST /skills/feedback` | `name_or_id`, `version`, `vote` (`helpful` \| `wrong`), `note` | Record per-version feedback on a skill |
 
+Use `recorded_from` and `recorded_to` with ISO dates such as `2026-12-13` when the question is about when something was recorded. Use `branch` for an exact Git branch, `version` for version text in a note, and `projects` to include other projects by name or ID.
+
 ### Quality validation & defaults
 
 `memory_save` description:
 
-> Save verified, reusable knowledge. Per note: title <=10 words, about 80 chars (200 max); summary one sentence, <=30 words, about 240 chars (1000 max). Extra context goes in detail. reason: why true or chosen (required), <=1,000 chars. fields by kind (only these keys; [] = list of texts): decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}. status: newest replaces older. supersedes=<id> replaces an older version. contradicts=<id> for a conflict you cannot replace. Default scope: project in initialized repos, personal otherwise. No secrets, logs or guesses. items: up to 3 notes in one call. aliases: up to 5 short questions this answers. Use a personal rule for a preference. Put an example in detail.
+> Save verified knowledge. Title <=10 words, ~80 chars (200 max). One-sentence summary <=30 words, ~240 chars (1000 max). Put context and an example in detail. Required reason explains why (1000 chars max). fields by kind ([] = text list): decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}. Status replaces older. supersedes=<id> replaces a version; contradicts=<id> links a conflict you cannot replace. Default scope is project in an initialized repo, otherwise personal. No secrets, logs or guesses. items takes up to 3 notes. aliases: up to 5 short questions this answers. Save preferences as personal rules.
 
 `applies_when` is optional. Each of `paths`, `commands`, and `agents` takes 1 to 8 strings of at most 128 UTF-8 bytes, and the object is at most 2048 bytes. Example: `{"paths":["crates/store/"],"commands":["cargo test"],"agents":["codex"]}`. Saving the same memory with a different `applies_when` returns a conflict: `applies_when differs from the stored memory`. Omitting it keeps the stored selectors.
 
