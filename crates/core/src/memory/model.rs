@@ -156,6 +156,9 @@ pub struct Memory {
     pub created_us: i64,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub updated_at: i64,
+    /// Microsecond update time for ordering notes that share the same second.
+    #[serde(skip)]
+    pub updated_us: i64,
     #[serde(skip)]
     pub evidence_hash: String,
     #[serde(skip)]

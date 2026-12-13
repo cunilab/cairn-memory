@@ -3968,6 +3968,64 @@ async fn advice_hints_do_not_hide_a_note_from_the_file_topic_or_the_brief() {
     db.finish().await;
 }
 
+#[tokio::test]
+async fn brief_orders_same_second_rules_by_their_full_update_time() {
+    use cairn_core::retrieve::brief::BriefBudget;
+
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let owner = db.person("same-second-rules").await;
+    let work = WorkContext::default();
+    let mut ids = Vec::new();
+    for (title, summary) in [
+        (
+            "Walk through the restore drill",
+            "Restore from an isolated copy of the backup each week.",
+        ),
+        (
+            "File invoices by customer",
+            "Sort invoices into the customer folder before closing.",
+        ),
+        (
+            "Label crates by arrival date",
+            "Write the date on every crate at the loading dock.",
+        ),
+    ] {
+        let saved = db
+            .store
+            .save(
+                &owner,
+                save_input(serde_json::json!({
+                    "kind": "rule", "scope": "personal", "title": title, "summary": summary,
+                    "reason": "The owner confirmed this procedure during an audit.",
+                })),
+                &work,
+            )
+            .await
+            .unwrap();
+        ids.push(saved.id);
+    }
+    ids.sort();
+    for (offset, id) in ids.iter().enumerate() {
+        sqlx::query(
+            "UPDATE memories SET updated_at = TIMESTAMPTZ '2026-12-01 12:00:00+00'
+                + $2 * interval '1 microsecond' WHERE memory_id = $1",
+        )
+        .bind(id)
+        .bind(offset as i32)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    }
+    ids.reverse();
+    for budget in [BriefBudget::Extended, BriefBudget::RulesSpace] {
+        let brief = db.store.brief(&owner, &work, None, budget).await.unwrap();
+        assert_eq!(brief.memory_ids, ids, "{}", brief.text);
+    }
+    db.finish().await;
+}
+
 /// A historical project save without a chat marker can be proven non-chat if it predates chat support.
 #[tokio::test]
 async fn the_recheck_does_not_guess_from_the_devices_latest_agent() {

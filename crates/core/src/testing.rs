@@ -34,6 +34,7 @@ pub fn memory(id: &str, kind: Kind, scope: Scope) -> Memory {
         created_at: 0,
         created_us: 0,
         updated_at: 0,
+        updated_us: 0,
         evidence_hash: String::new(),
         identity_hash: String::new(),
         chat_id_hash: None,

@@ -356,6 +356,7 @@ pub fn session_brief(
             .then(kind_rank(left).cmp(&kind_rank(right)))
             .then(proven(right).cmp(&proven(left)))
             .then(right.updated_at.cmp(&left.updated_at))
+            .then(right.updated_us.cmp(&left.updated_us))
             .then(left.id.cmp(&right.id))
     });
 

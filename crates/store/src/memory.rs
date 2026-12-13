@@ -109,6 +109,7 @@ macro_rules! memory_columns {
     EXTRACT(EPOCH FROM m.created_at)::bigint AS created_at,
     (EXTRACT(EPOCH FROM m.created_at) * 1000000)::bigint AS created_us,
     EXTRACT(EPOCH FROM m.updated_at)::bigint AS updated_at,
+    (EXTRACT(EPOCH FROM m.updated_at) * 1000000)::bigint AS updated_us,
     to_char(m.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS cursor_ts,
     COALESCE(u.fetched, 0) AS fetched, COALESCE(u.helpful, 0) AS helpful,
     COALESCE(u.wrong, 0) AS wrong, EXTRACT(EPOCH FROM u.last_used_at)::bigint AS last_used_at,
@@ -206,6 +207,7 @@ pub(crate) fn memory_from_row(row: &PgRow) -> Result<Memory> {
         created_at: row.try_get("created_at")?,
         created_us: row.try_get("created_us")?,
         updated_at: row.try_get("updated_at")?,
+        updated_us: row.try_get("updated_us")?,
         evidence_hash: row.try_get("evidence_hash")?,
         identity_hash: row.try_get("identity_hash")?,
         chat_id_hash: row
