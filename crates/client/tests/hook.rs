@@ -4429,11 +4429,19 @@ fn no_project_means_no_reminder() {
 }
 
 #[test]
-fn opencode_is_never_blocked() {
+fn opencode_only_delivers_stop_reminders_to_the_plugin() {
     let server = fake();
     let env = Env::new("hook-nudge-opencode", &server.url);
     with_project(&env);
-    env.edit("s1", "src/a.rs", "x");
+    env.run_with(
+        "PostToolUse",
+        &env.payload(
+            "s1",
+            json!({"tool_name": "Edit", "tool_input": {"file_path": "src/a.rs", "new_string": "x"}}),
+        ),
+        &["--agent", "opencode"],
+        &[],
+    );
     let out = env.run_with(
         "Stop",
         &env.payload("s1", json!({})),
@@ -4441,8 +4449,20 @@ fn opencode_is_never_blocked() {
         &[],
     );
     assert!(blocked(&out).is_none());
-    // The flag was not spent: a host that can continue still gets its reminder.
-    assert!(blocked(&stop(&env, "s1", json!({}))).is_some());
+    let plugin_stop = || {
+        env.run_with(
+            "Stop",
+            &env.payload("s1", json!({"deliver_stop_nudge": true})),
+            &["--agent", "opencode"],
+            &[],
+        )
+    };
+    assert!(
+        blocked(&plugin_stop())
+            .unwrap()
+            .contains("You changed 1 file")
+    );
+    assert!(blocked(&plugin_stop()).is_none());
 }
 
 #[test]

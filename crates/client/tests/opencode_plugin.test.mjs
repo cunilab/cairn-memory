@@ -18,7 +18,7 @@ function calls(log) {
     .map((line) => JSON.parse(line))
 }
 
-async function load() {
+async function load({ synthetic, completed = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cairn-opencode-"))
   const log = join(dir, "calls.log")
   const stub = join(dir, "cairn-stub.mjs")
@@ -38,6 +38,12 @@ process.stdin.on("end", () => {
   let text = ""
   if (event === "SessionStart" && payload.source === "compact") text = "Restored after compaction.\\nTask: keep the latch.\\nFiles: src/latch.rs"
   else if (event === "UserPromptSubmit") text = prompts === 0 ? "BRIEF" : "recall"
+  else if (event === "Stop" && payload.source !== "compact" && !seen.some((row) => row.nudged === payload.session_id)) {
+    text = "You were corrected: save the latch rule."
+    appendFileSync(log, JSON.stringify({ event, source: "", nudged: payload.session_id }) + "\\n")
+    process.stdout.write(JSON.stringify({ decision: "block", reason: text }))
+    return
+  }
   appendFileSync(log, JSON.stringify({ event, source: payload.source || "", prompt: payload.prompt || "" }) + "\\n")
   if (text) {
     process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }))
@@ -55,18 +61,28 @@ process.stdin.on("end", () => {
   )
   const plugin = await import(pathToFileURL(pluginPath).href)
   const hooks = {}
+  let finishEvents
+  const eventsDone = new Promise((resolve) => { finishEvents = resolve })
   const ctx = {
     session: {
       hook: async (name, fn) => {
         hooks[name] = fn
       },
       get: async () => ({ directory: "/repo" }),
+      synthetic,
+    },
+    event: {
+      async *subscribe() {
+        yield* completed
+        finishEvents()
+      },
     },
   }
   await plugin.default.setup(ctx)
   return {
     hooks,
     log,
+    eventsDone,
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   }
 }
@@ -151,9 +167,57 @@ test("compact refreshes without dropping the initialized session", async () => {
       "Restored after compaction.\nTask: keep the latch.\nFiles: src/latch.rs",
     )
     const names = calls(log).map((row) => `${row.event}:${row.source}`)
-    assert.deepEqual(names, ["SessionStart:startup", "Stop:", "SessionStart:compact"])
+    assert.deepEqual(names, ["SessionStart:startup", "Stop:compact", "SessionStart:compact"])
     await hooks.context({ sessionID: "s1", system: [] })
     assert.equal(calls(log).filter((row) => row.source === "startup").length, 1)
+  } finally {
+    cleanup()
+  }
+})
+
+test("a pre-idle hook continues the same turn once with a synthetic reminder", async () => {
+  const messages = []
+  const { hooks, eventsDone, cleanup } = await load({
+    synthetic: async (message) => { messages.push(message) },
+  })
+  try {
+    await eventsDone
+    await hooks["experimental.idle"]({ sessionID: "s1", background: [] })
+    await hooks["experimental.idle"]({ sessionID: "s1", background: [] })
+    assert.deepEqual(messages, [{
+      sessionID: "s1",
+      text: "You were corrected: save the latch rule.",
+      description: "Cairn save reminder",
+    }])
+    const next = { sessionID: "s1", system: [] }
+    await hooks.context(next)
+    assert.deepEqual(next.system, [])
+  } finally {
+    cleanup()
+  }
+})
+
+test("older hosts deliver a completed turn's reminder once, on the next prompt in that session", async () => {
+  const { hooks, eventsDone, cleanup } = await load({
+    completed: [
+      { type: "session.execution.succeeded", data: { sessionID: "s1" } },
+      { type: "session.idle", properties: { sessionID: "s1" } },
+    ],
+  })
+  try {
+    await eventsDone
+    const context = async (sessionID) => {
+      const event = { sessionID, system: [] }
+      await hooks.context(event)
+      return event.system.map(({ text }) => text).join("\n")
+    }
+    const reminder = "You were corrected: save the latch rule."
+    assert.equal(await context("s1"), "")
+    await hooks.prompt({ sessionID: "s2", prompt: { text: "another session" } })
+    assert.equal((await context("s2")).includes(reminder), false)
+    await hooks.prompt({ sessionID: "s1", prompt: { text: "next prompt" } })
+    assert.equal((await context("s1")).split(reminder).length - 1, 1)
+    assert.equal(await context("s1"), "")
   } finally {
     cleanup()
   }

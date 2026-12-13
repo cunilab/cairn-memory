@@ -68,7 +68,9 @@ function runHook(payload) {
       clearTimeout(timer)
       try {
         const parsed = JSON.parse(out)
-        const text = parsed && parsed.hookSpecificOutput && parsed.hookSpecificOutput.additionalContext
+        const text = parsed?.decision === "block" && payload.hook_event_name === "Stop"
+          ? parsed.reason
+          : parsed?.hookSpecificOutput?.additionalContext
         resolve(typeof text === "string" ? text : "")
       } catch (error) {
         resolve("")
@@ -103,6 +105,8 @@ export default {
     if (!ctx || !ctx.session || typeof ctx.session.hook !== "function") return
     const starting = new Map()
     const pending = new Map()
+    const stopping = new Map()
+    const reminders = new Map()
     const queue = (sessionID, text) => {
       if (!sessionID || !text) return
       const list = pending.get(sessionID) || []
@@ -122,12 +126,19 @@ export default {
       }
       return job
     }
+    const stop = (sessionID, directory) => runHook({
+      hook_event_name: "Stop", session_id: sessionID, cwd: directory, deliver_stop_nudge: true,
+    })
     await ctx.session.hook("prompt", async (event) => {
       const sessionID = event && (event.sessionID || event.sessionId)
       const directory = await directoryFor(ctx, sessionID)
       const text = event && event.prompt && event.prompt.text
       if (!directory || typeof text !== "string" || !text) return
       await startup(sessionID, directory)
+      await stopping.get(sessionID)
+      const reminder = reminders.get(sessionID)
+      reminders.delete(sessionID)
+      if (!ignored(directory)) queue(sessionID, reminder)
       queue(sessionID, await runHook({ hook_event_name: "UserPromptSubmit", session_id: sessionID, cwd: directory, prompt: text }))
     })
     await ctx.session.hook("context", async (event) => {
@@ -141,9 +152,24 @@ export default {
       const sessionID = event && event.sessionID
       const directory = await directoryFor(ctx, sessionID)
       if (!directory || ignored(directory) || !event) return
-      await runHook({ hook_event_name: "Stop", session_id: sessionID, cwd: directory })
+      await runHook({ hook_event_name: "Stop", session_id: sessionID, cwd: directory, source: "compact" })
       pushText(event, await runHook({ hook_event_name: "SessionStart", session_id: sessionID, cwd: directory, source: "compact" }))
     })
+    if (typeof ctx.session.synthetic === "function") {
+      try {
+        await ctx.session.hook("experimental.idle", async ({ sessionID }) => {
+          const directory = await directoryFor(ctx, sessionID)
+          if (!directory || ignored(directory)) return
+          const text = await stop(sessionID, directory)
+          if (!text) return
+          try {
+            await ctx.session.synthetic({ sessionID, text, description: "Cairn save reminder" })
+          } catch (error) {
+            reminders.set(sessionID, text)
+          }
+        })
+      } catch (error) {} // Older hosts checkpoint via the completion event below.
+    }
     if (ctx.tool && typeof ctx.tool.hook === "function") {
       const toolHook = (hookEvent) => async (event) => {
         try {
@@ -186,8 +212,13 @@ export default {
           const sessionID = info.sessionID || info.sessionId || info.id
           const located = item.location && item.location.directory
           const directory = located || info.directory || await directoryFor(ctx, sessionID)
-          if (!directory || ignored(directory)) continue
-          await runHook({ hook_event_name: "Stop", session_id: sessionID, cwd: directory })
+          if (!sessionID || !directory || ignored(directory)) continue
+          const job = stop(sessionID, directory).then((text) => {
+            if (text) reminders.set(sessionID, text)
+          })
+          stopping.set(sessionID, job)
+          await job
+          stopping.delete(sessionID)
         }
       })().catch(() => {})
     }

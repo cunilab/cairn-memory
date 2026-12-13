@@ -1108,7 +1108,7 @@ impl Hook<'_> {
     /// The one-time Stop reminder: the session edited files or the user corrected the agent, and
     /// never saved. A test command or a `Decision:` line alone does not ask. Not when the host is
     /// already continuing because of a Stop hook (`stop_hook_active`), not for an automated or
-    /// subagent session, not for OpenCode, and not when the stop text is `off`.
+    /// subagent session, and not when the stop text is `off`. The OpenCode plugin opts into delivery.
     fn stop_nudge(&self) -> Option<String> {
         if self.payload.flag("stop_hook_active")
             || self.payload.flag("stopHookActive")
@@ -1119,7 +1119,7 @@ impl Hook<'_> {
                 ))
             || (self.agent == "antigravity" && !self.payload.flag("fullyIdle"))
             || self.automated()
-            || self.agent == "opencode"
+            || (self.agent == "opencode" && !self.payload.flag("deliver_stop_nudge"))
             || self.chat.is_some()
             || !self.nudging()
         {

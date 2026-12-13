@@ -34,7 +34,7 @@ Use the flag below the first time you connect a device. Follow the agent guide f
 | --- | --- | --- |
 | [Claude Code](https://cunilab.github.io/cairn-memory/docs/users/agents/claude-code/) | `--agent claude` | Hooks and MCP, with optional import of native memory |
 | [Codex](https://cunilab.github.io/cairn-memory/docs/users/agents/codex/) | `--agent codex` | Hooks and MCP. Review and trust the hooks in Codex. |
-| [OpenCode](https://cunilab.github.io/cairn-memory/docs/users/agents/opencode/) | `--agent opencode` | Plugin hooks and MCP. The Stop hook can checkpoint work. It cannot continue the model turn. |
+| [OpenCode](https://cunilab.github.io/cairn-memory/docs/users/agents/opencode/) | `--agent opencode` | Plugin hooks and MCP. The plugin checkpoints work and delivers the Stop reminder. |
 | [Grok Build](https://cunilab.github.io/cairn-memory/docs/users/agents/grok/) | `--agent grok` | Hooks and MCP. The first tool result carries the session brief. |
 | [Antigravity CLI](https://cunilab.github.io/cairn-memory/docs/users/agents/antigravity/) | `--agent antigravity` | Hooks and MCP, with checkpoints on Stop |
 | [Hermes Agent](https://cunilab.github.io/cairn-memory/docs/users/agents/hermes/) | `--agent hermes` | Native memory provider and tool hooks. Use Hermes v2026.4.23 or newer. |
