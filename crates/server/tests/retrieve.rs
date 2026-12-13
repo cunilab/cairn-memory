@@ -2927,6 +2927,9 @@ async fn prompt_recall_scores_each_sentence_of_the_prompt() {
         format!("{question} Answer in one short sentence and do not use any tools.");
     let recalled = text("s-instruction", with_instruction).await;
     assert!(recalled.contains("Deploy zorbit"), "{recalled}");
+    let repeated = format!("{question} Ignore the side question. {question} {question}");
+    let recalled = text("s-repeated", repeated).await;
+    assert_eq!(recalled.matches("\n- Deploy zorbit").count(), 1, "{recalled}");
     // The question after a longer paste, and before one.
     let paste = "The kitchen rota is final. Mara opens at five and shapes the rye loaves. Tobias handles the croissants and the afternoon deliveries. The flour order arrives on Wednesday evening.";
     for (session, prompt) in [

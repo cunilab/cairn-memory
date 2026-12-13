@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 
 const MAX_LIMIT: usize = 20;
 const RECALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
+const SENTENCE_EMBED_MAX_BYTES: usize = 240;
+/// Keeps the short inputs in a batch with less model padding on mixed-length prompts.
+const SHORT_SENTENCE_BYTES: usize = 85;
 /// Command-recall input byte bound. A longer command fact is omitted by the hook and refused here.
 const COMMAND_RECALL_MAX_BYTES: usize = 800;
 
@@ -150,35 +153,49 @@ async fn vector(state: &AppState, query: &str) -> Option<Vec<f32>> {
     }
 }
 
-/// The prompt's vector, and with two or more scorable sentences each sentence with its own.
-/// The sentences go in a second, separate batch so a short sentence is not padded to the length
-/// of the whole prompt. Without a model the sentences carry no vector.
+/// The prompt's vector, and with two or more scorable sentences each distinct sentence with its
+/// own. Short and long sentences use separate batches, apart from the whole prompt.
 async fn prompt_vectors(
     state: &AppState,
     prompt: &str,
 ) -> (Option<Vec<f32>>, Vec<(String, Option<Vec<f32>>)>) {
     let whole = vector(state, prompt).await;
-    let parts = sentences(prompt);
+    let mut parts = sentences(prompt);
     if parts.len() < 2 {
         return (whole, Vec::new());
     }
-    let mut vectors = match &state.embeddings {
-        Some(model) => {
-            // Each sentence is cut to 240 bytes (at a char boundary) for the embedding only.
-            let texts: Vec<&str> = parts
-                .iter()
-                .map(|part| &part[..part.floor_char_boundary(240)])
-                .collect();
-            model.queries(&texts).await
+    let mut seen = std::collections::HashSet::new();
+    parts.retain(|part| seen.insert(*part));
+    let mut vectors = std::collections::HashMap::new();
+    if let Some(model) = &state.embeddings {
+        let mut texts: Vec<_> = parts
+            .iter()
+            .map(|part| sentence_embedding_text(part))
+            .collect();
+        texts.sort_unstable_by_key(|text| (text.len(), *text));
+        texts.dedup();
+        let (short, long) =
+            texts.split_at(texts.partition_point(|text| text.len() <= SHORT_SENTENCE_BYTES));
+        for batch in [short, long].into_iter().filter(|batch| !batch.is_empty()) {
+            if let Some(embeddings) = model.queries(batch).await {
+                vectors.extend(batch.iter().copied().zip(embeddings));
+            }
         }
-        None => None,
     }
-    .map(Vec::into_iter);
     let parts = parts
         .into_iter()
-        .map(|part| (part.to_owned(), vectors.as_mut().and_then(Iterator::next)))
+        .map(|part| {
+            (
+                part.to_owned(),
+                vectors.get(sentence_embedding_text(part)).cloned(),
+            )
+        })
         .collect();
     (whole, parts)
+}
+
+fn sentence_embedding_text(sentence: &str) -> &str {
+    &sentence[..sentence.floor_char_boundary(SENTENCE_EMBED_MAX_BYTES)]
 }
 
 /// `/search`: cards, not rows.
