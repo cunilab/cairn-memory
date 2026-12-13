@@ -347,9 +347,11 @@ def main():
                        help="offline decision experiment (e1, e2, e4, and e3)")
     parser.add_argument("--min-planted-rules", type=int, choices=range(7),
                         help="minimum planted rules shown by each brief surface in each case (a CI gate)")
+    parser.add_argument("--min-overflow-rules", type=int, choices=(0, 1),
+                        help="minimum overflow rules pushed by each recall surface (a CI gate)")
     args = parser.parse_args()
-    if args.min_planted_rules is not None and not args.rule_delivery:
-        parser.error("--min-planted-rules requires --rule-delivery")
+    if (args.min_planted_rules is not None or args.min_overflow_rules is not None) and not args.rule_delivery:
+        parser.error("rule floors require --rule-delivery")
 
     # Metric checks before any build or server, including the CI bench.
     metric_self_check()

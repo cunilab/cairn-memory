@@ -58,8 +58,8 @@ CI floors are set over all cases: explicit MRR@5 0.83, recall-all@5 0.83, weak-e
 ## Session brief rule delivery
 
 ```sh
-python3 scripts/bench.py --lexical-only --rule-delivery --min-planted-rules 6 \
+python3 scripts/bench.py --lexical-only --rule-delivery --min-planted-rules 6 --min-overflow-rules 1 \
   --out /tmp/bench-rules.json
 ```
 
-The check uses a fresh database and measures 10 and 40 eligible rules, each with and without a long handoff. Six older personal and project rules are planted in each case. The hook must show their titles on the first prompt and after compaction in the same session. MCP must show their IDs and titles. The check compares the opening briefs with `session_shown` and records the planted count, total delivered, overflow and brief bytes for each case. CI requires all six planted rules in all three briefs.
+The check uses a fresh database and measures 10 and 40 eligible rules, each with and without a long handoff. Six older personal and project rules are planted in each case. The hook must show their titles on the first prompt and after compaction in the same session. MCP must show their IDs and titles. The check compares the opening briefs with `session_shown` and records the planted count, total delivered, overflow and brief bytes for each case. CI requires all six planted rules in all three briefs. A separate case uses 80 rules, two pins and a long handoff. CI requires the matching overflow rule once through prompt recall and once through file recall in separate sessions. The case also checks unrelated triggers, repeat triggers and a matching rule already in the brief.
