@@ -4334,3 +4334,158 @@ async fn the_recheck_promotes_notes_hidden_only_by_advice_and_runs_once() {
     assert_eq!(rank(store, &advice).await, "candidate");
     db.finish().await;
 }
+
+#[tokio::test]
+async fn unspaced_rule_is_saved_at_normal_rank_and_reaches_the_brief() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let owner = db.person("script-coaching").await;
+    let (project, _) = db
+        .store
+        .init_project(
+            &owner,
+            "local:e2e-script-coaching",
+            Some("E2E script coaching"),
+        )
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let saved = db
+        .store
+        .save_from(
+            &owner,
+            save_input(serde_json::json!({
+                "kind": "rule", "title": "データベース移行の手順を確認する",
+                "summary": "本番環境では復元テストを先に完了する",
+                "reason": "A restore drill protects the production cutover.",
+            })),
+            &work,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(rank(&db.store, &saved.id).await, "normal");
+    assert!(saved.not_shown.is_none(), "{:?}", saved.hints);
+    let brief = db
+        .store
+        .brief(
+            &owner,
+            &work,
+            Some("script-brief"),
+            cairn_core::retrieve::brief::BriefBudget::Extended,
+        )
+        .await
+        .unwrap();
+    assert!(brief.memory_ids.contains(&saved.id), "{}", brief.text);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn script_recheck_changes_only_provable_legacy_candidates_once() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("script-recheck").await;
+    let (project, _) = store
+        .init_project(
+            &owner,
+            "local:e2e-script-recheck",
+            Some("E2E script recheck"),
+        )
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let seed = async |title: &str, scope: &str, summary: &str, reason: &str| {
+        let id = store.save_from(&owner, save_input(serde_json::json!({
+            "kind": "rule", "scope": scope, "title": title, "summary": summary, "reason": reason,
+        })), &work, None).await.unwrap().id;
+        sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
+            .bind(&id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        id
+    };
+    let reason = "A restore drill protects the production cutover.";
+    let good = seed(
+        "データベース移行手順",
+        "personal",
+        "本番切替前に復元を試験する",
+        reason,
+    )
+    .await;
+    let ambiguous = seed(
+        "数据库恢复顺序",
+        "personal",
+        "first second third fourth fifth",
+        reason,
+    )
+    .await;
+    let project = seed(
+        "ตรวจสอบการย้ายฐานข้อมูล",
+        "project",
+        "ทดสอบการกู้คืนข้อมูลก่อนเปลี่ยนระบบจริง",
+        reason,
+    )
+    .await;
+    let advice = seed(
+        "데이터베이스이전절차",
+        "personal",
+        "운영환경전환전에복구를검증한다",
+        "User asked.",
+    )
+    .await;
+    let weak = seed("🚀🚀🚀", "personal", "本番切替前に復元を試験する", reason).await;
+    let chat = seed(
+        "生产数据库迁移检查",
+        "personal",
+        "切换之前测试恢复流程",
+        reason,
+    )
+    .await;
+    sqlx::query("UPDATE memories SET chat_id_hash = repeat('a', 64) WHERE memory_id = $1")
+        .bind(&chat)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let edited = seed(
+        "運用環境の移行手順",
+        "personal",
+        "本番切替前に復元を試験する",
+        reason,
+    )
+    .await;
+    sqlx::query(
+        "UPDATE memories SET updated_at = updated_at + interval '1 second' WHERE memory_id = $1",
+    )
+    .bind(&edited)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let unchanged = [&ambiguous, &project, &advice, &weak, &chat, &edited];
+    let before: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT memory_id, title, summary, status, extract(epoch FROM updated_at)::bigint FROM memories ORDER BY memory_id"
+    ).fetch_all(store.pool()).await.unwrap();
+
+    let (first, second) = tokio::join!(
+        store.recheck_script_coaching_candidates(),
+        store.recheck_script_coaching_candidates()
+    );
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!((first.or(second), first.and(second)), (Some((3, 1)), None));
+    assert_eq!(rank(store, &good).await, "normal");
+    for id in unchanged {
+        assert_eq!(rank(store, id).await, "candidate", "{id}");
+    }
+    assert_eq!(
+        store.recheck_script_coaching_candidates().await.unwrap(),
+        None
+    );
+    let after: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT memory_id, title, summary, status, extract(epoch FROM updated_at)::bigint FROM memories ORDER BY memory_id"
+    ).fetch_all(store.pool()).await.unwrap();
+    assert_eq!(before, after);
+    db.finish().await;
+}

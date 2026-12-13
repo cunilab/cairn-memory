@@ -189,3 +189,50 @@ fn only_hints_about_the_shown_card_gate() {
         ["it looks like a duplicate of another note"]
     );
 }
+
+#[test]
+fn specificity_counts_unspaced_scripts_and_ignores_emoji() {
+    let fact = fields(Kind::Fact, json!({}));
+    for (title, summary) in [
+        (
+            "データベース移行の手順を確認する",
+            "本番環境では復元テストを先に完了する",
+        ),
+        ("数据库迁移检查", "生产环境切换前需要测试备份恢复"),
+        ("ตรวจสอบการย้ายฐานข้อมูล", "ทดสอบการกู้คืนข้อมูลก่อนเปลี่ยนระบบจริง"),
+        ("데이터베이스이전절차", "운영환경전환전에복구를검증한다"),
+        (
+            "🚀 Deploy データベース",
+            "Keep snapshots until the migration succeeds.",
+        ),
+    ] {
+        assert!(
+            gates(save_hints(title, summary, REASON, &fact, None)).is_empty(),
+            "{title}"
+        );
+    }
+    for title in [
+        "🚀🔥🧪🙂",
+        "🚀🚀🚀🚀",
+        "fix update bug",
+        "移移移移移",
+        "กิขิกิขิ",
+    ] {
+        assert_eq!(
+            gates(save_hints(title, SUMMARY, REASON, &fact, None)),
+            ["its title is too weak"]
+        );
+    }
+    for summary in ["移行手順", "🚀🔥🧪🙂", "移移移移移"] {
+        assert_eq!(
+            gates(save_hints(
+                "データベース移行手順を確認する",
+                summary,
+                REASON,
+                &fact,
+                None
+            )),
+            ["its summary is too weak"]
+        );
+    }
+}

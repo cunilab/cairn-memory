@@ -64,6 +64,8 @@ pub(crate) struct Probe<'a> {
     pub branch: Option<&'a str>,
 }
 
+pub(crate) const SAVE_DUPLICATE_MIN_LEXEMES: i32 = 5;
+
 pub(crate) async fn save_duplicate_of(
     tx: &mut PgConnection,
     person_id: &str,
@@ -90,7 +92,7 @@ pub(crate) async fn save_duplicate_of(
                 AND m.status = 'active' AND m.stale_cause IS NULL AND {visible} AND m.kind <> 'handoff'
                 AND m.chat_id_hash IS NOT DISTINCT FROM $9
                 AND m.identity_hash <> $5 AND m.memory_id <> ALL($6)
-                AND cardinality(input.words) >= 5 AND m.search_tsv @@ input.terms
+                AND cardinality(input.words) >= $10 AND m.search_tsv @@ input.terms
          )
          SELECT memory_id, repo_branch, title, summary FROM matches
           WHERE score >= $7 ORDER BY score DESC, memory_id LIMIT $8"
@@ -104,6 +106,7 @@ pub(crate) async fn save_duplicate_of(
     .bind(SUPERSEDE_AT)
     .bind(CANDIDATES as i64)
     .bind(new.chat_id_hash)
+    .bind(SAVE_DUPLICATE_MIN_LEXEMES)
     .fetch_all(tx)
     .await?;
     for row in matches {

@@ -191,6 +191,19 @@ pub fn spawn(state: &AppState) {
             ),
         }
     });
+    let recheck = state.clone();
+    tokio::spawn(async move {
+        match recheck.store.recheck_script_coaching_candidates().await {
+            Ok(None) => {}
+            Ok(Some((checked, promoted))) => println!(
+                "re-checked script coaching candidates: checked {checked}, promoted {promoted}, kept {}",
+                checked - promoted
+            ),
+            Err(error) => {
+                eprintln!("script coaching re-check failed; it retries on the next start: {error}")
+            }
+        }
+    });
     let reconcile = state.clone();
     tokio::spawn(async move {
         if reconcile.embeddings.is_none() {

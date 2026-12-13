@@ -1,10 +1,10 @@
 //! One-time backfill of the file and command entities that saves derive from evidence since
 //! 0.1.12. Insert-only: it never updates or deletes a memory or an existing entity.
 
-use crate::consolidate::{Probe, save_duplicate_of};
+use crate::consolidate::{Probe, SAVE_DUPLICATE_MIN_LEXEMES, save_duplicate_of};
 use crate::{Result, Store, StoreError};
 use cairn_core::capture::WorkContext;
-use cairn_core::memory::coaching::save_hints;
+use cairn_core::memory::coaching::{legacy_save_hints, save_hints};
 use cairn_core::memory::{Fields, Kind, Scope};
 use cairn_core::process::entities::{ENTITY_CAP, derive_with_evidence};
 use sqlx::Row;
@@ -13,6 +13,7 @@ use sqlx::Row;
 const EVIDENCE_KEY: &str = "backfill_evidence_entities";
 /// `server_state` key: `done` once the hidden agent notes were re-checked.
 const RECHECK_KEY: &str = "recheck_hidden_agent_notes";
+const SCRIPT_RECHECK_KEY: &str = "recheck_script_coaching_candidates";
 /// Memories scanned per call; each call is one short transaction.
 pub const EVIDENCE_BATCH: i64 = 200;
 
@@ -154,7 +155,7 @@ impl Store {
                 },
             )
             .await?;
-            let hints = save_hints(
+            let hints = legacy_save_hints(
                 &title,
                 &summary,
                 &row.try_get::<String, _>("reason")?,
@@ -173,6 +174,67 @@ impl Store {
         }
         sqlx::query("UPDATE server_state SET value = 'done' WHERE key = $1")
             .bind(RECHECK_KEY)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some((rows.len(), promoted)))
+    }
+
+    /// Re-check only rows whose stored text and scope rule out the other 0.1.19 candidate causes.
+    /// Project group-chat saves had no row marker, and a historical duplicate can disappear.
+    pub async fn recheck_script_coaching_candidates(&self) -> Result<Option<(usize, usize)>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("INSERT INTO server_state (key, value) VALUES ($1, '') ON CONFLICT DO NOTHING")
+            .bind(SCRIPT_RECHECK_KEY)
+            .execute(&mut *tx)
+            .await?;
+        let state: String =
+            sqlx::query_scalar("SELECT value FROM server_state WHERE key = $1 FOR UPDATE")
+                .bind(SCRIPT_RECHECK_KEY)
+                .fetch_one(&mut *tx)
+                .await?;
+        if state == "done" {
+            return Ok(None);
+        }
+        let rows = sqlx::query(
+            "SELECT m.memory_id, m.kind, m.title, m.summary, m.reason, m.fields
+               FROM memories m
+              WHERE m.origin = 'agent' AND m.rank = 'candidate' AND m.status = 'active'
+                AND m.stale_cause IS NULL AND m.scope = 'personal' AND m.chat_id_hash IS NULL
+                AND m.updated_at = m.created_at
+                AND cardinality(tsvector_to_array(to_tsvector('english', m.title || ' ' || m.summary))) < $1
+                AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.device_id = m.device_id AND d.agent = 'hermes')
+              ORDER BY m.memory_id FOR UPDATE OF m",
+        )
+        .bind(SAVE_DUPLICATE_MIN_LEXEMES)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut promoted = 0;
+        for row in &rows {
+            let kind: Kind = row
+                .try_get::<&str, _>("kind")?
+                .parse()
+                .map_err(StoreError::Validation)?;
+            let fields = Fields::parse(kind, Some(row.try_get("fields")?))?;
+            let title: &str = row.try_get("title")?;
+            let summary: &str = row.try_get("summary")?;
+            let reason: &str = row.try_get("reason")?;
+            let old = legacy_save_hints(title, summary, reason, &fields, None);
+            if !old.is_empty()
+                && old.iter().all(|hint| hint.gate.is_some())
+                && save_hints(title, summary, reason, &fields, None)
+                    .iter()
+                    .all(|hint| hint.gate.is_none())
+            {
+                sqlx::query("UPDATE memories SET rank = 'normal' WHERE memory_id = $1")
+                    .bind(row.try_get::<&str, _>("memory_id")?)
+                    .execute(&mut *tx)
+                    .await?;
+                promoted += 1;
+            }
+        }
+        sqlx::query("UPDATE server_state SET value = 'done' WHERE key = $1")
+            .bind(SCRIPT_RECHECK_KEY)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
