@@ -349,10 +349,9 @@ fn git(repo: &std::path::Path, args: &[&str]) {
     );
 }
 
-/// `rm` is not a file tool. The checkpoint Edit must still name the deleted path, and a
-/// file that was already dirty at SessionStart must stay off that list.
+/// Shell changes still leave command evidence. File attribution requires a file edit event.
 #[test]
-fn shell_deletes_count_as_changed_files() {
+fn shell_deletes_capture_the_command_without_attributing_paths() {
     let (server, env) = harness("rm-files");
     std::fs::write(env.repo.join("tracked.txt"), "keep\n").unwrap();
     std::fs::write(env.repo.join("other.txt"), "base\n").unwrap();
@@ -369,25 +368,16 @@ fn shell_deletes_count_as_changed_files() {
     });
     env.run("PostToolUse", &env.payload("s", call), &[]);
     env.run("Stop", &env.payload("s", json!({})), &[]);
-    let files: Vec<String> = server
-        .observes()
-        .into_iter()
-        .filter(|body| body["kind"] == "edit")
-        .flat_map(|body| {
-            body["context"]["files"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .filter_map(|file| file.as_str().map(str::to_owned))
-        .collect();
+    let observed = server.observes();
     assert!(
-        files.iter().any(|file| file == "tracked.txt"),
-        "deleted path missing from {files:?}"
+        observed
+            .iter()
+            .any(|body| { body["kind"] == "command" && body["content"] == "rm tracked.txt" }),
+        "{observed:?}"
     );
     assert!(
-        !files.iter().any(|file| file == "other.txt"),
-        "pre-dirty path listed in {files:?}"
+        observed.iter().all(|body| body["kind"] != "edit"),
+        "{observed:?}"
     );
     let _ = std::fs::remove_dir_all(env.home.join(".."));
 }

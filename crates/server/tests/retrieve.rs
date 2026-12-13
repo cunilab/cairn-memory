@@ -2929,7 +2929,11 @@ async fn prompt_recall_scores_each_sentence_of_the_prompt() {
     assert!(recalled.contains("Deploy zorbit"), "{recalled}");
     let repeated = format!("{question} Ignore the side question. {question} {question}");
     let recalled = text("s-repeated", repeated).await;
-    assert_eq!(recalled.matches("\n- Deploy zorbit").count(), 1, "{recalled}");
+    assert_eq!(
+        recalled.matches("\n- Deploy zorbit").count(),
+        1,
+        "{recalled}"
+    );
     // The question after a longer paste, and before one.
     let paste = "The kitchen rota is final. Mara opens at five and shapes the rye loaves. Tobias handles the croissants and the afternoon deliveries. The flour order arrives on Wednesday evening.";
     for (session, prompt) in [
@@ -2938,6 +2942,20 @@ async fn prompt_recall_scores_each_sentence_of_the_prompt() {
     ] {
         let recalled = text(session, prompt.clone()).await;
         assert!(recalled.contains("Deploy zorbit"), "{prompt}");
+    }
+    let long_paste = format!("{paste} ").repeat(200);
+    for (session, prompt) in [
+        ("s-after-long", format!("{long_paste}{question}")),
+        ("s-before-long", format!("{question} {long_paste}")),
+        ("s-no-long-match", long_paste),
+    ] {
+        let bounded = cairn_core::retrieve::prompt::bounded_query(&prompt);
+        let recalled = text(session, bounded.into_owned()).await;
+        if session == "s-no-long-match" {
+            assert!(recalled.is_empty(), "{recalled}");
+        } else {
+            assert!(recalled.contains("Deploy zorbit"), "{recalled}");
+        }
     }
     // Several sentences that share one word with the note recall nothing.
     let off_topic = "Please look at the settings page in the web console. The sidebar collapses too early on tablet widths. Fix the breakpoints and keep the spacing tokens. Do not deploy anything while you do that.";
