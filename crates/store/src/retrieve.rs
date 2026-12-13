@@ -1376,10 +1376,20 @@ impl Store {
         chat: Option<&ChatContext>,
         facts: &RecallFacts,
     ) -> Result<String> {
-        let command = entities::normalize_command(&redact_sensitive_content(command));
-        if command.is_empty() || command.contains('\0') || command.chars().count() > 200 {
+        // The 0.1.19 hook also sent the original fact alongside its three-word signature.
+        let command = facts
+            .command
+            .as_deref()
+            .filter(|fact| {
+                entities::normalize_command(fact) == command
+                    && redact_sensitive_content(fact) == *fact
+            })
+            .unwrap_or(command);
+        let command = redact_sensitive_content(command);
+        let prefixes = entities::command_prefixes(&command);
+        let Some(signature) = prefixes.last() else {
             return Ok(String::new());
-        }
+        };
         let tail = failure.map(error_tail);
         let phrase = match tail.as_deref() {
             Some(tail) if !tail.is_empty() => {
@@ -1415,7 +1425,7 @@ impl Store {
         let source = if failure.is_some() {
             error_source.unwrap_or_else(|| "recall".to_owned())
         } else {
-            let source = format!("command:{}", sha256_hex(&[&command]));
+            let source = format!("command:{}", sha256_hex(&[signature]));
             let sent: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM session_shown
                   WHERE person_id = $1 AND session_id = $2 AND source = $3)",
@@ -1456,10 +1466,10 @@ impl Store {
         // A failure also reaches a memory about a file the command names (`python3 src/a.py`).
         let candidates = if phrase.is_some() {
             "m.memory_id IN (SELECT memory_id FROM entities
-                WHERE (kind = 'command' AND name = $3) OR (kind = 'file' AND name = ANY($8)))"
+                WHERE (kind = 'command' AND name = ANY($3)) OR (kind = 'file' AND name = ANY($8)))"
         } else {
             "m.memory_id IN
-            (SELECT memory_id FROM entities WHERE kind = 'command' AND name = $3)"
+            (SELECT memory_id FROM entities WHERE kind = 'command' AND name = ANY($3))"
         };
         // Three adjacent lexemes keep generic failure lines out of automatic recall. Evidence is
         // read only here, on the few rows the command or its files already matched.
@@ -1493,7 +1503,7 @@ impl Store {
         let query = sqlx::query_as(&sql)
             .bind(person_id)
             .bind(project_id)
-            .bind(&command)
+            .bind(&prefixes)
             .bind(&exclude)
             .bind(limit as i64)
             .bind(chat_key(chat));

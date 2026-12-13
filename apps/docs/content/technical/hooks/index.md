@@ -133,7 +133,7 @@ See [Agent setup guide](../../users/agents/index.md#setup) for configuration and
 | **OpenCode V2** | `execute.before` queues warning; delivered via next `context` hook. | `execute.after` queues error cards for next context hook. |
 | **Hermes Agent** | Policy event has no advisory channel; evaluated in `post_tool_call`. | `transform_tool_result` attaches recall to terminal output. |
 
-A command warning does not block the failed-command card for the same memory. A memory already shown for a failure in that session stays hidden, so the failure card is once per error.
+Command warnings and failed-command cards match complete leading arguments. The same executable and subcommand can be followed by more flags or arguments. Quoted arguments stay intact. The lookup reads through simple `sudo`, `env NAME=value` and `caffeinate -i` wrappers. A command warning does not block the failed-command card for the same memory. A memory already shown for a failure in that session stays hidden, so the failure card is once per error.
 
 ## Prompt recall by host
 

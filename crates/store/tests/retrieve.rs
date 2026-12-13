@@ -5200,6 +5200,91 @@ async fn a_stale_label_stays_searchable_and_out_of_push() {
 }
 
 #[tokio::test]
+async fn documented_command_prefix_reaches_warnings_and_failures() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("command-prefix").await;
+    let (project, _) = store
+        .init_project(
+            &owner,
+            "local:e2e-command-prefix",
+            Some("E2E command prefix"),
+        )
+        .await
+        .unwrap();
+    let project = project.project_id;
+    let work = WorkContext {
+        project_id: Some(project.clone()),
+        ..WorkContext::default()
+    };
+    let failure = "Error: poisoned target directory blocks artifact generation";
+    let save =
+        async |title: &str, evidence: &str| {
+            store.save(&owner, save_input(serde_json::json!({
+            "kind": "gotcha", "scope": "project", "title": title,
+            "summary": failure, "reason": "The failure repeats with old cached artifacts.",
+            "evidence": [evidence], "fields": {"fix": "Regenerate the cached artifacts."},
+        })), &work).await.unwrap().id
+        };
+    let base = save("Rust test target cache", "cargo test").await;
+    let quoted = save(
+        "Python rebuild output folder",
+        "python3 'tools/build assets.py'",
+    )
+    .await;
+    let _prose = save(
+        "An observation about version control",
+        "The word git appears in this guide",
+    )
+    .await;
+    let recall = async |session: &str, cmd: &str, err: Option<&str>| {
+        store
+            .command_recall(&owner, session, Some(&project), cmd, err)
+            .await
+            .unwrap()
+    };
+    assert!(recall("base", "cargo test", None).await.contains(&base));
+    assert!(
+        recall(
+            "extended",
+            "sudo env X=1 caffeinate -i cargo test --workspace",
+            None
+        )
+        .await
+        .contains(&base)
+    );
+    assert!(
+        recall("extended", "cargo test --workspace", Some(failure))
+            .await
+            .contains(&base)
+    );
+    assert!(
+        recall("other", "cargo build --workspace", None)
+            .await
+            .is_empty()
+    );
+    assert!(
+        recall("other", "cargo build --workspace", Some(failure))
+            .await
+            .is_empty()
+    );
+    assert!(
+        recall("quoted", "python3 \"tools/build assets.py\" --fast", None)
+            .await
+            .contains(&quoted)
+    );
+    assert!(
+        recall("other-file", "python3 'tools/build something.py'", None)
+            .await
+            .is_empty()
+    );
+    assert!(recall("prose", "git status", None).await.is_empty());
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn prompt_recall_puts_more_than_34_bytes_of_summary_on_one_card() {
     let Some(db) = TestDb::new().await else {
         return;

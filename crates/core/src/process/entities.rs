@@ -1,6 +1,10 @@
 use crate::capture::WorkContext;
 use crate::memory::{Entity, EntityKind};
 
+mod command;
+use command::documented_command;
+pub use command::{command_files, command_prefixes, command_signature};
+
 pub const ENTITY_CAP: usize = 32;
 
 /// A command is only recognised in prose when it starts with one of these programs.
@@ -37,7 +41,9 @@ pub fn derive_with_evidence(
         push_symbol(&mut out, name);
     }
     for name in &context.commands {
-        push(&mut out, EntityKind::Command, normalize_command(name));
+        if let Some(command) = command_signature(name) {
+            push(&mut out, EntityKind::Command, command);
+        }
     }
     for name in &context.tests {
         push(&mut out, EntityKind::Test, clean_symbol(name));
@@ -53,6 +59,12 @@ pub fn derive_with_evidence(
         }
     }
     for text in texts {
+        // Only complete bare lines are command evidence. Backticked spans were read above.
+        for line in text.lines().filter(|line| !line.contains('`')) {
+            if let Some(command) = documented_command(line, false) {
+                push(&mut out, EntityKind::Command, command);
+            }
+        }
         for (index, part) in text.split('`').enumerate() {
             if index % 2 == 0 {
                 for word in part.split_whitespace() {
@@ -129,17 +141,10 @@ fn push_code(out: &mut Vec<Entity>, code: &str, worktree: Option<&str>) {
     if code.is_empty() {
         return;
     }
-    if looks_like_path(code) {
+    if let Some(command) = documented_command(code, true) {
+        push(out, EntityKind::Command, command);
+    } else if looks_like_path(code) {
         push_file(out, &normalize_path(code, worktree));
-    } else if code.contains(char::is_whitespace) {
-        let command = normalize_command(code);
-        if command
-            .split(' ')
-            .next()
-            .is_some_and(|program| COMMAND_PROGRAMS.contains(&program))
-        {
-            push(out, EntityKind::Command, command);
-        }
     } else if is_symbol(&clean_symbol(code)) {
         push_symbol(out, code);
     } else if !code.is_empty()
@@ -176,13 +181,7 @@ fn push_evidence(out: &mut Vec<Entity>, item: &str, worktree: Option<&str>) {
         push_file(out, &normalize_path(file, worktree));
         return;
     }
-    let command = normalize_command(item);
-    if command.contains(' ')
-        && command
-            .split(' ')
-            .next()
-            .is_some_and(|program| COMMAND_PROGRAMS.contains(&program))
-    {
+    if let Some(command) = documented_command(item.trim_matches('`'), item.starts_with('`')) {
         push(out, EntityKind::Command, command);
     }
 }
@@ -244,17 +243,6 @@ pub fn normalize_command(command: &str) -> String {
         .take(3)
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// The files a command runs or reads, named in its first three words and normalized like file
-/// entities (`python3 ./src/a.py` -> `src/a.py`).
-pub fn command_files(command: &str) -> Vec<String> {
-    normalize_command(command)
-        .split(' ')
-        .skip(1)
-        .filter(|word| looks_like_path(word) || is_bare_file(word))
-        .map(|word| normalize_path(word, None))
-        .collect()
 }
 
 /// Strips the trailing `()`, `!` or `;` of a symbol.
@@ -401,7 +389,7 @@ mod tests {
         assert!(got.contains(&(EntityKind::File, "src/a.rs")));
         assert!(got.contains(&(EntityKind::Test, "it_works")));
         assert!(got.contains(&(EntityKind::File, "crates/core/src/lib.rs")));
-        assert!(got.contains(&(EntityKind::Command, "cargo test -p")));
+        assert!(got.contains(&(EntityKind::Command, "cargo test -p cairn-core")));
         assert!(got.contains(&(EntityKind::Symbol, "Memory::save")));
         assert!(!got.iter().any(|(_, n)| n.contains("x.io")));
     }
@@ -479,11 +467,15 @@ mod tests {
         assert!(has(&got, EntityKind::File, "tests/common/db.rs"));
         assert!(has(&got, EntityKind::Symbol, "helper_fn"));
         assert!(!has(&got, EntityKind::Test, "src/lib.rs"));
-        // command: allowed program only, cut at pipes/&&/;/>, first three words.
+        // command: allowed program only, stops at shell separators and keeps complete argv.
         let got = from_text(
             "run `cargo   test -p cairn-core --lib | tail` then `rm -rf build` and `git status && git diff`",
         );
-        assert!(has(&got, EntityKind::Command, "cargo test -p"));
+        assert!(has(
+            &got,
+            EntityKind::Command,
+            "cargo test -p cairn-core --lib"
+        ));
         assert!(has(&got, EntityKind::Command, "git status"));
         assert!(
             !got.iter()

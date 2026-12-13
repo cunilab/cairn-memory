@@ -23,7 +23,9 @@ use cairn_core::instructions::{
 use cairn_core::process::distill::{
     HANDOFF_FILES_MAX, first_correction, has_typed_line, is_test_command,
 };
-use cairn_core::process::entities::{ENTITY_CAP, is_symbol, normalize_command};
+use cairn_core::process::entities::{
+    ENTITY_CAP, command_prefixes, command_signature, is_symbol, normalize_command,
+};
 use cairn_core::retrieve::command::error_tail;
 use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, should_recall};
 use event::{Capture, Payload};
@@ -1355,8 +1357,24 @@ impl Hook<'_> {
             None
         };
         let command_fact = command_fact(raw);
-        let command = normalize_command(&redact_sensitive_content(raw));
-        if command.is_empty() || command.chars().count() > 200 || self.server_is_down() {
+        let redacted = redact_sensitive_content(raw);
+        let command = if redacted == raw {
+            let signature = command_signature(raw)?;
+            if signature.len() <= COMMAND_RECALL_MAX_BYTES {
+                signature
+            } else {
+                let mut prefixes = command_prefixes(raw);
+                let legacy = normalize_command(raw);
+                if prefixes.contains(&legacy) {
+                    legacy
+                } else {
+                    prefixes.pop()?
+                }
+            }
+        } else {
+            normalize_command(&redacted)
+        };
+        if command.is_empty() || command.len() > COMMAND_RECALL_MAX_BYTES || self.server_is_down() {
             return None;
         }
         let project_id = if self.chat.is_some() {

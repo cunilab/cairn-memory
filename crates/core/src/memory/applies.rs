@@ -3,6 +3,7 @@
 
 use crate::capture::redact_sensitive_content;
 use crate::memory::{Entity, EntityKind};
+use crate::process::entities::{command_prefixes, command_signature};
 use serde::Deserialize;
 use serde::de::Error as _;
 use serde_json::{Map, Value};
@@ -55,10 +56,16 @@ impl AppliesWhen {
             });
         let command_missed = !self.commands.is_empty()
             && !self.commands.iter().any(|command| {
+                let signature = command_signature(command);
+                let prefixes = command_prefixes(command);
                 any(EntityKind::Command, &|name| {
                     name == command
                         || name.starts_with(&format!("{command} "))
                         || command.starts_with(&format!("{name} "))
+                        || prefixes.iter().any(|prefix| prefix == name)
+                        || signature
+                            .as_ref()
+                            .is_some_and(|signature| command_prefixes(name).contains(signature))
                 })
             });
         path_missed || command_missed
