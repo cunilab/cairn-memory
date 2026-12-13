@@ -4,7 +4,7 @@ use cairn_core::process::jobs::JobKind;
 use cairn_core::retrieve::brief::BriefBudget;
 use cairn_core::retrieve::graph::GraphFilter;
 use cairn_core::retrieve::hybrid::fuse;
-use cairn_store::retrieve::{ALIASES_IN_SEARCH, Narrow};
+use cairn_store::retrieve::{ALIASES_IN_SEARCH, Narrow, RecallFacts};
 use cairn_store::testing::{TestDb, rule, save_input};
 
 /// A unit vector with `weight` on axis 0 and the rest on axis `axis`, so cosine to axis 0 is `weight`.
@@ -5231,7 +5231,7 @@ async fn documented_command_prefix_reaches_warnings_and_failures() {
     let base = save("Rust test target cache", "cargo test").await;
     let quoted = save(
         "Python rebuild output folder",
-        "python3 'tools/build assets.py'",
+        "python3 'tools/build local assets.py'",
     )
     .await;
     let _prose = save(
@@ -5271,9 +5271,13 @@ async fn documented_command_prefix_reaches_warnings_and_failures() {
             .is_empty()
     );
     assert!(
-        recall("quoted", "python3 \"tools/build assets.py\" --fast", None)
-            .await
-            .contains(&quoted)
+        recall(
+            "quoted",
+            "python3 \"tools/build local assets.py\" --fast",
+            None
+        )
+        .await
+        .contains(&quoted)
     );
     assert!(
         recall("other-file", "python3 'tools/build something.py'", None)
@@ -5281,6 +5285,22 @@ async fn documented_command_prefix_reaches_warnings_and_failures() {
             .is_empty()
     );
     assert!(recall("prose", "git status", None).await.is_empty());
+    let legacy = store
+        .command_recall_in(
+            &owner,
+            "legacy-command",
+            Some(&project),
+            "python3 'tools/build local",
+            None,
+            None,
+            &RecallFacts {
+                command: Some("python3 'tools/build local assets.py' --fast".into()),
+                ..RecallFacts::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(legacy.contains(&quoted), "{legacy}");
     db.finish().await;
 }
 
