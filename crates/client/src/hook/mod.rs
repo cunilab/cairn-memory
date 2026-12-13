@@ -50,32 +50,6 @@ const DOWN_SECONDS: i64 = 30;
 const CHAT_SCOPE_SERVER: update::Version = (0, 1, 10);
 const NO_PROJECT_HINT: &str =
     "Cairn: no project here (personal memory). Run cairn init to share with a project.";
-/// Already-dirty paths recorded at SessionStart.
-const BASELINE_MAX: usize = 200;
-
-/// Dirty paths that were clean at SessionStart, then tool edits, capped at `HANDOFF_FILES_MAX`.
-fn changed_paths(state: &SessionState, cwd: &std::path::Path) -> Vec<String> {
-    let mut files = Vec::new();
-    let mut push = |path: &str| {
-        if !path.is_empty()
-            && files.len() < HANDOFF_FILES_MAX
-            && !files.iter().any(|seen| seen == path)
-        {
-            files.push(path.to_owned());
-        }
-    };
-    let limit = state.baseline_dirty.len() + HANDOFF_FILES_MAX;
-    for path in git::dirty_files(cwd, limit) {
-        if !state.baseline_dirty.iter().any(|seen| seen == &path) {
-            push(&path);
-        }
-    }
-    for path in &state.edited {
-        push(path);
-    }
-    files
-}
-
 /// `cairn save ...` (any path to the binary): a save through the CLI instead of the MCP tool.
 fn is_cairn_save(command: &str) -> bool {
     let mut words = command.split_whitespace();
@@ -767,16 +741,10 @@ impl Hook<'_> {
 
     fn start(&self) -> Option<String> {
         state::sweep(&self.state_dir());
-        let dirty = if self.chat.is_some() {
-            Vec::new()
-        } else {
-            git::dirty_files(&self.cwd, BASELINE_MAX)
-        };
         self.with_state(|state| {
-            state.baseline_dirty = dirty;
             state.saw_prompt |= matches!(self.payload.text("source"), Some("resume" | "compact"));
         });
-        // A normal startup records the baseline and does not fetch the brief. Compaction does,
+        // A normal startup does not fetch the brief. Compaction does,
         // without taking or clearing the first-prompt claim. Grok drops this output, so the
         // next tool result carries it.
         if self.payload.text("source") == Some("compact") {
@@ -1486,15 +1454,14 @@ impl Hook<'_> {
         self.capture_outside(capture, 0)
     }
 
-    /// Paths dirty since SessionStart, plus tool edits, capped. Skipped when that set is empty
+    /// Paths from this session's file-edit calls, capped. Skipped when that set is empty
     /// or the same set was already sent. `outside_edits` rides along as a count.
     fn capture_changed_files(&self) {
         if self.chat.is_some() {
             return;
         }
-        let cwd = self.cwd.clone();
         let Some(Some((files, outside, hash))) = self.with_state(|state| {
-            let files = changed_paths(state, &cwd);
+            let files = &state.edited[..state.edited.len().min(HANDOFF_FILES_MAX)];
             if files.is_empty() {
                 return None;
             }
@@ -1502,7 +1469,7 @@ impl Hook<'_> {
             if state.files_sent.as_deref() == Some(hash.as_str()) {
                 return None;
             }
-            Some((files, state.outside_edits, hash))
+            Some((files.to_vec(), state.outside_edits, hash))
         }) else {
             return;
         };

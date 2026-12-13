@@ -34,9 +34,6 @@ pub struct SessionState {
     /// Repo files edited in this session (distinct, at most `EDITED_MAX`), for the Stop reminder.
     #[serde(default)]
     pub edited: Vec<String>,
-    /// Paths already dirty at SessionStart (`git status --porcelain`), at most 200.
-    #[serde(default)]
-    pub baseline_dirty: Vec<String>,
     /// The first eligible event already delivered the brief. Old files used `grok_brief_shown`.
     #[serde(default, alias = "grok_brief_shown")]
     pub brief_delivered: bool,

@@ -252,33 +252,6 @@ fn symbol_matches(top: &Path, symbols: &[String]) -> Option<std::collections::Ha
     matches!(code, Some(0 | 1)).then(|| text.lines().map(str::to_owned).collect())
 }
 
-/// Paths from `git status --porcelain` (untracked included), repo-relative, deduplicated,
-/// stopping at `limit`.
-pub fn dirty_files(cwd: &Path, limit: usize) -> Vec<String> {
-    let mut files = Vec::new();
-    let Some(status) = git_raw(cwd, &["status", "--porcelain=v1", "-z"]) else {
-        return files;
-    };
-    let mut entries = status.split('\0');
-    while let Some(entry) = entries.next() {
-        if entry.len() < 4 {
-            continue;
-        }
-        let path = &entry[3..];
-        if entry
-            .bytes()
-            .take(2)
-            .any(|status| matches!(status, b'R' | b'C'))
-        {
-            entries.next();
-        }
-        if !path.is_empty() && files.len() < limit && !files.iter().any(|seen| seen == path) {
-            files.push(path.to_owned());
-        }
-    }
-    files
-}
-
 /// `git status` paths (untracked included) then the last five commits' files: repo-relative,
 /// deduplicated, at most 20.
 pub fn recent_files(cwd: &Path) -> Vec<String> {

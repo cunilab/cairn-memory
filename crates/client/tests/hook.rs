@@ -650,6 +650,57 @@ fn antigravity_hooks_capture_native_payloads_and_checkpoint_on_stop() {
 }
 
 #[test]
+fn overlapping_sessions_report_only_observed_file_edits() {
+    let server = fake();
+    let env = Env::new("overlapping-file-edits", &server.url);
+    std::fs::write(env.repo.join("pre-dirty.rs"), "already changed").unwrap();
+    for session in ["left", "right"] {
+        env.run(
+            "SessionStart",
+            &env.payload(session, json!({"source": "startup"})),
+        );
+    }
+    for path in ["pre-dirty.rs", "left.rs", "right.rs", "shell-only.rs"] {
+        std::fs::write(env.repo.join(path), "new contents").unwrap();
+    }
+    env.edit("left", "left.rs", "left change");
+    env.edit("left", "pre-dirty.rs", "observed edit");
+    env.edit("right", "right.rs", "right change");
+    env.bash(
+        "right",
+        "printf hello > shell-only.rs",
+        json!({"exit_code": 0}),
+    );
+    for index in 0..21 {
+        env.edit(
+            "left",
+            &format!("seen-{index:02}.rs"),
+            "another observed change",
+        );
+    }
+    for session in ["left", "right"] {
+        env.run("Stop", &env.payload(session, json!({})));
+    }
+    let observed = server.observed();
+    let snapshot = |session| {
+        &observed
+            .iter()
+            .find(|row| {
+                row["session_id"] == session
+                    && row["content"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("changed files\n")
+            })
+            .unwrap()["context"]["files"]
+    };
+    assert_eq!(snapshot("right"), &json!(["right.rs"]));
+    let mut left = vec!["left.rs".to_owned(), "pre-dirty.rs".to_owned()];
+    left.extend((0..18).map(|index| format!("seen-{index:02}.rs")));
+    assert_eq!(snapshot("left"), &json!(left));
+}
+
+#[test]
 fn hermes_hooks_capture_native_prompts_edits_commands_and_lookups() {
     let fake = fake();
     let env = Env::new("hermes-native-hook", &fake.url);

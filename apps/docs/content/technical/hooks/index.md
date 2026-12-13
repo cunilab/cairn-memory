@@ -15,7 +15,7 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 
 | Event | Execution action | Context injected |
 | --- | --- | --- |
-| `SessionStart` | Initializes session and repository context | Startup records the workspace baseline. The first user prompt requests the brief before prompt recall. Grok delivers the brief with its first tool result. A compact `SessionStart` returns the brief again, once, starting with "Restored after compaction." Grok sends no compact `SessionStart`. `PreCompact` arms the restored brief, the flag survives that process's `SessionEnd`, and the next tool result in that session delivers it once. |
+| `SessionStart` | Initializes session and repository context | The first user prompt requests the brief before prompt recall. Grok delivers the brief with its first tool result. A compact `SessionStart` returns the brief again, once, starting with "Restored after compaction." Grok sends no compact `SessionStart`. `PreCompact` arms the restored brief, the flag survives that process's `SessionEnd`, and the next tool result in that session delivers it once. |
 | `UserPromptSubmit` | Captures user prompt text | Named matches for preferences and personal rules, other prompt matches, one skill card, plus name recall when the prompt names another of your projects |
 | `PreToolUse` | Command warning lookup before execution | Up to 2 gotchas or procedures for matching commands |
 | `PostToolUse` | Captures file edits and shell commands | File topic note (at most 2 memories in one note of at most 300 bytes; a count line when 3 or more match); name recall from a non-Cairn tool result; recognizes Cairn saves |
@@ -26,13 +26,14 @@ description: "Shared capture events, injection budgets, redaction and retry beha
 
 - **Automation**: Automated sessions capture and distill without prompting the Stop reminder or overwriting personal handoffs. A session is automated when `CAIRN_SESSION_ORIGIN=automation`, when its first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, or when a Grok event carries `subagentType`. That sentence is Orca's worker prompt: if Orca changes it, the session is treated like any other. A Grok child session carries `subagentType` on its own events, starting with `UserPromptSubmit`. Claude subagent fields do not mark the session, because those events use the parent session id. The mark survives a session end for the same session id. Sweep removes it after seven days.
 - **Assistant text**: Captured only when explicitly opted in via `CAIRN_CAPTURE_ASSISTANT=1`. Without it, `Stop` sends only the `Next:`, `Open:` and `Dead end:` lines of the final message (redacted, at most 10 lines and 1 KiB) for the handoff. A dead end is one line, `Dead end: what - why`.
+- **Session files**. Checkpoints and handoffs attribute paths from this session’s file-edit tool events. A file can already be dirty when a session edits it. Shell-only edits and other unattributed checkout changes stay outside the handoff’s file list. The list holds up to 20 paths.
 - **Last request**: When a handoff has a later request and no explicit next step, Cairn stores it as `Last request:`. A request over 100 characters ends with an ellipsis at a nearby word boundary, or at a character boundary for unbroken text.
 - **Git deadline**: A hook's Git deadline covers both the process and its output. If Git exits while a child still holds its output open, the hook stops reading at the same deadline and skips further Git calls for that event.
 
 ```mermaid
 flowchart TD
   accTitle: Hook event dispatch
-  accDescr: Session start records the baseline. A compact SessionStart returns the restored brief. Grok sends no compact SessionStart. PreCompact arms the restored brief, the flag survives that process's SessionEnd, and the next tool result carries it once. The first prompt, Antigravity PreInvocation, or Grok's first tool result claims the brief. Later prompts recall. Stop asks once. Hermes holds that ask for the next prompt. SubagentStop does not ask. PreCompact checkpoints when the session worked and prints nothing.
+  accDescr: A compact SessionStart returns the restored brief. Grok sends no compact SessionStart. PreCompact arms the restored brief, the flag survives that process's SessionEnd, and the next tool result carries it once. The first prompt, Antigravity PreInvocation, or Grok's first tool result claims the brief. Later prompts recall. Stop asks once. Hermes holds that ask for the next prompt. SubagentStop does not ask. PreCompact checkpoints when the session worked and prints nothing.
   E[Event] --> SS[SessionStart]
   E --> CLAIM[Claim the brief]
   E --> LP[Later prompt]
@@ -42,7 +43,7 @@ flowchart TD
   E --> STOP[Stop]
   E --> COMP[PreCompact]
   SS --> SRC{source is compact?}
-  SRC -->|no| BASE[Record baseline]
+  SRC -->|no| INIT[Initialize session]
   SRC -->|yes| REST[Restored brief once]
   CLAIM --> BRIEF[Brief once]
   BRIEF --> RECALL[Prompt and name recall]
