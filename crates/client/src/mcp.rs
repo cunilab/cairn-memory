@@ -83,8 +83,18 @@ impl McpServer {
         &mut self,
         tool: &tools::Tool,
         arguments: Map<String, Value>,
+        claude_tool_use_id: Option<&str>,
     ) -> Result<Value, Error> {
-        let result = tools::call(&self.client, tool, arguments.clone());
+        let send = |client: &Client, config: &Config, mut args: Map<String, Value>| {
+            // The binding is specific to the credential used for this attempt.
+            if let Some(session) =
+                claude_tool_use_id.and_then(|id| state::claude_save_session(config, id))
+            {
+                args.insert("session_id".to_owned(), json!(session));
+            }
+            tools::call(client, tool, args)
+        };
+        let result = send(&self.client, &self.config, arguments.clone());
         if !matches!(result, Err(Error::Status { status: 401, .. })) {
             return result;
         }
@@ -99,7 +109,7 @@ impl McpServer {
         self.client =
             Client::identified(fresh.clone(), crate::REQUEST_TIMEOUT, "", ClientKind::Mcp);
         self.config = fresh;
-        tools::call(&self.client, tool, arguments)
+        send(&self.client, &self.config, arguments)
     }
 
     /// Run the standalone newline-delimited JSON-RPC stdio transport.
@@ -278,33 +288,30 @@ impl McpServer {
             Some(Value::Object(arguments)) => arguments.clone(),
             Some(_) => return rpc_error(id, -32602, "tool arguments must be an object"),
         };
-        let save_session = if name == "memory_save" {
+        let meta = params.get("_meta").filter(|_| name == "memory_save");
+        let meta_id = |key| meta.and_then(|meta| meta.get(key)).and_then(Value::as_str);
+        if name == "memory_save" {
             // A model can supply arbitrary arguments. Only the host can name the session.
             arguments.remove("session_id");
-            let meta = params.get("_meta");
-            let id = |key| meta.and_then(|meta| meta.get(key)).and_then(Value::as_str);
-            let session = if self.codex {
-                // Codex's hook session_id is its thread ID. Its MCP sessionId identifies the app session.
-                id("threadId")
-            } else {
-                id("ai.opencode/sessionID")
-            };
-            session
-                .filter(|id| state::valid_session_id(id))
-                .map(str::to_owned)
-                .or_else(|| {
-                    id("claudecode/toolUseId")
-                        .and_then(|id| state::claude_save_session(&self.config, id))
-                })
+        }
+        let save_session = if self.codex {
+            // Codex's hook session_id is its thread ID. Its MCP sessionId identifies the app session.
+            meta_id("threadId")
         } else {
-            None
-        };
-        if let Some(session) = save_session.as_deref().or(self.session_id.as_deref())
+            meta_id("ai.opencode/sessionID")
+        }
+        .filter(|id| state::valid_session_id(id));
+        if let Some(session) = save_session.or(self.session_id.as_deref())
             && matches!(name, "memory_get" | "memory_feedback" | "memory_save")
         {
             arguments.insert("session_id".to_owned(), json!(session));
         }
-        match self.call_with_fresh_config(tool, arguments) {
+        let claude_tool_use_id = if save_session.is_none() {
+            meta_id("claudecode/toolUseId")
+        } else {
+            None
+        };
+        match self.call_with_fresh_config(tool, arguments, claude_tool_use_id) {
             Ok(value) => rpc_result(id, present::success(&value)),
             Err(error) => rpc_result(id, present::failure(&error.to_string())),
         }

@@ -4866,6 +4866,51 @@ fn host_metadata_binds_mcp_saves_to_the_session_that_made_them() {
         );
     }
     let mut mcp = team.owner.mcp_in(&dir);
+    let verify = |mcp: &mut Mcp, host, title, meta, forged, saved_in, status| {
+        mcp.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18", "clientInfo": {"name": host, "version": "1"}
+            }),
+        );
+        let mut args = json!({
+            "kind": "fact", "scope": "personal", "title": title,
+            "summary": "The operations team verified this process using a weekly audit.",
+            "reason": "It was confirmed during the audit.",
+        });
+        if let Some(forged) = forged {
+            args["session_id"] = json!(forged);
+        }
+        let response = mcp.request(
+            "tools/call",
+            json!({
+                "name": "memory_save", "arguments": args, "_meta": meta
+            }),
+        );
+        assert!(
+            response["result"]["isError"].is_null(),
+            "{host}: {response}"
+        );
+        let receipt: Value =
+            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        let id = receipt["id"].as_str().unwrap();
+        let row = server.block_on(async {
+            sqlx::query_as::<_, (String, Option<String>)>(
+                "SELECT m.status, ms.session_id FROM memories m
+                 LEFT JOIN memory_sessions ms ON ms.memory_id = m.memory_id WHERE m.memory_id = $1",
+            )
+            .bind(id)
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+        });
+        assert_eq!(
+            (row.0.as_str(), row.1.as_deref()),
+            (status, saved_in),
+            "{host}: {title}"
+        );
+    };
     for (host, title, meta, forged, saved_in, status) in [
         (
             "claude-code",
@@ -4948,50 +4993,37 @@ fn host_metadata_binds_mcp_saves_to_the_session_that_made_them() {
             "active",
         ),
     ] {
-        mcp.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18", "clientInfo": {"name": host, "version": "1"}
-            }),
-        );
-        let mut args = json!({
-            "kind": "fact", "scope": "personal", "title": title,
-            "summary": "The operations team verified this process using a weekly audit.",
-            "reason": "It was confirmed during the audit.",
-        });
-        if let Some(forged) = forged {
-            args["session_id"] = json!(forged);
-        }
-        let response = mcp.request(
-            "tools/call",
-            json!({
-                "name": "memory_save", "arguments": args, "_meta": meta
-            }),
-        );
-        assert!(
-            response["result"]["isError"].is_null(),
-            "{host}: {response}"
-        );
-        let receipt: Value =
-            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
-                .unwrap();
-        let id = receipt["id"].as_str().unwrap();
-        let row = server.block_on(async {
-            sqlx::query_as::<_, (String, Option<String>)>(
-                "SELECT m.status, ms.session_id FROM memories m
-                 LEFT JOIN memory_sessions ms ON ms.memory_id = m.memory_id WHERE m.memory_id = $1",
-            )
-            .bind(id)
-            .fetch_one(server.store.pool())
-            .await
-            .unwrap()
-        });
-        assert_eq!(
-            (row.0.as_str(), row.1.as_deref()),
-            (status, saved_in),
-            "{host}: {title}"
-        );
+        verify(&mut mcp, host, title, meta, forged, saved_in, status);
     }
+    let devices = team.owner_web.get("/cairn-memory/devices").unwrap();
+    let rotated = team
+        .owner_web
+        .post(
+            "/cairn-memory/devices/rotate",
+            &json!({"deviceId": devices[0]["device_id"]}),
+        )
+        .unwrap();
+    Config::new(&server.url, rotated["token"].as_str().unwrap())
+        .unwrap()
+        .save(&team.owner.home.join("cairn/config.json"))
+        .unwrap();
+    hook(
+        "claude",
+        "PreToolUse",
+        json!({
+            "session_id": "claude-automated", "cwd": dir, "hook_event_name": "PreToolUse",
+            "tool_name": "mcp__cairn__memory_save", "tool_use_id": "toolu_rotated", "tool_input": {}
+        }),
+    );
+    verify(
+        &mut mcp,
+        "claude-code",
+        "Check warehouse network settings",
+        json!({"claudecode/toolUseId": "toolu_rotated"}),
+        None,
+        Some("claude-automated"),
+        "held",
+    );
 }
 
 #[test]
