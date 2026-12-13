@@ -5,7 +5,7 @@
 mod common;
 
 use cairn_client::Config;
-use cairn_core::instructions::DEFAULT_SESSION_INSTRUCTION;
+use cairn_core::instructions::{DEFAULT_SESSION_INSTRUCTION, MAX_INSTRUCTION_BYTES};
 use common::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -4258,7 +4258,7 @@ fn start_appends_one_instruction_line_only_in_an_initialised_repo() {
         line.contains("memory_search") && line.contains("memory_save"),
         "{line}"
     );
-    assert!(line.len() <= 280, "{}", line.len());
+    assert!(line.len() <= MAX_INSTRUCTION_BYTES, "{}", line.len());
 }
 
 #[test]
