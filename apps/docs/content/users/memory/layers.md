@@ -19,7 +19,7 @@ L0, L1 and the rules block form the opening [session brief](../../glossary.md#se
 | **[L2 Contextual](../../glossary.md#l2-contextual)** | File topics, command warnings, failed-command recall, and prompt cards | 300 UTF-8 bytes per card (max 8 cards/session) | Tool execution, command errors, or prompt match |
 | **[L3 Search](../../glossary.md#l3-search)** | Hybrid retrieval results via `memory_search` | Configured token budget (1,200 default) | Explicit agent tool call |
 
-Opening a supported source file can surface notes about functions and types declared in that file. Cairn sends the declaration names alongside the path for the same file topic lookup and uses the same card budget. The opened text stays on the device.
+Opening a supported source file inside the checkout can surface notes about functions and types declared in that file. Cairn sends the declaration names alongside the path for the same file topic lookup and uses the same card budget. The opened text stays on the device.
 
 ```mermaid
 flowchart TD

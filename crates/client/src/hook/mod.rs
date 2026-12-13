@@ -1218,13 +1218,13 @@ impl Hook<'_> {
         // A read is neither captured nor work, but it shares the edit's once-per-path topic note
         // and per-session caps.
         if let Some(given) = tool.read_path() {
-            let path = git::repo_relative(given, &self.cwd, self.top.as_deref());
-            return Ok(path.and_then(|path| {
+            let path = git::repo_path(given, &self.cwd, self.top.as_deref());
+            return Ok(path.and_then(|(path, canonical)| {
                 let symbol = tool
                     .input_text("symbol")
                     .filter(|symbol| symbol.len() <= 200);
                 let text = symbol.map(redact_sensitive_content).unwrap_or_default();
-                self.topic(&path, &text, true)
+                self.topic(&path, &text, canonical.as_deref())
             }));
         }
         if tool.is_read_only() {
@@ -1261,7 +1261,7 @@ impl Hook<'_> {
                     .map_or("", |(_, text)| text)
                     .to_owned();
                 self.capture(Some(capture))?;
-                notes.extend(self.topic(&path, &text, false));
+                notes.extend(self.topic(&path, &text, None));
             }
             return Ok((!notes.is_empty()).then(|| notes.join("\n")));
         }
@@ -1379,7 +1379,7 @@ impl Hook<'_> {
     }
 
     /// The note text for the first read or edit of `path`, within the per-session caps.
-    fn topic(&self, path: &str, tool_text: &str, read: bool) -> Option<String> {
+    fn topic(&self, path: &str, tool_text: &str, read: Option<&Path>) -> Option<String> {
         if matches!(self.agent, "antigravity" | "hermes") {
             return None; // The host discards context returned from PostToolUse.
         }
@@ -1411,12 +1411,7 @@ impl Hook<'_> {
                 }
             }
         }
-        if read
-            && let Some(names) = self
-                .top
-                .as_deref()
-                .and_then(|top| read_symbols::names(&top.join(path)))
-        {
+        if let Some(names) = read.and_then(read_symbols::names) {
             for name in names {
                 if context.symbols.len() == ENTITY_CAP {
                     break;

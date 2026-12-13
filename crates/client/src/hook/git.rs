@@ -320,6 +320,11 @@ fn resolve(path: &Path) -> PathBuf {
 
 /// A structured tool path as a `/`-separated path inside the checkout, else `None`.
 pub fn repo_relative(value: &str, cwd: &Path, top: Option<&Path>) -> Option<String> {
+    repo_path(value, cwd, top).map(|(relative, _)| relative)
+}
+
+/// The checkout-relative label and the exact canonical path, when the entry exists.
+pub fn repo_path(value: &str, cwd: &Path, top: Option<&Path>) -> Option<(String, Option<PathBuf>)> {
     if value.is_empty() || value.contains('\n') || value.len() > 512 {
         return None;
     }
@@ -330,13 +335,21 @@ pub fn repo_relative(value: &str, cwd: &Path, top: Option<&Path>) -> Option<Stri
     } else {
         cwd.join(given)
     };
-    let relative = resolve(&absolute).strip_prefix(top).ok()?.to_path_buf();
+    let canonical = absolute.canonicalize().ok();
+    let fallback;
+    let checked = if let Some(path) = &canonical {
+        path
+    } else {
+        fallback = resolve(&absolute);
+        &fallback
+    };
+    let relative = checked.strip_prefix(top).ok()?;
     let text = relative
         .components()
         .map(|part| part.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/");
-    (!text.is_empty()).then_some(text)
+    (!text.is_empty()).then_some((text, canonical))
 }
 
 /// A usable path that does not land inside `top`. Empty and oversized values are not counted.

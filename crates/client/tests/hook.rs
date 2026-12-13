@@ -2739,6 +2739,32 @@ fn reads_send_only_bounded_definitions_from_small_code_files() {
     assert!(server.to("observe").is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_read_extracts_names_only_from_the_checked_file() {
+    use std::os::unix::fs::symlink;
+
+    let server = fake();
+    let env = Env::new("hook-read-checked", &server.url);
+    let outside = env.home.join("outside.rs");
+    std::fs::write(&outside, "fn outside_name() {}").unwrap();
+    symlink(&outside, env.repo.join("outside-link.rs")).unwrap();
+    let outside_dir = env.home.join("source");
+    std::fs::create_dir(&outside_dir).unwrap();
+    symlink(&outside_dir, env.repo.join("outside-dir")).unwrap();
+    std::fs::write(env.repo.join("outside.rs"), "fn unrelated_name() {}").unwrap();
+
+    let read = |path: &str| {
+        let call = json!({"tool_name":"Read","tool_input":{"file_path":path},
+                          "tool_response":{"content":"fixture"},"tool_use_id":path});
+        env.run("PostToolUse", &env.payload("s1", call));
+    };
+    read("outside-link.rs");
+    assert!(server.to("topic").is_empty());
+    read("outside-dir/../outside.rs");
+    assert!(server.to("topic").is_empty());
+}
+
 #[test]
 fn a_topic_card_is_injected_as_one_bounded_line() {
     let card = format!(

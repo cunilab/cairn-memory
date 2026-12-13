@@ -30,14 +30,17 @@ pub(super) fn names(path: &Path) -> Option<Vec<String>> {
         ),
         _ => return None,
     };
-    let metadata = fs::metadata(path).ok()?;
+    // Skip special files that may block on open. A concurrent ancestor swap requires local checkout write access and is out of scope.
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > MAX_BYTES as u64 {
         return None;
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    File::open(path)
-        .ok()?
-        .take(MAX_BYTES as u64 + 1)
+    file.take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
     if bytes.len() > MAX_BYTES || bytes.contains(&0) {
