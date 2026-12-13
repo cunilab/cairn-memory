@@ -4140,21 +4140,36 @@ async fn the_recheck_uses_the_saved_chat_kind_on_a_shared_device() {
         "A handler starts only once the queue behind it is empty.",
     )
     .await;
+    let hermes_without_chat_kind = save(
+        "shared-dev",
+        "Batch invoices before printing",
+        "Bundle related customer invoices into one print job each morning.",
+    )
+    .await;
     assert_eq!(rank(store, &group_note).await, "candidate");
 
-    sqlx::query("UPDATE memories SET save_chat_kind = 'none' WHERE memory_id = $1")
-        .bind(&claude_on_shared)
-        .execute(store.pool())
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE memories SET save_agent = 'claude', save_chat_kind = 'none' WHERE memory_id = $1",
+    )
+    .bind(&claude_on_shared)
+    .execute(store.pool())
+    .await
+    .unwrap();
     sqlx::query("UPDATE memories SET save_chat_kind = 'group' WHERE memory_id = $1")
         .bind(&group_note)
         .execute(store.pool())
         .await
         .unwrap();
+    sqlx::query(
+        "UPDATE memories SET save_agent = 'hermes', save_chat_kind = 'none' WHERE memory_id = $1",
+    )
+    .bind(&hermes_without_chat_kind)
+    .execute(store.pool())
+    .await
+    .unwrap();
     assert_eq!(
         store.recheck_hidden_agent_notes().await.unwrap(),
-        Some((1, 1, 1))
+        Some((1, 1, 2))
     );
     assert_eq!(
         rank(store, &group_note).await,
@@ -4167,6 +4182,7 @@ async fn the_recheck_uses_the_saved_chat_kind_on_a_shared_device() {
         "a proven coding note on a device that had a group chat"
     );
     assert_eq!(rank(store, &plain).await, "candidate");
+    assert_eq!(rank(store, &hermes_without_chat_kind).await, "candidate");
     db.finish().await;
 }
 
@@ -4471,6 +4487,20 @@ async fn script_recheck_changes_only_provable_legacy_candidates_once() {
         reason,
     )
     .await;
+    let hermes_without_chat_kind = seed(
+        "数据迁移验证步骤",
+        "personal",
+        "切换系统之前尝试备份还原",
+        reason,
+    )
+    .await;
+    sqlx::query(
+        "UPDATE memories SET save_agent = 'hermes', save_chat_kind = 'none' WHERE memory_id = $1",
+    )
+    .bind(&hermes_without_chat_kind)
+    .execute(store.pool())
+    .await
+    .unwrap();
     sqlx::query("UPDATE memories SET chat_id_hash = repeat('a', 64) WHERE memory_id = $1")
         .bind(&chat)
         .execute(store.pool())
@@ -4490,7 +4520,15 @@ async fn script_recheck_changes_only_provable_legacy_candidates_once() {
     .execute(store.pool())
     .await
     .unwrap();
-    let unchanged = [&ambiguous, &project, &advice, &weak, &chat, &edited];
+    let unchanged = [
+        &ambiguous,
+        &project,
+        &advice,
+        &weak,
+        &chat,
+        &edited,
+        &hermes_without_chat_kind,
+    ];
     let before: Vec<(String, String, String, String, i64)> = sqlx::query_as(
         "SELECT memory_id, title, summary, status, extract(epoch FROM updated_at)::bigint FROM memories ORDER BY memory_id"
     ).fetch_all(store.pool()).await.unwrap();
@@ -4500,7 +4538,10 @@ async fn script_recheck_changes_only_provable_legacy_candidates_once() {
         store.recheck_script_coaching_candidates()
     );
     let (first, second) = (first.unwrap(), second.unwrap());
-    assert_eq!((first.or(second), first.and(second)), (Some((3, 1)), None));
+    assert_eq!(
+        (first.or(second), first.and(second)),
+        (Some((3, 1, 1)), None)
+    );
     assert_eq!(rank(store, &good).await, "normal");
     for id in unchanged {
         assert_eq!(rank(store, id).await, "candidate", "{id}");

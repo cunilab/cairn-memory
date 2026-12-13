@@ -195,8 +195,8 @@ pub fn spawn(state: &AppState) {
     tokio::spawn(async move {
         match recheck.store.recheck_script_coaching_candidates().await {
             Ok(None) => {}
-            Ok(Some((checked, promoted))) => println!(
-                "re-checked script coaching candidates: checked {checked}, promoted {promoted}, kept {}",
+            Ok(Some((checked, promoted, ambiguous))) => println!(
+                "re-checked script coaching candidates: checked {checked}, promoted {promoted}, kept {}, unknown origin {ambiguous}",
                 checked - promoted
             ),
             Err(error) => {

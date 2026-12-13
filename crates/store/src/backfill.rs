@@ -108,7 +108,8 @@ impl Store {
         let rows = sqlx::query(
             "SELECT m.memory_id, m.owner_id, m.scope, m.project_id, m.kind, m.title, m.summary,
                     m.reason, m.fields, m.identity_hash, m.repo_branch,
-                    CASE WHEN m.save_chat_kind IS NOT NULL THEN m.save_chat_kind = 'none'
+                    CASE WHEN m.save_chat_kind = 'none' AND m.save_agent = 'hermes' THEN NULL
+                         WHEN m.save_chat_kind IS NOT NULL THEN m.save_chat_kind = 'none'
                          WHEN m.scope = 'personal' OR m.created_at < (
                              SELECT applied_at FROM schema_version WHERE version = '0023_hermes_chat')
                          THEN true END AS non_chat
@@ -187,7 +188,9 @@ impl Store {
 
     /// Re-check only rows whose stored text and scope rule out the other 0.1.19 candidate causes.
     /// Project group-chat saves had no row marker, and a historical duplicate can disappear.
-    pub async fn recheck_script_coaching_candidates(&self) -> Result<Option<(usize, usize)>> {
+    pub async fn recheck_script_coaching_candidates(
+        &self,
+    ) -> Result<Option<(usize, usize, usize)>> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("INSERT INTO server_state (key, value) VALUES ($1, '') ON CONFLICT DO NOTHING")
             .bind(SCRIPT_RECHECK_KEY)
@@ -202,7 +205,9 @@ impl Store {
             return Ok(None);
         }
         let rows = sqlx::query(
-            "SELECT m.memory_id, m.kind, m.title, m.summary, m.reason, m.fields
+            "SELECT m.memory_id, m.kind, m.title, m.summary, m.reason, m.fields,
+                    (m.save_chat_kind IS NOT DISTINCT FROM 'none'
+                        AND m.save_agent IS NOT DISTINCT FROM 'hermes') AS ambiguous
                FROM memories m
               WHERE m.origin = 'agent' AND m.rank = 'candidate' AND m.status = 'active'
                 AND m.stale_cause IS NULL AND m.scope = 'personal' AND m.chat_id_hash IS NULL
@@ -214,8 +219,12 @@ impl Store {
         .bind(SAVE_DUPLICATE_MIN_LEXEMES)
         .fetch_all(&mut *tx)
         .await?;
-        let mut promoted = 0;
+        let (mut promoted, mut ambiguous) = (0, 0);
         for row in &rows {
+            if row.try_get::<bool, _>("ambiguous")? {
+                ambiguous += 1;
+                continue;
+            }
             let kind: Kind = row
                 .try_get::<&str, _>("kind")?
                 .parse()
@@ -243,6 +252,6 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(Some((rows.len(), promoted)))
+        Ok(Some((rows.len() - ambiguous, promoted, ambiguous)))
     }
 }
