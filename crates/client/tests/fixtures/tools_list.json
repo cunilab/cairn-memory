@@ -40,11 +40,11 @@
             "type": "string"
           },
           "recorded_from": {
-            "description": "Earliest ISO date for when questions.",
+            "description": "Recorded on or after this ISO date.",
             "type": "string"
           },
           "recorded_to": {
-            "description": "Latest ISO date for when questions.",
+            "description": "Recorded on or before this ISO date.",
             "type": "string"
           },
           "version": {

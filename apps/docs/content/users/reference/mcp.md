@@ -50,7 +50,7 @@ Upgrade the server before the clients. A 0.1.16 client offers the `status` kind,
 | `skill_save` | `POST /skills/save` | `name`, `title`, `description`, `body`, `change_note` | Publish or append an immutable revision to a skill |
 | `skill_feedback` | `POST /skills/feedback` | `name_or_id`, `version`, `vote` (`helpful` \| `wrong`), `note` | Record per-version feedback on a skill |
 
-Use `recorded_from` and `recorded_to` with ISO dates such as `2026-12-13` when the question is about when something was recorded. Use `branch` for an exact Git branch, `version` for version text in a note, and `projects` to include other projects by name or ID.
+Use `recorded_from` and `recorded_to` with ISO dates such as `2026-12-13` when the question is about when something was recorded: the tool describes them as "Recorded on or after this ISO date." and "Recorded on or before this ISO date." Use `branch` for an exact Git branch, `version` for version text in a note, and `projects` to include other projects by name or ID.
 
 ### Quality validation & defaults
 
