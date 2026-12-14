@@ -33,6 +33,7 @@ cd apps/web && npm run lint
 ```
 
 - **Database tests**: Require a running PostgreSQL 17 + pgvector instance (`CAIRN_TEST_DATABASE_URL`).
+- **Recall deadlines under load**: Hook recall has fixed deadlines (the hook waits 1 s for recall and 2 s for other requests, and the server stops a recall after 750 ms). A card is best-effort, so a starved machine can drop one by design. The client test harness sets `CAIRN_TEST_RECALL_TIMEOUT_MS=30000` for the in-process test server and for hooks configured against it. Only a debug build reads this variable; a release build ignores it and keeps the fixed deadlines. Tests that use a fake or stalled server do not get it, because they measure the real deadlines. Do not set it for a user.
 - **Agent smoke readiness**: The CLI and MCP smokes give storage and the configured model up to 60 seconds to initialize. The probe stops early if the server exits. Each health request has at most one second.
 - **Local stack**: Use `./scripts/dev_up.sh` to start Compose services and `./scripts/dev_down.sh` (or `--wipe` to reset data) to stop them.
 - **Benchmarks**: Execute `scripts/bench.py` and `scripts/bench_write.py` to evaluate retrieval accuracy ([Benchmarks](../../../../bench/README.md)). CI also runs the [coding gate](../glossary.md#coding-gate). The floors are in [bench/README.md](../../../../bench/README.md) and on the [benchmarks](benchmarks.mdx) page.

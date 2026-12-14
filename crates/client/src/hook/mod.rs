@@ -38,6 +38,25 @@ use std::time::Duration;
 
 const OBSERVE: &str = "/cairn-memory/observe";
 const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// `CAIRN_TEST_RECALL_TIMEOUT_MS` replaces a deadline in a debug build only, so a test on a
+/// starved machine is not run against the product's deadline. A release build ignores it.
+fn deadline(default: Duration) -> Duration {
+    deadline_from(
+        default,
+        cfg!(debug_assertions)
+            .then(|| std::env::var("CAIRN_TEST_RECALL_TIMEOUT_MS").ok())
+            .flatten()
+            .as_deref(),
+    )
+}
+
+fn deadline_from(default: Duration, test_override: Option<&str>) -> Duration {
+    test_override
+        .and_then(|ms| ms.parse().ok())
+        .filter(|_| cfg!(debug_assertions))
+        .map_or(default, Duration::from_millis)
+}
 /// Orca's dispatched-worker preamble. Leading whitespace is ignored. If Orca changes this text, the session is treated like any other.
 const ORCA_WORKER_PROMPT: &str =
     "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
@@ -309,7 +328,7 @@ fn hermes_instruction(config: Config, gateway: bool, top: Option<&Path>) -> Opti
     if !gateway && !config.nudge() {
         return Some(json!({"instruction": null}));
     }
-    let client = Client::identified(config, RECALL_TIMEOUT, "hermes", ClientKind::Hook);
+    let client = Client::identified(config, deadline(RECALL_TIMEOUT), "hermes", ClientKind::Hook);
     let field = if gateway {
         "chat_instruction"
     } else {
@@ -750,7 +769,7 @@ impl Hook<'_> {
         !self.server_is_down()
             && Client::identified(
                 self.config.clone(),
-                RECALL_TIMEOUT,
+                deadline(RECALL_TIMEOUT),
                 self.agent,
                 ClientKind::Hook,
             )
@@ -793,7 +812,7 @@ impl Hook<'_> {
         }
         let result = Client::identified(
             self.config.clone(),
-            REQUEST_TIMEOUT,
+            deadline(REQUEST_TIMEOUT),
             self.agent,
             ClientKind::Hook,
         )
@@ -1410,7 +1429,7 @@ impl Hook<'_> {
         let body = json!({"prompt": prompt, "session_id": self.session_id, "context": context});
         let reply = Client::identified(
             self.config.clone(),
-            RECALL_TIMEOUT,
+            deadline(RECALL_TIMEOUT),
             self.agent,
             ClientKind::Hook,
         )
@@ -1474,7 +1493,7 @@ impl Hook<'_> {
         }
         let reply = Client::identified(
             self.config.clone(),
-            RECALL_TIMEOUT,
+            deadline(RECALL_TIMEOUT),
             self.agent,
             ClientKind::Hook,
         )
@@ -1799,4 +1818,25 @@ fn require_arguments(
         message.push_str(&format!("; unknown argument: {}", unknown.join(", ")));
     }
     Err(Error::Input(message))
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn the_test_override_moves_a_deadline_in_a_debug_build_only() {
+        let default = Duration::from_secs(1);
+        let moved = deadline_from(default, Some("30000"));
+        assert_eq!(
+            moved,
+            if cfg!(debug_assertions) {
+                Duration::from_secs(30)
+            } else {
+                default
+            }
+        );
+        assert_eq!(deadline_from(default, Some("soon")), default);
+        assert_eq!(deadline_from(default, None), default);
+    }
 }

@@ -22,6 +22,24 @@ use serde_json::{Value, json};
 
 const MAX_LIMIT: usize = 20;
 const RECALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
+
+/// `CAIRN_TEST_RECALL_TIMEOUT_MS` replaces the recall deadline in a debug build only, so a test
+/// on a starved machine is not run against the product's deadline. A release build ignores it.
+fn recall_deadline() -> std::time::Duration {
+    recall_deadline_from(
+        cfg!(debug_assertions)
+            .then(|| std::env::var("CAIRN_TEST_RECALL_TIMEOUT_MS").ok())
+            .flatten()
+            .as_deref(),
+    )
+}
+
+fn recall_deadline_from(test_override: Option<&str>) -> std::time::Duration {
+    test_override
+        .and_then(|ms| ms.parse().ok())
+        .filter(|_| cfg!(debug_assertions))
+        .map_or(RECALL_TIMEOUT, std::time::Duration::from_millis)
+}
 const SENTENCE_EMBED_MAX_BYTES: usize = 240;
 /// Keeps the short inputs in a batch with less model padding on mixed-length prompts.
 const SHORT_SENTENCE_BYTES: usize = 85;
@@ -625,7 +643,7 @@ pub async fn command_recall(
         work.chat.as_ref(),
         &facts,
     );
-    let text = match tokio::time::timeout(RECALL_TIMEOUT, recall).await {
+    let text = match tokio::time::timeout(recall_deadline(), recall).await {
         Ok(result) => result?,
         Err(_) => String::new(),
     };
@@ -680,7 +698,7 @@ pub async fn prompt_recall(
             )
             .await
     };
-    let (text, spent) = match tokio::time::timeout(RECALL_TIMEOUT, recall).await {
+    let (text, spent) = match tokio::time::timeout(recall_deadline(), recall).await {
         Ok(result) => result?,
         Err(_) => (String::new(), false),
     };
@@ -708,4 +726,24 @@ pub async fn graph(
             )
             .await?,
     ))
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn the_test_override_moves_the_recall_deadline_in_a_debug_build_only() {
+        let moved = recall_deadline_from(Some("30000"));
+        assert_eq!(
+            moved,
+            if cfg!(debug_assertions) {
+                std::time::Duration::from_secs(30)
+            } else {
+                RECALL_TIMEOUT
+            }
+        );
+        assert_eq!(recall_deadline_from(Some("soon")), RECALL_TIMEOUT);
+        assert_eq!(recall_deadline_from(None), RECALL_TIMEOUT);
+    }
 }
