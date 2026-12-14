@@ -49,7 +49,7 @@ pub(crate) enum SaveLink {
 
 #[derive(Serialize, Deserialize)]
 struct AutomatedMark {
-    /// Server and credential, so a lookup finds only its own.
+    /// The server, so a lookup finds only its own.
     scope: String,
     key: String,
     /// The newest hook event of the session that was applied.
@@ -386,8 +386,15 @@ pub(crate) fn claude_save_link(
         }))
 }
 
+/// A mark is keyed by the server's URL, not by the credential: the mark file sits beside the
+/// selected config file, and a token rotation or a restarted MCP process must still find it.
+/// Save bindings stay credential-specific.
+fn mark_key(config: &Config, session_id: &str) -> String {
+    key(&config.url, "", AUTOMATED_KEY, session_id)
+}
+
 fn automated_scope(config: &Config) -> String {
-    key(&config.url, &config.token, AUTOMATED_KEY, "")
+    mark_key(config, "")
 }
 
 /// Notes a hook event of an automated Claude session: its hashed key and the time, no session
@@ -404,7 +411,7 @@ pub(crate) fn mark_claude_automated(
     if !valid_session_id(session_id) {
         return Ok(());
     }
-    let key = key(&config.url, &config.token, AUTOMATED_KEY, session_id);
+    let key = mark_key(config, session_id);
     let scope = automated_scope(config);
     edit_index(
         &dir,
@@ -452,7 +459,7 @@ pub(crate) fn clear_claude_automated(
     if !dir.join(format!("{AUTOMATED_KEY}.json")).exists() {
         return Ok(());
     }
-    let key = key(&config.url, &config.token, AUTOMATED_KEY, session_id);
+    let key = mark_key(config, session_id);
     let scope = automated_scope(config);
     edit_index(
         &dir,
@@ -514,7 +521,7 @@ pub(crate) fn claude_session_ignored(
     let Some(dir) = state_dir(config) else {
         return Ok(false);
     };
-    let key = key(&config.url, &config.token, AUTOMATED_KEY, session_id);
+    let key = mark_key(config, session_id);
     Ok(
         read_index::<AutomatedMark>(&dir.join(format!("{AUTOMATED_KEY}.json")))?
             .entries
@@ -537,7 +544,7 @@ pub(crate) fn claude_session_marked(
     let Some(dir) = state_dir(config) else {
         return Ok(false);
     };
-    let key = key(&config.url, &config.token, AUTOMATED_KEY, session_id);
+    let key = mark_key(config, session_id);
     Ok(
         read_index::<AutomatedMark>(&dir.join(format!("{AUTOMATED_KEY}.json")))?
             .entries
@@ -1188,6 +1195,27 @@ mod tests {
         assert!(!ignored(now + 201));
         mark_claude_automated(&config, "worker", false, now + 300).unwrap();
         assert!(!ignored(now + 301));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mark_is_found_after_a_token_rotation_but_a_binding_is_not_moved() {
+        let dir = dir("rotation");
+        let before = config_in(&dir, "old-token");
+        let now = 7_000_000;
+        mark_claude_automated(&before, "worker", true, now).unwrap();
+        record_claude_save(&before, "toolu_1", "worker", false, now).unwrap();
+        let after = config_in(&dir, "new-token");
+        assert!(claude_automation_active(&after, now).unwrap());
+        assert!(claude_session_marked(&after, "worker", now).unwrap());
+        assert!(claude_session_ignored(&after, "worker", now).unwrap());
+        assert_eq!(
+            claude_save_link(&after, "toolu_1", now).unwrap(),
+            SaveLink::Unlinked
+        );
+        // The session ends under the new credential: the old one sees it too.
+        clear_claude_automated(&after, "worker", now + 1).unwrap();
+        assert!(!claude_automation_active(&before, now + 2).unwrap());
         let _ = fs::remove_dir_all(&dir);
     }
 }

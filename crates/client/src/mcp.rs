@@ -30,15 +30,6 @@ fn unreadable(detail: String) -> Error {
     ))
 }
 
-fn automation_active(credentials: &[Config], now: i64) -> Result<bool, Error> {
-    for config in credentials {
-        if state::claude_automation_active(config, now).map_err(unreadable)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 enum Line {
     Eof,
     Text(Vec<u8>),
@@ -98,7 +89,7 @@ impl McpServer {
     }
 
     /// Reads `config.json` again; when it holds another credential, switches to it.
-    fn reload_config(&mut self, credentials: &mut Vec<Config>) -> bool {
+    fn reload_config(&mut self) -> bool {
         let Some(fresh) = self
             .config
             .path()
@@ -109,13 +100,14 @@ impl McpServer {
         };
         self.client =
             Client::identified(fresh.clone(), crate::REQUEST_TIMEOUT, "", ClientKind::Mcp);
-        self.config = fresh.clone();
-        credentials.push(fresh);
+        self.config = fresh;
         true
     }
 
     /// `cairn setup` rotates the token in `config.json` under a running session: on a 401, read
-    /// the file again and, when it holds another credential, switch to it and ask once more.
+    /// the file again and, when it holds another credential, switch to it and ask once more. A
+    /// Claude save reads it before anything else: the hook that bound the call ran under the
+    /// selected configuration, so the binding is looked up under that credential.
     fn call_with_fresh_config(
         &mut self,
         tool: &tools::Tool,
@@ -123,8 +115,9 @@ impl McpServer {
         claude_tool_use_id: Option<&str>,
         mut hold: bool,
     ) -> Result<Value, Error> {
-        // Every credential this process has used: a worker's mark may sit under the old one.
-        let mut credentials = vec![self.config.clone()];
+        if claude_tool_use_id.is_some() {
+            self.reload_config();
+        }
         let mut reloaded = false;
         loop {
             let mut args = arguments.clone();
@@ -142,12 +135,11 @@ impl McpServer {
                         return Err(Error::Input(IGNORED_SAVE.to_owned()));
                     }
                     // Unlinked while an automated session is active: it may be that session's save.
-                    SaveLink::Unlinked if automation_active(&credentials, now)? => {
-                        // The hook may have run under a credential that rotated since.
-                        if !reloaded && self.reload_config(&mut credentials) {
-                            reloaded = true;
-                            continue;
-                        }
+                    // The marks do not depend on the credential, so a rotation cannot hide them.
+                    SaveLink::Unlinked
+                        if state::claude_automation_active(&self.config, now)
+                            .map_err(unreadable)? =>
+                    {
                         return Err(Error::Input(UNLINKED_SAVE.to_owned()));
                     }
                     SaveLink::Unlinked => {}
@@ -156,7 +148,7 @@ impl McpServer {
             let result = tools::call_held(&self.client, tool, args, hold);
             if reloaded
                 || !matches!(result, Err(Error::Status { status: 401, .. }))
-                || !self.reload_config(&mut credentials)
+                || !self.reload_config()
             {
                 return result;
             }

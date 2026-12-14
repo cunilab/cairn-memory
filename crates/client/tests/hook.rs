@@ -7806,3 +7806,71 @@ fn a_worker_that_started_in_an_ignored_folder_cannot_save_from_another_folder() 
         .is_ok()
     );
 }
+
+#[test]
+fn a_rotated_token_does_not_hide_an_automated_session_from_a_repeat_a_restart_or_a_valid_old_credential()
+ {
+    let server = save_server("0.1.20");
+    let env = Env::new("rotation-marks", &server.url);
+    // Started before the rotation and still holding the old token, which the server still accepts.
+    let mut old_process = mcp_for(&env, "claude-code", &[]);
+    let rotate = |token: &str| {
+        Config::new(&server.url, token)
+            .unwrap()
+            .save(&env.config())
+            .unwrap();
+    };
+    env.prompt("first-worker", ORCA_WORKER_PROMPT);
+    claude_save_hook(&env, "first-worker", "toolu_first", &[]);
+    rotate("cdt_rotatedtoken0987654321");
+    // The binding belongs to the old credential, so it is not moved: refused, and again on a repeat.
+    let mut same_process = mcp_for(&env, "claude-code", &[]);
+    for attempt in 0..2 {
+        assert_eq!(
+            claude_save(
+                &server,
+                &mut same_process,
+                "Move the rotated binding",
+                "toolu_first"
+            ),
+            Err(UNLINKED_SAVE.to_owned()),
+            "attempt {attempt}"
+        );
+    }
+    // A restarted MCP process starts with only the new credential and refuses as well.
+    drop(same_process);
+    let mut restarted = mcp_for(&env, "claude-code", &[]);
+    assert_eq!(
+        claude_save(
+            &server,
+            &mut restarted,
+            "Move the restarted binding",
+            "toolu_first"
+        ),
+        Err(UNLINKED_SAVE.to_owned())
+    );
+    // The hook now runs under the new credential while this process still holds the old one:
+    // it reads the selected configuration first and finds the binding.
+    env.prompt("second-worker", ORCA_WORKER_PROMPT);
+    claude_save_hook(&env, "second-worker", "toolu_second", &[]);
+    let body = claude_save(
+        &server,
+        &mut old_process,
+        "Keep the second worker notes",
+        "toolu_second",
+    )
+    .unwrap();
+    assert_eq!(
+        (&body["session_id"], &body["hold"]),
+        (&json!("second-worker"), &json!(true))
+    );
+    assert!(
+        server
+            .to("remember")
+            .last()
+            .unwrap()
+            .auth
+            .ends_with("cdt_rotatedtoken0987654321"),
+        "the save used the old credential"
+    );
+}
