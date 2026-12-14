@@ -1,6 +1,6 @@
 //! What a hook may put into the model's context, and the budget that bounds it (C5).
 
-use super::event::{clip, truncate};
+use super::event::{MARKER, clip, truncate};
 use cairn_core::instructions::MAX_INSTRUCTION_BYTES;
 use cairn_core::memory::validate::{TITLE_SUGGESTED, card_text};
 pub use cairn_core::retrieve::brief::{
@@ -43,12 +43,14 @@ pub fn project_card(name: &str, about: &str, id: &str) -> String {
         about
     };
     let about_room = room - head.len();
-    // The about text needs its separator and a few words, or it is left out.
-    let about = if about_room >= ": ".len() + 8 {
-        format!(": {}", clip(about, about_room - ": ".len()))
-    } else {
-        String::new()
-    };
+    // The about text fits whole, or has room for its separator, the truncation marker and a few
+    // words; else it is left out.
+    let about =
+        if ": ".len() + about.len() <= about_room || about_room >= ": ".len() + MARKER.len() + 8 {
+            format!(": {}", clip(about, about_room - ": ".len()))
+        } else {
+            String::new()
+        };
     format!("{head}{about}{hint}")
 }
 
@@ -220,6 +222,35 @@ pub fn output(agent: &str, event: &str, text: Option<&str>) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_card_never_exceeds_its_budget_for_any_room_left_for_the_about_text() {
+        let about = "word ".repeat(100);
+        let id = "proj_harbor";
+        let hint_len =
+            project_card("n", "", id).len() - "Cairn project \"n\": a project in your Cairn".len();
+        for room in 0..=40 {
+            // The heading and the hint leave exactly `room` bytes for the about text.
+            let name = "n".repeat(TOPIC_MAX_BYTES - hint_len - "Cairn project \"\"".len() - room);
+            let card = project_card(&name, &about, id);
+            assert!(
+                card.len() <= TOPIC_MAX_BYTES,
+                "room {room}: {} bytes",
+                card.len()
+            );
+            assert!(
+                card.ends_with(&format!("projects: [\"{id}\"].")),
+                "room {room}: {card}"
+            );
+            // The about text is whole, cut with the marker and a few words, or left out.
+            if room >= 2 + MARKER.len() + 8 {
+                assert!(card.contains(": word"), "room {room}: {card}");
+            }
+            if (8..=12).contains(&room) {
+                assert!(!card.contains(": word"), "room {room}: {card}");
+            }
+        }
+    }
 
     #[test]
     fn topic_text_fits_and_clips_summaries_on_a_boundary() {

@@ -12,7 +12,7 @@ const COMMAND_MAX_BYTES: usize = 1024;
 const ERROR_LINE_MAX_BYTES: usize = 200;
 /// `Next:`, `Open:` and `Dead end:` lines kept from one final message.
 const AGENT_LINES_MAX: usize = 10;
-const MARKER: &str = "\n[truncated]";
+pub const MARKER: &str = "\n[truncated]";
 const WORK_TOOLS: [&str; 5] = ["Bash", "Edit", "Write", "MultiEdit", "apply_patch"];
 const FILE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "apply_patch"];
 
