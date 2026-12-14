@@ -336,6 +336,10 @@ fn provider_tool(config: Config, payload: &Payload, agent: &str) -> Value {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    if tool.name == "memory_save" {
+        // A model can supply arbitrary arguments. Only the host envelope can name the session.
+        arguments.remove("session_id");
+    }
     if let Some(session) = payload.session_id()
         && matches!(tool.name, "memory_get" | "memory_feedback" | "memory_save")
     {

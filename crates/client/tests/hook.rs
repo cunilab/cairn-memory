@@ -997,6 +997,43 @@ fn hermes_provider_tools_run_the_mcp_tools_in_the_session_folder() {
 }
 
 #[test]
+fn hermes_provider_save_never_forwards_a_model_written_session_id() {
+    let server = fake_with(|_, _| (200, json!({"ok": true}).to_string()));
+    let env = Env::new("hermes-provider-forged", &server.url);
+    for (call, (host, expected)) in [
+        (None, None),
+        (Some(""), None),
+        (Some("   "), None),
+        (Some("hermes-real"), Some("hermes-real")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut payload = json!({
+            "cwd": env.repo, "tool_name": "memory_save",
+            "arguments": {"kind": "fact", "title": "t", "summary": "s", "session_id": "forged"},
+        });
+        if let Some(host) = host {
+            payload["session_id"] = json!(host);
+        }
+        let out = with_stdin(
+            command(&env.home)
+                .current_dir(&env.repo)
+                .args(["hook", "Tool", "--agent", "hermes"]),
+            &payload.to_string(),
+        );
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        let saved = server.to("remember").remove(call);
+        assert_eq!(
+            saved.body.get("session_id").and_then(Value::as_str),
+            expected,
+            "host session {host:?}: {}",
+            saved.body
+        );
+    }
+}
+
+#[test]
 fn hermes_chat_hook_forwards_project_and_chat_instruction() {
     const PREFERENCE_ERROR: &str = cairn_core::process::prepare::CHAT_PREFERENCE_ERROR;
     let server = fake_with(|_, request| {
