@@ -396,7 +396,11 @@ fn doctor_command() -> Result<(), Error> {
 }
 
 fn run(tool: &Tool, args: &[String]) -> Result<(), Error> {
-    let arguments = tool_arguments(tool, args)?;
+    let mut arguments = tool_arguments(tool, args)?;
+    if tool.name == "memory_save" {
+        // Only a host names the session, as for MCP and Hermes; the CLI has none.
+        arguments.remove("session_id");
+    }
     let client = Client::new(Config::load()?);
     // The CLI has no session id; only the environment mark says the caller is automated.
     let hold = tool.name == "memory_save" && hook::env_automated();

@@ -54,6 +54,7 @@ cairn --version
 - **`doctor`**: Runs health checks on configuration, network, semantic search, project attachment, and agent integrations. For Codex, Claude Code and Antigravity it also measures the instruction file against the length that agent documents it will read. Doctor repairs the older managed Claude Code save hook matcher. Prints `ok|warn|fail` lines and exits `1` on any failure. Before the checks, doctor tries pending [device fixes](../help/doctor.md#automated-fixes). It can update Cairn, refresh Cairn-managed agent integrations, or create a missing `.cairn/project.json` in the matching checkout.
 - **`hook`**: Low-level capture and injection runner executed by host agents ([Agent hooks](../../technical/hooks/index.md)).
 - **`init --about`**: Sets the one-line project description (`about`), at most 240 bytes. Cairn redacts it. Any member can set it, and the last write wins. A name that starts with `E2E ` is a test project.
+- **`save`**: Takes one JSON record. A `session_id` or `hold` written in the record is dropped before the request, as for the MCP tool: only a host names the session, and only Cairn sets `hold`, from local evidence (the `CAIRN_SESSION_ORIGIN=automation` mark; the CLI has no session ID to consult).
 - **`get --detail`**: Reads extra context in `detail`. The summary stays short.
 - **`fixes`**: Lists and applies automated remediations recommended by the server. F13 is "Review a lesson agents keep re-learning", a copy-prompt card for a memory saved 3 or more times.
 

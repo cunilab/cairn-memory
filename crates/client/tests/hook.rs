@@ -8060,3 +8060,25 @@ fn a_codex_opencode_or_hermes_worker_that_started_in_an_ignored_folder_cannot_sa
     assert_eq!(provider("hermes-ign"), json!({"error": IGNORED_SAVE}));
     assert_eq!(server.to("remember").len(), before);
 }
+
+#[test]
+fn the_cli_drops_a_session_id_and_a_hold_written_in_the_record() {
+    let server = save_server("0.1.20");
+    let env = Env::new("cli-session-id", &server.url);
+    let mut command = command(&env.home);
+    command.current_dir(&env.repo).args([
+        "save",
+        &save_arguments(
+            "Count the cli pallets",
+            json!({"session_id": "someone-else", "hold": true}),
+        )
+        .to_string(),
+    ]);
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let body = server.to("remember").pop().unwrap().body;
+    assert!(
+        body.get("session_id").is_none() && body.get("hold").is_none(),
+        "{body}"
+    );
+}
