@@ -357,3 +357,77 @@ async fn the_owner_can_accept_a_worker_correction_after_voting_wrong() {
     );
     app.finish().await;
 }
+
+#[tokio::test]
+async fn a_save_can_ask_to_be_held_without_a_session_row_and_never_to_be_active() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("held-request").await;
+    let device = app.device(&owner, "worker-device").await;
+    let project = app
+        .project(&device, "https://example.test/e2e/held-request")
+        .await;
+    let context = json!({"project_id": project, "branch": "main"});
+    // No session row at all: only the request can hold it.
+    let mut asked = rule("Hold the dock inventory count");
+    asked["context"] = context.clone();
+    asked["session_id"] = json!("never-captured");
+    asked["hold"] = json!(true);
+    let held = app.post("remember", asked.clone(), &device).await;
+    assert_eq!(held["status"], "held", "{held}");
+    assert!(
+        held["hints"]
+            .to_string()
+            .contains("automated worker session"),
+        "{held}"
+    );
+    let repeated = app.post("remember", asked.clone(), &device).await;
+    assert_eq!(
+        (&repeated["status"], &repeated["id"]),
+        (&json!("held"), &held["id"])
+    );
+    // Without the flag, or with it false, the same save is today's active save.
+    asked.as_object_mut().unwrap().remove("hold");
+    let live = app.post("remember", asked.clone(), &device).await;
+    assert_eq!(live["status"], "active");
+    assert_eq!(live["id"], held["id"]);
+    let mut plain = rule("Count the loading dock crates");
+    plain["context"] = context.clone();
+    plain["hold"] = json!(false);
+    assert_eq!(
+        app.post("remember", plain, &device).await["status"],
+        "active"
+    );
+    // A batch holds each item that asks, and only that item.
+    let mut first = rule("Hold the batch delivery note");
+    first["hold"] = json!(true);
+    let response = app
+        .post(
+            "remember",
+            json!({"context": context, "items": [first, rule("Keep the batch pallet note")]}),
+            &device,
+        )
+        .await;
+    let statuses: Vec<_> = response["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["status"].clone())
+        .collect();
+    assert_eq!(statuses, [json!("held"), json!("saved")], "{response}");
+    // The flag cannot release a save from an automated session.
+    app.post(
+        "observe",
+        json!({"event_id":"p","session_id":"worker","kind":"prompt",
+               "content":"Check the pallet list","context":{"origin":"automation"}}),
+        &device,
+    )
+    .await;
+    let mut forced = rule("Release the worker pallet note");
+    forced["session_id"] = json!("worker");
+    forced["hold"] = json!(false);
+    assert_eq!(
+        app.post("remember", forced, &device).await["status"],
+        "held"
+    );
+    app.finish().await;
+}

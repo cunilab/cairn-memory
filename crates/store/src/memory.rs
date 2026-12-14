@@ -535,7 +535,9 @@ impl Store {
             project_id =
                 resolve_chat_project(&mut *tx, person_id, work.project_id.as_deref()).await?;
         }
-        let hold = if let Some(session_id) = session_id.map(str::trim) {
+        let hold = if input.hold {
+            true
+        } else if let Some(session_id) = session_id.map(str::trim) {
             sqlx::query_scalar(
                 "SELECT COALESCE(context->>'origin' = 'automation', false)
                  FROM sessions WHERE person_id = $1 AND session_id = $2",
@@ -2852,6 +2854,7 @@ impl Store {
             scope: Some(old.scope),
             aliases: Vec::new(),
             applies_when: Default::default(),
+            hold: false,
         };
         let mut prepared = prepare_save(
             input,

@@ -2,7 +2,7 @@
 //! skill tools by MCP and Hermes. Account and device management have
 //! no tool: a device token is refused there.
 
-use crate::{Client, Error, project};
+use crate::{Client, Error, project, update};
 use cairn_core::retrieve::prompt::PROMPT_QUERY_MAX_BYTES;
 use cairn_core::skill::{BODY_MAX, DESCRIPTION_MAX, MAX_LIMIT, NAME_MAX, NOTE_MAX, TITLE_MAX};
 use serde_json::{Map, Value, json};
@@ -240,9 +240,64 @@ pub fn missing_required<'a>(schema: &'a Value, args: &Map<String, Value>) -> Vec
         .collect()
 }
 
+/// The first server that accepts `hold` on a save. An older one rejects the unknown field.
+const HOLD_SERVER: update::Version = (0, 1, 20);
+const HOLD_UNCHECKED: &str = "Cairn could not check the server version, so it cannot ask it to hold this automated save. Retry the save.";
+
+/// `memory_save` only: the model's own `hold` never reaches the server. Only the client sets it,
+/// from local evidence, so a model can neither ask for it nor claim it was set.
+fn strip_hold(args: &mut Map<String, Value>) {
+    args.remove("hold");
+    if let Some(Value::Array(items)) = args.get_mut("items") {
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            item.remove("hold");
+        }
+    }
+}
+
+fn set_hold(args: &mut Map<String, Value>) {
+    match args.get_mut("items") {
+        Some(Value::Array(items)) => {
+            for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                item.insert("hold".to_owned(), json!(true));
+            }
+        }
+        _ => {
+            args.insert("hold".to_owned(), json!(true));
+        }
+    }
+}
+
 /// Runs one tool against the server and returns the server's JSON result. The work context
 /// comes from the checkout unless the caller sent one.
-pub fn call(client: &Client, tool: &Tool, mut args: Map<String, Value>) -> Result<Value, Error> {
+pub fn call(client: &Client, tool: &Tool, args: Map<String, Value>) -> Result<Value, Error> {
+    call_held(client, tool, args, false)
+}
+
+/// Like [`call`]. For `memory_save`, `hold` asks the server to hold the save as it holds an
+/// automated session's: the caller has local evidence that the session is automated. A server
+/// before 0.1.20 does not know the field, so it is sent only after the server says it is newer.
+pub fn call_held(
+    client: &Client,
+    tool: &Tool,
+    mut args: Map<String, Value>,
+    hold: bool,
+) -> Result<Value, Error> {
+    if tool.name == "memory_save" {
+        strip_hold(&mut args);
+        if hold {
+            let version = client
+                .get("/cairn-memory/health")
+                .map_err(|_| Error::Input(HOLD_UNCHECKED.to_owned()))?;
+            if version["version"]
+                .as_str()
+                .and_then(update::parse_version)
+                .is_some_and(|version| version >= HOLD_SERVER)
+            {
+                set_hold(&mut args);
+            }
+        }
+    }
     let schema = (tool.schema)();
     if let Some(key) = missing_required(&schema, &args).first() {
         return Err(Error::Input(format!("{key} is required")));

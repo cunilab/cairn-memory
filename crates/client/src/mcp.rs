@@ -105,6 +105,7 @@ impl McpServer {
         tool: &tools::Tool,
         arguments: Map<String, Value>,
         claude_tool_use_id: Option<&str>,
+        mut hold: bool,
     ) -> Result<Value, Error> {
         // Every credential this process has used: a worker's mark may sit under the old one.
         let mut credentials = vec![self.config.clone()];
@@ -116,6 +117,7 @@ impl McpServer {
                 // The binding is specific to the credential used for this attempt.
                 match state::claude_save_link(&self.config, id, now) {
                     SaveLink::Session(session) => {
+                        hold = hold || state::claude_session_marked(&self.config, &session, now);
                         args.insert("session_id".to_owned(), json!(session));
                     }
                     SaveLink::IgnoredFolder => {
@@ -137,7 +139,7 @@ impl McpServer {
                     SaveLink::Unlinked => {}
                 }
             }
-            let result = tools::call(&self.client, tool, args);
+            let result = tools::call_held(&self.client, tool, args, hold);
             if reloaded
                 || !matches!(result, Err(Error::Status { status: 401, .. }))
                 || !self.reload_config(&mut credentials)
@@ -347,7 +349,14 @@ impl McpServer {
         } else {
             None
         };
-        match self.call_with_fresh_config(tool, arguments, claude_tool_use_id) {
+        // Local evidence that a session is automated: the server may not have seen it yet.
+        let hold = name == "memory_save"
+            && (state::env_automated()
+                || save_session.is_some_and(|session| {
+                    let agent = if self.codex { "codex" } else { "opencode" };
+                    state::host_session_automated(&self.config, agent, session)
+                }));
+        match self.call_with_fresh_config(tool, arguments, claude_tool_use_id, hold) {
             Ok(value) => rpc_result(id, present::success(&value)),
             Err(error) => rpc_result(id, present::failure(&error.to_string())),
         }

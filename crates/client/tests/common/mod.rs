@@ -238,7 +238,13 @@ impl Agent {
     }
 
     pub fn mcp_in(&self, dir: &Path) -> Mcp {
-        let mut child = command(&self.home)
+        self.mcp_with_env(dir, &[])
+    }
+
+    pub fn mcp_with_env(&self, dir: &Path, envs: &[(&str, &str)]) -> Mcp {
+        let mut command = command(&self.home);
+        command.envs(envs.iter().copied());
+        let mut child = command
             .current_dir(dir)
             .arg("mcp")
             .stdin(Stdio::piped())

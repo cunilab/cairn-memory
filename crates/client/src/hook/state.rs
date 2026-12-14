@@ -378,6 +378,19 @@ pub(crate) fn claude_session_marked(config: &Config, session_id: &str, now: i64)
         .any(|mark| mark.key == key && mark.seen_at > now - AUTOMATED_SECONDS)
 }
 
+/// `CAIRN_SESSION_ORIGIN=automation` marks the whole session. A Claude subagent payload does
+/// not: those events use the parent session id.
+pub(crate) fn env_automated() -> bool {
+    std::env::var("CAIRN_SESSION_ORIGIN").ok().as_deref() == Some("automation")
+}
+
+/// The stored state of a session of host `agent` (`codex`, `opencode`, `hermes`) says it is automated.
+pub(crate) fn host_session_automated(config: &Config, agent: &str, session_id: &str) -> bool {
+    state_dir(config).is_some_and(|dir| {
+        session_automated(&dir, &key(&config.url, &config.token, agent, session_id))
+    })
+}
+
 /// Whether the stored state of this session says it is automated. Reads without the lock:
 /// writers replace the file atomically.
 pub(crate) fn session_automated(dir: &Path, key: &str) -> bool {

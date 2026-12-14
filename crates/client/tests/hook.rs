@@ -7066,3 +7066,340 @@ fn correction_detection_keeps_logical_session_boundaries() {
     let reason = blocked(&grok_hook(&env, "Stop", grok, json!({}))).unwrap();
     assert!(reason.contains("never edit migrations"), "{reason}");
 }
+
+/// A server that answers like 0.1.20, or like 0.1.19: that one rejects an unknown `hold` with a 400.
+fn save_server(version: &'static str) -> Fake {
+    fake_with(move |_, request| match request.path.rsplit('/').next() {
+        Some("health") => (200, json!({"ok": true, "version": version}).to_string()),
+        Some("remember") => {
+            let asks = |body: &Value| body.get("hold").is_some();
+            let held = asks(&request.body)
+                || request.body["items"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(asks));
+            if version == "0.1.19" && held {
+                let error = json!({"code": "validation", "error": "unknown field `hold`"});
+                return (400, error.to_string());
+            }
+            let status = if held { "held" } else { "active" };
+            let receipt = json!({"id": "mem_1", "status": status, "deduplicated": false});
+            (200, receipt.to_string())
+        }
+        _ => default_reply(request),
+    })
+}
+
+fn claude_save_hook(env: &Env, session: &str, tool_use_id: &str, envs: &[(&str, &str)]) {
+    let payload = env.payload(
+        session,
+        json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__cairn__memory_save",
+               "tool_use_id": tool_use_id, "tool_input": {}}),
+    );
+    env.run_with("PreToolUse", &payload, &[], envs);
+}
+
+fn save_arguments(title: &str, extra: Value) -> Value {
+    let mut arguments = json!({
+        "kind": "fact", "scope": "personal", "title": title,
+        "summary": "The operations team verified this process using a weekly audit.",
+        "reason": "It was confirmed during the audit.",
+    });
+    arguments
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    arguments
+}
+
+fn mcp_for(env: &Env, host: &str, envs: &[(&str, &str)]) -> Mcp {
+    let agent = Agent {
+        home: env.home.clone(),
+        token: TOKEN.to_owned(),
+    };
+    let mut mcp = agent.mcp_with_env(&env.repo, envs);
+    mcp.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "clientInfo": {"name": host, "version": "1"}}),
+    );
+    mcp
+}
+
+/// Saves through MCP and returns the body of the `/remember` request it sent.
+fn saved_body(server: &Fake, mcp: &mut Mcp, meta: Value, arguments: Value) -> Value {
+    let before = server.to("remember").len();
+    let response = mcp.request(
+        "tools/call",
+        json!({"name": "memory_save", "arguments": arguments, "_meta": meta}),
+    );
+    assert!(response["result"]["isError"].is_null(), "{response}");
+    let mut sent = server.to("remember");
+    assert_eq!(sent.len(), before + 1, "{response}");
+    sent.pop().unwrap().body
+}
+
+#[test]
+fn a_save_asks_for_a_hold_only_when_local_evidence_says_the_session_is_automated() {
+    let server = save_server("0.1.20");
+    let env = Env::new("hold-request", &server.url);
+    let mut claude = mcp_for(&env, "claude-code", &[]);
+    let mut codex = mcp_for(&env, "codex-mcp-client", &[]);
+    let mut opencode = mcp_for(&env, "opencode", &[]);
+    let toolu = |id: &str| json!({"claudecode/toolUseId": id});
+
+    // A normal session never carries the flag, and a model cannot add it.
+    env.prompt("normal", "Save a note");
+    claude_save_hook(&env, "normal", "toolu_normal", &[]);
+    let body = saved_body(
+        &server,
+        &mut claude,
+        toolu("toolu_normal"),
+        save_arguments("Review the invoices each morning", json!({"hold": true})),
+    );
+    assert_eq!(body["session_id"], "normal");
+    assert!(body.get("hold").is_none(), "{body}");
+    let items = save_arguments("Batch note", json!({}));
+    let body = saved_body(
+        &server,
+        &mut claude,
+        toolu("toolu_normal"),
+        json!({"items": [{"hold": true, "kind": "fact", "title": items["title"], "summary": items["summary"], "reason": items["reason"]}]}),
+    );
+    assert!(body["items"][0].get("hold").is_none(), "{body}");
+    host_prompt(&env, "codex", "UserPromptSubmit", "codex-normal", json!({"prompt": "Save a note"}));
+    let body = saved_body(
+        &server,
+        &mut codex,
+        json!({"threadId": "codex-normal"}),
+        save_arguments("Count the crates at dock two", json!({"hold": true})),
+    );
+    assert!(body.get("hold").is_none(), "{body}");
+
+    // Claude: the Orca preamble and the environment mark first seen on the save hook.
+    env.prompt("worker", ORCA_WORKER_PROMPT);
+    claude_save_hook(&env, "worker", "toolu_worker", &[]);
+    claude_save_hook(
+        &env,
+        "env-first",
+        "toolu_env",
+        &[("CAIRN_SESSION_ORIGIN", "automation")],
+    );
+    for (id, session) in [("toolu_worker", "worker"), ("toolu_env", "env-first")] {
+        let body = saved_body(
+            &server,
+            &mut claude,
+            toolu(id),
+            save_arguments(&format!("Keep the {session} harbor notes"), json!({})),
+        );
+        assert_eq!((&body["session_id"], &body["hold"]), (&json!(session), &json!(true)), "{body}");
+    }
+    // The batch form carries it on each item.
+    let one = save_arguments("Batch worker note", json!({}));
+    let body = saved_body(
+        &server,
+        &mut claude,
+        toolu("toolu_worker"),
+        json!({"items": [{"kind": "fact", "title": one["title"], "summary": one["summary"], "reason": one["reason"]}]}),
+    );
+    assert_eq!(body["items"][0]["hold"], true, "{body}");
+    // Codex and OpenCode: the session's own stored mark.
+    host_prompt(&env, "codex", "UserPromptSubmit", "codex-worker", json!({"prompt": ORCA_WORKER_PROMPT}));
+    let body = saved_body(
+        &server,
+        &mut codex,
+        json!({"threadId": "codex-worker"}),
+        save_arguments("Index the codex harbor receipts", json!({})),
+    );
+    assert_eq!(body["hold"], true, "{body}");
+    host_prompt(&env, "opencode", "UserPromptSubmit", "ses_worker", json!({"prompt": ORCA_WORKER_PROMPT}));
+    host_prompt(&env, "opencode", "UserPromptSubmit", "ses_normal", json!({"prompt": "Save a note"}));
+    let body = saved_body(
+        &server,
+        &mut opencode,
+        json!({"ai.opencode/sessionID": "ses_worker"}),
+        save_arguments("Store the opencode package records", json!({})),
+    );
+    assert_eq!(body["hold"], true, "{body}");
+    let body = saved_body(
+        &server,
+        &mut opencode,
+        json!({"ai.opencode/sessionID": "ses_normal"}),
+        save_arguments("Count the opencode supply crates", json!({})),
+    );
+    assert!(body.get("hold").is_none(), "{body}");
+    // The MCP process itself carries the environment mark.
+    let mut marked = mcp_for(&env, "codex-mcp-client", &[("CAIRN_SESSION_ORIGIN", "automation")]);
+    let body = saved_body(
+        &server,
+        &mut marked,
+        json!({"threadId": "codex-new"}),
+        save_arguments("Archive the marked receipts", json!({})),
+    );
+    assert_eq!(body["hold"], true, "{body}");
+}
+
+#[test]
+fn a_worker_save_to_a_019_server_is_sent_without_the_flag_and_still_saves() {
+    let server = save_server("0.1.19");
+    let env = Env::new("hold-request-019", &server.url);
+    let mut claude = mcp_for(&env, "claude-code", &[]);
+    env.prompt("worker", ORCA_WORKER_PROMPT);
+    claude_save_hook(&env, "worker", "toolu_worker", &[]);
+    let body = saved_body(
+        &server,
+        &mut claude,
+        json!({"claudecode/toolUseId": "toolu_worker"}),
+        save_arguments("Keep the harbor observations", json!({})),
+    );
+    assert!(body.get("hold").is_none(), "{body}");
+    assert_eq!(body["session_id"], "worker");
+    // The CLI under the environment mark and the Hermes provider save the same way.
+    let cli = |envs: &[(&str, &str)], record: Value| {
+        let mut command = command(&env.home);
+        command.current_dir(&env.repo).args(["save", &record.to_string()]);
+        command.envs(envs.iter().copied());
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    };
+    cli(&[("CAIRN_SESSION_ORIGIN", "automation")], save_arguments("Archive the cli receipts", json!({})));
+    assert!(server.to("remember").last().unwrap().body.get("hold").is_none());
+}
+
+#[test]
+fn the_cli_and_the_hermes_provider_ask_for_a_hold_from_the_environment_or_the_stored_mark() {
+    let server = save_server("0.1.20");
+    let env = Env::new("hold-request-cli", &server.url);
+    let cli = |envs: &[(&str, &str)], record: Value| {
+        let mut command = command(&env.home);
+        command.current_dir(&env.repo).args(["save", &record.to_string()]);
+        command.envs(envs.iter().copied());
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        server.to("remember").last().unwrap().body.clone()
+    };
+    let marked = [("CAIRN_SESSION_ORIGIN", "automation")];
+    let body = cli(&marked, save_arguments("Archive the cli receipts", json!({})));
+    assert_eq!(body["hold"], true, "{body}");
+    // Without the mark the CLI is a normal save, and a record written with `hold` loses it.
+    let body = cli(&[], save_arguments("Count the cli crates", json!({"hold": true})));
+    assert!(body.get("hold").is_none(), "{body}");
+    let body = cli(&marked, save_arguments("Hold the second cli record", json!({"hold": false})));
+    assert_eq!(body["hold"], true, "{body}");
+
+    let provider = |session: &str, envs: &[(&str, &str)], arguments: Value| {
+        let payload = json!({"session_id": session, "cwd": env.repo, "tool_name": "memory_save", "arguments": arguments});
+        let mut command = command(&env.home);
+        command.current_dir(&env.repo).args(["hook", "Tool", "--agent", "hermes"]);
+        command.envs(envs.iter().copied());
+        let out = with_stdin(&mut command, &payload.to_string());
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        server.to("remember").last().unwrap().body.clone()
+    };
+    let invoke = |session: &str, event: &str, extra: Value| {
+        let mut payload = json!({"session_id": session, "cwd": env.repo});
+        payload.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let out = with_stdin(
+            command(&env.home).current_dir(&env.repo).args(["hook", event, "--agent", "hermes"]),
+            &payload.to_string(),
+        );
+        assert!(out.status.success(), "{out:?}");
+    };
+    invoke("hermes-worker", "UserPromptSubmit", json!({"user_message": ORCA_WORKER_PROMPT}));
+    invoke("hermes-normal", "UserPromptSubmit", json!({"user_message": "Save a note"}));
+    let body = provider("hermes-worker", &[], save_arguments("Index hermes receipts", json!({})));
+    assert_eq!(body["hold"], true, "{body}");
+    let body = provider("hermes-normal", &[], save_arguments("Count hermes crates", json!({"hold": true})));
+    assert!(body.get("hold").is_none(), "{body}");
+    let body = provider("hermes-env", &marked, save_arguments("Archive hermes notes", json!({})));
+    assert_eq!(body["hold"], true, "{body}");
+}
+
+#[test]
+fn a_linked_worker_save_is_held_even_when_its_capture_never_reached_the_server() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = team(&server.url, "hold-no-capture");
+    let dir = temp_dir("hold-no-capture-checkout");
+    let hook = |event: &str, envs: &[(&str, &str)], payload: Value| {
+        let mut cmd = command(&team.owner.home);
+        cmd.args(["hook", event, "--agent", "claude"]).current_dir(&dir);
+        cmd.envs(envs.iter().copied());
+        let output = with_stdin(&mut cmd, &payload.to_string());
+        assert!(output.status.success(), "{}", stderr(&output));
+    };
+    let call = |session: &str, id: &str, envs: &[(&str, &str)]| {
+        hook(
+            "PreToolUse",
+            envs,
+            json!({
+                "session_id": session, "cwd": dir, "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__cairn__memory_save", "tool_use_id": id, "tool_input": {}
+            }),
+        );
+    };
+    // The Orca worker's first prompt was captured, but the server's row does not say automation
+    // (a failed or still queued capture, or one from an ignored start, looks the same to it).
+    hook(
+        "UserPromptSubmit",
+        &[],
+        json!({"session_id": "lost-capture", "cwd": dir, "prompt": ORCA_WORKER_PROMPT}),
+    );
+    server.block_on(async {
+        sqlx::query("UPDATE sessions SET context = context - 'origin' WHERE session_id = 'lost-capture'")
+            .execute(server.store.pool())
+            .await
+            .unwrap();
+    });
+    call("lost-capture", "toolu_lost", &[]);
+    // The environment mark is first seen on the save hook: no capture was ever sent.
+    call(
+        "env-first-seen",
+        "toolu_env",
+        &[("CAIRN_SESSION_ORIGIN", "automation")],
+    );
+    hook(
+        "UserPromptSubmit",
+        &[],
+        json!({"session_id": "normal-one", "cwd": dir, "prompt": "Save a note"}),
+    );
+    call("normal-one", "toolu_normal", &[]);
+    let mut mcp = team.owner.mcp_in(&dir);
+    mcp.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code", "version": "1"}}),
+    );
+    let mut status = |title: &str, id: &str| -> (String, Option<String>) {
+        let response = mcp.request(
+            "tools/call",
+            json!({
+                "name": "memory_save", "_meta": {"claudecode/toolUseId": id},
+                "arguments": save_arguments(title, json!({})),
+            }),
+        );
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(response["result"]["isError"].is_null(), "{text}");
+        let receipt: Value = serde_json::from_str(text).unwrap();
+        server.block_on(async {
+            sqlx::query_as::<_, (String, Option<String>)>(
+                "SELECT m.status, ms.session_id FROM memories m
+                 LEFT JOIN memory_sessions ms ON ms.memory_id = m.memory_id WHERE m.memory_id = $1",
+            )
+            .bind(receipt["id"].as_str().unwrap())
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+        })
+    };
+    let held = |session: &str| ("held".to_owned(), Some(session.to_owned()));
+    assert_eq!(status("Keep the lost capture notes", "toolu_lost"), held("lost-capture"));
+    // The server never saw that session, so the save is held without a session link.
+    assert_eq!(
+        status("Keep the env first notes", "toolu_env"),
+        ("held".to_owned(), None)
+    );
+    // A normal session is never held by the flag.
+    assert_eq!(
+        status("Review the invoices every morning", "toolu_normal"),
+        ("active".to_owned(), Some("normal-one".to_owned()))
+    );
+}

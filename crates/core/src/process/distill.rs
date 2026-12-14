@@ -256,6 +256,7 @@ fn gotchas(observations: &[Observation], failures: &[Failure<'_>]) -> Vec<Note> 
                 scope: None,
                 aliases: Vec::new(),
                 applies_when: Default::default(),
+                hold: false,
             },
             files,
         });
@@ -510,6 +511,7 @@ fn test_fact(observations: &[Observation]) -> Option<Note> {
             scope: None,
             aliases: Vec::new(),
             applies_when: Default::default(),
+            hold: false,
         },
         files: Vec::new(),
     })
@@ -731,6 +733,7 @@ fn handoff(
         scope: Some(Scope::Personal),
         aliases: Vec::new(),
         applies_when: Default::default(),
+        hold: false,
     })
 }
 
@@ -943,6 +946,7 @@ impl Draft {
             scope: None,
             aliases: Vec::new(),
             applies_when: Default::default(),
+            hold: false,
         };
         (input, self.files)
     }

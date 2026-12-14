@@ -434,6 +434,7 @@ fn global_copy(a: &Memory, b: &Memory) -> SaveInput {
         scope: Some(Scope::Global),
         aliases: Vec::new(),
         applies_when: Default::default(),
+        hold: false,
     }
 }
 

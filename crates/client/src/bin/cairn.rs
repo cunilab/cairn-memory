@@ -398,7 +398,9 @@ fn doctor_command() -> Result<(), Error> {
 fn run(tool: &Tool, args: &[String]) -> Result<(), Error> {
     let arguments = tool_arguments(tool, args)?;
     let client = Client::new(Config::load()?);
-    println!("{}", tools::call(&client, tool, arguments)?);
+    // The CLI has no session id; only the environment mark says the caller is automated.
+    let hold = tool.name == "memory_save" && hook::env_automated();
+    println!("{}", tools::call_held(&client, tool, arguments, hold)?);
     Ok(())
 }
 

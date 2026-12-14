@@ -112,6 +112,11 @@ impl Options {
     }
 }
 
+/// `CAIRN_SESSION_ORIGIN=automation` is set: this process runs inside an automated session.
+pub fn env_automated() -> bool {
+    state::env_automated()
+}
+
 /// Returns the exit code. `args` is everything after `hook`.
 pub fn run(args: &[String]) -> Result<i32, Error> {
     let options = Options::parse(args)?;
@@ -383,8 +388,13 @@ fn provider_tool(config: Config, payload: &Payload, agent: &str) -> Value {
     {
         arguments.insert("session_id".to_owned(), json!(session));
     }
+    let hold = tool.name == "memory_save"
+        && (state::env_automated()
+            || payload
+                .session_id()
+                .is_some_and(|session| state::host_session_automated(&config, agent, session)));
     let client = Client::identified(config, crate::REQUEST_TIMEOUT, agent, ClientKind::Mcp);
-    crate::tools::call(&client, tool, arguments)
+    crate::tools::call_held(&client, tool, arguments, hold)
         .unwrap_or_else(|error| json!({"error": error.to_string()}))
 }
 
@@ -1099,7 +1109,7 @@ impl Hook<'_> {
     /// `CAIRN_SESSION_ORIGIN=automation` marks the whole session. A Claude subagent
     /// payload does not: those events use the parent session id.
     fn env_automated() -> bool {
-        std::env::var("CAIRN_SESSION_ORIGIN").ok().as_deref() == Some("automation")
+        state::env_automated()
     }
 
     /// The env, the first Orca worker prompt, or a Grok event that carries `subagentType`.
