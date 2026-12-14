@@ -23,6 +23,22 @@ const BRIEF_TIMEOUT: Duration = Duration::from_secs(1);
 const IGNORED_SAVE: &str = "This folder is ignored by Cairn (.cairnignore), so an automated session cannot save here. Save it from a normal session, or remove the ignore.";
 const UNLINKED_SAVE: &str = "Cairn could not link this save to its session. Retry the save; if it fails again, run cairn doctor.";
 
+/// The local index of Claude saves could not be read: the save is stopped, not guessed.
+fn unreadable(detail: String) -> Error {
+    Error::Input(format!(
+        "Cairn could not read its local save records ({detail}), so it cannot tell which session made this save. Remove the damaged file in the hook-state folder next to your Cairn config file, then retry the save."
+    ))
+}
+
+fn automation_active(credentials: &[Config], now: i64) -> Result<bool, Error> {
+    for config in credentials {
+        if state::claude_automation_active(config, now).map_err(unreadable)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 enum Line {
     Eof,
     Text(Vec<u8>),
@@ -115,20 +131,18 @@ impl McpServer {
             if let Some(id) = claude_tool_use_id {
                 let now = now_seconds();
                 // The binding is specific to the credential used for this attempt.
-                match state::claude_save_link(&self.config, id, now) {
+                match state::claude_save_link(&self.config, id, now).map_err(unreadable)? {
                     SaveLink::Session(session) => {
-                        hold = hold || state::claude_session_marked(&self.config, &session, now);
+                        hold = hold
+                            || state::claude_session_marked(&self.config, &session, now)
+                                .map_err(unreadable)?;
                         args.insert("session_id".to_owned(), json!(session));
                     }
                     SaveLink::IgnoredFolder => {
                         return Err(Error::Input(IGNORED_SAVE.to_owned()));
                     }
                     // Unlinked while an automated session is active: it may be that session's save.
-                    SaveLink::Unlinked
-                        if credentials
-                            .iter()
-                            .any(|config| state::claude_automation_active(config, now)) =>
-                    {
+                    SaveLink::Unlinked if automation_active(&credentials, now)? => {
                         // The hook may have run under a credential that rotated since.
                         if !reloaded && self.reload_config(&mut credentials) {
                             reloaded = true;

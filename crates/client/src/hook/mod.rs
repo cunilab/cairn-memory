@@ -350,7 +350,7 @@ fn note_claude_automation(
         .join("hook-state");
     let automated = Hook::env_automated()
         || state::session_automated(&state_dir, &key)
-        || state::claude_session_marked(config, session_id, now)
+        || state::claude_session_marked(config, session_id, now)?
         || (ignored
             && options.event == "UserPromptSubmit"
             && payload

@@ -7165,7 +7165,13 @@ fn a_save_asks_for_a_hold_only_when_local_evidence_says_the_session_is_automated
         json!({"items": [{"hold": true, "kind": "fact", "title": items["title"], "summary": items["summary"], "reason": items["reason"]}]}),
     );
     assert!(body["items"][0].get("hold").is_none(), "{body}");
-    host_prompt(&env, "codex", "UserPromptSubmit", "codex-normal", json!({"prompt": "Save a note"}));
+    host_prompt(
+        &env,
+        "codex",
+        "UserPromptSubmit",
+        "codex-normal",
+        json!({"prompt": "Save a note"}),
+    );
     let body = saved_body(
         &server,
         &mut codex,
@@ -7190,7 +7196,11 @@ fn a_save_asks_for_a_hold_only_when_local_evidence_says_the_session_is_automated
             toolu(id),
             save_arguments(&format!("Keep the {session} harbor notes"), json!({})),
         );
-        assert_eq!((&body["session_id"], &body["hold"]), (&json!(session), &json!(true)), "{body}");
+        assert_eq!(
+            (&body["session_id"], &body["hold"]),
+            (&json!(session), &json!(true)),
+            "{body}"
+        );
     }
     // The batch form carries it on each item.
     let one = save_arguments("Batch worker note", json!({}));
@@ -7202,7 +7212,13 @@ fn a_save_asks_for_a_hold_only_when_local_evidence_says_the_session_is_automated
     );
     assert_eq!(body["items"][0]["hold"], true, "{body}");
     // Codex and OpenCode: the session's own stored mark.
-    host_prompt(&env, "codex", "UserPromptSubmit", "codex-worker", json!({"prompt": ORCA_WORKER_PROMPT}));
+    host_prompt(
+        &env,
+        "codex",
+        "UserPromptSubmit",
+        "codex-worker",
+        json!({"prompt": ORCA_WORKER_PROMPT}),
+    );
     let body = saved_body(
         &server,
         &mut codex,
@@ -7210,8 +7226,20 @@ fn a_save_asks_for_a_hold_only_when_local_evidence_says_the_session_is_automated
         save_arguments("Index the codex harbor receipts", json!({})),
     );
     assert_eq!(body["hold"], true, "{body}");
-    host_prompt(&env, "opencode", "UserPromptSubmit", "ses_worker", json!({"prompt": ORCA_WORKER_PROMPT}));
-    host_prompt(&env, "opencode", "UserPromptSubmit", "ses_normal", json!({"prompt": "Save a note"}));
+    host_prompt(
+        &env,
+        "opencode",
+        "UserPromptSubmit",
+        "ses_worker",
+        json!({"prompt": ORCA_WORKER_PROMPT}),
+    );
+    host_prompt(
+        &env,
+        "opencode",
+        "UserPromptSubmit",
+        "ses_normal",
+        json!({"prompt": "Save a note"}),
+    );
     let body = saved_body(
         &server,
         &mut opencode,
@@ -7227,7 +7255,11 @@ fn a_save_asks_for_a_hold_only_when_local_evidence_says_the_session_is_automated
     );
     assert!(body.get("hold").is_none(), "{body}");
     // The MCP process itself carries the environment mark.
-    let mut marked = mcp_for(&env, "codex-mcp-client", &[("CAIRN_SESSION_ORIGIN", "automation")]);
+    let mut marked = mcp_for(
+        &env,
+        "codex-mcp-client",
+        &[("CAIRN_SESSION_ORIGIN", "automation")],
+    );
     let body = saved_body(
         &server,
         &mut marked,
@@ -7255,13 +7287,30 @@ fn a_worker_save_to_a_019_server_is_sent_without_the_flag_and_still_saves() {
     // The CLI under the environment mark and the Hermes provider save the same way.
     let cli = |envs: &[(&str, &str)], record: Value| {
         let mut command = command(&env.home);
-        command.current_dir(&env.repo).args(["save", &record.to_string()]);
+        command
+            .current_dir(&env.repo)
+            .args(["save", &record.to_string()]);
         command.envs(envs.iter().copied());
         let output = command.output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
-    cli(&[("CAIRN_SESSION_ORIGIN", "automation")], save_arguments("Archive the cli receipts", json!({})));
-    assert!(server.to("remember").last().unwrap().body.get("hold").is_none());
+    cli(
+        &[("CAIRN_SESSION_ORIGIN", "automation")],
+        save_arguments("Archive the cli receipts", json!({})),
+    );
+    assert!(
+        server
+            .to("remember")
+            .last()
+            .unwrap()
+            .body
+            .get("hold")
+            .is_none()
+    );
 }
 
 #[test]
@@ -7270,25 +7319,42 @@ fn the_cli_and_the_hermes_provider_ask_for_a_hold_from_the_environment_or_the_st
     let env = Env::new("hold-request-cli", &server.url);
     let cli = |envs: &[(&str, &str)], record: Value| {
         let mut command = command(&env.home);
-        command.current_dir(&env.repo).args(["save", &record.to_string()]);
+        command
+            .current_dir(&env.repo)
+            .args(["save", &record.to_string()]);
         command.envs(envs.iter().copied());
         let output = command.output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         server.to("remember").last().unwrap().body.clone()
     };
     let marked = [("CAIRN_SESSION_ORIGIN", "automation")];
-    let body = cli(&marked, save_arguments("Archive the cli receipts", json!({})));
+    let body = cli(
+        &marked,
+        save_arguments("Archive the cli receipts", json!({})),
+    );
     assert_eq!(body["hold"], true, "{body}");
     // Without the mark the CLI is a normal save, and a record written with `hold` loses it.
-    let body = cli(&[], save_arguments("Count the cli crates", json!({"hold": true})));
+    let body = cli(
+        &[],
+        save_arguments("Count the cli crates", json!({"hold": true})),
+    );
     assert!(body.get("hold").is_none(), "{body}");
-    let body = cli(&marked, save_arguments("Hold the second cli record", json!({"hold": false})));
+    let body = cli(
+        &marked,
+        save_arguments("Hold the second cli record", json!({"hold": false})),
+    );
     assert_eq!(body["hold"], true, "{body}");
 
     let provider = |session: &str, envs: &[(&str, &str)], arguments: Value| {
         let payload = json!({"session_id": session, "cwd": env.repo, "tool_name": "memory_save", "arguments": arguments});
         let mut command = command(&env.home);
-        command.current_dir(&env.repo).args(["hook", "Tool", "--agent", "hermes"]);
+        command
+            .current_dir(&env.repo)
+            .args(["hook", "Tool", "--agent", "hermes"]);
         command.envs(envs.iter().copied());
         let out = with_stdin(&mut command, &payload.to_string());
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
@@ -7296,20 +7362,45 @@ fn the_cli_and_the_hermes_provider_ask_for_a_hold_from_the_environment_or_the_st
     };
     let invoke = |session: &str, event: &str, extra: Value| {
         let mut payload = json!({"session_id": session, "cwd": env.repo});
-        payload.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         let out = with_stdin(
-            command(&env.home).current_dir(&env.repo).args(["hook", event, "--agent", "hermes"]),
+            command(&env.home)
+                .current_dir(&env.repo)
+                .args(["hook", event, "--agent", "hermes"]),
             &payload.to_string(),
         );
         assert!(out.status.success(), "{out:?}");
     };
-    invoke("hermes-worker", "UserPromptSubmit", json!({"user_message": ORCA_WORKER_PROMPT}));
-    invoke("hermes-normal", "UserPromptSubmit", json!({"user_message": "Save a note"}));
-    let body = provider("hermes-worker", &[], save_arguments("Index hermes receipts", json!({})));
+    invoke(
+        "hermes-worker",
+        "UserPromptSubmit",
+        json!({"user_message": ORCA_WORKER_PROMPT}),
+    );
+    invoke(
+        "hermes-normal",
+        "UserPromptSubmit",
+        json!({"user_message": "Save a note"}),
+    );
+    let body = provider(
+        "hermes-worker",
+        &[],
+        save_arguments("Index hermes receipts", json!({})),
+    );
     assert_eq!(body["hold"], true, "{body}");
-    let body = provider("hermes-normal", &[], save_arguments("Count hermes crates", json!({"hold": true})));
+    let body = provider(
+        "hermes-normal",
+        &[],
+        save_arguments("Count hermes crates", json!({"hold": true})),
+    );
     assert!(body.get("hold").is_none(), "{body}");
-    let body = provider("hermes-env", &marked, save_arguments("Archive hermes notes", json!({})));
+    let body = provider(
+        "hermes-env",
+        &marked,
+        save_arguments("Archive hermes notes", json!({})),
+    );
     assert_eq!(body["hold"], true, "{body}");
 }
 
@@ -7322,7 +7413,8 @@ fn a_linked_worker_save_is_held_even_when_its_capture_never_reached_the_server()
     let dir = temp_dir("hold-no-capture-checkout");
     let hook = |event: &str, envs: &[(&str, &str)], payload: Value| {
         let mut cmd = command(&team.owner.home);
-        cmd.args(["hook", event, "--agent", "claude"]).current_dir(&dir);
+        cmd.args(["hook", event, "--agent", "claude"])
+            .current_dir(&dir);
         cmd.envs(envs.iter().copied());
         let output = with_stdin(&mut cmd, &payload.to_string());
         assert!(output.status.success(), "{}", stderr(&output));
@@ -7345,10 +7437,12 @@ fn a_linked_worker_save_is_held_even_when_its_capture_never_reached_the_server()
         json!({"session_id": "lost-capture", "cwd": dir, "prompt": ORCA_WORKER_PROMPT}),
     );
     server.block_on(async {
-        sqlx::query("UPDATE sessions SET context = context - 'origin' WHERE session_id = 'lost-capture'")
-            .execute(server.store.pool())
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE sessions SET context = context - 'origin' WHERE session_id = 'lost-capture'",
+        )
+        .execute(server.store.pool())
+        .await
+        .unwrap();
     });
     call("lost-capture", "toolu_lost", &[]);
     // The environment mark is first seen on the save hook: no capture was ever sent.
@@ -7391,7 +7485,10 @@ fn a_linked_worker_save_is_held_even_when_its_capture_never_reached_the_server()
         })
     };
     let held = |session: &str| ("held".to_owned(), Some(session.to_owned()));
-    assert_eq!(status("Keep the lost capture notes", "toolu_lost"), held("lost-capture"));
+    assert_eq!(
+        status("Keep the lost capture notes", "toolu_lost"),
+        held("lost-capture")
+    );
     // The server never saw that session, so the save is held without a session link.
     assert_eq!(
         status("Keep the env first notes", "toolu_env"),
@@ -7402,4 +7499,81 @@ fn a_linked_worker_save_is_held_even_when_its_capture_never_reached_the_server()
         status("Review the invoices every morning", "toolu_normal"),
         ("active".to_owned(), Some("normal-one".to_owned()))
     );
+}
+
+#[test]
+fn a_damaged_local_index_is_kept_and_stops_a_claude_save_with_a_retryable_error() {
+    let server = save_server("0.1.20");
+    let env = Env::new("damaged-index", &server.url);
+    let mut mcp = mcp_for(&env, "claude-code", &[]);
+    env.prompt("worker", ORCA_WORKER_PROMPT);
+    claude_save_hook(&env, "worker", "toolu_before", &[]);
+    let state = env.state_dir();
+    let toolu = |id: &str| json!({"claudecode/toolUseId": id});
+    let try_save = |mcp: &mut Mcp, id: &str| {
+        let response = mcp.request(
+            "tools/call",
+            json!({"name": "memory_save", "arguments": save_arguments("Keep the harbor notes", json!({})), "_meta": toolu(id)}),
+        );
+        (
+            response["result"]["isError"] == true,
+            response["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        )
+    };
+    for name in ["claude-save-calls.json", "claude-automated.json"] {
+        let path = state.join(name);
+        let good = std::fs::read(&path).unwrap();
+        for damage in ["malformed", "unreadable"] {
+            let sent = server.to("remember").len();
+            if damage == "malformed" {
+                std::fs::write(&path, b"{not json").unwrap();
+            } else {
+                std::fs::remove_file(&path).unwrap();
+                std::fs::create_dir(&path).unwrap();
+            }
+            // The hook keeps the damaged file and says why.
+            let payload = env.payload(
+                "worker",
+                json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__cairn__memory_save",
+                       "tool_use_id": "toolu_damaged", "tool_input": {}}),
+            );
+            let output = env.run("PreToolUse", &payload);
+            assert!(
+                !stderr(&output).is_empty(),
+                "{name} {damage}: the hook said nothing"
+            );
+            if damage == "malformed" {
+                assert_eq!(
+                    std::fs::read(&path).unwrap(),
+                    b"{not json",
+                    "{name} was overwritten"
+                );
+            } else {
+                assert!(path.is_dir(), "{name} was replaced");
+            }
+            // The save is stopped before it is sent.
+            let (is_error, text) = try_save(&mut mcp, "toolu_damaged");
+            assert!(
+                is_error && text.contains("could not read its local save records"),
+                "{name} {damage}: {text}"
+            );
+            assert_eq!(
+                server.to("remember").len(),
+                sent,
+                "{name} {damage}: a request was sent"
+            );
+            if damage == "unreadable" {
+                std::fs::remove_dir(&path).unwrap();
+            }
+            std::fs::write(&path, &good).unwrap();
+        }
+    }
+    // A missing file is simply empty, not damaged.
+    std::fs::remove_file(state.join("claude-save-calls.json")).unwrap();
+    std::fs::remove_file(state.join("claude-automated.json")).unwrap();
+    let (is_error, text) = try_save(&mut mcp, "toolu_none");
+    assert!(!is_error, "{text}");
 }

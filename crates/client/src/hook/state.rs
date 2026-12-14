@@ -227,17 +227,21 @@ fn edit_index<T: Serialize + DeserializeOwned>(
 ) -> Result<(), String> {
     let _lock = lock_state(dir, &format!("{name}.lock"), description)?;
     let path = dir.join(format!("{name}.json"));
-    let mut entries = read_index(&path);
+    let mut entries = read_index(&path)?;
     edit(&mut entries);
     let body = serde_json::to_vec(&entries).map_err(|error| error.to_string())?;
     write_private(&path, &body).map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
-fn read_index<T: DeserializeOwned>(path: &Path) -> Vec<T> {
-    fs::read(path)
-        .ok()
-        .and_then(|body| serde_json::from_slice(&body).ok())
-        .unwrap_or_default()
+/// A missing file is an empty list. A file that cannot be read or parsed is an error, so no
+/// caller treats damaged state as empty and no writer replaces it.
+fn read_index<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match fs::read(path) {
+        Ok(body) => serde_json::from_slice(&body).map_err(|_| format!("{name} is malformed")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!("{name} cannot be read: {error}")),
+    }
 }
 
 /// Remembers that `session_id` made the Claude save call `tool_use_id`. A live entry from
@@ -281,13 +285,17 @@ pub(crate) fn record_claude_save(
 }
 
 /// The session that made this call, or why there is none: unknown, expired or ambiguous.
-pub(crate) fn claude_save_link(config: &Config, tool_use_id: &str, now: i64) -> SaveLink {
+pub(crate) fn claude_save_link(
+    config: &Config,
+    tool_use_id: &str,
+    now: i64,
+) -> Result<SaveLink, String> {
     let Some(dir) = state_dir(config).filter(|_| valid_session_id(tool_use_id)) else {
-        return SaveLink::Unlinked;
+        return Ok(SaveLink::Unlinked);
     };
     let path = dir.join(format!("{SAVE_CALLS_KEY}.json"));
     let key = key(&config.url, &config.token, "claude-save", tool_use_id);
-    read_index::<SaveCall>(&path)
+    Ok(read_index::<SaveCall>(&path)?
         .into_iter()
         .find(|call| {
             call.key == key
@@ -301,7 +309,7 @@ pub(crate) fn claude_save_link(config: &Config, tool_use_id: &str, now: i64) -> 
             } else {
                 SaveLink::Session(call.session_id)
             }
-        })
+        }))
 }
 
 fn automated_scope(config: &Config) -> String {
@@ -357,25 +365,33 @@ pub(crate) fn clear_claude_automated(config: &Config, session_id: &str) -> Resul
 }
 
 /// Some automated Claude session of this server and credential had a hook event in the last day.
-pub(crate) fn claude_automation_active(config: &Config, now: i64) -> bool {
+pub(crate) fn claude_automation_active(config: &Config, now: i64) -> Result<bool, String> {
     let Some(dir) = state_dir(config) else {
-        return false;
+        return Ok(false);
     };
     let scope = automated_scope(config);
-    read_index::<AutomatedMark>(&dir.join(format!("{AUTOMATED_KEY}.json")))
-        .iter()
-        .any(|mark| mark.scope == scope && mark.seen_at > now - AUTOMATED_SECONDS)
+    Ok(
+        read_index::<AutomatedMark>(&dir.join(format!("{AUTOMATED_KEY}.json")))?
+            .iter()
+            .any(|mark| mark.scope == scope && mark.seen_at > now - AUTOMATED_SECONDS),
+    )
 }
 
 /// This session has a live automated mark.
-pub(crate) fn claude_session_marked(config: &Config, session_id: &str, now: i64) -> bool {
+pub(crate) fn claude_session_marked(
+    config: &Config,
+    session_id: &str,
+    now: i64,
+) -> Result<bool, String> {
     let Some(dir) = state_dir(config) else {
-        return false;
+        return Ok(false);
     };
     let key = key(&config.url, &config.token, AUTOMATED_KEY, session_id);
-    read_index::<AutomatedMark>(&dir.join(format!("{AUTOMATED_KEY}.json")))
-        .iter()
-        .any(|mark| mark.key == key && mark.seen_at > now - AUTOMATED_SECONDS)
+    Ok(
+        read_index::<AutomatedMark>(&dir.join(format!("{AUTOMATED_KEY}.json")))?
+            .iter()
+            .any(|mark| mark.key == key && mark.seen_at > now - AUTOMATED_SECONDS),
+    )
 }
 
 /// `CAIRN_SESSION_ORIGIN=automation` marks the whole session. A Claude subagent payload does
@@ -714,41 +730,41 @@ mod tests {
         // The same session retrying the same call stays linked.
         record_claude_save(&config, "toolu_1", "worker", false, now + 1).unwrap();
         assert_eq!(
-            claude_save_link(&config, "toolu_1", now + 2),
+            claude_save_link(&config, "toolu_1", now + 2).unwrap(),
             session("worker")
         );
         // An entry is valid until exactly its ten minutes are over.
         record_claude_save(&config, "toolu_edge", "worker", false, now).unwrap();
         assert_eq!(
-            claude_save_link(&config, "toolu_edge", now + SAVE_CALL_SECONDS - 1),
+            claude_save_link(&config, "toolu_edge", now + SAVE_CALL_SECONDS - 1).unwrap(),
             session("worker")
         );
         assert_eq!(
-            claude_save_link(&config, "toolu_edge", now + SAVE_CALL_SECONDS),
+            claude_save_link(&config, "toolu_edge", now + SAVE_CALL_SECONDS).unwrap(),
             SaveLink::Unlinked
         );
         // Another session using a live id makes it ambiguous, whichever call comes first.
         record_claude_save(&config, "toolu_1", "normal", false, now + 3).unwrap();
         record_claude_save(&config, "toolu_1", "worker", false, now + 4).unwrap();
         assert_eq!(
-            claude_save_link(&config, "toolu_1", now + 5),
+            claude_save_link(&config, "toolu_1", now + 5).unwrap(),
             SaveLink::Unlinked
         );
         assert_eq!(
-            claude_save_link(&config, "toolu_2", now + 5),
+            claude_save_link(&config, "toolu_2", now + 5).unwrap(),
             session("normal")
         );
         // Once the old entry has expired the id is free to be used again.
         let later = now + 4 + SAVE_CALL_SECONDS;
         record_claude_save(&config, "toolu_1", "normal", false, later).unwrap();
         assert_eq!(
-            claude_save_link(&config, "toolu_1", later),
+            claude_save_link(&config, "toolu_1", later).unwrap(),
             session("normal")
         );
         // An automated session in an ignored folder cannot be held by the server.
         record_claude_save(&config, "toolu_ign", "worker", true, now).unwrap();
         assert_eq!(
-            claude_save_link(&config, "toolu_ign", now),
+            claude_save_link(&config, "toolu_ign", now).unwrap(),
             SaveLink::IgnoredFolder
         );
         let _ = fs::remove_dir_all(&dir);
@@ -768,30 +784,24 @@ mod tests {
             Config::load_from(&path).unwrap()
         };
         let now = 5_000_000;
-        assert!(!claude_automation_active(&config, now));
+        assert!(!claude_automation_active(&config, now).unwrap());
         mark_claude_automated(&config, "worker", now).unwrap();
-        assert!(claude_automation_active(&config, now));
-        assert!(claude_session_marked(&config, "worker", now));
-        assert!(!claude_session_marked(&config, "someone", now));
+        assert!(claude_automation_active(&config, now).unwrap());
+        assert!(claude_session_marked(&config, "worker", now).unwrap());
+        assert!(!claude_session_marked(&config, "someone", now).unwrap());
         // Another credential or server has no mark.
-        assert!(!claude_automation_active(&other_server, now));
-        assert!(!claude_automation_active(&other_token, now));
+        assert!(!claude_automation_active(&other_server, now).unwrap());
+        assert!(!claude_automation_active(&other_token, now).unwrap());
         // A later event refreshes it; the day counts from there.
         mark_claude_automated(&config, "worker", now + 100).unwrap();
-        assert!(claude_automation_active(
-            &config,
-            now + 100 + AUTOMATED_SECONDS - 1
-        ));
-        assert!(!claude_automation_active(
-            &config,
-            now + 100 + AUTOMATED_SECONDS
-        ));
+        assert!(claude_automation_active(&config, now + 100 + AUTOMATED_SECONDS - 1).unwrap());
+        assert!(!claude_automation_active(&config, now + 100 + AUTOMATED_SECONDS).unwrap());
         // SessionEnd clears only that session.
         mark_claude_automated(&config, "second", now + 200).unwrap();
         clear_claude_automated(&config, "worker").unwrap();
-        assert!(claude_automation_active(&config, now + 201));
+        assert!(claude_automation_active(&config, now + 201).unwrap());
         clear_claude_automated(&config, "second").unwrap();
-        assert!(!claude_automation_active(&config, now + 201));
+        assert!(!claude_automation_active(&config, now + 201).unwrap());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -854,8 +864,8 @@ mod tests {
         drop((second, held));
         sweep(&state);
         assert!(state.join("claude-save-calls.lock").exists());
-        assert!(claude_automation_active(&config, now));
-        assert!(!claude_automation_active(&config, now + AUTOMATED_SECONDS));
+        assert!(claude_automation_active(&config, now).unwrap());
+        assert!(!claude_automation_active(&config, now + AUTOMATED_SECONDS).unwrap());
         let json = |name: &str| {
             let body = fs::read(state.join(name)).unwrap();
             serde_json::from_slice::<Vec<Value>>(&body).unwrap().len()
@@ -866,6 +876,63 @@ mod tests {
             "expired calls are pruned"
         );
         assert_eq!(json("claude-automated.json"), 1, "only the live mark stays");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_index_is_an_error_that_leaves_the_file_alone_and_a_missing_one_is_empty() {
+        let dir = dir("damaged");
+        let config = config_in(&dir, "token");
+        let state = dir.join("hook-state");
+        let now = 2_000_000;
+        // Absent: empty, and the first write creates it.
+        assert!(!claude_automation_active(&config, now).unwrap());
+        assert_eq!(
+            claude_save_link(&config, "toolu_1", now).unwrap(),
+            SaveLink::Unlinked
+        );
+        mark_claude_automated(&config, "worker", now).unwrap();
+        record_claude_save(&config, "toolu_1", "worker", false, now).unwrap();
+        // Each result is whether that call failed, for the marks index and the save index.
+        let failures = || {
+            [
+                claude_automation_active(&config, now).is_err(),
+                claude_session_marked(&config, "worker", now).is_err(),
+                mark_claude_automated(&config, "other", now).is_err(),
+                clear_claude_automated(&config, "worker").is_err(),
+                claude_save_link(&config, "toolu_1", now).is_err(),
+                record_claude_save(&config, "toolu_2", "worker", false, now).is_err(),
+            ]
+        };
+        for (name, expected) in [
+            (
+                "claude-automated.json",
+                [true, true, true, true, false, false],
+            ),
+            (
+                "claude-save-calls.json",
+                [false, false, false, false, true, true],
+            ),
+        ] {
+            let path = state.join(name);
+            let good = fs::read(&path).unwrap();
+            // Malformed: its readers and writers fail, and the bytes stay, sweep included.
+            fs::write(&path, b"{not json").unwrap();
+            assert_eq!(failures(), expected, "{name} malformed");
+            sweep(&state);
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                b"{not json",
+                "{name} was rewritten"
+            );
+            // Unreadable: a directory where the file should be.
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            assert_eq!(failures(), expected, "{name} unreadable");
+            fs::remove_dir(&path).unwrap();
+            fs::write(&path, good).unwrap();
+        }
+        assert_eq!(failures(), [false; 6]);
         let _ = fs::remove_dir_all(&dir);
     }
 }
