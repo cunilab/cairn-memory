@@ -20,11 +20,11 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// A line longer than this is skipped with an error, so one message cannot fill memory.
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 const BRIEF_TIMEOUT: Duration = Duration::from_secs(1);
-const IGNORED_SAVE: &str = "This folder is ignored by Cairn (.cairnignore), so an automated session cannot save here. Save it from a normal session, or remove the ignore.";
+pub(crate) const IGNORED_SAVE: &str = "This folder is ignored by Cairn (.cairnignore), so an automated session cannot save here. Save it from a normal session, or remove the ignore.";
 const UNLINKED_SAVE: &str = "Cairn could not link this save to its session. Retry the save; if it fails again, run cairn doctor.";
 
 /// The local index of Claude saves could not be read: the save is stopped, not guessed.
-fn unreadable(detail: String) -> Error {
+pub(crate) fn unreadable(detail: String) -> Error {
     Error::Input(format!(
         "Cairn could not read its local save records ({detail}), so it cannot tell which session made this save. Remove the damaged file in the hook-state folder next to your Cairn config file, then retry the save."
     ))
@@ -127,7 +127,7 @@ impl McpServer {
                 match state::claude_save_link(&self.config, id, now).map_err(unreadable)? {
                     SaveLink::Session(session) => {
                         hold = hold
-                            || state::claude_session_marked(&self.config, &session, now)
+                            || state::session_marked(&self.config, &session, now)
                                 .map_err(unreadable)?;
                         args.insert("session_id".to_owned(), json!(session));
                     }
@@ -355,6 +355,19 @@ impl McpServer {
         } else {
             None
         };
+        // A worker that started in an ignored folder cannot save from anywhere: the server never
+        // saw it, so it could not hold the save.
+        if name == "memory_save"
+            && let Some(session) = save_session
+        {
+            match state::session_ignored(&self.config, session, now_seconds()) {
+                Ok(false) => {}
+                Ok(true) => return rpc_result(id, present::failure(IGNORED_SAVE)),
+                Err(detail) => {
+                    return rpc_result(id, present::failure(&unreadable(detail).to_string()));
+                }
+            }
+        }
         // Local evidence that a session is automated: the server may not have seen it yet.
         let hold = name == "memory_save"
             && (state::env_automated()

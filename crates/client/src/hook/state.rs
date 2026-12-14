@@ -63,6 +63,14 @@ struct AutomatedMark {
     /// in later.
     #[serde(default)]
     ignored: bool,
+    /// A Claude Code session. Only these make an unlinked Claude save ambiguous; the marks of
+    /// other hosts (Codex, OpenCode, Hermes) serve the ignored-start check and the hold request.
+    #[serde(default = "claude_mark")]
+    claude: bool,
+}
+
+fn claude_mark() -> bool {
+    true
 }
 
 /// A shared index file: a bounded list, and until when it may have forgotten a live entry.
@@ -409,10 +417,11 @@ fn automated_scope(config: &Config) -> String {
 
 /// Notes a hook event of an automated Claude session: its hashed key and the time, no session
 /// id and no content.
-pub(crate) fn mark_claude_automated(
+pub(crate) fn mark_automated(
     config: &Config,
     session_id: &str,
     ignored: bool,
+    claude: bool,
     now: i64,
 ) -> Result<(), String> {
     let Some(dir) = state_dir(config) else {
@@ -449,6 +458,7 @@ pub(crate) fn mark_claude_automated(
                 seen_at: now,
                 ended: false,
                 ignored,
+                claude,
             };
             index.push_bounded(mark, AUTOMATED_MAX, mark_lasts_until);
         },
@@ -458,11 +468,7 @@ pub(crate) fn mark_claude_automated(
 /// The session ended at `now`: its mark becomes a tombstone, so a hook that started earlier
 /// cannot bring the mark back. A session with no mark leaves nothing behind. An event newer
 /// than `now` means the session went on, and nothing changes.
-pub(crate) fn clear_claude_automated(
-    config: &Config,
-    session_id: &str,
-    now: i64,
-) -> Result<(), String> {
+pub(crate) fn clear_automated(config: &Config, session_id: &str, now: i64) -> Result<(), String> {
     let Some(dir) = state_dir(config) else {
         return Ok(());
     };
@@ -490,6 +496,7 @@ pub(crate) fn clear_claude_automated(
                 seen_at: now.max(old.seen_at),
                 ended: true,
                 ignored: false,
+                claude: old.claude,
             };
             index.push_bounded(tombstone, AUTOMATED_MAX, mark_lasts_until);
         },
@@ -506,7 +513,10 @@ pub(crate) fn claude_automation_active(config: &Config, now: i64) -> Result<bool
     // A full list that dropped a live mark counts as an active session until that mark's day is over.
     Ok(index.overflow_until > now
         || index.entries.iter().any(|mark| {
-            mark.scope == scope && !mark.ended && mark.seen_at > now - AUTOMATED_SECONDS
+            mark.scope == scope
+                && mark.claude
+                && !mark.ended
+                && mark.seen_at > now - AUTOMATED_SECONDS
         }))
 }
 
@@ -523,11 +533,7 @@ pub(crate) fn claude_marks_overflowed(config: &Config, now: i64) -> Result<bool,
 }
 
 /// This session has a live mark that says it started in an ignored folder.
-pub(crate) fn claude_session_ignored(
-    config: &Config,
-    session_id: &str,
-    now: i64,
-) -> Result<bool, String> {
+pub(crate) fn session_ignored(config: &Config, session_id: &str, now: i64) -> Result<bool, String> {
     let Some(dir) = state_dir(config) else {
         return Ok(false);
     };
@@ -546,11 +552,7 @@ pub(crate) fn claude_session_ignored(
 }
 
 /// This session has a live automated mark.
-pub(crate) fn claude_session_marked(
-    config: &Config,
-    session_id: &str,
-    now: i64,
-) -> Result<bool, String> {
+pub(crate) fn session_marked(config: &Config, session_id: &str, now: i64) -> Result<bool, String> {
     let Some(dir) = state_dir(config) else {
         return Ok(false);
     };
@@ -954,22 +956,22 @@ mod tests {
         };
         let now = 5_000_000;
         assert!(!claude_automation_active(&config, now).unwrap());
-        mark_claude_automated(&config, "worker", false, now).unwrap();
+        mark_automated(&config, "worker", false, true, now).unwrap();
         assert!(claude_automation_active(&config, now).unwrap());
-        assert!(claude_session_marked(&config, "worker", now).unwrap());
-        assert!(!claude_session_marked(&config, "someone", now).unwrap());
+        assert!(session_marked(&config, "worker", now).unwrap());
+        assert!(!session_marked(&config, "someone", now).unwrap());
         // Another credential or server has no mark.
         assert!(!claude_automation_active(&other_server, now).unwrap());
         assert!(!claude_automation_active(&other_token, now).unwrap());
         // A later event refreshes it; the day counts from there.
-        mark_claude_automated(&config, "worker", false, now + 100).unwrap();
+        mark_automated(&config, "worker", false, true, now + 100).unwrap();
         assert!(claude_automation_active(&config, now + 100 + AUTOMATED_SECONDS - 1).unwrap());
         assert!(!claude_automation_active(&config, now + 100 + AUTOMATED_SECONDS).unwrap());
         // SessionEnd clears only that session.
-        mark_claude_automated(&config, "second", false, now + 200).unwrap();
-        clear_claude_automated(&config, "worker", now + 200).unwrap();
+        mark_automated(&config, "second", false, true, now + 200).unwrap();
+        clear_automated(&config, "worker", now + 200).unwrap();
         assert!(claude_automation_active(&config, now + 201).unwrap());
-        clear_claude_automated(&config, "second", now + 200).unwrap();
+        clear_automated(&config, "second", now + 200).unwrap();
         assert!(!claude_automation_active(&config, now + 201).unwrap());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -980,7 +982,7 @@ mod tests {
         let config = config_in(&dir, "token");
         let now = 9_000_000;
         for index in 0..AUTOMATED_MAX + 5 {
-            mark_claude_automated(&config, &format!("s{index}"), false, now).unwrap();
+            mark_automated(&config, &format!("s{index}"), false, true, now).unwrap();
         }
         for index in 0..SAVE_CALLS_MAX + 5 {
             record_claude_save(&config, &format!("t{index}"), "s", false, now).unwrap();
@@ -996,7 +998,7 @@ mod tests {
         assert_eq!(count("claude-automated.json"), AUTOMATED_MAX);
         assert_eq!(count("claude-save-calls.json"), SAVE_CALLS_MAX);
         // An expired entry is dropped by the next write.
-        mark_claude_automated(&config, "fresh", false, now + AUTOMATED_SECONDS).unwrap();
+        mark_automated(&config, "fresh", false, true, now + AUTOMATED_SECONDS).unwrap();
         assert_eq!(count("claude-automated.json"), 1);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1008,8 +1010,8 @@ mod tests {
         let state = dir.join("hook-state");
         let now = now_seconds();
         record_claude_save(&config, "old", "s", false, now - 2 * SAVE_CALL_SECONDS).unwrap();
-        mark_claude_automated(&config, "old", false, now - 2 * AUTOMATED_SECONDS).unwrap();
-        mark_claude_automated(&config, "live", false, now).unwrap();
+        mark_automated(&config, "old", false, true, now - 2 * AUTOMATED_SECONDS).unwrap();
+        mark_automated(&config, "live", false, true, now).unwrap();
         let old = SystemTime::now() - Duration::from_secs(30 * 86_400);
         for name in [
             "claude-save-calls.lock",
@@ -1066,15 +1068,15 @@ mod tests {
             claude_save_link(&config, "toolu_1", now).unwrap(),
             SaveLink::Unlinked
         );
-        mark_claude_automated(&config, "worker", false, now).unwrap();
+        mark_automated(&config, "worker", false, true, now).unwrap();
         record_claude_save(&config, "toolu_1", "worker", false, now).unwrap();
         // Each result is whether that call failed, for the marks index and the save index.
         let failures = || {
             [
                 claude_automation_active(&config, now).is_err(),
-                claude_session_marked(&config, "worker", now).is_err(),
-                mark_claude_automated(&config, "other", false, now).is_err(),
-                clear_claude_automated(&config, "worker", now).is_err(),
+                session_marked(&config, "worker", now).is_err(),
+                mark_automated(&config, "other", false, true, now).is_err(),
+                clear_automated(&config, "worker", now).is_err(),
                 claude_save_link(&config, "toolu_1", now).is_err(),
                 record_claude_save(&config, "toolu_2", "worker", false, now).is_err(),
             ]
@@ -1116,28 +1118,28 @@ mod tests {
         let dir = dir("tombstone");
         let config = config_in(&dir, "token");
         let now = 3_000_000;
-        let marked = |at: i64| claude_session_marked(&config, "worker", at).unwrap();
-        mark_claude_automated(&config, "worker", false, now).unwrap();
+        let marked = |at: i64| session_marked(&config, "worker", at).unwrap();
+        mark_automated(&config, "worker", false, true, now).unwrap();
         // The SessionEnd hook runs; a refresh that started before it only now takes the lock.
-        clear_claude_automated(&config, "worker", now + 10).unwrap();
-        mark_claude_automated(&config, "worker", false, now + 5).unwrap();
+        clear_automated(&config, "worker", now + 10).unwrap();
+        mark_automated(&config, "worker", false, true, now + 5).unwrap();
         assert!(!marked(now + 11), "a late refresh brought the mark back");
         // One that started in the same second as the end is not later than it.
-        mark_claude_automated(&config, "worker", false, now + 10).unwrap();
+        mark_automated(&config, "worker", false, true, now + 10).unwrap();
         assert!(!marked(now + 11));
         // A tombstone is not a live session, and a resumed session marks it again.
         assert!(!claude_automation_active(&config, now + 11).unwrap());
-        mark_claude_automated(&config, "worker", false, now + 20).unwrap();
+        mark_automated(&config, "worker", false, true, now + 20).unwrap();
         assert!(marked(now + 21));
         // A refresh that started earlier never lowers the newest time, and an end that started
         // before a newer event does not end the session.
-        mark_claude_automated(&config, "worker", false, now + 15).unwrap();
-        clear_claude_automated(&config, "worker", now + 18).unwrap();
+        mark_automated(&config, "worker", false, true, now + 15).unwrap();
+        clear_automated(&config, "worker", now + 18).unwrap();
         assert!(marked(now + 21), "an older end ended a newer session");
         assert!(marked(now + 20 + AUTOMATED_SECONDS - 1));
         assert!(!marked(now + 20 + AUTOMATED_SECONDS));
         // A session that never had a mark leaves no tombstone behind.
-        clear_claude_automated(&config, "never", now + 30).unwrap();
+        clear_automated(&config, "never", now + 30).unwrap();
         let state = dir.join("hook-state/claude-automated.json");
         let body: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
         assert_eq!(body["entries"].as_array().unwrap().len(), 1);
@@ -1150,24 +1152,24 @@ mod tests {
         let config = config_in(&dir, "token");
         let now = 4_000_000;
         assert!(!claude_marks_overflowed(&config, now).unwrap());
-        mark_claude_automated(&config, "first", false, now).unwrap();
+        mark_automated(&config, "first", false, true, now).unwrap();
         for index in 0..AUTOMATED_MAX {
-            mark_claude_automated(&config, &format!("s{index}"), false, now + 1).unwrap();
+            mark_automated(&config, &format!("s{index}"), false, true, now + 1).unwrap();
         }
         // "first" was dropped to make room, but a session may still be that one.
-        assert!(!claude_session_marked(&config, "first", now + 2).unwrap());
+        assert!(!session_marked(&config, "first", now + 2).unwrap());
         assert!(claude_marks_overflowed(&config, now + 2).unwrap());
         assert!(claude_marks_overflowed(&config, now + AUTOMATED_SECONDS - 1).unwrap());
         assert!(!claude_marks_overflowed(&config, now + AUTOMATED_SECONDS).unwrap());
         // Finished sessions go first and leave no indicator.
         let other = config_in(&dir.join("calm"), "token");
         for index in 0..AUTOMATED_MAX {
-            mark_claude_automated(&other, &format!("s{index}"), false, now).unwrap();
+            mark_automated(&other, &format!("s{index}"), false, true, now).unwrap();
         }
-        clear_claude_automated(&other, "s3", now + 1).unwrap();
-        mark_claude_automated(&other, "extra", false, now + 2).unwrap();
+        clear_automated(&other, "s3", now + 1).unwrap();
+        mark_automated(&other, "extra", false, true, now + 2).unwrap();
         assert!(!claude_marks_overflowed(&other, now + 3).unwrap());
-        assert!(claude_session_marked(&other, "s0", now + 3).unwrap());
+        assert!(session_marked(&other, "s0", now + 3).unwrap());
         // The save index: a duplicate of a dropped id is ambiguous, not linked.
         for index in 0..SAVE_CALLS_MAX {
             record_claude_save(&config, &format!("t{index}"), "worker", false, now).unwrap();
@@ -1191,19 +1193,19 @@ mod tests {
         let dir = dir("ignored-bit");
         let config = config_in(&dir, "token");
         let now = 6_000_000;
-        let ignored = |at: i64| claude_session_ignored(&config, "worker", at).unwrap();
-        mark_claude_automated(&config, "worker", true, now).unwrap();
-        mark_claude_automated(&config, "plain", false, now).unwrap();
-        assert!(ignored(now) && !claude_session_ignored(&config, "plain", now).unwrap());
+        let ignored = |at: i64| session_ignored(&config, "worker", at).unwrap();
+        mark_automated(&config, "worker", true, true, now).unwrap();
+        mark_automated(&config, "plain", false, true, now).unwrap();
+        assert!(ignored(now) && !session_ignored(&config, "plain", now).unwrap());
         // A refresh from a normal folder keeps it.
-        mark_claude_automated(&config, "worker", false, now + 100).unwrap();
+        mark_automated(&config, "worker", false, true, now + 100).unwrap();
         assert!(ignored(now + 101));
         assert!(ignored(now + 100 + AUTOMATED_SECONDS - 1));
         assert!(!ignored(now + 100 + AUTOMATED_SECONDS));
         // SessionEnd ends it; a resumed session starts without it.
-        clear_claude_automated(&config, "worker", now + 200).unwrap();
+        clear_automated(&config, "worker", now + 200).unwrap();
         assert!(!ignored(now + 201));
-        mark_claude_automated(&config, "worker", false, now + 300).unwrap();
+        mark_automated(&config, "worker", false, true, now + 300).unwrap();
         assert!(!ignored(now + 301));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1213,18 +1215,18 @@ mod tests {
         let dir = dir("rotation");
         let before = config_in(&dir, "old-token");
         let now = 7_000_000;
-        mark_claude_automated(&before, "worker", true, now).unwrap();
+        mark_automated(&before, "worker", true, true, now).unwrap();
         record_claude_save(&before, "toolu_1", "worker", false, now).unwrap();
         let after = config_in(&dir, "new-token");
         assert!(claude_automation_active(&after, now).unwrap());
-        assert!(claude_session_marked(&after, "worker", now).unwrap());
-        assert!(claude_session_ignored(&after, "worker", now).unwrap());
+        assert!(session_marked(&after, "worker", now).unwrap());
+        assert!(session_ignored(&after, "worker", now).unwrap());
         assert_eq!(
             claude_save_link(&after, "toolu_1", now).unwrap(),
             SaveLink::Unlinked
         );
         // The session ends under the new credential: the old one sees it too.
-        clear_claude_automated(&after, "worker", now + 1).unwrap();
+        clear_automated(&after, "worker", now + 1).unwrap();
         assert!(!claude_automation_active(&before, now + 2).unwrap());
         let _ = fs::remove_dir_all(&dir);
     }

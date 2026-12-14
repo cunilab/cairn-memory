@@ -219,8 +219,8 @@ fn session(options: &Options) -> Result<(), String> {
     let local = chat.is_none() && !gateway_instruction;
     let top = local.then(|| git::top_level(&cwd)).flatten();
     let ignored = local && git::ignored(&cwd, top.as_deref());
-    if options.agent == "claude" && (claude_save || ignored) {
-        note_claude_automation(
+    if (options.agent == "claude" && claude_save) || ignored {
+        note_session_automation(
             &config,
             &path,
             options,
@@ -335,11 +335,12 @@ fn hermes_instruction(config: Config, gateway: bool, top: Option<&Path>) -> Opti
     (!instruction.is_empty()).then(|| json!({"instruction": instruction}))
 }
 
-/// Host ids and the automated mark of a Claude session, kept on this device when the folder is
-/// ignored too: they hold no checkout content. An automated session's explicit save from an
-/// ignored folder is then refused (the server never saw the session, so it cannot hold it).
+/// Host ids and the automated mark of a session, kept on this device when the folder is ignored
+/// too: they hold no checkout content. An automated session's explicit save from an ignored
+/// folder, or after it moved on from one, is then refused (the server never saw the session, so
+/// it cannot hold it). Claude Code also records its save calls here; other hosts only the mark.
 /// The Orca preamble is a prefix check on the hook payload, in memory only.
-fn note_claude_automation(
+fn note_session_automation(
     config: &Config,
     config_path: &Path,
     options: &Options,
@@ -353,7 +354,7 @@ fn note_claude_automation(
     };
     let now = started;
     if options.event == "SessionEnd" {
-        return state::clear_claude_automated(config, session_id, started);
+        return state::clear_automated(config, session_id, started);
     }
     let key = state::key(&config.url, &config.token, &options.agent, session_id);
     let state_dir = config_path
@@ -362,7 +363,7 @@ fn note_claude_automation(
         .join("hook-state");
     let automated = Hook::env_automated()
         || state::session_automated(&state_dir, &key)
-        || state::claude_session_marked(config, session_id, now)?
+        || state::session_marked(config, session_id, now)?
         // The mark list was full and dropped a live mark: a session here may be that one.
         || (ignored && state::claude_marks_overflowed(config, now)?)
         || (ignored
@@ -371,12 +372,12 @@ fn note_claude_automation(
                 .prompt_text()
                 .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT)));
     if automated {
-        state::mark_claude_automated(config, session_id, ignored, now)?;
+        state::mark_automated(config, session_id, ignored, options.agent == "claude", now)?;
     }
     if claude_save && let Some(tool_use_id) = payload.tool_use_id() {
         // The session may have started in an ignored folder and moved on since.
         let ignored_start =
-            (ignored && automated) || state::claude_session_ignored(config, session_id, now)?;
+            (ignored && automated) || state::session_ignored(config, session_id, now)?;
         state::record_claude_save(config, tool_use_id, session_id, ignored_start, now)?;
     }
     Ok(())
@@ -404,6 +405,15 @@ fn provider_tool(config: Config, payload: &Payload, agent: &str) -> Value {
         && matches!(tool.name, "memory_get" | "memory_feedback" | "memory_save")
     {
         arguments.insert("session_id".to_owned(), json!(session));
+    }
+    if tool.name == "memory_save"
+        && let Some(session) = payload.session_id()
+    {
+        match state::session_ignored(&config, session, now_seconds()) {
+            Ok(false) => {}
+            Ok(true) => return json!({"error": crate::mcp::IGNORED_SAVE}),
+            Err(detail) => return json!({"error": crate::mcp::unreadable(detail).to_string()}),
+        }
     }
     let hold = tool.name == "memory_save"
         && (state::env_automated()
@@ -491,7 +501,7 @@ impl Hook<'_> {
                 || state::session_automated(&self.state_dir(), &self.key)
                 || self.shared_mark())
             && let Err(message) =
-                state::mark_claude_automated(&self.config, &self.session_id, false, self.started)
+                state::mark_automated(&self.config, &self.session_id, false, true, self.started)
         {
             eprintln!("cairn hook: {message}");
         }
@@ -1173,9 +1183,7 @@ impl Hook<'_> {
     /// A Claude session's shared mark: set where the session's first automated event came, which
     /// may be an ignored folder with no state file.
     fn shared_mark(&self) -> bool {
-        self.agent == "claude"
-            && state::claude_session_marked(&self.config, &self.session_id, self.started)
-                .unwrap_or(false)
+        state::session_marked(&self.config, &self.session_id, self.started).unwrap_or(false)
     }
 
     /// Suppress the ask for this event: env, state stored from the env, or this event's payload.
@@ -1708,10 +1716,7 @@ impl Hook<'_> {
     }
 
     fn end(&self) -> Option<String> {
-        if self.agent == "claude"
-            && let Err(message) =
-                state::clear_claude_automated(&self.config, &self.session_id, self.started)
-        {
+        if let Err(message) = state::clear_automated(&self.config, &self.session_id, self.started) {
             eprintln!("cairn hook: {message}");
         }
         let locked = Locked::open(&self.state_dir(), &self.key)

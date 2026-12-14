@@ -7421,7 +7421,7 @@ fn the_cli_and_the_hermes_provider_ask_for_a_hold_from_the_environment_or_the_st
     invoke(
         "hermes-worker",
         "UserPromptSubmit",
-        json!({"user_message": ORCA_WORKER_PROMPT}),
+        json!({"prompt": ORCA_WORKER_PROMPT}),
     );
     invoke(
         "hermes-normal",
@@ -7969,4 +7969,94 @@ fn the_project_card_hint_works_as_written_in_memory_search() {
             .contains("Quarry blasting windows"),
         "{found}"
     );
+}
+
+#[test]
+fn a_codex_opencode_or_hermes_worker_that_started_in_an_ignored_folder_cannot_save() {
+    let server = save_server("0.1.20");
+    let env = Env::new("ignored-start-hosts", &server.url);
+    let ignored = temp_dir("ignored-start-hosts-ignored");
+    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
+    let prompt_in_ignored = |agent: &str, session: &str, extra: Value| {
+        let mut payload = json!({"session_id": session, "cwd": ignored});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let output = with_stdin(
+            command(&env.home)
+                .current_dir(&ignored)
+                .args(["hook", "UserPromptSubmit", "--agent", agent, "--config"])
+                .arg(env.config()),
+            &payload.to_string(),
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(
+            output.stdout.is_empty(),
+            "nothing is injected in an ignored folder"
+        );
+    };
+    prompt_in_ignored("codex", "codex-ign", json!({"prompt": ORCA_WORKER_PROMPT}));
+    prompt_in_ignored("codex", "codex-calm", json!({"prompt": "Save a note"}));
+    prompt_in_ignored("opencode", "ses_ign", json!({"prompt": ORCA_WORKER_PROMPT}));
+    prompt_in_ignored(
+        "hermes",
+        "hermes-ign",
+        json!({"prompt": ORCA_WORKER_PROMPT}),
+    );
+    let mut codex = mcp_for(&env, "codex-mcp-client", &[]);
+    let mut opencode = mcp_for(&env, "opencode", &[]);
+    let refused = |mcp: &mut Mcp, meta: Value, title: &str| {
+        let before = server.to("remember").len();
+        let response = mcp.request(
+            "tools/call",
+            json!({"name": "memory_save", "arguments": save_arguments(title, json!({})), "_meta": meta}),
+        );
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert_eq!(response["result"]["content"][0]["text"], IGNORED_SAVE);
+        assert_eq!(server.to("remember").len(), before, "a request was sent");
+    };
+    refused(
+        &mut codex,
+        json!({"threadId": "codex-ign"}),
+        "Keep the codex ignored notes",
+    );
+    refused(
+        &mut opencode,
+        json!({"ai.opencode/sessionID": "ses_ign"}),
+        "Keep the opencode ignored notes",
+    );
+    // A normal session of the same host in the same folder is unchanged, and so is Claude.
+    let body = saved_body(
+        &server,
+        &mut codex,
+        json!({"threadId": "codex-calm"}),
+        save_arguments("Review the codex invoices", json!({})),
+    );
+    assert!(body.get("hold").is_none(), "{body}");
+    let mut claude = mcp_for(&env, "claude-code", &[]);
+    assert!(
+        claude_save(
+            &server,
+            &mut claude,
+            "Count the claude crates",
+            "toolu_unknown"
+        )
+        .is_ok()
+    );
+    // The Hermes provider refuses before sending anything.
+    let provider = |session: &str| {
+        let payload = json!({"session_id": session, "cwd": env.repo, "tool_name": "memory_save",
+                             "arguments": save_arguments("Keep the hermes ignored notes", json!({}))});
+        let out = with_stdin(
+            command(&env.home)
+                .current_dir(&env.repo)
+                .args(["hook", "Tool", "--agent", "hermes"]),
+            &payload.to_string(),
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let before = server.to("remember").len();
+    assert_eq!(provider("hermes-ign"), json!({"error": IGNORED_SAVE}));
+    assert_eq!(server.to("remember").len(), before);
 }
