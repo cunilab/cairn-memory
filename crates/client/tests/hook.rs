@@ -6350,6 +6350,54 @@ fn name_recall_matches_a_whole_project_name_and_injects_one_card() {
     assert!(shown(&mcp).is_empty(), "{}", shown(&mcp));
 }
 
+#[test]
+fn the_project_card_tells_the_agent_how_to_search_that_project() {
+    let long_about = "x".repeat(400);
+    let server = fake_with(move |_, request| {
+        if request.path.ends_with("/brief") {
+            return (
+                200,
+                json!({
+                    "brief": "BRIEF",
+                    "projects": [
+                        {"name": "Harbor \"North\"", "about": "Docks and cranes."},
+                        {"name": "Longform", "about": long_about},
+                    ]
+                })
+                .to_string(),
+            );
+        }
+        default_reply(request)
+    });
+    let env = Env::new("project-card-hint", &server.url);
+    env.run("SessionStart", &env.payload("card", json!({})));
+    env.prompt("card", "hello");
+    let shown = |text: &str| injected(&env.prompt("card", text)).unwrap_or_default();
+    // The hint carries the exact name, JSON-escaped, so the agent can pass it as a filter.
+    let harbor = shown("check Harbor \"North\" later");
+    assert_eq!(
+        harbor,
+        "Cairn project \"Harbor \"North\"\": Docks and cranes. Search it with memory_search projects: [\"Harbor \\\"North\\\"\"]."
+    );
+    // A long description is cut, not the hint, and the card stays inside the topic budget.
+    let long = shown("and Longform too");
+    assert!(
+        long.len() <= cairn_core::retrieve::brief::TOPIC_MAX_BYTES,
+        "{long}"
+    );
+    assert!(
+        long.ends_with("memory_search projects: [\"Longform\"]."),
+        "{long}"
+    );
+    // Only this card carries it: the brief and an ordinary prompt do not.
+    assert!(shown("nothing to see").is_empty());
+    let start = env.run(
+        "SessionStart",
+        &env.payload("plain", json!({"source": "compact"})),
+    );
+    assert!(!String::from_utf8_lossy(&start.stdout).contains("memory_search projects"));
+}
+
 fn hook_state_json(env: &Env) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(env.state_dir()) else {
         return Vec::new();

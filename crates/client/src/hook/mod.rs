@@ -1068,8 +1068,12 @@ impl Hook<'_> {
             } else {
                 about
             };
+            // The hint tells the agent how to look inside that project; the about text gives way to it.
+            let hint = format!(" Search it with memory_search projects: [{}].", json!(name));
+            let head = format!("Cairn project \"{name}\": ");
+            let room = inject::TOPIC_MAX_BYTES.saturating_sub(head.len() + hint.len());
             Some(event::clip(
-                &format!("Cairn project \"{name}\": {about}"),
+                &format!("{head}{}{hint}", event::clip(&about, room)),
                 inject::TOPIC_MAX_BYTES,
             ))
         })
