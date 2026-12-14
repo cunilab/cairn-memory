@@ -1707,6 +1707,14 @@ fn first_prompt_injects_brief_and_session_end_cleans_up() {
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        // The shared indexes (an end barrier is written for every ended session) are not session state.
+        .filter(|path| {
+            !path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("claude-")
+        })
         .collect();
     assert_eq!(
         states.len(),
@@ -7709,7 +7717,7 @@ fn a_full_mark_index_still_refuses_an_evicted_ignored_worker_and_a_full_save_ind
     let state = env.state_dir();
     let now = now_secs();
 
-    // An ignored worker's mark is the oldest of 256 live marks; one more session displaces it.
+    // An ignored worker's mark is the oldest of a full list of live marks; one more session displaces it.
     hook_in(
         &ignored,
         "UserPromptSubmit",
@@ -7719,9 +7727,7 @@ fn a_full_mark_index_still_refuses_an_evicted_ignored_worker_and_a_full_save_ind
     );
     append_entries(
         &state.join("claude-automated.json"),
-        (0..255)
-            .map(|index| json!({"scope": "other", "key": format!("seed-{index}"), "seen_at": now}))
-            .collect(),
+        mark_seeds(MARKS_MAX - 1, now),
     );
     save_call(
         &ignored,
@@ -7731,19 +7737,19 @@ fn a_full_mark_index_still_refuses_an_evicted_ignored_worker_and_a_full_save_ind
     );
     assert_eq!(
         index_entries(&state.join("claude-automated.json")).len(),
-        256
+        MARKS_MAX
     );
-    // The worker's later save has no preamble to recognise, but the displaced mark is not forgotten.
+    // The worker's later save has no preamble to recognise and no mark, but the displaced mark is
+    // not forgotten: while the list overflows, a session with no mark does not save.
     save_call(&ignored, "evicted", "toolu_evicted", &[]);
-    assert_eq!(
-        claude_save(
-            &server,
-            &mut mcp,
-            "Keep the evicted worker notes",
-            "toolu_evicted"
-        ),
-        Err(IGNORED_SAVE.to_owned())
-    );
+    let error = claude_save(
+        &server,
+        &mut mcp,
+        "Keep the evicted worker notes",
+        "toolu_evicted",
+    )
+    .unwrap_err();
+    assert!(error.contains(OVERFLOW_TEXT), "{error}");
 
     // A normal session and a worker use one tool-use id; the index is full in between.
     let dir = env.repo.clone();
@@ -7751,7 +7757,7 @@ fn a_full_mark_index_still_refuses_an_evicted_ignored_worker_and_a_full_save_ind
     save_call(&dir, "worker", "toolu_dup", &[]);
     append_entries(
         &state.join("claude-save-calls.json"),
-        (0..300)
+        (0..1_100)
             .map(|index| json!({"key": format!("seed-{index}"), "session_id": "s", "recorded_at": now}))
             .collect(),
     );
@@ -8067,6 +8073,442 @@ fn a_codex_opencode_or_hermes_worker_that_started_in_an_ignored_folder_cannot_sa
     assert_eq!(server.to("remember").len(), before);
 }
 
+// ---- batch 9: the findings of the batch 8 review ----
+
+/// A save through MCP with host metadata: the request body that was sent, or the refusal text.
+fn save_via(server: &Fake, mcp: &mut Mcp, meta: Value, title: &str) -> Result<Value, String> {
+    let before = server.to("remember").len();
+    let response = mcp.request(
+        "tools/call",
+        json!({"name": "memory_save", "arguments": save_arguments(title, json!({})), "_meta": meta}),
+    );
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    if response["result"]["isError"] == true {
+        assert_eq!(
+            server.to("remember").len(),
+            before,
+            "a refusal sent a request"
+        );
+        return Err(text.to_owned());
+    }
+    Ok(server.to("remember").pop().unwrap().body)
+}
+
+/// The Hermes provider's `memory_save`: the request body that was sent, or the refusal text.
+fn hermes_save(env: &Env, server: &Fake, session: &str, title: &str) -> Result<Value, String> {
+    let before = server.to("remember").len();
+    let payload = json!({"session_id": session, "cwd": env.repo, "tool_name": "memory_save",
+                         "arguments": save_arguments(title, json!({}))});
+    let out = with_stdin(
+        command(&env.home)
+            .current_dir(&env.repo)
+            .args(["hook", "Tool", "--agent", "hermes"]),
+        &payload.to_string(),
+    );
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    if let Some(error) = reply["error"].as_str() {
+        assert_eq!(
+            server.to("remember").len(),
+            before,
+            "a refusal sent a request"
+        );
+        return Err(error.to_owned());
+    }
+    Ok(server.to("remember").pop().unwrap().body)
+}
+
+/// Codex's and OpenCode's MCP processes.
+struct HostMcps {
+    codex: Mcp,
+    opencode: Mcp,
+}
+
+impl HostMcps {
+    fn new(env: &Env) -> Self {
+        Self {
+            codex: mcp_for(env, "codex-mcp-client", &[]),
+            opencode: mcp_for(env, "opencode", &[]),
+        }
+    }
+
+    fn save(
+        &mut self,
+        env: &Env,
+        server: &Fake,
+        agent: &str,
+        session: &str,
+        title: &str,
+    ) -> Result<Value, String> {
+        match agent {
+            "codex" => save_via(server, &mut self.codex, json!({"threadId": session}), title),
+            "opencode" => save_via(
+                server,
+                &mut self.opencode,
+                json!({"ai.opencode/sessionID": session}),
+                title,
+            ),
+            _ => hermes_save(env, server, session, title),
+        }
+    }
+}
+
+/// One hook event of `agent` from `cwd`.
+fn hook_at(
+    env: &Env,
+    cwd: &Path,
+    agent: &str,
+    event: &str,
+    session: &str,
+    extra: Value,
+    envs: &[(&str, &str)],
+) -> Output {
+    let mut payload = json!({"session_id": session, "cwd": cwd});
+    payload
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let mut cmd = command(&env.home);
+    cmd.current_dir(cwd)
+        .args(["hook", event, "--agent", agent, "--config"])
+        .arg(env.config());
+    cmd.envs(envs.iter().copied());
+    let output = with_stdin(&mut cmd, &payload.to_string());
+    assert!(output.status.success(), "{}", stderr(&output));
+    output
+}
+
+fn session_files(env: &Env) -> std::collections::BTreeSet<String> {
+    std::fs::read_dir(env.state_dir())
+        .map(|dir| {
+            dir.flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.ends_with(".json") && !name.starts_with("claude-"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_health_reply_without_a_usable_version_is_treated_like_a_server_before_0_1_20() {
+    for version in ["none", "not-a-version"] {
+        let server = save_server(version);
+        let env = Env::new("hold-health-version", &server.url);
+        env.prompt("worker", ORCA_WORKER_PROMPT);
+        claude_save_hook(&env, "worker", "toolu_worker", &[]);
+        let mut claude = mcp_for(&env, "claude-code", &[]);
+        // The flag is not sent (a server that rejects it would answer 400) and the save goes through.
+        let body = saved_body(
+            &server,
+            &mut claude,
+            json!({"claudecode/toolUseId": "toolu_worker"}),
+            save_arguments("Keep the harbor observations", json!({})),
+        );
+        assert!(body.get("hold").is_none(), "{version}: {body}");
+        assert_eq!(body["session_id"], "worker");
+    }
+    // A health check that fails is a retryable local error: nothing is sent.
+    let down = fake_with(|_, request| match request.path.rsplit('/').next() {
+        Some("health") => (503, json!({"error": "starting"}).to_string()),
+        _ => default_reply(request),
+    });
+    let env = Env::new("hold-health-down", &down.url);
+    env.prompt("worker", ORCA_WORKER_PROMPT);
+    claude_save_hook(&env, "worker", "toolu_worker", &[]);
+    let mut claude = mcp_for(&env, "claude-code", &[]);
+    let error = save_via(
+        &down,
+        &mut claude,
+        json!({"claudecode/toolUseId": "toolu_worker"}),
+        "Keep the harbor observations",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("could not check the server version"),
+        "{error}"
+    );
+}
+
+#[test]
+fn codex_opencode_and_hermes_automation_survives_a_rotation_a_restart_and_a_damaged_state_file() {
+    let server = save_server("0.1.20");
+    let env = Env::new("host-evidence", &server.url);
+    let hosts = [
+        ("codex", "codex-w", "codex-n"),
+        ("opencode", "ses_w", "ses_n"),
+        ("hermes", "hermes-w", "hermes-n"),
+    ];
+    for (agent, worker, _) in hosts {
+        host_prompt(
+            &env,
+            agent,
+            "UserPromptSubmit",
+            worker,
+            json!({"prompt": ORCA_WORKER_PROMPT}),
+        );
+    }
+    // The token rotates and the MCP processes restart: the stored state is under the old token.
+    Config::new(&server.url, "cdt_rotatedtoken0987654321")
+        .unwrap()
+        .save(&env.config())
+        .unwrap();
+    let mut mcps = HostMcps::new(&env);
+    for (agent, worker, _) in hosts {
+        let body = mcps
+            .save(
+                &env,
+                &server,
+                agent,
+                worker,
+                &format!("Keep the rotated {agent} notes"),
+            )
+            .unwrap();
+        assert_eq!(body["hold"], true, "{agent}: {body}");
+    }
+    // A worker whose own state file is damaged is still held: its shared mark says so.
+    for (agent, worker, _) in hosts {
+        let before = session_files(&env);
+        host_prompt(
+            &env,
+            agent,
+            "UserPromptSubmit",
+            worker,
+            json!({"prompt": "Next step"}),
+        );
+        for file in session_files(&env).difference(&before) {
+            std::fs::write(env.state_dir().join(file), b"{not json").unwrap();
+        }
+        let body = mcps
+            .save(
+                &env,
+                &server,
+                agent,
+                worker,
+                &format!("Keep the {agent} worker pallets"),
+            )
+            .unwrap();
+        assert_eq!(body["hold"], true, "{agent}: {body}");
+    }
+    // A normal session whose state file is damaged cannot be told from a worker: the save stops.
+    for (agent, _, normal) in hosts {
+        let before = session_files(&env);
+        host_prompt(
+            &env,
+            agent,
+            "UserPromptSubmit",
+            normal,
+            json!({"prompt": "Save a note"}),
+        );
+        let file = session_files(&env)
+            .difference(&before)
+            .next()
+            .unwrap()
+            .clone();
+        let garbage = format!("{{not json {agent}");
+        std::fs::write(env.state_dir().join(&file), &garbage).unwrap();
+        let error = mcps
+            .save(
+                &env,
+                &server,
+                agent,
+                normal,
+                &format!("Count the {agent} crates"),
+            )
+            .unwrap_err();
+        assert!(
+            error.contains("could not read its local save records"),
+            "{agent}: {error}"
+        );
+        // The hook keeps working and the damaged bytes are kept, not replaced by an empty state.
+        host_prompt(
+            &env,
+            agent,
+            "UserPromptSubmit",
+            normal,
+            json!({"prompt": "Next step"}),
+        );
+        let kept = std::fs::read(env.state_dir().join(format!("{file}.damaged")))
+            .unwrap_or_else(|_| panic!("{agent}: the damaged file was lost"));
+        assert_eq!(kept, garbage.as_bytes(), "{agent}");
+        // Still stopped until the damaged copy is removed; then an ordinary save.
+        assert!(
+            mcps.save(
+                &env,
+                &server,
+                agent,
+                normal,
+                &format!("Count the {agent} boxes")
+            )
+            .is_err(),
+            "{agent}"
+        );
+        std::fs::remove_file(env.state_dir().join(format!("{file}.damaged"))).unwrap();
+        let body = mcps
+            .save(
+                &env,
+                &server,
+                agent,
+                normal,
+                &format!("Count the {agent} pallets"),
+            )
+            .unwrap();
+        assert!(body.get("hold").is_none(), "{agent}: {body}");
+    }
+}
+
+const MARKS_MAX: usize = 4_096;
+const OVERFLOW_TEXT: &str = "tracks more automated sessions than it can keep";
+
+fn mark_seeds(count: usize, now: i64) -> Vec<Value> {
+    (0..count)
+        .map(|index| json!({"scope": "other", "key": format!("seed-{index}"), "seen_at": now}))
+        .collect()
+}
+
+#[test]
+fn an_evicted_ignored_worker_that_changes_folder_cannot_save_and_overflow_marks_no_ordinary_session()
+ {
+    let server = save_server("0.1.20");
+    let env = Env::new("evicted-moves", &server.url);
+    let ignored = temp_dir("evicted-moves-ignored");
+    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
+    let mut claude = mcp_for(&env, "claude-code", &[]);
+    let mut mcps = HostMcps::new(&env);
+    let marks = env.state_dir().join("claude-automated.json");
+    let automation = [("CAIRN_SESSION_ORIGIN", "automation")];
+    let save_hook = |cwd: &Path, session: &str, id: &str, envs: &[(&str, &str)]| {
+        hook_at(
+            &env,
+            cwd,
+            "claude",
+            "PreToolUse",
+            session,
+            json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__cairn__memory_save",
+                   "tool_use_id": id, "tool_input": {}}),
+            envs,
+        );
+    };
+    // Two ignored workers (Claude and Codex) have the oldest marks of a full list.
+    for (agent, session) in [("claude", "evicted"), ("codex", "codex-evicted")] {
+        hook_at(
+            &env,
+            &ignored,
+            agent,
+            "UserPromptSubmit",
+            session,
+            json!({"prompt": ORCA_WORKER_PROMPT}),
+            &[],
+        );
+    }
+    append_entries(&marks, mark_seeds(MARKS_MAX - 2, now_secs()));
+    for (index, id) in ["toolu_n1", "toolu_n2"].into_iter().enumerate() {
+        save_hook(&ignored, &format!("newcomer{index}"), id, &automation);
+    }
+    assert_eq!(index_entries(&marks).len(), MARKS_MAX);
+    let ours = |marks: &Path| {
+        index_entries(marks)
+            .into_iter()
+            .filter(|entry| entry["scope"] != "other")
+            .count()
+    };
+    assert_eq!(ours(&marks), 2, "only the two newcomers are left");
+
+    // Both workers change to a normal folder before their save. Their marks are gone, so neither
+    // can be told from an ordinary session: while the list is overflowing, neither saves.
+    save_hook(&env.repo, "evicted", "toolu_moved", &[]);
+    let error = claude_save(
+        &server,
+        &mut claude,
+        "Keep the moved worker notes",
+        "toolu_moved",
+    )
+    .unwrap_err();
+    assert!(error.contains(OVERFLOW_TEXT), "{error}");
+    let error = mcps
+        .save(
+            &env,
+            &server,
+            "codex",
+            "codex-evicted",
+            "Keep the moved codex notes",
+        )
+        .unwrap_err();
+    assert!(error.contains(OVERFLOW_TEXT), "{error}");
+
+    // An ordinary session in an ignored folder gets no positive mark from the overflow.
+    hook_at(
+        &env,
+        &ignored,
+        "claude",
+        "UserPromptSubmit",
+        "calm",
+        json!({"prompt": "Save a note"}),
+        &[],
+    );
+    assert_eq!(ours(&marks), 2, "an ordinary session was marked automated");
+    // An ordinary Claude and Codex session with no mark does not save while the list overflows.
+    hook_at(
+        &env,
+        &env.repo,
+        "claude",
+        "UserPromptSubmit",
+        "calm2",
+        json!({"prompt": "Save a note"}),
+        &[],
+    );
+    save_hook(&env.repo, "calm2", "toolu_calm", &[]);
+    let error =
+        claude_save(&server, &mut claude, "Count the calm crates", "toolu_calm").unwrap_err();
+    assert!(error.contains(OVERFLOW_TEXT), "{error}");
+    let error = mcps
+        .save(
+            &env,
+            &server,
+            "codex",
+            "codex-calm",
+            "Count the calm codex crates",
+        )
+        .unwrap_err();
+    assert!(error.contains(OVERFLOW_TEXT), "{error}");
+    // A worker that has a live mark in a normal folder still saves, held.
+    save_hook(&env.repo, "live", "toolu_live", &automation);
+    let body = claude_save(
+        &server,
+        &mut claude,
+        "Keep the live worker notes",
+        "toolu_live",
+    )
+    .unwrap();
+    assert_eq!(body["hold"], true, "{body}");
+}
+
+#[test]
+fn a_linked_worker_save_keeps_its_hold_after_session_end_and_on_a_retry() {
+    let server = save_server("0.1.20");
+    let env = Env::new("sticky-bit", &server.url);
+    let mut claude = mcp_for(&env, "claude-code", &[]);
+    env.prompt("worker", ORCA_WORKER_PROMPT);
+    claude_save_hook(&env, "worker", "toolu_worker", &[]);
+    // The session ends between the hook and the delivery: its mark is a tombstone by then.
+    env.run(
+        "SessionEnd",
+        &env.payload("worker", json!({"reason": "other"})),
+    );
+    for attempt in 0..2 {
+        let body = claude_save(
+            &server,
+            &mut claude,
+            &format!("Keep the ended worker notes {attempt}"),
+            "toolu_worker",
+        )
+        .unwrap();
+        assert_eq!(
+            (&body["session_id"], &body["hold"]),
+            (&json!("worker"), &json!(true)),
+            "attempt {attempt}: {body}"
+        );
+    }
+}
+
 #[test]
 fn the_cli_drops_a_session_id_and_a_hold_written_in_the_record() {
     let server = save_server("0.1.20");
@@ -8126,63 +8568,4 @@ fn the_longest_project_name_wins_when_one_name_contains_another() {
             "reversed {reversed}: {card}"
         );
     }
-}
-
-/// A save through MCP with host metadata: the request body that was sent, or the refusal text.
-fn save_via(server: &Fake, mcp: &mut Mcp, meta: Value, title: &str) -> Result<Value, String> {
-    let before = server.to("remember").len();
-    let response = mcp.request(
-        "tools/call",
-        json!({"name": "memory_save", "arguments": save_arguments(title, json!({})), "_meta": meta}),
-    );
-    let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    if response["result"]["isError"] == true {
-        assert_eq!(
-            server.to("remember").len(),
-            before,
-            "a refusal sent a request"
-        );
-        return Err(text.to_owned());
-    }
-    Ok(server.to("remember").pop().unwrap().body)
-}
-
-#[test]
-fn a_health_reply_without_a_usable_version_is_treated_like_a_server_before_0_1_20() {
-    for version in ["none", "not-a-version"] {
-        let server = save_server(version);
-        let env = Env::new("hold-health-version", &server.url);
-        env.prompt("worker", ORCA_WORKER_PROMPT);
-        claude_save_hook(&env, "worker", "toolu_worker", &[]);
-        let mut claude = mcp_for(&env, "claude-code", &[]);
-        // The flag is not sent (a server that rejects it would answer 400) and the save goes through.
-        let body = saved_body(
-            &server,
-            &mut claude,
-            json!({"claudecode/toolUseId": "toolu_worker"}),
-            save_arguments("Keep the harbor observations", json!({})),
-        );
-        assert!(body.get("hold").is_none(), "{version}: {body}");
-        assert_eq!(body["session_id"], "worker");
-    }
-    // A health check that fails is a retryable local error: nothing is sent.
-    let down = fake_with(|_, request| match request.path.rsplit('/').next() {
-        Some("health") => (503, json!({"error": "starting"}).to_string()),
-        _ => default_reply(request),
-    });
-    let env = Env::new("hold-health-down", &down.url);
-    env.prompt("worker", ORCA_WORKER_PROMPT);
-    claude_save_hook(&env, "worker", "toolu_worker", &[]);
-    let mut claude = mcp_for(&env, "claude-code", &[]);
-    let error = save_via(
-        &down,
-        &mut claude,
-        json!({"claudecode/toolUseId": "toolu_worker"}),
-        "Keep the harbor observations",
-    )
-    .unwrap_err();
-    assert!(
-        error.contains("could not check the server version"),
-        "{error}"
-    );
 }

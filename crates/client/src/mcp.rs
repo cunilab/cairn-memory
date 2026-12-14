@@ -21,7 +21,41 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 const BRIEF_TIMEOUT: Duration = Duration::from_secs(1);
 pub(crate) const IGNORED_SAVE: &str = "This folder is ignored by Cairn (.cairnignore), so an automated session cannot save here. Save it from a normal session, or remove the ignore.";
+/// The marks of automated sessions overflowed: a session with no mark may be one that lost it.
+const OVERFLOW_SAVE: &str = "Cairn tracks more automated sessions than it can keep on this device, so it cannot tell whether this save comes from one. Retry the save later, or run cairn doctor.";
 const UNLINKED_SAVE: &str = "Cairn could not link this save to its session. Retry the save; if it fails again, run cairn doctor.";
+
+/// What a save from a session of host `agent` needs before any request: whether to ask the server
+/// to hold it, or why it is refused. `session` is the id the host gave the call, when it did.
+pub(crate) fn host_save_hold(
+    config: &Config,
+    agent: &str,
+    session: Option<&str>,
+) -> Result<bool, Error> {
+    let now = now_seconds();
+    // A worker that started in an ignored folder cannot save from anywhere: the server never
+    // saw it, so it could not hold the save.
+    if let Some(session) = session
+        && state::session_ignored(config, agent, session, now).map_err(unreadable)?
+    {
+        return Err(Error::Input(IGNORED_SAVE.to_owned()));
+    }
+    // Local evidence that a session is automated: the server may not have seen it yet. Its stored
+    // state counts when no mark answers; a state that cannot be read stops the save.
+    if state::env_automated() {
+        return Ok(true);
+    }
+    if let Some(session) = session
+        && state::host_session_automated(config, agent, session, now).map_err(unreadable)?
+    {
+        return Ok(true);
+    }
+    // This server's marks overflowed: a session with none may be a worker whose mark was dropped.
+    if state::marks_overflowed(config, now).map_err(unreadable)? {
+        return Err(Error::Input(OVERFLOW_SAVE.to_owned()));
+    }
+    Ok(false)
+}
 
 /// The local index of Claude saves could not be read: the save is stopped, not guessed.
 pub(crate) fn unreadable(detail: String) -> Error {
@@ -125,10 +159,20 @@ impl McpServer {
                 let now = now_seconds();
                 // The binding is specific to the credential used for this attempt.
                 match state::claude_save_link(&self.config, id, now).map_err(unreadable)? {
-                    SaveLink::Session(session) => {
-                        hold = hold
-                            || state::session_marked(&self.config, &session, now)
-                                .map_err(unreadable)?;
+                    SaveLink::Session { session, automated } => {
+                        let marked = state::session_marked(&self.config, "claude", &session, now)
+                            .map_err(unreadable)?;
+                        // No mark, and none recorded at the hook: the session may be a worker whose
+                        // mark overflowed away. This server's marks overflowing means it cannot be told.
+                        if !hold
+                            && !automated
+                            && !marked
+                            && state::marks_overflowed(&self.config, now).map_err(unreadable)?
+                        {
+                            return Err(Error::Input(OVERFLOW_SAVE.to_owned()));
+                        }
+                        // The bit recorded at the hook outlives the mark: the session may have ended.
+                        hold = hold || automated || marked;
                         args.insert("session_id".to_owned(), json!(session));
                     }
                     SaveLink::IgnoredFolder => {
@@ -355,26 +399,22 @@ impl McpServer {
         } else {
             None
         };
-        // A worker that started in an ignored folder cannot save from anywhere: the server never
-        // saw it, so it could not hold the save.
-        if name == "memory_save"
-            && let Some(session) = save_session
-        {
-            match state::session_ignored(&self.config, session, now_seconds()) {
-                Ok(false) => {}
-                Ok(true) => return rpc_result(id, present::failure(IGNORED_SAVE)),
-                Err(detail) => {
-                    return rpc_result(id, present::failure(&unreadable(detail).to_string()));
-                }
+        // A save from a Claude call is checked against its linked session in `call_with_fresh_config`.
+        let hold = if name != "memory_save" {
+            false
+        } else if claude_tool_use_id.is_some() {
+            state::env_automated()
+        } else {
+            let agent = match (save_session, self.codex) {
+                (None, _) => "mcp",
+                (Some(_), true) => "codex",
+                (Some(_), false) => "opencode",
+            };
+            match host_save_hold(&self.config, agent, save_session) {
+                Ok(hold) => hold,
+                Err(error) => return rpc_result(id, present::failure(&error.to_string())),
             }
-        }
-        // Local evidence that a session is automated: the server may not have seen it yet.
-        let hold = name == "memory_save"
-            && (state::env_automated()
-                || save_session.is_some_and(|session| {
-                    let agent = if self.codex { "codex" } else { "opencode" };
-                    state::host_session_automated(&self.config, agent, session)
-                }));
+        };
         match self.call_with_fresh_config(tool, arguments, claude_tool_use_id, hold) {
             Ok(value) => rpc_result(id, present::success(&value)),
             Err(error) => rpc_result(id, present::failure(&error.to_string())),

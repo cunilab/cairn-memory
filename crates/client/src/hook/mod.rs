@@ -57,6 +57,14 @@ fn deadline_from(default: Duration, test_override: Option<&str>) -> Duration {
         .filter(|_| cfg!(debug_assertions))
         .map_or(default, Duration::from_millis)
 }
+/// Milliseconds since the epoch: finer than a second, so a session that resumes in the second it
+/// ended is still told apart from its own end.
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
 /// Orca's dispatched-worker preamble. Leading whitespace is ignored. If Orca changes this text, the session is treated like any other.
 const ORCA_WORKER_PROMPT: &str =
     "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
@@ -175,8 +183,8 @@ fn guard_native_memory(payload: &Payload, tool: &event::Tool<'_>) {
 }
 
 fn session(options: &Options) -> Result<(), String> {
-    // When this event started, for ordering it against the same session's other events.
-    let started = now_seconds();
+    // When this event started, in milliseconds, for ordering it against the same session's other events.
+    let started = now_millis();
     let raw = std::io::read_to_string(std::io::stdin()).map_err(|_| "cannot read hook input")?;
     let mut payload = Payload::parse(&raw)?;
     if options.agent == "hermes" {
@@ -371,33 +379,40 @@ fn note_session_automation(
     let Some(session_id) = payload.session_id() else {
         return Ok(());
     };
-    let now = started;
+    let now = started / 1000;
+    let agent = options.agent.as_str();
     if options.event == "SessionEnd" {
-        return state::clear_automated(config, session_id, started);
+        return state::clear_automated(config, agent, session_id, started);
     }
     let key = state::key(&config.url, &config.token, &options.agent, session_id);
     let state_dir = config_path
         .parent()
         .unwrap_or(Path::new("."))
         .join("hook-state");
+    // Overflow never makes a session automated: a save from one without a mark is refused there.
     let automated = Hook::env_automated()
-        || state::session_automated(&state_dir, &key)
-        || state::session_marked(config, session_id, now)?
-        // The mark list was full and dropped a live mark: a session here may be that one.
-        || (ignored && state::claude_marks_overflowed(config, now)?)
+        || state::session_automated(&state_dir, &key).unwrap_or(false)
+        || state::session_marked(config, agent, session_id, now)?
         || (ignored
             && options.event == "UserPromptSubmit"
             && payload
                 .prompt_text()
                 .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT)));
     if automated {
-        state::mark_automated(config, session_id, ignored, options.agent == "claude", now)?;
+        state::mark_automated(config, agent, session_id, ignored, started)?;
     }
     if claude_save && let Some(tool_use_id) = payload.tool_use_id() {
         // The session may have started in an ignored folder and moved on since.
         let ignored_start =
-            (ignored && automated) || state::session_ignored(config, session_id, now)?;
-        state::record_claude_save(config, tool_use_id, session_id, ignored_start, now)?;
+            (ignored && automated) || state::session_ignored(config, agent, session_id, now)?;
+        state::record_claude_save(
+            config,
+            tool_use_id,
+            session_id,
+            ignored_start,
+            automated,
+            now,
+        )?;
     }
     Ok(())
 }
@@ -425,20 +440,11 @@ fn provider_tool(config: Config, payload: &Payload, agent: &str) -> Value {
     {
         arguments.insert("session_id".to_owned(), json!(session));
     }
-    if tool.name == "memory_save"
-        && let Some(session) = payload.session_id()
-    {
-        match state::session_ignored(&config, session, now_seconds()) {
-            Ok(false) => {}
-            Ok(true) => return json!({"error": crate::mcp::IGNORED_SAVE}),
-            Err(detail) => return json!({"error": crate::mcp::unreadable(detail).to_string()}),
-        }
-    }
     let hold = tool.name == "memory_save"
-        && (state::env_automated()
-            || payload
-                .session_id()
-                .is_some_and(|session| state::host_session_automated(&config, agent, session)));
+        && match crate::mcp::host_save_hold(&config, agent, payload.session_id()) {
+            Ok(hold) => hold,
+            Err(error) => return json!({"error": error.to_string()}),
+        };
     let client = Client::identified(config, crate::REQUEST_TIMEOUT, agent, ClientKind::Mcp);
     crate::tools::call_held(&client, tool, arguments, hold)
         .unwrap_or_else(|error| json!({"error": error.to_string()}))
@@ -513,14 +519,18 @@ impl Hook<'_> {
         if !matches!(self.event, "PreToolUse" | "PostToolUseFailure") {
             self.note_automation();
         }
-        // Each event of an automated Claude session keeps its mark alive (it ends with SessionEnd).
-        if self.agent == "claude"
-            && self.event != "SessionEnd"
+        // Each event of an automated session keeps its mark alive (it ends with SessionEnd).
+        if self.event != "SessionEnd"
             && (Self::env_automated()
-                || state::session_automated(&self.state_dir(), &self.key)
+                || state::session_automated(&self.state_dir(), &self.key).unwrap_or(false)
                 || self.shared_mark())
-            && let Err(message) =
-                state::mark_automated(&self.config, &self.session_id, false, true, self.started)
+            && let Err(message) = state::mark_automated(
+                &self.config,
+                self.agent,
+                &self.session_id,
+                false,
+                self.started,
+            )
         {
             eprintln!("cairn hook: {message}");
         }
@@ -1201,10 +1211,16 @@ impl Hook<'_> {
             || self.shared_mark()
     }
 
-    /// A Claude session's shared mark: set where the session's first automated event came, which
-    /// may be an ignored folder with no state file.
+    /// The session's shared mark, which a token rotation does not hide: set where its first
+    /// automated event came, which may be an ignored folder with no state file.
     fn shared_mark(&self) -> bool {
-        state::session_marked(&self.config, &self.session_id, self.started).unwrap_or(false)
+        state::session_marked(
+            &self.config,
+            self.agent,
+            &self.session_id,
+            self.started / 1000,
+        )
+        .unwrap_or(false)
     }
 
     /// Suppress the ask for this event: env, state stored from the env, or this event's payload.
@@ -1737,7 +1753,9 @@ impl Hook<'_> {
     }
 
     fn end(&self) -> Option<String> {
-        if let Err(message) = state::clear_automated(&self.config, &self.session_id, self.started) {
+        if let Err(message) =
+            state::clear_automated(&self.config, self.agent, &self.session_id, self.started)
+        {
             eprintln!("cairn hook: {message}");
         }
         let locked = Locked::open(&self.state_dir(), &self.key)
