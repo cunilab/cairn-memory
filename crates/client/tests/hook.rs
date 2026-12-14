@@ -7114,14 +7114,20 @@ fn correction_detection_keeps_logical_session_boundaries() {
 /// A server that answers like 0.1.20, or like 0.1.19: that one rejects an unknown `hold` with a 400.
 fn save_server(version: &'static str) -> Fake {
     fake_with(move |_, request| match request.path.rsplit('/').next() {
-        Some("health") => (200, json!({"ok": true, "version": version}).to_string()),
+        Some("health") => {
+            let body = match version {
+                "none" => json!({"ok": true}),
+                version => json!({"ok": true, "version": version}),
+            };
+            (200, body.to_string())
+        }
         Some("remember") => {
             let asks = |body: &Value| body.get("hold").is_some();
             let held = asks(&request.body)
                 || request.body["items"]
                     .as_array()
                     .is_some_and(|items| items.iter().any(asks));
-            if version == "0.1.19" && held {
+            if version != "0.1.20" && held {
                 let error = json!({"code": "validation", "error": "unknown field `hold`"});
                 return (400, error.to_string());
             }
@@ -8122,3 +8128,61 @@ fn the_longest_project_name_wins_when_one_name_contains_another() {
     }
 }
 
+/// A save through MCP with host metadata: the request body that was sent, or the refusal text.
+fn save_via(server: &Fake, mcp: &mut Mcp, meta: Value, title: &str) -> Result<Value, String> {
+    let before = server.to("remember").len();
+    let response = mcp.request(
+        "tools/call",
+        json!({"name": "memory_save", "arguments": save_arguments(title, json!({})), "_meta": meta}),
+    );
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    if response["result"]["isError"] == true {
+        assert_eq!(
+            server.to("remember").len(),
+            before,
+            "a refusal sent a request"
+        );
+        return Err(text.to_owned());
+    }
+    Ok(server.to("remember").pop().unwrap().body)
+}
+
+#[test]
+fn a_health_reply_without_a_usable_version_is_treated_like_a_server_before_0_1_20() {
+    for version in ["none", "not-a-version"] {
+        let server = save_server(version);
+        let env = Env::new("hold-health-version", &server.url);
+        env.prompt("worker", ORCA_WORKER_PROMPT);
+        claude_save_hook(&env, "worker", "toolu_worker", &[]);
+        let mut claude = mcp_for(&env, "claude-code", &[]);
+        // The flag is not sent (a server that rejects it would answer 400) and the save goes through.
+        let body = saved_body(
+            &server,
+            &mut claude,
+            json!({"claudecode/toolUseId": "toolu_worker"}),
+            save_arguments("Keep the harbor observations", json!({})),
+        );
+        assert!(body.get("hold").is_none(), "{version}: {body}");
+        assert_eq!(body["session_id"], "worker");
+    }
+    // A health check that fails is a retryable local error: nothing is sent.
+    let down = fake_with(|_, request| match request.path.rsplit('/').next() {
+        Some("health") => (503, json!({"error": "starting"}).to_string()),
+        _ => default_reply(request),
+    });
+    let env = Env::new("hold-health-down", &down.url);
+    env.prompt("worker", ORCA_WORKER_PROMPT);
+    claude_save_hook(&env, "worker", "toolu_worker", &[]);
+    let mut claude = mcp_for(&env, "claude-code", &[]);
+    let error = save_via(
+        &down,
+        &mut claude,
+        json!({"claudecode/toolUseId": "toolu_worker"}),
+        "Keep the harbor observations",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("could not check the server version"),
+        "{error}"
+    );
+}
