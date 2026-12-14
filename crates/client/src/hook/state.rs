@@ -4,6 +4,7 @@
 
 use crate::{Config, create_private_dir, write_private};
 use cairn_core::id::{now_seconds, sha256_hex};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -20,12 +21,38 @@ const LOCK_WAIT: Duration = Duration::from_secs(1);
 const SAVE_CALLS_KEY: &str = "claude-save-calls";
 const SAVE_CALLS_MAX: usize = 64;
 const SAVE_CALL_SECONDS: i64 = 600;
+const AUTOMATED_KEY: &str = "claude-automated";
+const AUTOMATED_MAX: usize = 256;
+const AUTOMATED_SECONDS: i64 = 86_400;
 
 #[derive(Serialize, Deserialize)]
 struct SaveCall {
     key: String,
     session_id: String,
     recorded_at: i64,
+    /// Another session recorded the same id while this one was live.
+    #[serde(default)]
+    ambiguous: bool,
+    /// An automated session made the call in a `.cairnignore` folder, which the server never saw.
+    #[serde(default)]
+    ignored: bool,
+}
+
+/// What the save index says about a Claude save call.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SaveLink {
+    Session(String),
+    /// An automated session saves from an ignored folder: the server cannot hold it.
+    IgnoredFolder,
+    Unlinked,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AutomatedMark {
+    /// Server and credential, so a lookup finds only its own.
+    scope: String,
+    key: String,
+    seen_at: i64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -185,54 +212,179 @@ pub(crate) fn valid_session_id(id: &str) -> bool {
     !id.trim().is_empty() && id.len() <= 512 && !id.contains('\0')
 }
 
+/// `<config dir>/hook-state`, where the shared indexes live next to the session files.
+fn state_dir(config: &Config) -> Option<PathBuf> {
+    Some(config.path()?.parent()?.join("hook-state"))
+}
+
+/// Changes one shared JSON list while holding its own lock. The file is replaced atomically,
+/// so readers need no lock.
+fn edit_index<T: Serialize + DeserializeOwned>(
+    dir: &Path,
+    name: &str,
+    description: &str,
+    edit: impl FnOnce(&mut Vec<T>),
+) -> Result<(), String> {
+    let _lock = lock_state(dir, &format!("{name}.lock"), description)?;
+    let path = dir.join(format!("{name}.json"));
+    let mut entries = read_index(&path);
+    edit(&mut entries);
+    let body = serde_json::to_vec(&entries).map_err(|error| error.to_string())?;
+    write_private(&path, &body).map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+fn read_index<T: DeserializeOwned>(path: &Path) -> Vec<T> {
+    fs::read(path)
+        .ok()
+        .and_then(|body| serde_json::from_slice(&body).ok())
+        .unwrap_or_default()
+}
+
+/// Remembers that `session_id` made the Claude save call `tool_use_id`. A live entry from
+/// another session makes the id ambiguous: nothing links to it until it expires.
+/// `ignored_automated`: an automated session made it from a `.cairnignore` folder.
 pub(crate) fn record_claude_save(
     config: &Config,
     tool_use_id: &str,
     session_id: &str,
+    ignored_automated: bool,
+    now: i64,
 ) -> Result<(), String> {
-    let Some(dir) = config.path().and_then(Path::parent) else {
+    let Some(dir) = state_dir(config) else {
         return Ok(());
     };
     if !valid_session_id(tool_use_id) || !valid_session_id(session_id) {
         return Ok(());
     }
     let key = key(&config.url, &config.token, "claude-save", tool_use_id);
-    let now = now_seconds();
-    let dir = dir.join("hook-state");
-    let _lock = lock_state(&dir, &format!("{SAVE_CALLS_KEY}.lock"), "hook save index")?;
-    let path = dir.join(format!("{SAVE_CALLS_KEY}.json"));
-    let mut calls = save_calls(&path);
-    calls.retain(|call| call.key != key && call.recorded_at > now - SAVE_CALL_SECONDS);
-    calls.drain(..(calls.len() + 1).saturating_sub(SAVE_CALLS_MAX));
-    calls.push(SaveCall {
-        key,
-        session_id: session_id.to_owned(),
-        recorded_at: now,
-    });
-    let body = serde_json::to_vec(&calls).map_err(|error| error.to_string())?;
-    write_private(&path, &body).map_err(|error| format!("cannot write {}: {error}", path.display()))
+    edit_index(
+        &dir,
+        SAVE_CALLS_KEY,
+        "hook save index",
+        |calls: &mut Vec<SaveCall>| {
+            calls.retain(|call| call.recorded_at > now - SAVE_CALL_SECONDS);
+            let earlier = calls.iter().find(|call| call.key == key);
+            let ambiguous =
+                earlier.is_some_and(|call| call.ambiguous || call.session_id != session_id);
+            let ignored = ignored_automated || earlier.is_some_and(|call| call.ignored);
+            calls.retain(|call| call.key != key);
+            calls.drain(..(calls.len() + 1).saturating_sub(SAVE_CALLS_MAX));
+            calls.push(SaveCall {
+                key,
+                session_id: session_id.to_owned(),
+                recorded_at: now,
+                ambiguous,
+                ignored,
+            });
+        },
+    )
 }
 
-pub(crate) fn claude_save_session(config: &Config, tool_use_id: &str) -> Option<String> {
-    if !valid_session_id(tool_use_id) {
-        return None;
-    }
-    let dir = config.path()?.parent()?.join("hook-state");
+/// The session that made this call, or why there is none: unknown, expired or ambiguous.
+pub(crate) fn claude_save_link(config: &Config, tool_use_id: &str, now: i64) -> SaveLink {
+    let Some(dir) = state_dir(config).filter(|_| valid_session_id(tool_use_id)) else {
+        return SaveLink::Unlinked;
+    };
     let path = dir.join(format!("{SAVE_CALLS_KEY}.json"));
-    // Writers replace the file atomically. A lookup does not need to acquire the write lock.
     let key = key(&config.url, &config.token, "claude-save", tool_use_id);
-    let fresh_after = now_seconds() - SAVE_CALL_SECONDS;
-    save_calls(&path).into_iter().find_map(|call| {
-        (call.key == key && call.recorded_at > fresh_after && valid_session_id(&call.session_id))
-            .then_some(call.session_id)
-    })
+    read_index::<SaveCall>(&path)
+        .into_iter()
+        .find(|call| {
+            call.key == key
+                && !call.ambiguous
+                && call.recorded_at > now - SAVE_CALL_SECONDS
+                && valid_session_id(&call.session_id)
+        })
+        .map_or(SaveLink::Unlinked, |call| {
+            if call.ignored {
+                SaveLink::IgnoredFolder
+            } else {
+                SaveLink::Session(call.session_id)
+            }
+        })
 }
 
-fn save_calls(path: &Path) -> Vec<SaveCall> {
-    fs::read(path)
+fn automated_scope(config: &Config) -> String {
+    key(&config.url, &config.token, AUTOMATED_KEY, "")
+}
+
+/// Notes a hook event of an automated Claude session: its hashed key and the time, no session
+/// id and no content.
+pub(crate) fn mark_claude_automated(
+    config: &Config,
+    session_id: &str,
+    now: i64,
+) -> Result<(), String> {
+    let Some(dir) = state_dir(config) else {
+        return Ok(());
+    };
+    if !valid_session_id(session_id) {
+        return Ok(());
+    }
+    let key = key(&config.url, &config.token, AUTOMATED_KEY, session_id);
+    let scope = automated_scope(config);
+    edit_index(
+        &dir,
+        AUTOMATED_KEY,
+        "hook automated marks",
+        |marks: &mut Vec<AutomatedMark>| {
+            marks.retain(|mark| mark.key != key && mark.seen_at > now - AUTOMATED_SECONDS);
+            marks.drain(..(marks.len() + 1).saturating_sub(AUTOMATED_MAX));
+            marks.push(AutomatedMark {
+                scope,
+                key,
+                seen_at: now,
+            });
+        },
+    )
+}
+
+/// The session ended: its mark goes with it.
+pub(crate) fn clear_claude_automated(config: &Config, session_id: &str) -> Result<(), String> {
+    let Some(dir) = state_dir(config) else {
+        return Ok(());
+    };
+    if !dir.join(format!("{AUTOMATED_KEY}.json")).exists() {
+        return Ok(());
+    }
+    let key = key(&config.url, &config.token, AUTOMATED_KEY, session_id);
+    edit_index(
+        &dir,
+        AUTOMATED_KEY,
+        "hook automated marks",
+        |marks: &mut Vec<AutomatedMark>| marks.retain(|mark| mark.key != key),
+    )
+}
+
+/// Some automated Claude session of this server and credential had a hook event in the last day.
+pub(crate) fn claude_automation_active(config: &Config, now: i64) -> bool {
+    let Some(dir) = state_dir(config) else {
+        return false;
+    };
+    let scope = automated_scope(config);
+    read_index::<AutomatedMark>(&dir.join(format!("{AUTOMATED_KEY}.json")))
+        .iter()
+        .any(|mark| mark.scope == scope && mark.seen_at > now - AUTOMATED_SECONDS)
+}
+
+/// This session has a live automated mark.
+pub(crate) fn claude_session_marked(config: &Config, session_id: &str, now: i64) -> bool {
+    let Some(dir) = state_dir(config) else {
+        return false;
+    };
+    let key = key(&config.url, &config.token, AUTOMATED_KEY, session_id);
+    read_index::<AutomatedMark>(&dir.join(format!("{AUTOMATED_KEY}.json")))
+        .iter()
+        .any(|mark| mark.key == key && mark.seen_at > now - AUTOMATED_SECONDS)
+}
+
+/// Whether the stored state of this session says it is automated. Reads without the lock:
+/// writers replace the file atomically.
+pub(crate) fn session_automated(dir: &Path, key: &str) -> bool {
+    fs::read_to_string(dir.join(format!("{key}.json")))
         .ok()
-        .and_then(|body| serde_json::from_slice(&body).ok())
-        .unwrap_or_default()
+        .and_then(|text| serde_json::from_str::<SessionState>(&text).ok())
+        .is_some_and(|state| state.automated)
 }
 
 fn lock_state(dir: &Path, filename: &str, description: &str) -> Result<File, String> {
@@ -330,6 +482,13 @@ pub fn sweep(dir: &Path) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        // The shared indexes have fixed names; their locks must not be unlinked under a writer.
+        if path
+            .file_stem()
+            .is_some_and(|stem| stem == SAVE_CALLS_KEY || stem == AUTOMATED_KEY)
+        {
+            continue;
+        }
         let is_lock = path.extension().is_some_and(|ext| ext == "lock");
         let state = path.with_extension("json");
         let remove = if is_lock {
@@ -344,11 +503,29 @@ pub fn sweep(dir: &Path) {
             let _ = fs::remove_file(&path);
         }
     }
+    let now = now_seconds();
+    prune_index(dir, SAVE_CALLS_KEY, |call: &SaveCall| {
+        call.recorded_at > now - SAVE_CALL_SECONDS
+    });
+    prune_index(dir, AUTOMATED_KEY, |mark: &AutomatedMark| {
+        mark.seen_at > now - AUTOMATED_SECONDS
+    });
+}
+
+/// Drops expired entries from a shared index under its own lock. A busy lock is left for the
+/// next sweep.
+fn prune_index<T: Serialize + DeserializeOwned>(dir: &Path, name: &str, keep: impl Fn(&T) -> bool) {
+    if dir.join(format!("{name}.json")).exists() {
+        let _ = edit_index(dir, name, "hook index", |entries: &mut Vec<T>| {
+            entries.retain(&keep);
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn dir(name: &str) -> PathBuf {
         let dir =
@@ -501,5 +678,181 @@ mod tests {
         assert!(
             !state.delivered_titles[..DELIVERED_TITLES_MAX - 1].contains(&"title 6".to_owned())
         );
+    }
+
+    fn config_in(dir: &Path, token: &str) -> Config {
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join("config.json");
+        Config::new("https://cairn.test", token)
+            .unwrap()
+            .save(&path)
+            .unwrap();
+        Config::load_from(&path).unwrap()
+    }
+
+    #[test]
+    fn a_tool_use_id_from_two_sessions_is_ambiguous_but_a_retry_is_not() {
+        let dir = dir("ambiguous");
+        let config = config_in(&dir, "token");
+        let now = 1_000_000;
+        let session = |id: &str| SaveLink::Session(id.to_owned());
+        record_claude_save(&config, "toolu_1", "worker", false, now).unwrap();
+        record_claude_save(&config, "toolu_2", "normal", false, now).unwrap();
+        // The same session retrying the same call stays linked.
+        record_claude_save(&config, "toolu_1", "worker", false, now + 1).unwrap();
+        assert_eq!(
+            claude_save_link(&config, "toolu_1", now + 2),
+            session("worker")
+        );
+        // An entry is valid until exactly its ten minutes are over.
+        record_claude_save(&config, "toolu_edge", "worker", false, now).unwrap();
+        assert_eq!(
+            claude_save_link(&config, "toolu_edge", now + SAVE_CALL_SECONDS - 1),
+            session("worker")
+        );
+        assert_eq!(
+            claude_save_link(&config, "toolu_edge", now + SAVE_CALL_SECONDS),
+            SaveLink::Unlinked
+        );
+        // Another session using a live id makes it ambiguous, whichever call comes first.
+        record_claude_save(&config, "toolu_1", "normal", false, now + 3).unwrap();
+        record_claude_save(&config, "toolu_1", "worker", false, now + 4).unwrap();
+        assert_eq!(
+            claude_save_link(&config, "toolu_1", now + 5),
+            SaveLink::Unlinked
+        );
+        assert_eq!(
+            claude_save_link(&config, "toolu_2", now + 5),
+            session("normal")
+        );
+        // Once the old entry has expired the id is free to be used again.
+        let later = now + 4 + SAVE_CALL_SECONDS;
+        record_claude_save(&config, "toolu_1", "normal", false, later).unwrap();
+        assert_eq!(
+            claude_save_link(&config, "toolu_1", later),
+            session("normal")
+        );
+        // An automated session in an ignored folder cannot be held by the server.
+        record_claude_save(&config, "toolu_ign", "worker", true, now).unwrap();
+        assert_eq!(
+            claude_save_link(&config, "toolu_ign", now),
+            SaveLink::IgnoredFolder
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_automated_mark_lasts_a_day_from_its_last_event_and_ends_with_its_session() {
+        let dir = dir("marks");
+        let config = config_in(&dir, "token");
+        let other_token = config_in(&dir.join("other"), "other-token");
+        let other_server = {
+            let path = dir.join("server.json");
+            Config::new("https://another.test", "token")
+                .unwrap()
+                .save(&path)
+                .unwrap();
+            Config::load_from(&path).unwrap()
+        };
+        let now = 5_000_000;
+        assert!(!claude_automation_active(&config, now));
+        mark_claude_automated(&config, "worker", now).unwrap();
+        assert!(claude_automation_active(&config, now));
+        assert!(claude_session_marked(&config, "worker", now));
+        assert!(!claude_session_marked(&config, "someone", now));
+        // Another credential or server has no mark.
+        assert!(!claude_automation_active(&other_server, now));
+        assert!(!claude_automation_active(&other_token, now));
+        // A later event refreshes it; the day counts from there.
+        mark_claude_automated(&config, "worker", now + 100).unwrap();
+        assert!(claude_automation_active(
+            &config,
+            now + 100 + AUTOMATED_SECONDS - 1
+        ));
+        assert!(!claude_automation_active(
+            &config,
+            now + 100 + AUTOMATED_SECONDS
+        ));
+        // SessionEnd clears only that session.
+        mark_claude_automated(&config, "second", now + 200).unwrap();
+        clear_claude_automated(&config, "worker").unwrap();
+        assert!(claude_automation_active(&config, now + 201));
+        clear_claude_automated(&config, "second").unwrap();
+        assert!(!claude_automation_active(&config, now + 201));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_indexes_are_bounded_and_prune_expired_entries() {
+        let dir = dir("bounds");
+        let config = config_in(&dir, "token");
+        let now = 9_000_000;
+        for index in 0..AUTOMATED_MAX + 5 {
+            mark_claude_automated(&config, &format!("s{index}"), now).unwrap();
+        }
+        for index in 0..SAVE_CALLS_MAX + 5 {
+            record_claude_save(&config, &format!("t{index}"), "s", false, now).unwrap();
+        }
+        let state = dir.join("hook-state");
+        let count = |name: &str| {
+            let body = fs::read(state.join(name)).unwrap();
+            serde_json::from_slice::<Vec<Value>>(&body).unwrap().len()
+        };
+        assert_eq!(count("claude-automated.json"), AUTOMATED_MAX);
+        assert_eq!(count("claude-save-calls.json"), SAVE_CALLS_MAX);
+        // An expired entry is dropped by the next write.
+        mark_claude_automated(&config, "fresh", now + AUTOMATED_SECONDS).unwrap();
+        assert_eq!(count("claude-automated.json"), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_keeps_the_index_locks_and_prunes_their_json_under_the_lock() {
+        let dir = dir("index-locks");
+        let config = config_in(&dir, "token");
+        let state = dir.join("hook-state");
+        let now = now_seconds();
+        record_claude_save(&config, "old", "s", false, now - 2 * SAVE_CALL_SECONDS).unwrap();
+        mark_claude_automated(&config, "old", now - 2 * AUTOMATED_SECONDS).unwrap();
+        mark_claude_automated(&config, "live", now).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(30 * 86_400);
+        for name in [
+            "claude-save-calls.lock",
+            "claude-save-calls.json",
+            "claude-automated.lock",
+            "claude-automated.json",
+        ] {
+            File::options()
+                .write(true)
+                .open(state.join(name))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        // A writer holds the save-index lock while the sweep runs.
+        let held = lock_state(&state, "claude-save-calls.lock", "hook save index").unwrap();
+        sweep(&state);
+        for name in ["claude-save-calls.lock", "claude-automated.lock"] {
+            assert!(state.join(name).exists(), "{name} was removed");
+        }
+        // The same file is still locked, so a second writer cannot enter.
+        let second = File::open(state.join("claude-save-calls.lock")).unwrap();
+        assert!(matches!(second.try_lock(), Err(TryLockError::WouldBlock)));
+        drop((second, held));
+        sweep(&state);
+        assert!(state.join("claude-save-calls.lock").exists());
+        assert!(claude_automation_active(&config, now));
+        assert!(!claude_automation_active(&config, now + AUTOMATED_SECONDS));
+        let json = |name: &str| {
+            let body = fs::read(state.join(name)).unwrap();
+            serde_json::from_slice::<Vec<Value>>(&body).unwrap().len()
+        };
+        assert_eq!(
+            json("claude-save-calls.json"),
+            0,
+            "expired calls are pruned"
+        );
+        assert_eq!(json("claude-automated.json"), 1, "only the live mark stays");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -211,14 +211,11 @@ fn session(options: &Options) -> Result<(), String> {
     };
     let local = chat.is_none() && !gateway_instruction;
     let top = local.then(|| git::top_level(&cwd)).flatten();
-    if local && git::ignored(&cwd, top.as_deref()) {
-        return Ok(());
+    let ignored = local && git::ignored(&cwd, top.as_deref());
+    if options.agent == "claude" && (claude_save || ignored) {
+        note_claude_automation(&config, &path, &options, &payload, claude_save, ignored)?;
     }
-    if claude_save {
-        if let (Some(tool_use_id), Some(session_id)) = (payload.tool_use_id(), payload.session_id())
-        {
-            state::record_claude_save(&config, tool_use_id, session_id)?;
-        }
+    if claude_save || ignored {
         return Ok(());
     }
     if options.event == "Instruction" {
@@ -322,6 +319,47 @@ fn hermes_instruction(config: Config, gateway: bool, top: Option<&Path>) -> Opti
     (!instruction.is_empty()).then(|| json!({"instruction": instruction}))
 }
 
+/// Host ids and the automated mark of a Claude session, kept on this device when the folder is
+/// ignored too: they hold no checkout content. An automated session's explicit save from an
+/// ignored folder is then refused (the server never saw the session, so it cannot hold it).
+/// The Orca preamble is a prefix check on the hook payload, in memory only.
+fn note_claude_automation(
+    config: &Config,
+    config_path: &Path,
+    options: &Options,
+    payload: &Payload,
+    claude_save: bool,
+    ignored: bool,
+) -> Result<(), String> {
+    let Some(session_id) = payload.session_id() else {
+        return Ok(());
+    };
+    let now = now_seconds();
+    if options.event == "SessionEnd" {
+        return state::clear_claude_automated(config, session_id);
+    }
+    let key = state::key(&config.url, &config.token, &options.agent, session_id);
+    let state_dir = config_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("hook-state");
+    let automated = Hook::env_automated()
+        || state::session_automated(&state_dir, &key)
+        || state::claude_session_marked(config, session_id, now)
+        || (ignored
+            && options.event == "UserPromptSubmit"
+            && payload
+                .prompt_text()
+                .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT)));
+    if automated {
+        state::mark_claude_automated(config, session_id, now)?;
+    }
+    if claude_save && let Some(tool_use_id) = payload.tool_use_id() {
+        state::record_claude_save(config, tool_use_id, session_id, ignored && automated, now)?;
+    }
+    Ok(())
+}
+
 /// A Hermes memory-provider tool call: the MCP tool of the same name, run in the session's folder
 /// (the plugin starts the hook there) and with the session id MCP would add.
 fn provider_tool(config: Config, payload: &Payload, agent: &str) -> Value {
@@ -416,6 +454,15 @@ impl Hook<'_> {
     fn handle(&self) -> Result<Option<String>, String> {
         if !matches!(self.event, "PreToolUse" | "PostToolUseFailure") {
             self.note_automation();
+        }
+        // Each event of an automated Claude session keeps its mark alive (it ends with SessionEnd).
+        if self.agent == "claude"
+            && self.event != "SessionEnd"
+            && (Self::env_automated() || state::session_automated(&self.state_dir(), &self.key))
+            && let Err(message) =
+                state::mark_claude_automated(&self.config, &self.session_id, now_seconds())
+        {
+            eprintln!("cairn hook: {message}");
         }
         match self.event {
             "PreToolUse" => Ok(self.command_recall(false)),
@@ -1621,6 +1668,11 @@ impl Hook<'_> {
     }
 
     fn end(&self) -> Option<String> {
+        if self.agent == "claude"
+            && let Err(message) = state::clear_claude_automated(&self.config, &self.session_id)
+        {
+            eprintln!("cairn hook: {message}");
+        }
         let locked = Locked::open(&self.state_dir(), &self.key)
             .map_err(|message| eprintln!("cairn hook: {message}"))
             .ok()?;

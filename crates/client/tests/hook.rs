@@ -1034,6 +1034,26 @@ fn hermes_provider_save_never_forwards_a_model_written_session_id() {
 }
 
 #[test]
+fn the_sweep_leaves_the_shared_index_locks_alone() {
+    let server = fake();
+    let env = Env::new("sweep-index-locks", &server.url);
+    let state = env.state_dir();
+    std::fs::create_dir_all(&state).unwrap();
+    for name in ["claude-save-calls.lock", "claude-automated.lock"] {
+        let file = std::fs::File::create(state.join(name)).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(30 * 86_400))
+            .unwrap();
+    }
+    env.run(
+        "SessionStart",
+        &env.payload("sweeper", json!({"source": "startup"})),
+    );
+    for name in ["claude-save-calls.lock", "claude-automated.lock"] {
+        assert!(state.join(name).exists(), "{name} was swept");
+    }
+}
+
+#[test]
 fn hermes_chat_hook_forwards_project_and_chat_instruction() {
     const PREFERENCE_ERROR: &str = cairn_core::process::prepare::CHAT_PREFERENCE_ERROR;
     let server = fake_with(|_, request| {
@@ -4967,14 +4987,6 @@ fn host_metadata_binds_mcp_saves_to_the_session_that_made_them() {
         ),
         (
             "claude-code",
-            "Store quarterly receipts securely",
-            json!({"claudecode/toolUseId": "toolu_missing"}),
-            None,
-            None,
-            "active",
-        ),
-        (
-            "claude-code",
             "Publish the weekly stock count",
             json!({}),
             Some("claude-automated"),
@@ -5060,6 +5072,337 @@ fn host_metadata_binds_mcp_saves_to_the_session_that_made_them() {
         None,
         Some("claude-automated"),
         "held",
+    );
+}
+
+const IGNORED_SAVE: &str = "This folder is ignored by Cairn (.cairnignore), so an automated session cannot save here. Save it from a normal session, or remove the ignore.";
+const UNLINKED_SAVE: &str = "Cairn could not link this save to its session. Retry the save; if it fails again, run cairn doctor.";
+
+#[test]
+fn unlinked_claude_saves_are_refused_only_while_an_automated_session_is_active() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = team(&server.url, "claude-unlinked");
+    let dir = temp_dir("claude-unlinked-checkout");
+    let ignored = temp_dir("claude-unlinked-ignored");
+    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
+    let hook = |event: &str, cwd: &Path, payload: Value| {
+        let output = with_stdin(
+            command(&team.owner.home)
+                .args(["hook", event, "--agent", "claude"])
+                .current_dir(cwd),
+            &payload.to_string(),
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+    };
+    let prompt = |session: &str, text: &str| {
+        hook(
+            "UserPromptSubmit",
+            &dir,
+            json!({"session_id": session, "cwd": dir, "prompt": text}),
+        );
+    };
+    let call = |cwd: &Path, session: &str, id: &str| {
+        hook(
+            "PreToolUse",
+            cwd,
+            json!({
+                "session_id": session, "cwd": cwd, "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__cairn__memory_save", "tool_use_id": id, "tool_input": {}
+            }),
+        );
+    };
+    let end = |session: &str| {
+        hook(
+            "SessionEnd",
+            &dir,
+            json!({"session_id": session, "cwd": dir, "hook_event_name": "SessionEnd"}),
+        );
+    };
+    let mut mcp = team.owner.mcp_in(&dir);
+    mcp.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code", "version": "1"}}),
+    );
+    // `Err` is the tool error text; `Ok` is the saved status and the session it was linked to.
+    let mut save = |title: &str, id: Option<&str>| -> Result<(String, Option<String>), String> {
+        let meta = id.map_or(json!({}), |id| json!({"claudecode/toolUseId": id}));
+        let response = mcp.request(
+            "tools/call",
+            json!({
+                "name": "memory_save", "_meta": meta,
+                "arguments": {
+                    "kind": "fact", "scope": "personal", "title": title,
+                    "summary": "The operations team verified this process using a weekly audit.",
+                    "reason": "It was confirmed during the audit.",
+                },
+            }),
+        );
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        if response["result"]["isError"] == true {
+            return Err(text.to_owned());
+        }
+        let receipt: Value = serde_json::from_str(text).unwrap();
+        Ok(server.block_on(async {
+            sqlx::query_as::<_, (String, Option<String>)>(
+                "SELECT m.status, ms.session_id FROM memories m
+                 LEFT JOIN memory_sessions ms ON ms.memory_id = m.memory_id WHERE m.memory_id = $1",
+            )
+            .bind(receipt["id"].as_str().unwrap())
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+        }))
+    };
+    let active = |session: Option<&str>| Ok(("active".to_owned(), session.map(str::to_owned)));
+    let held = |session: &str| Ok(("held".to_owned(), Some(session.to_owned())));
+    let stored = |title: &str| -> i64 {
+        server.block_on(async {
+            sqlx::query_scalar("SELECT count(*) FROM memories WHERE title = $1")
+                .bind(title)
+                .fetch_one(server.store.pool())
+                .await
+                .unwrap()
+        })
+    };
+    let rotate = || {
+        let devices = team.owner_web.get("/cairn-memory/devices").unwrap();
+        let rotated = team
+            .owner_web
+            .post(
+                "/cairn-memory/devices/rotate",
+                &json!({"deviceId": devices[0]["device_id"]}),
+            )
+            .unwrap();
+        Config::new(&server.url, rotated["token"].as_str().unwrap())
+            .unwrap()
+            .save(&team.owner.home.join("cairn/config.json"))
+            .unwrap();
+    };
+
+    // A Claude user with no hooks at all saves normally.
+    assert_eq!(
+        save("Count crates at dock one", Some("toolu_nohooks")),
+        active(None)
+    );
+    // A normal session is linked; an unlinked id with no automated session saves normally.
+    prompt("normal", "Save a note");
+    call(&dir, "normal", "toolu_normal");
+    assert_eq!(
+        save("Review invoices each morning", Some("toolu_normal")),
+        active(Some("normal"))
+    );
+    assert_eq!(
+        save("Store receipts in the vault", Some("toolu_unknown")),
+        active(None)
+    );
+    // Once a worker is active, a linked save is held and an unlinked one is refused untouched.
+    prompt("worker", ORCA_WORKER_PROMPT);
+    call(&dir, "worker", "toolu_worker");
+    assert_eq!(
+        save("Keep harbor observations", Some("toolu_worker")),
+        held("worker")
+    );
+    assert_eq!(
+        save("Escape the harbor hold", Some("toolu_unknown")),
+        Err(UNLINKED_SAVE.to_owned())
+    );
+    assert_eq!(stored("Escape the harbor hold"), 0);
+    // A call without a tool-use id is not a Claude hook call, so it keeps ordinary rules.
+    assert_eq!(save("Archive the quarterly counts", None), active(None));
+    // The same id from two sessions is ambiguous and counts as unlinked.
+    call(&dir, "normal", "toolu_dup");
+    call(&dir, "worker", "toolu_dup");
+    assert_eq!(
+        save("Share the duplicate id", Some("toolu_dup")),
+        Err(UNLINKED_SAVE.to_owned())
+    );
+    // An ignored folder still records the host ids: the worker's save is refused there, and the
+    // normal session's is unchanged.
+    call(&ignored, "worker", "toolu_ignored");
+    call(&ignored, "normal", "toolu_ignored_normal");
+    assert_eq!(
+        save("Keep ignored harbor notes", Some("toolu_ignored")),
+        Err(IGNORED_SAVE.to_owned())
+    );
+    assert_eq!(stored("Keep ignored harbor notes"), 0);
+    assert_eq!(
+        save("Review ignored invoices", Some("toolu_ignored_normal")),
+        active(Some("normal"))
+    );
+    // A rotation between the hook and the call: the old binding is not moved to the new credential.
+    call(&dir, "worker", "toolu_rotated");
+    rotate();
+    assert_eq!(
+        save("Move the rotated binding", Some("toolu_rotated")),
+        Err(UNLINKED_SAVE.to_owned())
+    );
+    assert_eq!(stored("Move the rotated binding"), 0);
+    // SessionEnd clears the worker's mark, so the same unlinked save is ordinary again.
+    end("worker");
+    assert_eq!(
+        save("Store receipts after the worker", Some("toolu_unknown")),
+        active(None)
+    );
+    call(&dir, "normal", "toolu_rotated_normal");
+    rotate();
+    assert_eq!(
+        save("Review rotated invoices", Some("toolu_rotated_normal")),
+        active(None)
+    );
+}
+
+#[test]
+fn an_automated_session_that_starts_in_an_ignored_folder_cannot_save_there() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = team(&server.url, "claude-ignored-start");
+    let dir = temp_dir("claude-ignored-start-checkout");
+    let ignored = temp_dir("claude-ignored-start-ignored");
+    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
+    let hook = |event: &str, envs: &[(&str, &str)], payload: Value| {
+        let mut cmd = command(&team.owner.home);
+        cmd.args(["hook", event, "--agent", "claude"])
+            .current_dir(&ignored);
+        for (name, value) in envs {
+            cmd.env(name, value);
+        }
+        let output = with_stdin(&mut cmd, &payload.to_string());
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+        assert!(
+            output.stdout.is_empty(),
+            "nothing is injected in an ignored folder"
+        );
+    };
+    let automation = [("CAIRN_SESSION_ORIGIN", "automation")];
+    let call = |session: &str, id: &str, envs: &[(&str, &str)]| {
+        hook(
+            "PreToolUse",
+            envs,
+            json!({
+                "session_id": session, "cwd": ignored, "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__cairn__memory_save", "tool_use_id": id, "tool_input": {}
+            }),
+        );
+    };
+    let end = |session: &str, envs: &[(&str, &str)]| {
+        hook(
+            "SessionEnd",
+            envs,
+            json!({"session_id": session, "cwd": ignored, "hook_event_name": "SessionEnd"}),
+        );
+    };
+    let mut mcp = team.owner.mcp_in(&dir);
+    mcp.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code", "version": "1"}}),
+    );
+    let mut save = |title: &str, id: &str| -> Result<String, String> {
+        let response = mcp.request(
+            "tools/call",
+            json!({
+                "name": "memory_save", "_meta": {"claudecode/toolUseId": id},
+                "arguments": {
+                    "kind": "fact", "scope": "personal", "title": title,
+                    "summary": "The operations team verified this process using a weekly audit.",
+                    "reason": "It was confirmed during the audit.",
+                },
+            }),
+        );
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        if response["result"]["isError"] == true {
+            return Err(text.to_owned());
+        }
+        let receipt: Value = serde_json::from_str(text).unwrap();
+        Ok(server.block_on(async {
+            sqlx::query_scalar::<_, String>("SELECT status FROM memories WHERE memory_id = $1")
+                .bind(receipt["id"].as_str().unwrap())
+                .fetch_one(server.store.pool())
+                .await
+                .unwrap()
+        }))
+    };
+    let stored = |title: &str| -> i64 {
+        server.block_on(async {
+            sqlx::query_scalar("SELECT count(*) FROM memories WHERE title = $1")
+                .bind(title)
+                .fetch_one(server.store.pool())
+                .await
+                .unwrap()
+        })
+    };
+    // The Orca preamble, and the environment mark, each make a worker whose session starts here.
+    hook(
+        "UserPromptSubmit",
+        &[],
+        json!({"session_id": "ign-worker", "cwd": ignored, "prompt": ORCA_WORKER_PROMPT}),
+    );
+    call("ign-worker", "toolu_preamble", &[]);
+    call("ign-env", "toolu_env", &automation);
+    hook(
+        "UserPromptSubmit",
+        &[],
+        json!({"session_id": "ign-normal", "cwd": ignored, "prompt": "Save a note"}),
+    );
+    call("ign-normal", "toolu_normal", &[]);
+    for (title, id) in [
+        ("Keep worker notes here", "toolu_preamble"),
+        ("Keep env notes here", "toolu_env"),
+    ] {
+        assert_eq!(save(title, id), Err(IGNORED_SAVE.to_owned()), "{title}");
+        assert_eq!(stored(title), 0, "{title}");
+    }
+    // A normal session in the same folder is unchanged.
+    assert_eq!(
+        save("Review ignored invoices", "toolu_normal"),
+        Ok("active".to_owned())
+    );
+    // While a worker is active, an unlinked id is refused too.
+    assert_eq!(
+        save("Escape through an unknown id", "toolu_unknown"),
+        Err(UNLINKED_SAVE.to_owned())
+    );
+    // Nothing but the two shared index files was written, and the server never saw the sessions.
+    let state = team.owner.home.join("cairn/hook-state");
+    let mut files: Vec<String> = std::fs::read_dir(&state)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "claude-automated.json",
+            "claude-automated.lock",
+            "claude-save-calls.json",
+            "claude-save-calls.lock"
+        ]
+    );
+    let marks = std::fs::read_to_string(state.join("claude-automated.json")).unwrap();
+    for needle in ["ign-worker", "ign-env", ORCA_WORKER_PROMPT] {
+        assert!(!marks.contains(needle), "the mark holds {needle}");
+    }
+    let sessions: i64 = server.block_on(async {
+        sqlx::query_scalar("SELECT count(*) FROM sessions WHERE session_id LIKE 'ign-%'")
+            .fetch_one(server.store.pool())
+            .await
+            .unwrap()
+    });
+    assert_eq!(sessions, 0);
+    // SessionEnd in the ignored folder clears the worker's mark; the env session still counts.
+    end("ign-worker", &[]);
+    assert_eq!(
+        save("Escape through an unknown id", "toolu_unknown"),
+        Err(UNLINKED_SAVE.to_owned())
+    );
+    end("ign-env", &automation);
+    assert_eq!(
+        save("Store receipts after the workers", "toolu_unknown"),
+        Ok("active".to_owned())
     );
 }
 
@@ -6014,7 +6357,15 @@ fn hook_state_json(env: &Env) -> Vec<PathBuf> {
     let mut files: Vec<_> = entries
         .flatten()
         .map(|entry| entry.path())
+        // Session files are `<hash>.json`; the shared Claude indexes are not sessions.
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .filter(|path| {
+            !path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("claude-")
+        })
         .collect();
     files.sort();
     files

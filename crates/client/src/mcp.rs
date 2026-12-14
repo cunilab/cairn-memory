@@ -5,10 +5,12 @@
 //! `notifications/initialized`, `tools/list`, `tools/call`, and `ping`. The tool table and
 //! its REST mapping live in [`crate::tools`]; this module only speaks the protocol.
 
-use crate::hook::{git, state};
+use crate::hook::git;
+use crate::hook::state::{self, SaveLink};
 use crate::{Client, Config, Error};
 use crate::{present, tools};
 use cairn_core::account::ClientKind;
+use cairn_core::id::now_seconds;
 use cairn_core::retrieve::brief::{SESSION_BRIEF_MAX_BYTES, SESSION_BRIEF_WITH_RULES_MAX_BYTES};
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
@@ -18,6 +20,8 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// A line longer than this is skipped with an error, so one message cannot fill memory.
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 const BRIEF_TIMEOUT: Duration = Duration::from_secs(1);
+const IGNORED_SAVE: &str = "This folder is ignored by Cairn (.cairnignore), so an automated session cannot save here. Save it from a normal session, or remove the ignore.";
+const UNLINKED_SAVE: &str = "Cairn could not link this save to its session. Retry the save; if it fails again, run cairn doctor.";
 
 enum Line {
     Eof,
@@ -77,6 +81,23 @@ impl McpServer {
         }
     }
 
+    /// Reads `config.json` again; when it holds another credential, switches to it.
+    fn reload_config(&mut self, credentials: &mut Vec<Config>) -> bool {
+        let Some(fresh) = self
+            .config
+            .path()
+            .and_then(|path| Config::load_from(path).ok())
+            .filter(|fresh| *fresh != self.config)
+        else {
+            return false;
+        };
+        self.client =
+            Client::identified(fresh.clone(), crate::REQUEST_TIMEOUT, "", ClientKind::Mcp);
+        self.config = fresh.clone();
+        credentials.push(fresh);
+        true
+    }
+
     /// `cairn setup` rotates the token in `config.json` under a running session: on a 401, read
     /// the file again and, when it holds another credential, switch to it and ask once more.
     fn call_with_fresh_config(
@@ -85,31 +106,46 @@ impl McpServer {
         arguments: Map<String, Value>,
         claude_tool_use_id: Option<&str>,
     ) -> Result<Value, Error> {
-        let send = |client: &Client, config: &Config, mut args: Map<String, Value>| {
-            // The binding is specific to the credential used for this attempt.
-            if let Some(session) =
-                claude_tool_use_id.and_then(|id| state::claude_save_session(config, id))
-            {
-                args.insert("session_id".to_owned(), json!(session));
+        // Every credential this process has used: a worker's mark may sit under the old one.
+        let mut credentials = vec![self.config.clone()];
+        let mut reloaded = false;
+        loop {
+            let mut args = arguments.clone();
+            if let Some(id) = claude_tool_use_id {
+                let now = now_seconds();
+                // The binding is specific to the credential used for this attempt.
+                match state::claude_save_link(&self.config, id, now) {
+                    SaveLink::Session(session) => {
+                        args.insert("session_id".to_owned(), json!(session));
+                    }
+                    SaveLink::IgnoredFolder => {
+                        return Err(Error::Input(IGNORED_SAVE.to_owned()));
+                    }
+                    // Unlinked while an automated session is active: it may be that session's save.
+                    SaveLink::Unlinked
+                        if credentials
+                            .iter()
+                            .any(|config| state::claude_automation_active(config, now)) =>
+                    {
+                        // The hook may have run under a credential that rotated since.
+                        if !reloaded && self.reload_config(&mut credentials) {
+                            reloaded = true;
+                            continue;
+                        }
+                        return Err(Error::Input(UNLINKED_SAVE.to_owned()));
+                    }
+                    SaveLink::Unlinked => {}
+                }
             }
-            tools::call(client, tool, args)
-        };
-        let result = send(&self.client, &self.config, arguments.clone());
-        if !matches!(result, Err(Error::Status { status: 401, .. })) {
-            return result;
+            let result = tools::call(&self.client, tool, args);
+            if reloaded
+                || !matches!(result, Err(Error::Status { status: 401, .. }))
+                || !self.reload_config(&mut credentials)
+            {
+                return result;
+            }
+            reloaded = true;
         }
-        let Some(fresh) = self
-            .config
-            .path()
-            .and_then(|path| Config::load_from(path).ok())
-            .filter(|fresh| *fresh != self.config)
-        else {
-            return result;
-        };
-        self.client =
-            Client::identified(fresh.clone(), crate::REQUEST_TIMEOUT, "", ClientKind::Mcp);
-        self.config = fresh;
-        send(&self.client, &self.config, arguments)
     }
 
     /// Run the standalone newline-delimited JSON-RPC stdio transport.

@@ -20,6 +20,7 @@ description: "Account and device credentials, project visibility and data handli
 - **Scope**: Device tokens have read/write access to memories and skills according to the owning user's project memberships.
 - **Restricted surface**: Device tokens cannot manage accounts, create devices, or view account-wide audit logs.
 - **Revocation**: Revoking a device immediately invalidates its bearer credential.
+- **Save attribution marks**: `hook-state` holds a tool-use index and automated-session marks, both keyed by hashes of the server, credential and session id, with no prompt text, paths or content. A forged mark can only make Cairn refuse a save; it cannot make a save active or reach another credential.
 - **Save provenance**: The device's Cairn client reports the recorded agent and chat kind. A device token holder could report either value and already has permission to save ordinary notes, so provenance adds no new trust.
 
 ## Admin API
