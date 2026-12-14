@@ -6353,6 +6353,13 @@ fn name_recall_matches_a_whole_project_name_and_injects_one_card() {
 #[test]
 fn the_project_card_tells_the_agent_how_to_search_that_project() {
     let long_about = "x".repeat(400);
+    let quoted = "\"".repeat(256);
+    let multibyte = "é\u{4e2d}".repeat(170);
+    let (long_name, quoted_name, multibyte_name) = (
+        format!("L{}", "n".repeat(511)),
+        quoted.clone(),
+        multibyte.clone(),
+    );
     let server = fake_with(move |_, request| {
         if request.path.ends_with("/brief") {
             return (
@@ -6360,8 +6367,13 @@ fn the_project_card_tells_the_agent_how_to_search_that_project() {
                 json!({
                     "brief": "BRIEF",
                     "projects": [
-                        {"name": "Harbor \"North\"", "about": "Docks and cranes."},
-                        {"name": "Longform", "about": long_about},
+                        {"id": "proj_harbor", "name": "Harbor \"North\"", "about": "Docks and cranes."},
+                        {"id": "proj_long", "name": "Longform", "about": long_about},
+                        {"id": "proj_ascii", "name": long_name, "about": "Plain."},
+                        {"id": "proj_quoted", "name": quoted_name, "about": "Quotes."},
+                        {"id": "proj_multi", "name": multibyte_name, "about": "Wide."},
+                        {"id": "\"".repeat(128), "name": "Strange id", "about": "Odd."},
+                        {"name": "Old server", "about": "No id."},
                     ]
                 })
                 .to_string(),
@@ -6370,14 +6382,17 @@ fn the_project_card_tells_the_agent_how_to_search_that_project() {
         default_reply(request)
     });
     let env = Env::new("project-card-hint", &server.url);
-    env.run("SessionStart", &env.payload("card", json!({})));
-    env.prompt("card", "hello");
-    let shown = |text: &str| injected(&env.prompt("card", text)).unwrap_or_default();
-    // The hint carries the exact name, JSON-escaped, so the agent can pass it as a filter.
-    let harbor = shown("check Harbor \"North\" later");
+    // Each card is asked in its own session: a session shows at most three.
+    let shown = |text: &str| {
+        let session = format!("card-{}", text.len());
+        env.run("SessionStart", &env.payload(&session, json!({})));
+        env.prompt(&session, "hello");
+        injected(&env.prompt(&session, text)).unwrap_or_default()
+    };
+    // The hint carries the project id, JSON-escaped, so the agent can pass it as a filter.
     assert_eq!(
-        harbor,
-        "Cairn project \"Harbor \"North\"\": Docks and cranes. Search it with memory_search projects: [\"Harbor \\\"North\\\"\"]."
+        shown("check Harbor \"North\" later"),
+        "Cairn project \"Harbor \"North\"\": Docks and cranes. Search it with memory_search projects: [\"proj_harbor\"]."
     );
     // A long description is cut, not the hint, and the card stays inside the topic budget.
     let long = shown("and Longform too");
@@ -6386,10 +6401,39 @@ fn the_project_card_tells_the_agent_how_to_search_that_project() {
         "{long}"
     );
     assert!(
-        long.ends_with("memory_search projects: [\"Longform\"]."),
+        long.ends_with("memory_search projects: [\"proj_long\"]."),
         "{long}"
     );
-    // Only this card carries it: the brief and an ordinary prompt do not.
+    let budget = cairn_core::retrieve::brief::TOPIC_MAX_BYTES;
+    // Long, quote-heavy and multibyte names (up to 512 bytes) shorten the heading, never the hint.
+    for (name, id) in [
+        (format!("L{}", "n".repeat(511)), "proj_ascii"),
+        (quoted, "proj_quoted"),
+        (multibyte, "proj_multi"),
+    ] {
+        let card = shown(&format!("look at {name} please"));
+        assert!(card.len() <= budget, "{} bytes: {card}", card.len());
+        assert!(card.starts_with("Cairn project \""), "{card}");
+        let (_, hint) = card.split_once("memory_search projects: ").expect(&card);
+        let ids: Value = serde_json::from_str(hint.strip_suffix('.').unwrap()).unwrap();
+        assert_eq!(ids, json!([id]), "{card}");
+    }
+    // An id whose escaped hint cannot fit leaves the hint out, never half of it.
+    let strange = shown("and Strange id too");
+    assert!(
+        strange.len() <= budget && !strange.contains("memory_search"),
+        "{strange}"
+    );
+    assert!(
+        strange.starts_with("Cairn project \"Strange id\""),
+        "{strange}"
+    );
+    // A server that sends no id gets the card without a hint.
+    assert_eq!(
+        shown("and Old server too"),
+        "Cairn project \"Old server\": No id."
+    );
+    // Only these cards carry it: the brief and an ordinary prompt do not.
     assert!(shown("nothing to see").is_empty());
     let start = env.run(
         "SessionStart",
@@ -7872,5 +7916,57 @@ fn a_rotated_token_does_not_hide_an_automated_session_from_a_repeat_a_restart_or
             .auth
             .ends_with("cdt_rotatedtoken0987654321"),
         "the save used the old credential"
+    );
+}
+
+#[test]
+fn the_project_card_hint_works_as_written_in_memory_search() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = team(&server.url, "card-hint-search");
+    let (here, other) = (checkout("card-hint-here"), checkout("card-hint-other"));
+    for (dir, name) in [(&here, "Alpha Harbor"), (&other, "Beta Quarry")] {
+        let output = team.owner.run_in(dir, &["init", name]);
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+    team.owner.mcp_in(&other).ok(
+        "memory_save",
+        json!({
+            "kind": "fact", "scope": "project", "title": "Quarry blasting windows",
+            "summary": "Blasting at the quarry happens only between ten and noon.",
+            "reason": "The site rules say so.",
+        }),
+    );
+    let output = with_stdin(
+        command(&team.owner.home).current_dir(&here).args([
+            "hook",
+            "UserPromptSubmit",
+            "--agent",
+            "claude",
+        ]),
+        &json!({"session_id": "card", "cwd": here, "prompt": "Please check Beta Quarry again"})
+            .to_string(),
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let card = injected(&output).unwrap_or_default();
+    let hint = card
+        .split_once("memory_search projects: ")
+        .unwrap_or_else(|| panic!("no hint: {card}"))
+        .1;
+    // The exact expression the card gives, parsed as the agent would.
+    let projects: Value = serde_json::from_str(hint.strip_suffix('.').unwrap()).unwrap();
+    assert!(projects[0].as_str().unwrap().starts_with("proj_"), "{card}");
+    let found = team.owner.mcp_in(&here).tool(
+        "memory_search",
+        json!({"query": "quarry blasting windows", "projects": projects}),
+    );
+    assert!(found.get("isError").is_none(), "{found}");
+    assert!(
+        found["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Quarry blasting windows"),
+        "{found}"
     );
 }

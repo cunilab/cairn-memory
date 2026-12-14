@@ -522,7 +522,7 @@ pub async fn brief(
                 } else {
                     project.about
                 };
-                json!({"name": project.name, "about": about})
+                json!({"id": project.project_id, "name": project.name, "about": about})
             })
             .collect();
         if !projects.is_empty() {

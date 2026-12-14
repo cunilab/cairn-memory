@@ -114,6 +114,16 @@ fn mark_lasts_until(mark: &AutomatedMark) -> Option<i64> {
     (!mark.ended).then_some(mark.seen_at + AUTOMATED_SECONDS)
 }
 
+/// Another project of the person, from the brief. `id` is empty for a server that sends none.
+/// Name recall is new in 0.1.20, so no released state file holds the older pair shape.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ProjectRef {
+    pub name: String,
+    pub about: String,
+    #[serde(default)]
+    pub id: String,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct SessionState {
     /// Meaningful work since the last stored checkpoint.
@@ -205,9 +215,9 @@ pub struct SessionState {
     /// Normalised titles from briefs injected this session, most recent last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delivered_titles: Vec<String>,
-    /// The person's other projects (name, about) from the brief, for name recall.
+    /// The person's other projects (name, about, id) from the brief, for name recall.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub projects: Vec<(String, String)>,
+    pub projects: Vec<ProjectRef>,
     /// Project names already shown by name recall this session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named: Vec<String>,

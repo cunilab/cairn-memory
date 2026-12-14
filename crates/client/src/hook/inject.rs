@@ -1,6 +1,6 @@
 //! What a hook may put into the model's context, and the budget that bounds it (C5).
 
-use super::event::truncate;
+use super::event::{clip, truncate};
 use cairn_core::instructions::MAX_INSTRUCTION_BYTES;
 use cairn_core::memory::validate::{TITLE_SUGGESTED, card_text};
 pub use cairn_core::retrieve::brief::{
@@ -16,6 +16,41 @@ pub const TOPICS_PER_SESSION: u8 = 4;
 pub const TOPIC_LOOKUPS_PER_SESSION: u8 = 16;
 /// Project name cards per session.
 pub const NAME_CARDS_PER_SESSION: usize = 3;
+
+/// The least room the heading may keep when the search hint is on the card.
+const CARD_HEAD_MIN: usize = 40;
+
+/// The card for a project the prompt named. The search hint (`memory_search projects: ["<id>"]`,
+/// the id JSON-escaped) is whole or absent: it is reserved first, the about text gives way to it,
+/// then the name in the heading, and a hint that cannot leave room for a heading is left out.
+pub fn project_card(name: &str, about: &str, id: &str) -> String {
+    let hint = if id.is_empty() {
+        String::new()
+    } else {
+        format!(" Search it with memory_search projects: [{}].", json!(id))
+    };
+    let hint = if hint.len() + CARD_HEAD_MIN <= TOPIC_MAX_BYTES {
+        hint
+    } else {
+        String::new()
+    };
+    let room = TOPIC_MAX_BYTES - hint.len();
+    let name = truncate(name, room.saturating_sub("Cairn project \"\"".len()));
+    let head = format!("Cairn project \"{name}\"");
+    let about = if about.is_empty() {
+        "a project in your Cairn"
+    } else {
+        about
+    };
+    let about_room = room - head.len();
+    // The about text needs its separator and a few words, or it is left out.
+    let about = if about_room >= ": ".len() + 8 {
+        format!(": {}", clip(about, about_room - ": ".len()))
+    } else {
+        String::new()
+    };
+    format!("{head}{about}{hint}")
+}
 
 /// The server's text for a field (`reply["instructions"][key]`) when it is usable: not empty, and
 /// cut to the stored limit on a character boundary; else the built-in default. A stop text of

@@ -2643,12 +2643,16 @@ async fn brief_lists_other_projects_for_name_recall_and_omits_them_in_chat() {
         .as_str()
         .unwrap()
         .to_owned();
-    app.post(
-        "projects/init",
-        init("github.com/acme/other", "Other Project", Some("Second one")),
-        &device,
-    )
-    .await;
+    let other = app
+        .post(
+            "projects/init",
+            init("github.com/acme/other", "Other Project", Some("Second one")),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let archived = app
         .post(
             "projects/init",
@@ -2661,12 +2665,16 @@ async fn brief_lists_other_projects_for_name_recall_and_omits_them_in_chat() {
         .to_owned();
     app.post(&format!("projects/{archived}/archive"), json!(null), &admin)
         .await;
-    app.post(
-        "projects/init",
-        init("github.com/acme/probe", "E2E Probe", None),
-        &device,
-    )
-    .await;
+    let probe = app
+        .post(
+            "projects/init",
+            init("github.com/acme/probe", "E2E Probe", None),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     let reply = app
         .post(
@@ -2681,8 +2689,8 @@ async fn brief_lists_other_projects_for_name_recall_and_omits_them_in_chat() {
     assert_eq!(
         got,
         vec![
-            json!({"name": "E2E Probe", "about": "Test project; its data is not real work."}),
-            json!({"name": "Other Project", "about": "Second one"}),
+            json!({"id": probe, "name": "E2E Probe", "about": "Test project; its data is not real work."}),
+            json!({"id": other, "name": "Other Project", "about": "Second one"}),
         ],
         "{reply}"
     );

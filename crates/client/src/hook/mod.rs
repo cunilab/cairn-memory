@@ -958,15 +958,16 @@ impl Hook<'_> {
         if let Some(check) = reply.get("check").filter(|check| check.is_object()) {
             let _ = self.check.set(check.clone());
         }
-        let projects: Vec<(String, String)> = reply["projects"]
+        let projects: Vec<state::ProjectRef> = reply["projects"]
             .as_array()
             .map(|list| {
                 list.iter()
                     .filter_map(|project| {
-                        Some((
-                            project["name"].as_str()?.to_owned(),
-                            project["about"].as_str().unwrap_or_default().to_owned(),
-                        ))
+                        Some(state::ProjectRef {
+                            name: project["name"].as_str()?.to_owned(),
+                            about: project["about"].as_str().unwrap_or_default().to_owned(),
+                            id: project["id"].as_str().unwrap_or_default().to_owned(),
+                        })
                     })
                     .collect()
             })
@@ -1088,24 +1089,18 @@ impl Hook<'_> {
             if s.named.len() >= inject::NAME_CARDS_PER_SESSION {
                 return None;
             }
-            let (name, about) = s
+            let project = s
                 .projects
                 .iter()
-                .find(|(name, _)| !s.named.contains(name) && names_word(text, name))?
+                .find(|project| {
+                    !s.named.contains(&project.name) && names_word(text, &project.name)
+                })?
                 .clone();
-            s.named.push(name.clone());
-            let about = if about.is_empty() {
-                "a project in your Cairn".to_owned()
-            } else {
-                about
-            };
-            // The hint tells the agent how to look inside that project; the about text gives way to it.
-            let hint = format!(" Search it with memory_search projects: [{}].", json!(name));
-            let head = format!("Cairn project \"{name}\": ");
-            let room = inject::TOPIC_MAX_BYTES.saturating_sub(head.len() + hint.len());
-            Some(event::clip(
-                &format!("{head}{}{hint}", event::clip(&about, room)),
-                inject::TOPIC_MAX_BYTES,
+            s.named.push(project.name.clone());
+            Some(inject::project_card(
+                &project.name,
+                &project.about,
+                &project.id,
             ))
         })
         .flatten()

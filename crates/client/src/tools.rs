@@ -57,7 +57,7 @@ pub const TOOLS: [Tool; 5] = [
                 "recorded_to":{"type":"string","description":"Recorded on or before this ISO date."},
                 "branch":{"type":"string","description":"Exact Git branch."},
                 "version":{"type":"string","description":"Version text in a note."},
-                "projects":{"type":"array","maxItems":5,"items":{"type":"string"},"description":"Other project names or IDs."}},
+                "projects":{"type":"array","maxItems":5,"items":{"type":"string"},"description":"Other project IDs."}},
               "required":["query"]})
         },
     },
