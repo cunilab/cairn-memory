@@ -213,7 +213,7 @@ fn session(options: &Options) -> Result<(), String> {
     let top = local.then(|| git::top_level(&cwd)).flatten();
     let ignored = local && git::ignored(&cwd, top.as_deref());
     if options.agent == "claude" && (claude_save || ignored) {
-        note_claude_automation(&config, &path, &options, &payload, claude_save, ignored)?;
+        note_claude_automation(&config, &path, options, &payload, claude_save, ignored)?;
     }
     if claude_save || ignored {
         return Ok(());
