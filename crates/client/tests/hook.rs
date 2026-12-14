@@ -7713,3 +7713,96 @@ fn a_full_mark_index_still_refuses_an_evicted_ignored_worker_and_a_full_save_ind
         Err(UNLINKED_SAVE.to_owned())
     );
 }
+
+#[test]
+fn a_worker_that_started_in_an_ignored_folder_cannot_save_from_another_folder() {
+    let server = save_server("0.1.20");
+    let env = Env::new("ignored-start-moves", &server.url);
+    let ignored = temp_dir("ignored-start-moves-ignored");
+    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
+    let mut mcp = mcp_for(&env, "claude-code", &[]);
+    let hook_in = |cwd: &Path, event: &str, session: &str, extra: Value| {
+        let mut payload = json!({"session_id": session, "cwd": cwd});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut command = command(&env.home);
+        command
+            .current_dir(cwd)
+            .args(["hook", event, "--agent", "claude", "--config"])
+            .arg(env.config());
+        let output = with_stdin(&mut command, &payload.to_string());
+        assert!(output.status.success(), "{}", stderr(&output));
+    };
+    let save_call = |cwd: &Path, session: &str, id: &str| {
+        hook_in(
+            cwd,
+            "PreToolUse",
+            session,
+            json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__cairn__memory_save",
+                   "tool_use_id": id, "tool_input": {}}),
+        );
+    };
+    // The Orca preamble arrives in the ignored folder; later the session works in a normal one.
+    hook_in(
+        &ignored,
+        "UserPromptSubmit",
+        "moved",
+        json!({"prompt": ORCA_WORKER_PROMPT}),
+    );
+    save_call(&env.repo, "moved", "toolu_moved");
+    assert_eq!(
+        claude_save(
+            &server,
+            &mut mcp,
+            "Keep the moved worker notes",
+            "toolu_moved"
+        ),
+        Err(IGNORED_SAVE.to_owned())
+    );
+    // Later hooks in the normal folder keep the mark and its ignored start.
+    hook_in(
+        &env.repo,
+        "UserPromptSubmit",
+        "moved",
+        json!({"prompt": "Carry on with the task"}),
+    );
+    let edit = env.payload("moved", edit_call("src/a.rs", "x", "edit-1"));
+    env.run("PostToolUse", &edit);
+    save_call(&env.repo, "moved", "toolu_moved_again");
+    assert_eq!(
+        claude_save(
+            &server,
+            &mut mcp,
+            "Keep the moved worker notes again",
+            "toolu_moved_again"
+        ),
+        Err(IGNORED_SAVE.to_owned())
+    );
+    // The normal folder's capture knows the session is automated.
+    assert_eq!(
+        origins_for(&server, "moved"),
+        vec![json!("automation"), json!("automation")]
+    );
+    // A normal session is not affected, and SessionEnd ends the ignored start.
+    env.prompt("calm", "Save a note");
+    save_call(&env.repo, "calm", "toolu_calm");
+    assert!(claude_save(&server, &mut mcp, "Review the calm invoices", "toolu_calm").is_ok());
+    hook_in(
+        &env.repo,
+        "SessionEnd",
+        "moved",
+        json!({"hook_event_name": "SessionEnd"}),
+    );
+    save_call(&env.repo, "moved", "toolu_after_end");
+    assert!(
+        claude_save(
+            &server,
+            &mut mcp,
+            "Keep the ended worker notes",
+            "toolu_after_end"
+        )
+        .is_ok()
+    );
+}

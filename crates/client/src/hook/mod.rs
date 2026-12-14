@@ -371,10 +371,13 @@ fn note_claude_automation(
                 .prompt_text()
                 .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT)));
     if automated {
-        state::mark_claude_automated(config, session_id, now)?;
+        state::mark_claude_automated(config, session_id, ignored, now)?;
     }
     if claude_save && let Some(tool_use_id) = payload.tool_use_id() {
-        state::record_claude_save(config, tool_use_id, session_id, ignored && automated, now)?;
+        // The session may have started in an ignored folder and moved on since.
+        let ignored_start =
+            (ignored && automated) || state::claude_session_ignored(config, session_id, now)?;
+        state::record_claude_save(config, tool_use_id, session_id, ignored_start, now)?;
     }
     Ok(())
 }
@@ -484,9 +487,11 @@ impl Hook<'_> {
         // Each event of an automated Claude session keeps its mark alive (it ends with SessionEnd).
         if self.agent == "claude"
             && self.event != "SessionEnd"
-            && (Self::env_automated() || state::session_automated(&self.state_dir(), &self.key))
+            && (Self::env_automated()
+                || state::session_automated(&self.state_dir(), &self.key)
+                || self.shared_mark())
             && let Err(message) =
-                state::mark_claude_automated(&self.config, &self.session_id, self.started)
+                state::mark_claude_automated(&self.config, &self.session_id, false, self.started)
         {
             eprintln!("cairn hook: {message}");
         }
@@ -1165,7 +1170,17 @@ impl Hook<'_> {
 
     /// Stored from the env, the first Orca worker prompt, or a Grok `subagentType` event.
     fn session_automated(&self) -> bool {
-        Self::env_automated() || self.with_state(|state| state.automated).unwrap_or(false)
+        Self::env_automated()
+            || self.with_state(|state| state.automated).unwrap_or(false)
+            || self.shared_mark()
+    }
+
+    /// A Claude session's shared mark: set where the session's first automated event came, which
+    /// may be an ignored folder with no state file.
+    fn shared_mark(&self) -> bool {
+        self.agent == "claude"
+            && state::claude_session_marked(&self.config, &self.session_id, self.started)
+                .unwrap_or(false)
     }
 
     /// Suppress the ask for this event: env, state stored from the env, or this event's payload.
