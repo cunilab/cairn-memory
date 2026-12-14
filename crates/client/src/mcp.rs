@@ -6,11 +6,10 @@
 //! its REST mapping live in [`crate::tools`]; this module only speaks the protocol.
 
 use crate::hook::git;
-use crate::hook::state::{self, SaveLink};
+use crate::hook::state;
 use crate::{Client, Config, Error};
 use crate::{present, tools};
 use cairn_core::account::ClientKind;
-use cairn_core::id::now_seconds;
 use cairn_core::retrieve::brief::{SESSION_BRIEF_MAX_BYTES, SESSION_BRIEF_WITH_RULES_MAX_BYTES};
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
@@ -21,8 +20,6 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 const BRIEF_TIMEOUT: Duration = Duration::from_secs(1);
 pub(crate) const IGNORED_SAVE: &str = "This folder is ignored by Cairn (.cairnignore), so an automated session cannot save here. Save it from a normal session, or remove the ignore.";
-/// The marks of automated sessions overflowed: a session with no mark may be one that lost it.
-const OVERFLOW_SAVE: &str = "Cairn tracks more automated sessions than it can keep on this device, so it cannot tell whether this save comes from one. Retry the save later, or run cairn doctor.";
 const UNLINKED_SAVE: &str = "Cairn could not link this save to its session. Retry the save; if it fails again, run cairn doctor.";
 
 /// What a save from a session of host `agent` needs before any request: whether to ask the server
@@ -32,32 +29,22 @@ pub(crate) fn host_save_hold(
     agent: &str,
     session: Option<&str>,
 ) -> Result<bool, Error> {
-    let now = now_seconds();
-    // A worker that started in an ignored folder cannot save from anywhere: the server never
-    // saw it, so it could not hold the save.
-    if let Some(session) = session
-        && state::session_ignored(config, agent, session, now).map_err(unreadable)?
-    {
-        return Err(Error::Input(IGNORED_SAVE.to_owned()));
+    if let Some(session) = session {
+        let worker = state::worker(config, agent, session).map_err(unreadable)?;
+        // A worker that was automated in an ignored folder cannot save from anywhere: the server
+        // never saw it, so it could not hold the save.
+        if worker.ignored {
+            return Err(Error::Input(IGNORED_SAVE.to_owned()));
+        }
+        if worker.automated {
+            return Ok(true);
+        }
     }
-    // Local evidence that a session is automated: the server may not have seen it yet. Its stored
-    // state counts when no mark answers; a state that cannot be read stops the save.
-    if state::env_automated() {
-        return Ok(true);
-    }
-    if let Some(session) = session
-        && state::host_session_automated(config, agent, session, now).map_err(unreadable)?
-    {
-        return Ok(true);
-    }
-    // This server's marks overflowed: a session with none may be a worker whose mark was dropped.
-    if state::marks_overflowed(config, now).map_err(unreadable)? {
-        return Err(Error::Input(OVERFLOW_SAVE.to_owned()));
-    }
-    Ok(false)
+    // The server may not have seen the session yet, and only this process sees the environment.
+    Ok(state::env_automated())
 }
 
-/// The local index of Claude saves could not be read: the save is stopped, not guessed.
+/// The local worker record could not be read: the save is stopped, not guessed.
 pub(crate) fn unreadable(detail: String) -> Error {
     Error::Input(format!(
         "Cairn could not read its local save records ({detail}), so it cannot tell which session made this save. Remove the damaged file in the hook-state folder next to your Cairn config file, then retry the save."
@@ -139,57 +126,16 @@ impl McpServer {
     }
 
     /// `cairn setup` rotates the token in `config.json` under a running session: on a 401, read
-    /// the file again and, when it holds another credential, switch to it and ask once more. A
-    /// Claude save reads it before anything else: the hook that bound the call ran under the
-    /// selected configuration, so the binding is looked up under that credential.
+    /// the file again and, when it holds another credential, switch to it and ask once more.
     fn call_with_fresh_config(
         &mut self,
         tool: &tools::Tool,
         arguments: Map<String, Value>,
-        claude_tool_use_id: Option<&str>,
-        mut hold: bool,
+        hold: bool,
     ) -> Result<Value, Error> {
-        if claude_tool_use_id.is_some() {
-            self.reload_config();
-        }
         let mut reloaded = false;
         loop {
-            let mut args = arguments.clone();
-            if let Some(id) = claude_tool_use_id {
-                let now = now_seconds();
-                // The binding is specific to the credential used for this attempt.
-                match state::claude_save_link(&self.config, id, now).map_err(unreadable)? {
-                    SaveLink::Session { session, automated } => {
-                        let marked = state::session_marked(&self.config, "claude", &session, now)
-                            .map_err(unreadable)?;
-                        // No mark, and none recorded at the hook: the session may be a worker whose
-                        // mark overflowed away. This server's marks overflowing means it cannot be told.
-                        if !hold
-                            && !automated
-                            && !marked
-                            && state::marks_overflowed(&self.config, now).map_err(unreadable)?
-                        {
-                            return Err(Error::Input(OVERFLOW_SAVE.to_owned()));
-                        }
-                        // The bit recorded at the hook outlives the mark: the session may have ended.
-                        hold = hold || automated || marked;
-                        args.insert("session_id".to_owned(), json!(session));
-                    }
-                    SaveLink::IgnoredFolder => {
-                        return Err(Error::Input(IGNORED_SAVE.to_owned()));
-                    }
-                    // Unlinked while an automated session is active: it may be that session's save.
-                    // The marks do not depend on the credential, so a rotation cannot hide them.
-                    SaveLink::Unlinked
-                        if state::claude_automation_active(&self.config, now)
-                            .map_err(unreadable)? =>
-                    {
-                        return Err(Error::Input(UNLINKED_SAVE.to_owned()));
-                    }
-                    SaveLink::Unlinked => {}
-                }
-            }
-            let result = tools::call_held(&self.client, tool, args, hold);
+            let result = tools::call_held(&self.client, tool, arguments.clone(), hold);
             if reloaded
                 || !matches!(result, Err(Error::Status { status: 401, .. }))
                 || !self.reload_config()
@@ -197,6 +143,23 @@ impl McpServer {
                 return result;
             }
             reloaded = true;
+        }
+    }
+
+    /// A Claude Code save names no session: the pre-tool hook linked its tool-use id to one. That
+    /// session's record decides, and the save carries its id. With no link, the save is refused
+    /// while a Claude Code worker of this server is running (it may be that worker's), and
+    /// otherwise only the environment decides.
+    fn claude_save(&self, tool_use_id: &str) -> Result<(bool, Option<String>), Error> {
+        match state::claude_call(&self.config, tool_use_id).map_err(unreadable)? {
+            Some(session) => {
+                let hold = host_save_hold(&self.config, "claude", Some(&session))?;
+                Ok((hold, Some(session)))
+            }
+            None if state::claude_worker_live(&self.config).map_err(unreadable)? => {
+                Err(Error::Input(UNLINKED_SAVE.to_owned()))
+            }
+            None => Ok((state::env_automated(), None)),
         }
     }
 
@@ -376,6 +339,10 @@ impl McpServer {
             Some(Value::Object(arguments)) => arguments.clone(),
             Some(_) => return rpc_error(id, -32602, "tool arguments must be an object"),
         };
+        if name == "memory_save" {
+            // Hooks run under the selected configuration, so a save reads it first.
+            self.reload_config();
+        }
         let meta = params.get("_meta").filter(|_| name == "memory_save");
         let meta_id = |key| meta.and_then(|meta| meta.get(key)).and_then(Value::as_str);
         if name == "memory_save" {
@@ -399,11 +366,18 @@ impl McpServer {
         } else {
             None
         };
-        // A save from a Claude call is checked against its linked session in `call_with_fresh_config`.
         let hold = if name != "memory_save" {
             false
-        } else if claude_tool_use_id.is_some() {
-            state::env_automated()
+        } else if let Some(tool_use_id) = claude_tool_use_id {
+            match self.claude_save(tool_use_id) {
+                Ok((hold, session)) => {
+                    if let Some(session) = session {
+                        arguments.insert("session_id".to_owned(), json!(session));
+                    }
+                    hold
+                }
+                Err(error) => return rpc_result(id, present::failure(&error.to_string())),
+            }
         } else {
             let agent = match (save_session, self.codex) {
                 (None, _) => "mcp",
@@ -415,7 +389,7 @@ impl McpServer {
                 Err(error) => return rpc_result(id, present::failure(&error.to_string())),
             }
         };
-        match self.call_with_fresh_config(tool, arguments, claude_tool_use_id, hold) {
+        match self.call_with_fresh_config(tool, arguments, hold) {
             Ok(value) => rpc_result(id, present::success(&value)),
             Err(error) => rpc_result(id, present::failure(&error.to_string())),
         }

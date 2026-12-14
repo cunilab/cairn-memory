@@ -57,14 +57,6 @@ fn deadline_from(default: Duration, test_override: Option<&str>) -> Duration {
         .filter(|_| cfg!(debug_assertions))
         .map_or(default, Duration::from_millis)
 }
-/// Milliseconds since the epoch: finer than a second, so a session that resumes in the second it
-/// ended is still told apart from its own end.
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as i64)
-}
-
 /// Orca's dispatched-worker preamble. Leading whitespace is ignored. If Orca changes this text, the session is treated like any other.
 const ORCA_WORKER_PROMPT: &str =
     "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
@@ -183,8 +175,6 @@ fn guard_native_memory(payload: &Payload, tool: &event::Tool<'_>) {
 }
 
 fn session(options: &Options) -> Result<(), String> {
-    // When this event started, in milliseconds, for ordering it against the same session's other events.
-    let started = now_millis();
     let raw = std::io::read_to_string(std::io::stdin()).map_err(|_| "cannot read hook input")?;
     let mut payload = Payload::parse(&raw)?;
     if options.agent == "hermes" {
@@ -247,15 +237,7 @@ fn session(options: &Options) -> Result<(), String> {
     let top = local.then(|| git::top_level(&cwd)).flatten();
     let ignored = local && git::ignored(&cwd, top.as_deref());
     if (options.agent == "claude" && claude_save) || ignored {
-        note_session_automation(
-            &config,
-            &path,
-            options,
-            &payload,
-            claude_save,
-            ignored,
-            started,
-        )?;
+        note_session_automation(&config, &path, options, &payload, claude_save, ignored)?;
     }
     if claude_save || ignored {
         return Ok(());
@@ -286,7 +268,6 @@ fn session(options: &Options) -> Result<(), String> {
         chat,
         key,
         session_id,
-        started,
         cwd,
         top,
         context: OnceCell::new(),
@@ -362,11 +343,11 @@ fn hermes_instruction(config: Config, gateway: bool, top: Option<&Path>) -> Opti
     (!instruction.is_empty()).then(|| json!({"instruction": instruction}))
 }
 
-/// Host ids and the automated mark of a session, kept on this device when the folder is ignored
-/// too: they hold no checkout content. An automated session's explicit save from an ignored
-/// folder, or after it moved on from one, is then refused (the server never saw the session, so
-/// it cannot hold it). Claude Code also records its save calls here; other hosts only the mark.
-/// The Orca preamble is a prefix check on the hook payload, in memory only.
+/// The worker record of a session, kept on this device when the folder is ignored too: it holds
+/// no checkout content. An automated session's explicit save from an ignored folder, or after it
+/// moved on from one, is then refused (the server never saw the session, so it cannot hold it).
+/// Claude Code also records its save calls here; other hosts only the record. The Orca preamble
+/// is a prefix check on the hook payload, in memory only.
 fn note_session_automation(
     config: &Config,
     config_path: &Path,
@@ -374,45 +355,32 @@ fn note_session_automation(
     payload: &Payload,
     claude_save: bool,
     ignored: bool,
-    started: i64,
 ) -> Result<(), String> {
     let Some(session_id) = payload.session_id() else {
         return Ok(());
     };
-    let now = started / 1000;
     let agent = options.agent.as_str();
     if options.event == "SessionEnd" {
-        return state::clear_automated(config, agent, session_id, started);
+        return state::end_worker(config, agent, session_id);
     }
     let key = state::key(&config.url, &config.token, &options.agent, session_id);
     let state_dir = config_path
         .parent()
         .unwrap_or(Path::new("."))
         .join("hook-state");
-    // Overflow never makes a session automated: a save from one without a mark is refused there.
     let automated = Hook::env_automated()
-        || state::session_automated(&state_dir, &key).unwrap_or(false)
-        || state::session_marked(config, agent, session_id, now)?
+        || state::session_automated(&state_dir, &key)
+        || state::worker(config, agent, session_id)?.automated
         || (ignored
             && options.event == "UserPromptSubmit"
             && payload
                 .prompt_text()
                 .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT)));
     if automated {
-        state::mark_automated(config, agent, session_id, ignored, started)?;
+        state::note_worker(config, agent, session_id, ignored)?;
     }
     if claude_save && let Some(tool_use_id) = payload.tool_use_id() {
-        // The session may have started in an ignored folder and moved on since.
-        let ignored_start =
-            (ignored && automated) || state::session_ignored(config, agent, session_id, now)?;
-        state::record_claude_save(
-            config,
-            tool_use_id,
-            session_id,
-            ignored_start,
-            automated,
-            now,
-        )?;
+        state::record_claude_call(config, tool_use_id, session_id)?;
     }
     Ok(())
 }
@@ -502,8 +470,6 @@ struct Hook<'a> {
     chat: Option<ChatContext>,
     key: String,
     session_id: String,
-    /// When this hook run started.
-    started: i64,
     cwd: PathBuf,
     /// The checkout's top folder and work context, read from git once per hook run.
     top: Option<PathBuf>,
@@ -519,18 +485,14 @@ impl Hook<'_> {
         if !matches!(self.event, "PreToolUse" | "PostToolUseFailure") {
             self.note_automation();
         }
-        // Each event of an automated session keeps its mark alive (it ends with SessionEnd).
+        // Each event of an automated session is noted: a Claude Code worker stays running until
+        // SessionEnd.
         if self.event != "SessionEnd"
             && (Self::env_automated()
-                || state::session_automated(&self.state_dir(), &self.key).unwrap_or(false)
+                || state::session_automated(&self.state_dir(), &self.key)
                 || self.shared_mark())
-            && let Err(message) = state::mark_automated(
-                &self.config,
-                self.agent,
-                &self.session_id,
-                false,
-                self.started,
-            )
+            && let Err(message) =
+                state::note_worker(&self.config, self.agent, &self.session_id, false)
         {
             eprintln!("cairn hook: {message}");
         }
@@ -1211,16 +1173,10 @@ impl Hook<'_> {
             || self.shared_mark()
     }
 
-    /// The session's shared mark, which a token rotation does not hide: set where its first
+    /// The session's worker record, which a token rotation does not hide: set where its first
     /// automated event came, which may be an ignored folder with no state file.
     fn shared_mark(&self) -> bool {
-        state::session_marked(
-            &self.config,
-            self.agent,
-            &self.session_id,
-            self.started / 1000,
-        )
-        .unwrap_or(false)
+        state::worker(&self.config, self.agent, &self.session_id).is_ok_and(|found| found.automated)
     }
 
     /// Suppress the ask for this event: env, state stored from the env, or this event's payload.
@@ -1753,9 +1709,7 @@ impl Hook<'_> {
     }
 
     fn end(&self) -> Option<String> {
-        if let Err(message) =
-            state::clear_automated(&self.config, self.agent, &self.session_id, self.started)
-        {
+        if let Err(message) = state::end_worker(&self.config, self.agent, &self.session_id) {
             eprintln!("cairn hook: {message}");
         }
         let locked = Locked::open(&self.state_dir(), &self.key)

@@ -1034,23 +1034,33 @@ fn hermes_provider_save_never_forwards_a_model_written_session_id() {
 }
 
 #[test]
-fn the_sweep_leaves_the_shared_index_locks_alone() {
+fn the_sweep_drops_stale_links_and_liveness_but_never_worker_facts() {
     let server = fake();
-    let env = Env::new("sweep-index-locks", &server.url);
+    let env = Env::new("sweep-worker-record", &server.url);
     let state = env.state_dir();
-    std::fs::create_dir_all(&state).unwrap();
-    for name in ["claude-save-calls.lock", "claude-automated.lock"] {
-        let file = std::fs::File::create(state.join(name)).unwrap();
-        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(30 * 86_400))
+    let aged = |name: &str, days: u64| {
+        let path = state.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = std::fs::File::create(path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400))
             .unwrap();
-    }
+    };
+    aged("worker/old.auto", 30);
+    aged("worker/old.ignored", 30);
+    aged("worker-live/server/old", 2);
+    aged("worker-live/server/fresh", 0);
+    aged("claude-call/old", 8);
+    aged("claude-call/old.ambiguous", 8);
+    aged("claude-call/fresh", 6);
     env.run(
         "SessionStart",
         &env.payload("sweeper", json!({"source": "startup"})),
     );
-    for name in ["claude-save-calls.lock", "claude-automated.lock"] {
-        assert!(state.join(name).exists(), "{name} was swept");
-    }
+    let left = |name: &str| state.join(name).exists();
+    assert!(left("worker/old.auto") && left("worker/old.ignored"));
+    assert!(!left("worker-live/server/old") && left("worker-live/server/fresh"));
+    assert!(!left("claude-call/old") && !left("claude-call/old.ambiguous"));
+    assert!(left("claude-call/fresh"));
 }
 
 #[test]
@@ -5227,6 +5237,13 @@ fn unlinked_claude_saves_are_refused_only_while_an_automated_session_is_active()
         save("Share the duplicate id", Some("toolu_dup")),
         Err(UNLINKED_SAVE.to_owned())
     );
+    // A rotation between the hook and the call does not change the link.
+    call(&dir, "worker", "toolu_rotated");
+    rotate();
+    assert_eq!(
+        save("Keep the rotated binding", Some("toolu_rotated")),
+        held("worker")
+    );
     // An ignored folder still records the host ids: the worker's save is refused there, and the
     // normal session's is unchanged.
     call(&ignored, "worker", "toolu_ignored");
@@ -5240,15 +5257,7 @@ fn unlinked_claude_saves_are_refused_only_while_an_automated_session_is_active()
         save("Review ignored invoices", Some("toolu_ignored_normal")),
         active(Some("normal"))
     );
-    // A rotation between the hook and the call: the old binding is not moved to the new credential.
-    call(&dir, "worker", "toolu_rotated");
-    rotate();
-    assert_eq!(
-        save("Move the rotated binding", Some("toolu_rotated")),
-        Err(UNLINKED_SAVE.to_owned())
-    );
-    assert_eq!(stored("Move the rotated binding"), 0);
-    // SessionEnd clears the worker's mark, so the same unlinked save is ordinary again.
+    // SessionEnd ends the worker's liveness, so the same unlinked save is ordinary again.
     end("worker");
     assert_eq!(
         save("Store receipts after the worker", Some("toolu_unknown")),
@@ -5258,7 +5267,7 @@ fn unlinked_claude_saves_are_refused_only_while_an_automated_session_is_active()
     rotate();
     assert_eq!(
         save("Review rotated invoices", Some("toolu_rotated_normal")),
-        active(None)
+        active(Some("normal"))
     );
 }
 
@@ -5374,25 +5383,24 @@ fn an_automated_session_that_starts_in_an_ignored_folder_cannot_save_there() {
         save("Escape through an unknown id", "toolu_unknown"),
         Err(UNLINKED_SAVE.to_owned())
     );
-    // Nothing but the two shared index files was written, and the server never saw the sessions.
+    // Nothing but the worker record and the call links was written, and the server never saw the
+    // sessions. The worker facts and the liveness files are empty and named by hashes.
     let state = team.owner.home.join("cairn/hook-state");
     let mut files: Vec<String> = std::fs::read_dir(&state)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     files.sort();
-    assert_eq!(
-        files,
-        [
-            "claude-automated.json",
-            "claude-automated.lock",
-            "claude-save-calls.json",
-            "claude-save-calls.lock"
-        ]
-    );
-    let marks = std::fs::read_to_string(state.join("claude-automated.json")).unwrap();
-    for needle in ["ign-worker", "ign-env", ORCA_WORKER_PROMPT] {
-        assert!(!marks.contains(needle), "the mark holds {needle}");
+    assert_eq!(files, ["claude-call", "worker", "worker-live"]);
+    for file in files_in(&state.join("worker"))
+        .into_iter()
+        .chain(files_in(&state.join("worker-live")))
+    {
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), 0, "{file:?}");
+        let name = file.to_string_lossy();
+        for needle in ["ign-worker", "ign-env"] {
+            assert!(!name.contains(needle), "{name} holds {needle}");
+        }
     }
     let sessions: i64 = server.block_on(async {
         sqlx::query_scalar("SELECT count(*) FROM sessions WHERE session_id LIKE 'ign-%'")
@@ -5401,7 +5409,7 @@ fn an_automated_session_that_starts_in_an_ignored_folder_cannot_save_there() {
             .unwrap()
     });
     assert_eq!(sessions, 0);
-    // SessionEnd in the ignored folder clears the worker's mark; the env session still counts.
+    // SessionEnd in the ignored folder ends the worker's liveness; the env session still counts.
     end("ign-worker", &[]);
     assert_eq!(
         save("Escape through an unknown id", "toolu_unknown"),
@@ -6457,15 +6465,8 @@ fn hook_state_json(env: &Env) -> Vec<PathBuf> {
     let mut files: Vec<_> = entries
         .flatten()
         .map(|entry| entry.path())
-        // Session files are `<hash>.json`; the shared Claude indexes are not sessions.
+        // Session files are `<hash>.json`; the worker record is in folders.
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .filter(|path| {
-            !path
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("claude-")
-        })
         .collect();
     files.sort();
     files
@@ -7560,98 +7561,52 @@ fn a_linked_worker_save_is_held_even_when_its_capture_never_reached_the_server()
 }
 
 #[test]
-fn a_damaged_local_index_is_kept_and_stops_a_claude_save_with_a_retryable_error() {
+fn a_damaged_call_link_is_kept_and_stops_a_claude_save_with_a_retryable_error() {
     let server = save_server("0.1.20");
-    let env = Env::new("damaged-index", &server.url);
+    let env = Env::new("damaged-link", &server.url);
     let mut mcp = mcp_for(&env, "claude-code", &[]);
     env.prompt("worker", ORCA_WORKER_PROMPT);
     claude_save_hook(&env, "worker", "toolu_before", &[]);
-    let state = env.state_dir();
-    let toolu = |id: &str| json!({"claudecode/toolUseId": id});
-    let try_save = |mcp: &mut Mcp, id: &str| {
-        let response = mcp.request(
-            "tools/call",
-            json!({"name": "memory_save", "arguments": save_arguments("Keep the harbor notes", json!({})), "_meta": toolu(id)}),
-        );
-        (
-            response["result"]["isError"] == true,
-            response["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .to_owned(),
-        )
-    };
-    for name in ["claude-save-calls.json", "claude-automated.json"] {
-        let path = state.join(name);
-        let good = std::fs::read(&path).unwrap();
-        for damage in ["malformed", "unreadable"] {
-            let sent = server.to("remember").len();
-            if damage == "malformed" {
-                std::fs::write(&path, b"{not json").unwrap();
-            } else {
-                std::fs::remove_file(&path).unwrap();
-                std::fs::create_dir(&path).unwrap();
-            }
-            // The hook keeps the damaged file and says why.
-            let payload = env.payload(
-                "worker",
-                json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__cairn__memory_save",
-                       "tool_use_id": "toolu_damaged", "tool_input": {}}),
-            );
-            let output = env.run("PreToolUse", &payload);
-            assert!(
-                !stderr(&output).is_empty(),
-                "{name} {damage}: the hook said nothing"
-            );
-            if damage == "malformed" {
-                assert_eq!(
-                    std::fs::read(&path).unwrap(),
-                    b"{not json",
-                    "{name} was overwritten"
-                );
-            } else {
-                assert!(path.is_dir(), "{name} was replaced");
-            }
-            // The save is stopped before it is sent.
-            let (is_error, text) = try_save(&mut mcp, "toolu_damaged");
-            assert!(
-                is_error && text.contains("could not read its local save records"),
-                "{name} {damage}: {text}"
-            );
-            assert_eq!(
-                server.to("remember").len(),
-                sent,
-                "{name} {damage}: a request was sent"
-            );
-            if damage == "unreadable" {
-                std::fs::remove_dir(&path).unwrap();
-            }
-            std::fs::write(&path, &good).unwrap();
+    let link = files_in(&env.state_dir().join("claude-call"))
+        .pop()
+        .unwrap();
+    let good = std::fs::read(&link).unwrap();
+    for damage in ["malformed", "unreadable"] {
+        let sent = server.to("remember").len();
+        if damage == "malformed" {
+            std::fs::write(&link, b"{not json").unwrap();
+        } else {
+            std::fs::remove_file(&link).unwrap();
+            std::fs::create_dir(&link).unwrap();
         }
+        // The save is stopped before it is sent, and the link is not rewritten.
+        let error =
+            claude_save(&server, &mut mcp, "Keep the harbor notes", "toolu_before").unwrap_err();
+        assert!(
+            error.contains("could not read its local save records"),
+            "{damage}: {error}"
+        );
+        assert_eq!(
+            server.to("remember").len(),
+            sent,
+            "{damage}: a request was sent"
+        );
+        if damage == "malformed" {
+            assert_eq!(std::fs::read(&link).unwrap(), b"{not json", "rewritten");
+        } else {
+            assert!(link.is_dir(), "replaced");
+            std::fs::remove_dir(&link).unwrap();
+        }
+        std::fs::write(&link, &good).unwrap();
     }
-    // A missing file is simply empty, not damaged.
-    std::fs::remove_file(state.join("claude-save-calls.json")).unwrap();
-    std::fs::remove_file(state.join("claude-automated.json")).unwrap();
-    let (is_error, text) = try_save(&mut mcp, "toolu_none");
-    assert!(!is_error, "{text}");
-}
-
-/// The entries of a shared index, whether it is a bare list or has an `entries` member.
-fn index_entries(path: &Path) -> Vec<Value> {
-    match serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap() {
-        Value::Array(entries) => entries,
-        other => other["entries"].as_array().unwrap().clone(),
-    }
-}
-
-/// Adds entries after the ones already there, in the file's own shape.
-fn append_entries(path: &Path, extra: Vec<Value>) {
-    let mut value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    match &mut value {
-        Value::Array(entries) => entries.extend(extra),
-        other => other["entries"].as_array_mut().unwrap().extend(extra),
-    }
-    std::fs::write(path, value.to_string()).unwrap();
+    // A missing link is simply unlinked, not damaged.
+    std::fs::remove_file(&link).unwrap();
+    assert!(claude_save(&server, &mut mcp, "Keep the unlinked notes", "toolu_before").is_err());
+    env.run(
+        "SessionEnd",
+        &env.payload("worker", json!({"reason": "other"})),
+    );
+    assert!(claude_save(&server, &mut mcp, "Keep the ended notes", "toolu_before").is_ok());
 }
 
 fn now_secs() -> i64 {
@@ -7679,95 +7634,6 @@ fn claude_save(server: &Fake, mcp: &mut Mcp, title: &str, id: &str) -> Result<Va
         return Err(text.to_owned());
     }
     Ok(server.to("remember").pop().unwrap().body)
-}
-
-#[test]
-fn a_full_mark_index_still_refuses_an_evicted_ignored_worker_and_a_full_save_index_keeps_duplicates_ambiguous()
- {
-    let server = save_server("0.1.20");
-    let env = Env::new("index-pressure", &server.url);
-    let ignored = temp_dir("index-pressure-ignored");
-    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
-    let mut mcp = mcp_for(&env, "claude-code", &[]);
-    let hook_in = |cwd: &Path, event: &str, session: &str, extra: Value, envs: &[(&str, &str)]| {
-        let mut payload = json!({"session_id": session, "cwd": cwd});
-        payload
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        let mut command = command(&env.home);
-        command
-            .current_dir(cwd)
-            .args(["hook", event, "--agent", "claude", "--config"])
-            .arg(env.config());
-        command.envs(envs.iter().copied());
-        let output = with_stdin(&mut command, &payload.to_string());
-        assert!(output.status.success(), "{}", stderr(&output));
-    };
-    let save_call = |cwd: &Path, session: &str, id: &str, envs: &[(&str, &str)]| {
-        hook_in(
-            cwd,
-            "PreToolUse",
-            session,
-            json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__cairn__memory_save",
-                   "tool_use_id": id, "tool_input": {}}),
-            envs,
-        );
-    };
-    let state = env.state_dir();
-    let now = now_secs();
-
-    // An ignored worker's mark is the oldest of a full list of live marks; one more session displaces it.
-    hook_in(
-        &ignored,
-        "UserPromptSubmit",
-        "evicted",
-        json!({"prompt": ORCA_WORKER_PROMPT}),
-        &[],
-    );
-    append_entries(
-        &state.join("claude-automated.json"),
-        mark_seeds(MARKS_MAX - 1, now),
-    );
-    save_call(
-        &ignored,
-        "newcomer",
-        "toolu_new",
-        &[("CAIRN_SESSION_ORIGIN", "automation")],
-    );
-    assert_eq!(
-        index_entries(&state.join("claude-automated.json")).len(),
-        MARKS_MAX
-    );
-    // The worker's later save has no preamble to recognise and no mark, but the displaced mark is
-    // not forgotten: while the list overflows, a session with no mark does not save.
-    save_call(&ignored, "evicted", "toolu_evicted", &[]);
-    let error = claude_save(
-        &server,
-        &mut mcp,
-        "Keep the evicted worker notes",
-        "toolu_evicted",
-    )
-    .unwrap_err();
-    assert!(error.contains(OVERFLOW_TEXT), "{error}");
-
-    // A normal session and a worker use one tool-use id; the index is full in between.
-    let dir = env.repo.clone();
-    env.prompt("worker", ORCA_WORKER_PROMPT);
-    save_call(&dir, "worker", "toolu_dup", &[]);
-    append_entries(
-        &state.join("claude-save-calls.json"),
-        (0..1_100)
-            .map(|index| json!({"key": format!("seed-{index}"), "session_id": "s", "recorded_at": now}))
-            .collect(),
-    );
-    env.prompt("normal", "Save a note");
-    save_call(&dir, "normal", "toolu_other", &[]);
-    save_call(&dir, "normal", "toolu_dup", &[]);
-    assert_eq!(
-        claude_save(&server, &mut mcp, "Share the duplicate id", "toolu_dup"),
-        Err(UNLINKED_SAVE.to_owned())
-    );
 }
 
 #[test]
@@ -7841,7 +7707,8 @@ fn a_worker_that_started_in_an_ignored_folder_cannot_save_from_another_folder() 
         origins_for(&server, "moved"),
         vec![json!("automation"), json!("automation")]
     );
-    // A normal session is not affected, and SessionEnd ends the ignored start.
+    // A normal session is not affected. SessionEnd does not end the ignored start: the server
+    // never saw the session, and a resumed one has the same id.
     env.prompt("calm", "Save a note");
     save_call(&env.repo, "calm", "toolu_calm");
     assert!(claude_save(&server, &mut mcp, "Review the calm invoices", "toolu_calm").is_ok());
@@ -7852,14 +7719,14 @@ fn a_worker_that_started_in_an_ignored_folder_cannot_save_from_another_folder() 
         json!({"hook_event_name": "SessionEnd"}),
     );
     save_call(&env.repo, "moved", "toolu_after_end");
-    assert!(
+    assert_eq!(
         claude_save(
             &server,
             &mut mcp,
             "Keep the ended worker notes",
             "toolu_after_end"
-        )
-        .is_ok()
+        ),
+        Err(IGNORED_SAVE.to_owned())
     );
 }
 
@@ -7879,31 +7746,34 @@ fn a_rotated_token_does_not_hide_an_automated_session_from_a_repeat_a_restart_or
     env.prompt("first-worker", ORCA_WORKER_PROMPT);
     claude_save_hook(&env, "first-worker", "toolu_first", &[]);
     rotate("cdt_rotatedtoken0987654321");
-    // The binding belongs to the old credential, so it is not moved: refused, and again on a repeat.
+    // The link has no credential in it: it is found after the rotation, and again on a repeat.
     let mut same_process = mcp_for(&env, "claude-code", &[]);
     for attempt in 0..2 {
-        assert_eq!(
-            claude_save(
-                &server,
-                &mut same_process,
-                "Move the rotated binding",
-                "toolu_first"
-            ),
-            Err(UNLINKED_SAVE.to_owned()),
-            "attempt {attempt}"
+        let body = claude_save(
+            &server,
+            &mut same_process,
+            &format!("Keep the rotated binding {attempt}"),
+            "toolu_first",
+        )
+        .unwrap();
+        assert!(
+            held(&body) && body["session_id"] == "first-worker",
+            "{body}"
         );
     }
-    // A restarted MCP process starts with only the new credential and refuses as well.
+    // A restarted MCP process starts with only the new credential and finds it too.
     drop(same_process);
     let mut restarted = mcp_for(&env, "claude-code", &[]);
-    assert_eq!(
-        claude_save(
-            &server,
-            &mut restarted,
-            "Move the restarted binding",
-            "toolu_first"
-        ),
-        Err(UNLINKED_SAVE.to_owned())
+    let body = claude_save(
+        &server,
+        &mut restarted,
+        "Keep the restarted binding",
+        "toolu_first",
+    )
+    .unwrap();
+    assert!(
+        held(&body) && body["session_id"] == "first-worker",
+        "{body}"
     );
     // The hook now runs under the new credential while this process still holds the old one:
     // it reads the selected configuration first and finds the binding.
@@ -8182,7 +8052,7 @@ fn session_files(env: &Env) -> std::collections::BTreeSet<String> {
         .map(|dir| {
             dir.flatten()
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| name.ends_with(".json") && !name.starts_with("claude-"))
+                .filter(|name| name.ends_with(".json"))
                 .collect()
         })
         .unwrap_or_default()
@@ -8288,7 +8158,7 @@ fn codex_opencode_and_hermes_automation_survives_a_rotation_a_restart_and_a_dama
             .unwrap();
         assert_eq!(body["hold"], true, "{agent}: {body}");
     }
-    // A normal session whose state file is damaged cannot be told from a worker: the save stops.
+    // A normal session whose state file is damaged is not held: session state is not save evidence.
     for (agent, _, normal) in hosts {
         let before = session_files(&env);
         host_prompt(
@@ -8305,7 +8175,7 @@ fn codex_opencode_and_hermes_automation_survives_a_rotation_a_restart_and_a_dama
             .clone();
         let garbage = format!("{{not json {agent}");
         std::fs::write(env.state_dir().join(&file), &garbage).unwrap();
-        let error = mcps
+        let body = mcps
             .save(
                 &env,
                 &server,
@@ -8313,11 +8183,8 @@ fn codex_opencode_and_hermes_automation_survives_a_rotation_a_restart_and_a_dama
                 normal,
                 &format!("Count the {agent} crates"),
             )
-            .unwrap_err();
-        assert!(
-            error.contains("could not read its local save records"),
-            "{agent}: {error}"
-        );
+            .unwrap();
+        assert!(body.get("hold").is_none(), "{agent}: {body}");
         // The hook keeps working and the damaged bytes are kept, not replaced by an empty state.
         host_prompt(
             &env,
@@ -8326,159 +8193,20 @@ fn codex_opencode_and_hermes_automation_survives_a_rotation_a_restart_and_a_dama
             normal,
             json!({"prompt": "Next step"}),
         );
-        let kept = std::fs::read(env.state_dir().join(format!("{file}.damaged")))
-            .unwrap_or_else(|_| panic!("{agent}: the damaged file was lost"));
-        assert_eq!(kept, garbage.as_bytes(), "{agent}");
-        // Still stopped until the damaged copy is removed; then an ordinary save.
-        assert!(
-            mcps.save(
-                &env,
-                &server,
-                agent,
-                normal,
-                &format!("Count the {agent} boxes")
-            )
-            .is_err(),
+        let copy = std::fs::read_dir(env.state_dir())
+            .unwrap()
+            .flatten()
+            .find(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with(&format!("{file}.")) && name.ends_with(".damaged")
+            })
+            .unwrap_or_else(|| panic!("{agent}: the damaged file was lost"));
+        assert_eq!(
+            std::fs::read(copy.path()).unwrap(),
+            garbage.as_bytes(),
             "{agent}"
         );
-        std::fs::remove_file(env.state_dir().join(format!("{file}.damaged"))).unwrap();
-        let body = mcps
-            .save(
-                &env,
-                &server,
-                agent,
-                normal,
-                &format!("Count the {agent} pallets"),
-            )
-            .unwrap();
-        assert!(body.get("hold").is_none(), "{agent}: {body}");
     }
-}
-
-const MARKS_MAX: usize = 4_096;
-const OVERFLOW_TEXT: &str = "tracks more automated sessions than it can keep";
-
-fn mark_seeds(count: usize, now: i64) -> Vec<Value> {
-    (0..count)
-        .map(|index| json!({"scope": "other", "key": format!("seed-{index}"), "seen_at": now}))
-        .collect()
-}
-
-#[test]
-fn an_evicted_ignored_worker_that_changes_folder_cannot_save_and_overflow_marks_no_ordinary_session()
- {
-    let server = save_server("0.1.20");
-    let env = Env::new("evicted-moves", &server.url);
-    let ignored = temp_dir("evicted-moves-ignored");
-    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
-    let mut claude = mcp_for(&env, "claude-code", &[]);
-    let mut mcps = HostMcps::new(&env);
-    let marks = env.state_dir().join("claude-automated.json");
-    let automation = [("CAIRN_SESSION_ORIGIN", "automation")];
-    let save_hook = |cwd: &Path, session: &str, id: &str, envs: &[(&str, &str)]| {
-        hook_at(
-            &env,
-            cwd,
-            "claude",
-            "PreToolUse",
-            session,
-            json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__cairn__memory_save",
-                   "tool_use_id": id, "tool_input": {}}),
-            envs,
-        );
-    };
-    // Two ignored workers (Claude and Codex) have the oldest marks of a full list.
-    for (agent, session) in [("claude", "evicted"), ("codex", "codex-evicted")] {
-        hook_at(
-            &env,
-            &ignored,
-            agent,
-            "UserPromptSubmit",
-            session,
-            json!({"prompt": ORCA_WORKER_PROMPT}),
-            &[],
-        );
-    }
-    append_entries(&marks, mark_seeds(MARKS_MAX - 2, now_secs()));
-    for (index, id) in ["toolu_n1", "toolu_n2"].into_iter().enumerate() {
-        save_hook(&ignored, &format!("newcomer{index}"), id, &automation);
-    }
-    assert_eq!(index_entries(&marks).len(), MARKS_MAX);
-    let ours = |marks: &Path| {
-        index_entries(marks)
-            .into_iter()
-            .filter(|entry| entry["scope"] != "other")
-            .count()
-    };
-    assert_eq!(ours(&marks), 2, "only the two newcomers are left");
-
-    // Both workers change to a normal folder before their save. Their marks are gone, so neither
-    // can be told from an ordinary session: while the list is overflowing, neither saves.
-    save_hook(&env.repo, "evicted", "toolu_moved", &[]);
-    let error = claude_save(
-        &server,
-        &mut claude,
-        "Keep the moved worker notes",
-        "toolu_moved",
-    )
-    .unwrap_err();
-    assert!(error.contains(OVERFLOW_TEXT), "{error}");
-    let error = mcps
-        .save(
-            &env,
-            &server,
-            "codex",
-            "codex-evicted",
-            "Keep the moved codex notes",
-        )
-        .unwrap_err();
-    assert!(error.contains(OVERFLOW_TEXT), "{error}");
-
-    // An ordinary session in an ignored folder gets no positive mark from the overflow.
-    hook_at(
-        &env,
-        &ignored,
-        "claude",
-        "UserPromptSubmit",
-        "calm",
-        json!({"prompt": "Save a note"}),
-        &[],
-    );
-    assert_eq!(ours(&marks), 2, "an ordinary session was marked automated");
-    // An ordinary Claude and Codex session with no mark does not save while the list overflows.
-    hook_at(
-        &env,
-        &env.repo,
-        "claude",
-        "UserPromptSubmit",
-        "calm2",
-        json!({"prompt": "Save a note"}),
-        &[],
-    );
-    save_hook(&env.repo, "calm2", "toolu_calm", &[]);
-    let error =
-        claude_save(&server, &mut claude, "Count the calm crates", "toolu_calm").unwrap_err();
-    assert!(error.contains(OVERFLOW_TEXT), "{error}");
-    let error = mcps
-        .save(
-            &env,
-            &server,
-            "codex",
-            "codex-calm",
-            "Count the calm codex crates",
-        )
-        .unwrap_err();
-    assert!(error.contains(OVERFLOW_TEXT), "{error}");
-    // A worker that has a live mark in a normal folder still saves, held.
-    save_hook(&env.repo, "live", "toolu_live", &automation);
-    let body = claude_save(
-        &server,
-        &mut claude,
-        "Keep the live worker notes",
-        "toolu_live",
-    )
-    .unwrap();
-    assert_eq!(body["hold"], true, "{body}");
 }
 
 #[test]
@@ -8568,4 +8296,469 @@ fn the_longest_project_name_wins_when_one_name_contains_another() {
             "reversed {reversed}: {card}"
         );
     }
+}
+
+// Batch 10: one worker record. These tests describe the evidence outcome.
+
+fn session_state_file(env: &Env, url: &str, agent: &str, session: &str) -> PathBuf {
+    let key = &cairn_core::id::sha256_hex(&[url, TOKEN, agent, session])[..32];
+    env.state_dir().join(format!("{key}.json"))
+}
+
+fn rotate_token(env: &Env, url: &str) {
+    Config::new(url, "cdt_rotatedtoken0987654321")
+        .unwrap()
+        .save(&env.config())
+        .unwrap();
+}
+
+/// Files two levels down in `worker-live`, or one level down in `claude-call`.
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .flat_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                files_in(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
+fn set_age(path: &Path, seconds: u64) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(seconds))
+        .unwrap();
+}
+
+/// The liveness files of running workers are `seconds` old.
+fn age_liveness(env: &Env, seconds: u64) {
+    for file in files_in(&env.state_dir().join("worker-live")) {
+        set_age(&file, seconds);
+    }
+}
+
+/// The recorded Claude save calls are `seconds` old.
+fn age_calls(env: &Env, seconds: u64) {
+    for file in files_in(&env.state_dir().join("claude-call")) {
+        set_age(&file, seconds);
+    }
+}
+
+/// `count` more automated sessions have been seen on this device, then one real one.
+fn flood_workers(env: &Env, count: usize) {
+    let workers = env.state_dir().join("worker");
+    std::fs::create_dir_all(&workers).unwrap();
+    for index in 0..count {
+        std::fs::File::create(workers.join(format!("seed-{index}.auto"))).unwrap();
+    }
+    hook_at(
+        env,
+        &env.repo,
+        "claude",
+        "PreToolUse",
+        "newcomer",
+        json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__cairn__memory_save",
+               "tool_use_id": "toolu_newcomer", "tool_input": {}}),
+        &[("CAIRN_SESSION_ORIGIN", "automation")],
+    );
+}
+
+fn held(body: &Value) -> bool {
+    body["hold"] == true
+}
+
+#[test]
+fn a_claude_worker_save_survives_session_end_rotation_and_a_new_mcp() {
+    let server = save_server("0.1.20");
+    let env = Env::new("b10-survives", &server.url);
+    env.prompt("worker", ORCA_WORKER_PROMPT);
+    claude_save_hook(&env, "worker", "toolu_a", &[]);
+    env.run(
+        "SessionEnd",
+        &env.payload("worker", json!({"reason": "other"})),
+    );
+    rotate_token(&env, &server.url);
+    let mut fresh = mcp_for(&env, "claude-code", &[]);
+    for attempt in 0..2 {
+        let body = claude_save(
+            &server,
+            &mut fresh,
+            &format!("Keep the survivor notes {attempt}"),
+            "toolu_a",
+        )
+        .unwrap();
+        assert!(held(&body) && body["session_id"] == "worker", "{body}");
+    }
+}
+
+#[test]
+fn dev_index_files_change_nothing_and_019_state_still_holds() {
+    let server = save_server("0.1.20");
+    let env = Env::new("b10-dev-files", &server.url);
+    let state = env.state_dir();
+    std::fs::create_dir_all(&state).unwrap();
+    // A batch 9 development build left an overflow for this server.
+    let scope = &cairn_core::id::sha256_hex(&[&server.url, "", "claude-automated", ""])[..32];
+    std::fs::write(
+        state.join("claude-automated.json"),
+        json!({"entries": [], "overflow": {scope: now_secs() + 3600}}).to_string(),
+    )
+    .unwrap();
+    let mut mcps = HostMcps::new(&env);
+    let body = mcps
+        .save(
+            &env,
+            &server,
+            "codex",
+            "calm-codex",
+            "Count the calm dev crates",
+        )
+        .expect("an old development file refuses nothing");
+    assert!(body.get("hold").is_none(), "{body}");
+    // A 0.1.19 state file says the session is automated.
+    std::fs::write(
+        session_state_file(&env, &server.url, "codex", "old-worker"),
+        json!({"dirty": false, "worked": false, "generation": 0, "topics": [],
+               "capture_hashes": [], "topics_injected": 0, "automated": true, "saw_prompt": true})
+        .to_string(),
+    )
+    .unwrap();
+    hook_at(
+        &env,
+        &env.repo,
+        "codex",
+        "UserPromptSubmit",
+        "old-worker",
+        json!({"prompt": "Carry on with the task"}),
+        &[],
+    );
+    let body = mcps
+        .save(
+            &env,
+            &server,
+            "codex",
+            "old-worker",
+            "Keep the old worker notes",
+        )
+        .unwrap();
+    assert!(held(&body), "{body}");
+}
+
+#[test]
+fn a_claude_worker_with_damaged_state_and_an_old_mark_is_held() {
+    let server = save_server("0.1.20");
+    let env = Env::new("b10-damaged-old", &server.url);
+    let mut mcp = mcp_for(&env, "claude-code", &[]);
+    env.prompt("worker", ORCA_WORKER_PROMPT);
+    age_liveness(&env, 25 * 3600);
+    std::fs::write(
+        session_state_file(&env, &server.url, "claude", "worker"),
+        b"{not json",
+    )
+    .unwrap();
+    claude_save_hook(&env, "worker", "toolu_old", &[]);
+    let body = claude_save(&server, &mut mcp, "Keep the old worker notes", "toolu_old").unwrap();
+    assert!(held(&body) && body["session_id"] == "worker", "{body}");
+}
+
+#[test]
+fn an_evicted_ignored_worker_stays_refused_after_the_overflow_deadline() {
+    let server = save_server("0.1.20");
+    let env = Env::new("b10-evicted", &server.url);
+    let ignored = temp_dir("b10-evicted-ignored");
+    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
+    let mut claude = mcp_for(&env, "claude-code", &[]);
+    let mut mcps = HostMcps::new(&env);
+    for (agent, session) in [("claude", "evicted"), ("codex", "codex-evicted")] {
+        hook_at(
+            &env,
+            &ignored,
+            agent,
+            "UserPromptSubmit",
+            session,
+            json!({"prompt": ORCA_WORKER_PROMPT}),
+            &[],
+        );
+    }
+    flood_workers(&env, 4_096);
+    // Both workers moved to a normal folder.
+    hook_at(
+        &env,
+        &env.repo,
+        "claude",
+        "PreToolUse",
+        "evicted",
+        json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__cairn__memory_save",
+               "tool_use_id": "toolu_moved", "tool_input": {}}),
+        &[],
+    );
+    assert_eq!(
+        claude_save(
+            &server,
+            &mut claude,
+            "Keep the moved worker notes",
+            "toolu_moved"
+        ),
+        Err(IGNORED_SAVE.to_owned())
+    );
+    assert_eq!(
+        mcps.save(
+            &env,
+            &server,
+            "codex",
+            "codex-evicted",
+            "Keep the moved codex notes"
+        ),
+        Err(IGNORED_SAVE.to_owned())
+    );
+}
+
+#[test]
+fn a_resumed_ignored_worker_is_refused_whatever_the_clock_says() {
+    let server = save_server("0.1.20");
+    let env = Env::new("b10-resumed", &server.url);
+    let ignored = temp_dir("b10-resumed-ignored");
+    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
+    let mut mcp = mcp_for(&env, "claude-code", &[]);
+    hook_at(
+        &env,
+        &ignored,
+        "claude",
+        "UserPromptSubmit",
+        "resumed",
+        json!({"prompt": ORCA_WORKER_PROMPT}),
+        &[],
+    );
+    hook_at(
+        &env,
+        &ignored,
+        "claude",
+        "SessionEnd",
+        "resumed",
+        json!({"hook_event_name": "SessionEnd"}),
+        &[],
+    );
+    hook_at(
+        &env,
+        &env.repo,
+        "claude",
+        "UserPromptSubmit",
+        "resumed",
+        json!({"prompt": "Carry on with the task"}),
+        &[],
+    );
+    hook_at(
+        &env,
+        &env.repo,
+        "claude",
+        "PreToolUse",
+        "resumed",
+        json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__cairn__memory_save",
+               "tool_use_id": "toolu_resumed", "tool_input": {}}),
+        &[],
+    );
+    assert_eq!(
+        claude_save(
+            &server,
+            &mut mcp,
+            "Keep the resumed worker notes",
+            "toolu_resumed"
+        ),
+        Err(IGNORED_SAVE.to_owned())
+    );
+}
+
+#[test]
+fn damaged_session_state_does_not_change_a_save() {
+    let server = save_server("0.1.20");
+    let env = Env::new("b10-damaged-state", &server.url);
+    let mut mcps = HostMcps::new(&env);
+    for (session, prompt) in [
+        ("codex-worker", ORCA_WORKER_PROMPT),
+        ("codex-calm", "Save a note"),
+    ] {
+        hook_at(
+            &env,
+            &env.repo,
+            "codex",
+            "UserPromptSubmit",
+            session,
+            json!({"prompt": prompt}),
+            &[],
+        );
+        let state = session_state_file(&env, &server.url, "codex", session);
+        std::fs::write(&state, b"{not json").unwrap();
+        // A copy that a hook set aside appears between two saves.
+        std::fs::write(state.with_extension("json.damaged"), b"{old").unwrap();
+    }
+    for attempt in 0..2 {
+        let worker = mcps
+            .save(
+                &env,
+                &server,
+                "codex",
+                "codex-worker",
+                &format!("Keep the worker notes {attempt}"),
+            )
+            .unwrap();
+        assert!(held(&worker), "{worker}");
+        let calm = mcps
+            .save(
+                &env,
+                &server,
+                "codex",
+                "codex-calm",
+                &format!("Count the calm crates {attempt}"),
+            )
+            .expect("damaged session state is not save evidence");
+        assert!(calm.get("hold").is_none(), "{calm}");
+    }
+}
+
+#[test]
+fn a_first_hook_after_session_end_only_refuses_unlinked_saves() {
+    let server = save_server("0.1.20");
+    let env = Env::new("b10-late-hook", &server.url);
+    let mut mcp = mcp_for(&env, "claude-code", &[]);
+    env.run(
+        "SessionEnd",
+        &env.payload("late", json!({"reason": "other"})),
+    );
+    // Its delayed first automated hook arrives after the end.
+    env.prompt("late", ORCA_WORKER_PROMPT);
+    assert_eq!(
+        claude_save(
+            &server,
+            &mut mcp,
+            "Escape through an unknown id",
+            "toolu_unknown"
+        ),
+        Err(UNLINKED_SAVE.to_owned())
+    );
+    // A linked ordinary session still saves, and the worker's own save is held.
+    env.prompt("calm", "Save a note");
+    claude_save_hook(&env, "calm", "toolu_calm", &[]);
+    let calm = claude_save(&server, &mut mcp, "Review the calm invoices", "toolu_calm").unwrap();
+    assert!(calm.get("hold").is_none(), "{calm}");
+    claude_save_hook(&env, "late", "toolu_late", &[]);
+    let late = claude_save(
+        &server,
+        &mut mcp,
+        "Keep the late worker notes",
+        "toolu_late",
+    )
+    .unwrap();
+    assert!(held(&late), "{late}");
+    env.run(
+        "SessionEnd",
+        &env.payload("late", json!({"reason": "other"})),
+    );
+    assert!(
+        claude_save(
+            &server,
+            &mut mcp,
+            "Store receipts after the end",
+            "toolu_unknown"
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_second_damage_keeps_the_first_copy() {
+    let server = save_server("0.1.20");
+    let env = Env::new("b10-second-damage", &server.url);
+    let state = session_state_file(&env, &server.url, "claude", "damaged");
+    for text in ["{first", "{second"] {
+        std::fs::create_dir_all(env.state_dir()).unwrap();
+        std::fs::write(&state, text).unwrap();
+        env.prompt("damaged", "Carry on with the task");
+    }
+    let copies: Vec<String> = std::fs::read_dir(env.state_dir())
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".damaged"))
+        .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+        .collect();
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    assert!(copies.contains(&"{first".to_owned()) && copies.contains(&"{second".to_owned()));
+}
+
+#[test]
+fn five_thousand_workers_lose_nothing() {
+    let server = save_server("0.1.20");
+    let env = Env::new("b10-five-thousand", &server.url);
+    let ignored = temp_dir("b10-five-thousand-ignored");
+    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
+    let mut mcps = HostMcps::new(&env);
+    hook_at(
+        &env,
+        &ignored,
+        "codex",
+        "UserPromptSubmit",
+        "first",
+        json!({"prompt": ORCA_WORKER_PROMPT}),
+        &[],
+    );
+    flood_workers(&env, 5_000);
+    assert_eq!(
+        mcps.save(
+            &env,
+            &server,
+            "codex",
+            "first",
+            "Keep the first worker notes"
+        ),
+        Err(IGNORED_SAVE.to_owned())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_worker_record_refuses_and_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = save_server("0.1.20");
+    let env = Env::new("b10-unreadable", &server.url);
+    let workers = env.state_dir().join("worker");
+    std::fs::create_dir_all(&workers).unwrap();
+    std::fs::File::create(workers.join("keep.auto")).unwrap();
+    std::fs::set_permissions(&workers, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let mut mcps = HostMcps::new(&env);
+    let refused = mcps.save(&env, &server, "codex", "any", "Count the unreadable crates");
+    let mode = std::fs::metadata(&workers).unwrap().permissions().mode() & 0o777;
+    std::fs::set_permissions(&workers, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let error = refused.unwrap_err();
+    assert!(
+        error.contains("could not read its local save records"),
+        "{error}"
+    );
+    assert_eq!(mode, 0o000, "the folder was changed");
+    assert!(workers.join("keep.auto").exists());
+}
+
+#[test]
+fn a_claude_link_older_than_ten_minutes_still_links() {
+    let server = save_server("0.1.20");
+    let env = Env::new("b10-old-link", &server.url);
+    let mut mcp = mcp_for(&env, "claude-code", &[]);
+    env.prompt("worker", ORCA_WORKER_PROMPT);
+    claude_save_hook(&env, "worker", "toolu_slow", &[]);
+    age_calls(&env, 11 * 60);
+    let body = claude_save(
+        &server,
+        &mut mcp,
+        "Keep the slow worker notes",
+        "toolu_slow",
+    )
+    .unwrap();
+    assert!(held(&body) && body["session_id"] == "worker", "{body}");
 }
