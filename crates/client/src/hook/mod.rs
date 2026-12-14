@@ -156,6 +156,8 @@ fn guard_native_memory(payload: &Payload, tool: &event::Tool<'_>) {
 }
 
 fn session(options: &Options) -> Result<(), String> {
+    // When this event started, for ordering it against the same session's other events.
+    let started = now_seconds();
     let raw = std::io::read_to_string(std::io::stdin()).map_err(|_| "cannot read hook input")?;
     let mut payload = Payload::parse(&raw)?;
     if options.agent == "hermes" {
@@ -218,7 +220,15 @@ fn session(options: &Options) -> Result<(), String> {
     let top = local.then(|| git::top_level(&cwd)).flatten();
     let ignored = local && git::ignored(&cwd, top.as_deref());
     if options.agent == "claude" && (claude_save || ignored) {
-        note_claude_automation(&config, &path, options, &payload, claude_save, ignored)?;
+        note_claude_automation(
+            &config,
+            &path,
+            options,
+            &payload,
+            claude_save,
+            ignored,
+            started,
+        )?;
     }
     if claude_save || ignored {
         return Ok(());
@@ -249,6 +259,7 @@ fn session(options: &Options) -> Result<(), String> {
         chat,
         key,
         session_id,
+        started,
         cwd,
         top,
         context: OnceCell::new(),
@@ -335,13 +346,14 @@ fn note_claude_automation(
     payload: &Payload,
     claude_save: bool,
     ignored: bool,
+    started: i64,
 ) -> Result<(), String> {
     let Some(session_id) = payload.session_id() else {
         return Ok(());
     };
-    let now = now_seconds();
+    let now = started;
     if options.event == "SessionEnd" {
-        return state::clear_claude_automated(config, session_id);
+        return state::clear_claude_automated(config, session_id, started);
     }
     let key = state::key(&config.url, &config.token, &options.agent, session_id);
     let state_dir = config_path
@@ -351,6 +363,8 @@ fn note_claude_automation(
     let automated = Hook::env_automated()
         || state::session_automated(&state_dir, &key)
         || state::claude_session_marked(config, session_id, now)?
+        // The mark list was full and dropped a live mark: a session here may be that one.
+        || (ignored && state::claude_marks_overflowed(config, now)?)
         || (ignored
             && options.event == "UserPromptSubmit"
             && payload
@@ -450,6 +464,8 @@ struct Hook<'a> {
     chat: Option<ChatContext>,
     key: String,
     session_id: String,
+    /// When this hook run started.
+    started: i64,
     cwd: PathBuf,
     /// The checkout's top folder and work context, read from git once per hook run.
     top: Option<PathBuf>,
@@ -470,7 +486,7 @@ impl Hook<'_> {
             && self.event != "SessionEnd"
             && (Self::env_automated() || state::session_automated(&self.state_dir(), &self.key))
             && let Err(message) =
-                state::mark_claude_automated(&self.config, &self.session_id, now_seconds())
+                state::mark_claude_automated(&self.config, &self.session_id, self.started)
         {
             eprintln!("cairn hook: {message}");
         }
@@ -1683,7 +1699,8 @@ impl Hook<'_> {
 
     fn end(&self) -> Option<String> {
         if self.agent == "claude"
-            && let Err(message) = state::clear_claude_automated(&self.config, &self.session_id)
+            && let Err(message) =
+                state::clear_claude_automated(&self.config, &self.session_id, self.started)
         {
             eprintln!("cairn hook: {message}");
         }

@@ -19,7 +19,7 @@ const STALE: Duration = Duration::from_secs(7 * 86_400);
 const LOCK_STALE: Duration = Duration::from_secs(86_400);
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 const SAVE_CALLS_KEY: &str = "claude-save-calls";
-const SAVE_CALLS_MAX: usize = 64;
+const SAVE_CALLS_MAX: usize = 256;
 const SAVE_CALL_SECONDS: i64 = 600;
 const AUTOMATED_KEY: &str = "claude-automated";
 const AUTOMATED_MAX: usize = 256;
@@ -52,7 +52,61 @@ struct AutomatedMark {
     /// Server and credential, so a lookup finds only its own.
     scope: String,
     key: String,
+    /// The newest hook event of the session that was applied.
     seen_at: i64,
+    /// `SessionEnd` ran at `seen_at`: a tombstone, so a hook that started earlier cannot recreate
+    /// the mark. It expires like a mark.
+    #[serde(default)]
+    ended: bool,
+}
+
+/// A shared index file: a bounded list, and until when it may have forgotten a live entry.
+#[derive(Serialize, Deserialize)]
+struct Index<T> {
+    entries: Vec<T>,
+    /// A full list dropped a live entry that would have lasted until this time. A lookup that
+    /// finds nothing cannot be trusted before then.
+    #[serde(default)]
+    overflow_until: i64,
+}
+
+impl<T> Default for Index<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            overflow_until: 0,
+        }
+    }
+}
+
+/// An index file as stored: the current shape, or the bare list an earlier build wrote.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Stored<T> {
+    Index(Index<T>),
+    List(Vec<T>),
+}
+
+impl<T> Index<T> {
+    /// Appends `entry`. When the list is full, a finished entry goes first, else the oldest. A
+    /// dropped entry that was still live (`lasts_until`) is remembered in `overflow_until`.
+    fn push_bounded(&mut self, entry: T, max: usize, lasts_until: impl Fn(&T) -> Option<i64>) {
+        while self.entries.len() >= max {
+            let at = self
+                .entries
+                .iter()
+                .position(|entry| lasts_until(entry).is_none())
+                .unwrap_or(0);
+            if let Some(until) = lasts_until(&self.entries.remove(at)) {
+                self.overflow_until = self.overflow_until.max(until);
+            }
+        }
+        self.entries.push(entry);
+    }
+}
+
+fn mark_lasts_until(mark: &AutomatedMark) -> Option<i64> {
+    (!mark.ended).then_some(mark.seen_at + AUTOMATED_SECONDS)
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -223,7 +277,7 @@ fn edit_index<T: Serialize + DeserializeOwned>(
     dir: &Path,
     name: &str,
     description: &str,
-    edit: impl FnOnce(&mut Vec<T>),
+    edit: impl FnOnce(&mut Index<T>),
 ) -> Result<(), String> {
     let _lock = lock_state(dir, &format!("{name}.lock"), description)?;
     let path = dir.join(format!("{name}.json"));
@@ -235,11 +289,18 @@ fn edit_index<T: Serialize + DeserializeOwned>(
 
 /// A missing file is an empty list. A file that cannot be read or parsed is an error, so no
 /// caller treats damaged state as empty and no writer replaces it.
-fn read_index<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, String> {
+fn read_index<T: DeserializeOwned>(path: &Path) -> Result<Index<T>, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     match fs::read(path) {
-        Ok(body) => serde_json::from_slice(&body).map_err(|_| format!("{name} is malformed")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Ok(body) => match serde_json::from_slice(&body) {
+            Ok(Stored::Index(index)) => Ok(index),
+            Ok(Stored::List(entries)) => Ok(Index {
+                entries,
+                overflow_until: 0,
+            }),
+            Err(_) => Err(format!("{name} is malformed")),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Index::default()),
         Err(error) => Err(format!("{name} cannot be read: {error}")),
     }
 }
@@ -265,20 +326,27 @@ pub(crate) fn record_claude_save(
         &dir,
         SAVE_CALLS_KEY,
         "hook save index",
-        |calls: &mut Vec<SaveCall>| {
-            calls.retain(|call| call.recorded_at > now - SAVE_CALL_SECONDS);
-            let earlier = calls.iter().find(|call| call.key == key);
-            let ambiguous =
-                earlier.is_some_and(|call| call.ambiguous || call.session_id != session_id);
+        |index: &mut Index<SaveCall>| {
+            index
+                .entries
+                .retain(|call| call.recorded_at > now - SAVE_CALL_SECONDS);
+            let earlier = index.entries.iter().find(|call| call.key == key);
+            // A full index may have dropped a live entry for this id: it cannot be told apart
+            // from another session's, so it links to nothing.
+            let ambiguous = earlier.map_or(index.overflow_until > now, |call| {
+                call.ambiguous || call.session_id != session_id
+            });
             let ignored = ignored_automated || earlier.is_some_and(|call| call.ignored);
-            calls.retain(|call| call.key != key);
-            calls.drain(..(calls.len() + 1).saturating_sub(SAVE_CALLS_MAX));
-            calls.push(SaveCall {
+            index.entries.retain(|call| call.key != key);
+            let call = SaveCall {
                 key,
                 session_id: session_id.to_owned(),
                 recorded_at: now,
                 ambiguous,
                 ignored,
+            };
+            index.push_bounded(call, SAVE_CALLS_MAX, |call| {
+                Some(call.recorded_at + SAVE_CALL_SECONDS)
             });
         },
     )
@@ -296,6 +364,7 @@ pub(crate) fn claude_save_link(
     let path = dir.join(format!("{SAVE_CALLS_KEY}.json"));
     let key = key(&config.url, &config.token, "claude-save", tool_use_id);
     Ok(read_index::<SaveCall>(&path)?
+        .entries
         .into_iter()
         .find(|call| {
             call.key == key
@@ -335,20 +404,36 @@ pub(crate) fn mark_claude_automated(
         &dir,
         AUTOMATED_KEY,
         "hook automated marks",
-        |marks: &mut Vec<AutomatedMark>| {
-            marks.retain(|mark| mark.key != key && mark.seen_at > now - AUTOMATED_SECONDS);
-            marks.drain(..(marks.len() + 1).saturating_sub(AUTOMATED_MAX));
-            marks.push(AutomatedMark {
+        |index: &mut Index<AutomatedMark>| {
+            // An event older than what the mark already has is stale; one at the moment of a
+            // finished session's end started before it.
+            if index.entries.iter().any(|mark| {
+                mark.key == key && (mark.seen_at > now || (mark.ended && mark.seen_at == now))
+            }) {
+                return;
+            }
+            index
+                .entries
+                .retain(|mark| mark.key != key && mark.seen_at > now - AUTOMATED_SECONDS);
+            let mark = AutomatedMark {
                 scope,
                 key,
                 seen_at: now,
-            });
+                ended: false,
+            };
+            index.push_bounded(mark, AUTOMATED_MAX, mark_lasts_until);
         },
     )
 }
 
-/// The session ended: its mark goes with it.
-pub(crate) fn clear_claude_automated(config: &Config, session_id: &str) -> Result<(), String> {
+/// The session ended at `now`: its mark becomes a tombstone, so a hook that started earlier
+/// cannot bring the mark back. A session with no mark leaves nothing behind. An event newer
+/// than `now` means the session went on, and nothing changes.
+pub(crate) fn clear_claude_automated(
+    config: &Config,
+    session_id: &str,
+    now: i64,
+) -> Result<(), String> {
     let Some(dir) = state_dir(config) else {
         return Ok(());
     };
@@ -356,11 +441,28 @@ pub(crate) fn clear_claude_automated(config: &Config, session_id: &str) -> Resul
         return Ok(());
     }
     let key = key(&config.url, &config.token, AUTOMATED_KEY, session_id);
+    let scope = automated_scope(config);
     edit_index(
         &dir,
         AUTOMATED_KEY,
         "hook automated marks",
-        |marks: &mut Vec<AutomatedMark>| marks.retain(|mark| mark.key != key),
+        |index: &mut Index<AutomatedMark>| {
+            let Some(at) = index.entries.iter().position(|mark| mark.key == key) else {
+                return;
+            };
+            let old = index.entries.remove(at);
+            if !old.ended && old.seen_at > now {
+                index.entries.insert(at, old);
+                return;
+            }
+            let tombstone = AutomatedMark {
+                scope,
+                key,
+                seen_at: now.max(old.seen_at),
+                ended: true,
+            };
+            index.push_bounded(tombstone, AUTOMATED_MAX, mark_lasts_until);
+        },
     )
 }
 
@@ -370,10 +472,23 @@ pub(crate) fn claude_automation_active(config: &Config, now: i64) -> Result<bool
         return Ok(false);
     };
     let scope = automated_scope(config);
+    let index = read_index::<AutomatedMark>(&dir.join(format!("{AUTOMATED_KEY}.json")))?;
+    // A full list that dropped a live mark counts as an active session until that mark's day is over.
+    Ok(index.overflow_until > now
+        || index.entries.iter().any(|mark| {
+            mark.scope == scope && !mark.ended && mark.seen_at > now - AUTOMATED_SECONDS
+        }))
+}
+
+/// The mark list is full and dropped a live mark that has not yet expired. A session with no
+/// mark may then be one whose mark was dropped.
+pub(crate) fn claude_marks_overflowed(config: &Config, now: i64) -> Result<bool, String> {
+    let Some(dir) = state_dir(config) else {
+        return Ok(false);
+    };
     Ok(
-        read_index::<AutomatedMark>(&dir.join(format!("{AUTOMATED_KEY}.json")))?
-            .iter()
-            .any(|mark| mark.scope == scope && mark.seen_at > now - AUTOMATED_SECONDS),
+        read_index::<AutomatedMark>(&dir.join(format!("{AUTOMATED_KEY}.json")))?.overflow_until
+            > now,
     )
 }
 
@@ -389,8 +504,9 @@ pub(crate) fn claude_session_marked(
     let key = key(&config.url, &config.token, AUTOMATED_KEY, session_id);
     Ok(
         read_index::<AutomatedMark>(&dir.join(format!("{AUTOMATED_KEY}.json")))?
+            .entries
             .iter()
-            .any(|mark| mark.key == key && mark.seen_at > now - AUTOMATED_SECONDS),
+            .any(|mark| mark.key == key && !mark.ended && mark.seen_at > now - AUTOMATED_SECONDS),
     )
 }
 
@@ -545,8 +661,8 @@ pub fn sweep(dir: &Path) {
 /// next sweep.
 fn prune_index<T: Serialize + DeserializeOwned>(dir: &Path, name: &str, keep: impl Fn(&T) -> bool) {
     if dir.join(format!("{name}.json")).exists() {
-        let _ = edit_index(dir, name, "hook index", |entries: &mut Vec<T>| {
-            entries.retain(&keep);
+        let _ = edit_index(dir, name, "hook index", |index: &mut Index<T>| {
+            index.entries.retain(&keep);
         });
     }
 }
@@ -798,9 +914,9 @@ mod tests {
         assert!(!claude_automation_active(&config, now + 100 + AUTOMATED_SECONDS).unwrap());
         // SessionEnd clears only that session.
         mark_claude_automated(&config, "second", now + 200).unwrap();
-        clear_claude_automated(&config, "worker").unwrap();
+        clear_claude_automated(&config, "worker", now + 200).unwrap();
         assert!(claude_automation_active(&config, now + 201).unwrap());
-        clear_claude_automated(&config, "second").unwrap();
+        clear_claude_automated(&config, "second", now + 200).unwrap();
         assert!(!claude_automation_active(&config, now + 201).unwrap());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -819,7 +935,10 @@ mod tests {
         let state = dir.join("hook-state");
         let count = |name: &str| {
             let body = fs::read(state.join(name)).unwrap();
-            serde_json::from_slice::<Vec<Value>>(&body).unwrap().len()
+            serde_json::from_slice::<Value>(&body).unwrap()["entries"]
+                .as_array()
+                .unwrap()
+                .len()
         };
         assert_eq!(count("claude-automated.json"), AUTOMATED_MAX);
         assert_eq!(count("claude-save-calls.json"), SAVE_CALLS_MAX);
@@ -868,7 +987,10 @@ mod tests {
         assert!(!claude_automation_active(&config, now + AUTOMATED_SECONDS).unwrap());
         let json = |name: &str| {
             let body = fs::read(state.join(name)).unwrap();
-            serde_json::from_slice::<Vec<Value>>(&body).unwrap().len()
+            serde_json::from_slice::<Value>(&body).unwrap()["entries"]
+                .as_array()
+                .unwrap()
+                .len()
         };
         assert_eq!(
             json("claude-save-calls.json"),
@@ -899,7 +1021,7 @@ mod tests {
                 claude_automation_active(&config, now).is_err(),
                 claude_session_marked(&config, "worker", now).is_err(),
                 mark_claude_automated(&config, "other", now).is_err(),
-                clear_claude_automated(&config, "worker").is_err(),
+                clear_claude_automated(&config, "worker", now).is_err(),
                 claude_save_link(&config, "toolu_1", now).is_err(),
                 record_claude_save(&config, "toolu_2", "worker", false, now).is_err(),
             ]
@@ -933,6 +1055,81 @@ mod tests {
             fs::write(&path, good).unwrap();
         }
         assert_eq!(failures(), [false; 6]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_end_leaves_a_tombstone_and_events_keep_their_order() {
+        let dir = dir("tombstone");
+        let config = config_in(&dir, "token");
+        let now = 3_000_000;
+        let marked = |at: i64| claude_session_marked(&config, "worker", at).unwrap();
+        mark_claude_automated(&config, "worker", now).unwrap();
+        // The SessionEnd hook runs; a refresh that started before it only now takes the lock.
+        clear_claude_automated(&config, "worker", now + 10).unwrap();
+        mark_claude_automated(&config, "worker", now + 5).unwrap();
+        assert!(!marked(now + 11), "a late refresh brought the mark back");
+        // One that started in the same second as the end is not later than it.
+        mark_claude_automated(&config, "worker", now + 10).unwrap();
+        assert!(!marked(now + 11));
+        // A tombstone is not a live session, and a resumed session marks it again.
+        assert!(!claude_automation_active(&config, now + 11).unwrap());
+        mark_claude_automated(&config, "worker", now + 20).unwrap();
+        assert!(marked(now + 21));
+        // A refresh that started earlier never lowers the newest time, and an end that started
+        // before a newer event does not end the session.
+        mark_claude_automated(&config, "worker", now + 15).unwrap();
+        clear_claude_automated(&config, "worker", now + 18).unwrap();
+        assert!(marked(now + 21), "an older end ended a newer session");
+        assert!(marked(now + 20 + AUTOMATED_SECONDS - 1));
+        assert!(!marked(now + 20 + AUTOMATED_SECONDS));
+        // A session that never had a mark leaves no tombstone behind.
+        clear_claude_automated(&config, "never", now + 30).unwrap();
+        let state = dir.join("hook-state/claude-automated.json");
+        let body: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+        assert_eq!(body["entries"].as_array().unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_full_list_keeps_an_overflow_indicator_until_the_dropped_entries_expire() {
+        let dir = dir("overflow");
+        let config = config_in(&dir, "token");
+        let now = 4_000_000;
+        assert!(!claude_marks_overflowed(&config, now).unwrap());
+        mark_claude_automated(&config, "first", now).unwrap();
+        for index in 0..AUTOMATED_MAX {
+            mark_claude_automated(&config, &format!("s{index}"), now + 1).unwrap();
+        }
+        // "first" was dropped to make room, but a session may still be that one.
+        assert!(!claude_session_marked(&config, "first", now + 2).unwrap());
+        assert!(claude_marks_overflowed(&config, now + 2).unwrap());
+        assert!(claude_marks_overflowed(&config, now + AUTOMATED_SECONDS - 1).unwrap());
+        assert!(!claude_marks_overflowed(&config, now + AUTOMATED_SECONDS).unwrap());
+        // Finished sessions go first and leave no indicator.
+        let other = config_in(&dir.join("calm"), "token");
+        for index in 0..AUTOMATED_MAX {
+            mark_claude_automated(&other, &format!("s{index}"), now).unwrap();
+        }
+        clear_claude_automated(&other, "s3", now + 1).unwrap();
+        mark_claude_automated(&other, "extra", now + 2).unwrap();
+        assert!(!claude_marks_overflowed(&other, now + 3).unwrap());
+        assert!(claude_session_marked(&other, "s0", now + 3).unwrap());
+        // The save index: a duplicate of a dropped id is ambiguous, not linked.
+        for index in 0..SAVE_CALLS_MAX {
+            record_claude_save(&config, &format!("t{index}"), "worker", false, now).unwrap();
+        }
+        record_claude_save(&config, "toolu_dup", "normal", false, now + 1).unwrap();
+        record_claude_save(&config, "t0", "normal", false, now + 2).unwrap();
+        assert_eq!(
+            claude_save_link(&config, "t0", now + 3).unwrap(),
+            SaveLink::Unlinked,
+            "t0 was dropped and another session recorded it"
+        );
+        assert_eq!(
+            claude_save_link(&config, "t5", now + 3).unwrap(),
+            SaveLink::Session("worker".to_owned())
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

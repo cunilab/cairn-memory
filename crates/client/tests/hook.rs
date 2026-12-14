@@ -7577,3 +7577,139 @@ fn a_damaged_local_index_is_kept_and_stops_a_claude_save_with_a_retryable_error(
     let (is_error, text) = try_save(&mut mcp, "toolu_none");
     assert!(!is_error, "{text}");
 }
+
+/// The entries of a shared index, whether it is a bare list or has an `entries` member.
+fn index_entries(path: &Path) -> Vec<Value> {
+    match serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap() {
+        Value::Array(entries) => entries,
+        other => other["entries"].as_array().unwrap().clone(),
+    }
+}
+
+/// Adds entries after the ones already there, in the file's own shape.
+fn append_entries(path: &Path, extra: Vec<Value>) {
+    let mut value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    match &mut value {
+        Value::Array(entries) => entries.extend(extra),
+        other => other["entries"].as_array_mut().unwrap().extend(extra),
+    }
+    std::fs::write(path, value.to_string()).unwrap();
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// A save through MCP for a Claude tool-use id: the request body that was sent, or the refusal.
+fn claude_save(server: &Fake, mcp: &mut Mcp, title: &str, id: &str) -> Result<Value, String> {
+    let before = server.to("remember").len();
+    let response = mcp.request(
+        "tools/call",
+        json!({"name": "memory_save", "arguments": save_arguments(title, json!({})),
+               "_meta": {"claudecode/toolUseId": id}}),
+    );
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    if response["result"]["isError"] == true {
+        assert_eq!(
+            server.to("remember").len(),
+            before,
+            "a refusal sent a request"
+        );
+        return Err(text.to_owned());
+    }
+    Ok(server.to("remember").pop().unwrap().body)
+}
+
+#[test]
+fn a_full_mark_index_still_refuses_an_evicted_ignored_worker_and_a_full_save_index_keeps_duplicates_ambiguous()
+ {
+    let server = save_server("0.1.20");
+    let env = Env::new("index-pressure", &server.url);
+    let ignored = temp_dir("index-pressure-ignored");
+    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
+    let mut mcp = mcp_for(&env, "claude-code", &[]);
+    let hook_in = |cwd: &Path, event: &str, session: &str, extra: Value, envs: &[(&str, &str)]| {
+        let mut payload = json!({"session_id": session, "cwd": cwd});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut command = command(&env.home);
+        command
+            .current_dir(cwd)
+            .args(["hook", event, "--agent", "claude", "--config"])
+            .arg(env.config());
+        command.envs(envs.iter().copied());
+        let output = with_stdin(&mut command, &payload.to_string());
+        assert!(output.status.success(), "{}", stderr(&output));
+    };
+    let save_call = |cwd: &Path, session: &str, id: &str, envs: &[(&str, &str)]| {
+        hook_in(
+            cwd,
+            "PreToolUse",
+            session,
+            json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__cairn__memory_save",
+                   "tool_use_id": id, "tool_input": {}}),
+            envs,
+        );
+    };
+    let state = env.state_dir();
+    let now = now_secs();
+
+    // An ignored worker's mark is the oldest of 256 live marks; one more session displaces it.
+    hook_in(
+        &ignored,
+        "UserPromptSubmit",
+        "evicted",
+        json!({"prompt": ORCA_WORKER_PROMPT}),
+        &[],
+    );
+    append_entries(
+        &state.join("claude-automated.json"),
+        (0..255)
+            .map(|index| json!({"scope": "other", "key": format!("seed-{index}"), "seen_at": now}))
+            .collect(),
+    );
+    save_call(
+        &ignored,
+        "newcomer",
+        "toolu_new",
+        &[("CAIRN_SESSION_ORIGIN", "automation")],
+    );
+    assert_eq!(
+        index_entries(&state.join("claude-automated.json")).len(),
+        256
+    );
+    // The worker's later save has no preamble to recognise, but the displaced mark is not forgotten.
+    save_call(&ignored, "evicted", "toolu_evicted", &[]);
+    assert_eq!(
+        claude_save(
+            &server,
+            &mut mcp,
+            "Keep the evicted worker notes",
+            "toolu_evicted"
+        ),
+        Err(IGNORED_SAVE.to_owned())
+    );
+
+    // A normal session and a worker use one tool-use id; the index is full in between.
+    let dir = env.repo.clone();
+    env.prompt("worker", ORCA_WORKER_PROMPT);
+    save_call(&dir, "worker", "toolu_dup", &[]);
+    append_entries(
+        &state.join("claude-save-calls.json"),
+        (0..300)
+            .map(|index| json!({"key": format!("seed-{index}"), "session_id": "s", "recorded_at": now}))
+            .collect(),
+    );
+    env.prompt("normal", "Save a note");
+    save_call(&dir, "normal", "toolu_other", &[]);
+    save_call(&dir, "normal", "toolu_dup", &[]);
+    assert_eq!(
+        claude_save(&server, &mut mcp, "Share the duplicate id", "toolu_dup"),
+        Err(UNLINKED_SAVE.to_owned())
+    );
+}
