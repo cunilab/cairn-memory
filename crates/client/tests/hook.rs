@@ -8082,3 +8082,43 @@ fn the_cli_drops_a_session_id_and_a_hold_written_in_the_record() {
         "{body}"
     );
 }
+
+#[test]
+fn the_longest_project_name_wins_when_one_name_contains_another() {
+    for reversed in [false, true] {
+        let mut projects = vec![
+            json!({"id": "proj_short", "name": "E2E Claude", "about": "Short."}),
+            json!({"id": "proj_long", "name": "E2E Claude Q10 Other", "about": "Long."}),
+        ];
+        if reversed {
+            projects.reverse();
+        }
+        let server = fake_with(move |_, request| {
+            if request.path.ends_with("/brief") {
+                return (
+                    200,
+                    json!({"brief": "BRIEF", "projects": projects}).to_string(),
+                );
+            }
+            default_reply(request)
+        });
+        let env = Env::new("longest-name", &server.url);
+        let shown = |session: &str, text: &str| {
+            env.run("SessionStart", &env.payload(session, json!({})));
+            env.prompt(session, "hello");
+            injected(&env.prompt(session, text)).unwrap_or_default()
+        };
+        let card = shown("long", "please check E2E Claude Q10 Other again");
+        assert!(
+            card.starts_with("Cairn project \"E2E Claude Q10 Other\"")
+                && card.contains("proj_long"),
+            "reversed {reversed}: {card}"
+        );
+        let card = shown("short", "please check E2E Claude again");
+        assert!(
+            card.starts_with("Cairn project \"E2E Claude\":") && card.contains("proj_short"),
+            "reversed {reversed}: {card}"
+        );
+    }
+}
+

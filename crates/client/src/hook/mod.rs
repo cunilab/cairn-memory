@@ -1118,12 +1118,14 @@ impl Hook<'_> {
             if s.named.len() >= inject::NAME_CARDS_PER_SESSION {
                 return None;
             }
+            // The most specific name wins when one contains another; a tie keeps the list order.
             let project = s
                 .projects
                 .iter()
-                .find(|project| {
+                .filter(|project| {
                     !s.named.contains(&project.name) && names_word(text, &project.name)
-                })?
+                })
+                .min_by_key(|project| std::cmp::Reverse(project.name.len()))?
                 .clone();
             s.named.push(project.name.clone());
             Some(inject::project_card(
