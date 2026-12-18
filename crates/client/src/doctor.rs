@@ -52,8 +52,19 @@ pub fn run(home: &Path) -> Vec<Check> {
         }
         Err(error) => checks.push(check("fail", "server", error.to_string())),
     }
+    checks.push(match env::var_os("CAIRN_SESSION_ORIGIN") {
+        Some(mark) if mark == "automation" => {
+            check("ok", "automation", "worker launcher mark is set")
+        }
+        Some(_) => check("warn", "automation", "launcher mark must be automation"),
+        None => check(
+            "ok",
+            "automation",
+            "launcher mark is unset for this process",
+        ),
+    });
     checks.push(project_check());
-    checks.extend(agent_checks(home));
+    checks.extend(agent_checks(home, &path));
     checks
 }
 
@@ -146,7 +157,7 @@ fn project_check() -> Check {
 }
 
 /// Check MCP and hooks for detected agents, and instruction drift for Cairn-managed installs.
-fn agent_checks(home: &Path) -> Vec<Check> {
+fn agent_checks(home: &Path, config: &Path) -> Vec<Check> {
     let dir = |var: &str, default: PathBuf| {
         env::var_os(var)
             .filter(|value| !value.is_empty())
@@ -269,9 +280,13 @@ fn agent_checks(home: &Path) -> Vec<Check> {
                     .as_ref()
                     .ok()
                     .filter(|_| *agent == "claude")
-                    .map(|_| setup::claude::repair_save_matcher(hook));
+                    .map(|_| setup::claude::repair_save_matcher(hook, home, config));
                 match repair {
-                    Some(Ok(true)) => check("ok", "hooks", "Claude Code save hook repaired"),
+                    Some(Ok(true)) => check(
+                        "ok",
+                        "hooks",
+                        "Claude Code save hook repaired. Restart Claude Code to load it.",
+                    ),
                     Some(Err(error)) => check(
                         "warn",
                         "hooks",
