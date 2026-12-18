@@ -8724,6 +8724,61 @@ fn five_thousand_workers_lose_nothing() {
 
 #[cfg(unix)]
 #[test]
+fn a_claude_worker_with_an_unwritable_record_cannot_save() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = save_server("0.1.20");
+    let env = Env::new("b11-unwritable", &server.url);
+    let workers = env.state_dir().join("worker");
+    std::fs::create_dir_all(&workers).unwrap();
+    claude_save_hook(&env, "worker", "toolu_existing", &[]);
+    std::fs::set_permissions(&workers, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let mut mcp = mcp_for(&env, "claude-code", &[]);
+    let saves = ["toolu_new", "toolu_existing"].map(|id| {
+        let hook = hook_at(
+            &env,
+            &env.repo,
+            "claude",
+            "PreToolUse",
+            "worker",
+            json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__cairn__memory_save",
+                   "tool_use_id": id, "tool_input": {}}),
+            &[("CAIRN_SESSION_ORIGIN", "automation")],
+        );
+        assert!(
+            stderr(&hook).contains("cannot be written"),
+            "{}",
+            stderr(&hook)
+        );
+        claude_save(&server, &mut mcp, "Keep worker notes", id)
+    });
+    std::fs::set_permissions(&workers, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        saves,
+        [Err(UNLINKED_SAVE.to_owned()), Err(UNLINKED_SAVE.to_owned())]
+    );
+    assert!(server.to("remember").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_claude_normal_session_can_save_with_an_unwritable_worker_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = save_server("0.1.20");
+    let env = Env::new("b11-unwritable-normal", &server.url);
+    let workers = env.state_dir().join("worker");
+    std::fs::create_dir_all(&workers).unwrap();
+    std::fs::set_permissions(&workers, std::fs::Permissions::from_mode(0o500)).unwrap();
+    claude_save_hook(&env, "normal", "toolu_normal", &[]);
+    let mut mcp = mcp_for(&env, "claude-code", &[]);
+    let save = claude_save(&server, &mut mcp, "Keep ordinary notes", "toolu_normal");
+    std::fs::set_permissions(&workers, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let body = save.unwrap();
+    assert_eq!(body["session_id"], "normal");
+    assert!(body.get("hold").is_none(), "{body}");
+}
+
+#[cfg(unix)]
+#[test]
 fn an_unreadable_worker_record_refuses_and_is_left_alone() {
     use std::os::unix::fs::PermissionsExt;
     let server = save_server("0.1.20");

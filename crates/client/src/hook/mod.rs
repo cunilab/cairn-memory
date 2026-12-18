@@ -376,13 +376,22 @@ fn note_session_automation(
             && payload
                 .prompt_text()
                 .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT)));
-    if automated {
-        state::note_worker(config, agent, session_id, ignored)?;
-    }
+    let record = if automated {
+        state::note_worker(config, agent, session_id, ignored)
+    } else {
+        Ok(())
+    };
     if claude_save && let Some(tool_use_id) = payload.tool_use_id() {
-        state::record_claude_call(config, tool_use_id, session_id)?;
+        if record.is_err() {
+            // A linked save could see a missing worker record and treat the call as ordinary.
+            if let Err(message) = state::mark_claude_call_ambiguous(config, tool_use_id) {
+                eprintln!("cairn hook: {message}");
+            }
+        } else {
+            state::record_claude_call(config, tool_use_id, session_id)?;
+        }
     }
-    Ok(())
+    record
 }
 
 /// A Hermes memory-provider tool call: the MCP tool of the same name, run in the session's folder

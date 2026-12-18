@@ -250,7 +250,7 @@ fn call_path(dir: &Path, tool_use_id: &str) -> PathBuf {
 
 /// This session of host `agent` is automated. Adds `.auto`, and `.ignored` when the event came in
 /// a `.cairnignore` folder, which the server never saw. A Claude Code session also touches its
-/// liveness file.
+/// liveness file even if the worker record cannot be written.
 pub(crate) fn note_worker(
     config: &Config,
     agent: &str,
@@ -266,20 +266,19 @@ pub(crate) fn note_worker(
             .map(drop)
             .map_err(|error| io_error(&path, "written", error))
     };
-    add("auto")?;
-    if ignored {
-        add("ignored")?;
-    }
+    let record = add("auto").and_then(|()| if ignored { add("ignored") } else { Ok(()) });
     if agent == "claude" {
         let path = live_path(config, &dir, session_id);
-        private_open(
+        if let Err(error) = private_open(
             &path,
             OpenOptions::new().write(true).create(true).truncate(false),
         )
         .and_then(|file| file.set_modified(SystemTime::now()))
-        .map_err(|error| io_error(&path, "written", error))?;
+        {
+            eprintln!("cairn hook: {}", io_error(&path, "written", error));
+        }
     }
-    Ok(())
+    record
 }
 
 /// A Claude Code session ended: it no longer counts as running. Its facts stay.
@@ -397,10 +396,19 @@ pub(crate) fn record_claude_call(
             .and_then(|()| file.sync_all())
             .map_err(written),
         None if read_call(&path).is_ok_and(|earlier| earlier == session_id) => Ok(()),
-        None => create_new(&path.with_extension("ambiguous"))
-            .map(drop)
-            .map_err(written),
+        None => mark_claude_call_ambiguous(config, tool_use_id),
     }
+}
+
+/// Makes a Claude call unlinked even when its link already exists.
+pub(crate) fn mark_claude_call_ambiguous(config: &Config, tool_use_id: &str) -> Result<(), String> {
+    let Some(dir) = state_dir(config).filter(|_| valid_session_id(tool_use_id)) else {
+        return Ok(());
+    };
+    let path = call_path(&dir, tool_use_id).with_extension("ambiguous");
+    create_new(&path)
+        .map(drop)
+        .map_err(|error| io_error(&path, "written", error))
 }
 
 /// The session that made this call. `None`: unknown or ambiguous. A link that cannot be read is
@@ -486,8 +494,8 @@ pub struct Locked {
 
 impl Locked {
     /// Waits up to a second for the lock. A file that cannot be read or parsed is moved aside to
-    /// `<key>.json.damaged`, never overwritten, and the session starts over empty: hook events
-    /// keep working, and `session_automated` reports the damage until the copy is removed.
+    /// `<key>.json.<milliseconds>.damaged`, and the session starts over empty so hook events keep
+    /// working. The separate worker record still provides save evidence.
     pub fn open(dir: &Path, key: &str) -> Result<Self, String> {
         let lock = lock_state(dir, &format!("{key}.lock"), "hook state")?;
         let path = dir.join(format!("{key}.json"));

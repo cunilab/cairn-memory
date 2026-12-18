@@ -43,7 +43,7 @@ flowchart LR
 
 ## Decisions and why
 
-- **Save provenance**. On a new memory, the server records the agent and client kind from User-Agent and the chat kind from work context. These values are reported by the authenticated device's Cairn client and carry no separate authentication. Repeated saves leave the original metadata in place. Both re-checks count Hermes saves that reported no chat kind as ambiguous and keep them hidden. The hidden-note re-check also keeps historical project notes hidden when their chat origin is unknown. A device’s last reported agent is for device health.
+- **Save provenance**. On a new memory, the server records the agent and client kind from User-Agent and the chat kind from work context. These values are reported by the authenticated device's Cairn client and carry no separate authentication. Repeated saves leave the original metadata in place. If a Claude Code save hook knows the session is automated and cannot write the worker record, it attempts to refresh liveness and mark the call ambiguous so the unlinked-save check can refuse it. Both re-checks count Hermes saves that reported no chat kind as ambiguous and keep them hidden. The hidden-note re-check also keeps historical project notes hidden when their chat origin is unknown. A device’s last reported agent is for device health.
 
 - **Single admin model**: The initial account created during bootstrap is the sole administrator.
 - **Project membership via file**: Possessing `.cairn/project.json` grants membership; Git remotes alone do not grant access.
