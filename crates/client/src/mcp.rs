@@ -47,7 +47,7 @@ pub(crate) fn host_save_hold(
 /// The local worker record could not be read: the save is stopped, not guessed.
 pub(crate) fn unreadable(detail: String) -> Error {
     Error::Input(format!(
-        "Cairn could not read its local save records ({detail}), so it cannot tell which session made this save. Remove the damaged file in the hook-state folder next to your Cairn config file, then retry the save."
+        "Cairn could not read its local save records ({detail}) and stopped the save. Check the reported problem in the hook-state folder next to your Cairn config file, then retry the save."
     ))
 }
 
