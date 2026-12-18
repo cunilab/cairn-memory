@@ -1,4 +1,4 @@
-//! `cairn doctor`: read-only health checks, one `ok|warn|fail  <check>  <detail>` line each.
+//! `cairn doctor`: local and server health checks, one `ok|warn|fail  <check>  <detail>` line each.
 
 use crate::{Client, Config, Error, claude_memory, project, selected_config_path, setup};
 use cairn_core::capture::redact_sensitive_content as redact;
@@ -43,7 +43,13 @@ pub fn run(home: &Path) -> Vec<Check> {
     };
     checks.push(config_check(&path));
     match Config::load() {
-        Ok(config) => checks.extend(server_checks(config)),
+        Ok(config) => {
+            checks.push(match crate::hook::state::probe_worker(&config) {
+                Ok(dir) => check("ok", "worker-state", redact(&dir.display().to_string())),
+                Err(error) => check("fail", "worker-state", redact(&error)),
+            });
+            checks.extend(server_checks(config));
+        }
         Err(error) => checks.push(check("fail", "server", error.to_string())),
     }
     checks.push(project_check());

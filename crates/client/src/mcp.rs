@@ -20,7 +20,7 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 const BRIEF_TIMEOUT: Duration = Duration::from_secs(1);
 pub(crate) const IGNORED_SAVE: &str = "This automated session worked in a folder Cairn ignores (.cairnignore), so it can never save from any folder. Save the memory from a normal session.";
-const UNLINKED_SAVE: &str = "Cairn could not link this save to its session. Retry the save; if it fails again, run cairn doctor.";
+const UNLINKED_SAVE: &str = "Cairn could not link this save to its session. Retry the save. If it fails again, run cairn doctor to check the worker-state directory and the Claude Code save hook.";
 
 /// What a save from a session of host `agent` needs before any request: whether to ask the server
 /// to hold it, or why it is refused. `session` is the id the host gave the call, when it did.

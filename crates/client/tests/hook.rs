@@ -5094,7 +5094,7 @@ fn host_metadata_binds_mcp_saves_to_the_session_that_made_them() {
 }
 
 const IGNORED_SAVE: &str = "This automated session worked in a folder Cairn ignores (.cairnignore), so it can never save from any folder. Save the memory from a normal session.";
-const UNLINKED_SAVE: &str = "Cairn could not link this save to its session. Retry the save; if it fails again, run cairn doctor.";
+const UNLINKED_SAVE: &str = "Cairn could not link this save to its session. Retry the save. If it fails again, run cairn doctor to check the worker-state directory and the Claude Code save hook.";
 
 #[test]
 fn unlinked_claude_saves_are_refused_only_while_an_automated_session_is_active() {

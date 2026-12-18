@@ -1783,3 +1783,51 @@ fn hermes_gateway_setup_converts_managed_mcp_and_preserves_its_salt() {
     assert!(!plugin.join("plugin.yaml").exists());
     assert!(!home.dir.join(".hermes").exists());
 }
+
+#[test]
+fn doctor_probes_selected_worker_directory_without_touching_evidence() {
+    let home = Home::new("doctor-worker", false);
+    let config = home.write(
+        "profile/config.json",
+        r#"{"url":"http://127.0.0.1:1","token":"synthetic"}"#,
+    );
+    let worker = config.parent().unwrap().join("hook-state/worker");
+    let doctor = || {
+        let output = home.doctor().env("CAIRN_CONFIG", &config).output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let text = doctor();
+    assert!(
+        text.contains(&format!("ok    worker-state  {}", worker.display())),
+        "{text}"
+    );
+    assert_eq!(fs::read_dir(&worker).unwrap().count(), 0);
+    let evidence = worker.join("existing.auto");
+    fs::write(&evidence, "").unwrap();
+    let text = doctor();
+    assert!(text.contains("ok    worker-state"), "{text}");
+    assert_eq!(fs::read_dir(&worker).unwrap().count(), 1);
+    assert_eq!(fs::read(&evidence).unwrap(), b"");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o500)).unwrap();
+        let text = doctor();
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(text.contains("fail  worker-state"), "{text}");
+        assert!(text.contains("Permission denied"), "{text}");
+    }
+
+    fs::remove_file(&evidence).unwrap();
+    fs::remove_dir(&worker).unwrap();
+    fs::write(&worker, "occupied").unwrap();
+    let text = doctor();
+    assert!(
+        text.contains(&format!("fail  worker-state  {}", worker.display())),
+        "{text}"
+    );
+    assert!(text.contains("os error"), "{text}");
+    assert_eq!(fs::read_to_string(&worker).unwrap(), "occupied");
+}

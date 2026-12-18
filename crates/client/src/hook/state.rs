@@ -3,7 +3,7 @@
 //! only while holding `<file>.lock` (apps/docs/content/technical/hooks/index.md).
 
 use crate::{Config, create_private_dir, write_private};
-use cairn_core::id::sha256_hex;
+use cairn_core::id::{new_id, sha256_hex};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -205,6 +205,21 @@ fn private_open(path: &Path, options: &mut OpenOptions) -> std::io::Result<File>
         }
         other => other,
     }
+}
+
+/// Probes the same directory as the worker facts using a fresh private file.
+pub(crate) fn probe_worker(config: &Config) -> Result<PathBuf, String> {
+    let dir = state_dir(config)
+        .ok_or("the selected config has no hook-state directory")?
+        .join("worker");
+    let path = dir.join(new_id(".doctor"));
+    let io = |error| format!("{}: {error}", dir.display());
+    let mut file =
+        private_open(&path, OpenOptions::new().write(true).create_new(true)).map_err(io)?;
+    let written = file.write_all(b"1").and_then(|()| file.sync_all());
+    drop(file);
+    written.and(fs::remove_file(&path)).map_err(io)?;
+    Ok(dir)
 }
 
 /// Creates an empty private file. `None` when it was there already: facts are only added.
