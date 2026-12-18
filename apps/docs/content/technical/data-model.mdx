@@ -31,7 +31,7 @@ Accounts own device credentials and personal memories. Project membership contro
 | `jobs`, `schema_version` | Transactional job queue claims and applied migration history ledger. |
 | `skills`, `skill_versions`, `skill_votes` | Global procedural skill library with immutable revision history. |
 
-Global scope on a memory is the Library. An agent save must pass the Library guard. New Library entries start as candidates, and the Library is not part of the session brief. Short one-word project names are not checked.
+Global scope on a memory is the Library. An agent save must pass the Library guard. New Library entries start as candidates, and the Library is not part of the session brief. Short one-word project names are checked when they follow “project”, “repo” or “repository”, with or without quotes.
 
 ## Startup migrations
 

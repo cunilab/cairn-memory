@@ -113,7 +113,7 @@ Visible to authenticated accounts on the Cairn server. The Library holds memorie
 
 ### Library guard
 
-The check on an agent's Library save, using only that caller's projects. The text must not name a memory or project id, a repo file path, or a distinctive project name or org/repo. Otherwise the server returns 400 `Library entries must not name projects, repo files or memory ids (<reason>); save it with scope project instead.` Promotion checks the text it publishes. Short one-word project names are not checked.
+The check on an agent's Library save, using only that caller's projects. The text must not name a memory or project id, a repo file path, or a distinctive project name or org/repo. Otherwise the server returns 400 `Library entries must not name projects, repo files or memory ids (<reason>); save it with scope project instead.` Promotion checks the text it publishes. Short one-word project names are checked when they follow “project”, “repo” or “repository”, with or without quotes.
 
 ### Project
 
