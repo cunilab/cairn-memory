@@ -4720,14 +4720,18 @@ async fn brief_lists_the_active_status_first_and_topic_skips_status() {
         .await
         .unwrap()
         .text;
-    let status_line = format!(r#"{{"id":"{active}","title":"Current plan for the release"}}"#);
     let status_at = brief
-        .find(&status_line)
-        .unwrap_or_else(|| panic!("status one-liner missing: {brief}"));
+        .find(&active)
+        .unwrap_or_else(|| panic!("status card missing: {brief}"));
     let handoff_at = brief
         .find("status_brief_handoff")
         .unwrap_or_else(|| panic!("handoff missing: {brief}"));
-    assert!(handoff_at < status_at, "{brief}");
+    assert!(status_at < handoff_at, "{brief}");
+    assert!(brief.contains(r#""why":"current status""#), "{brief}");
+    assert!(
+        brief.contains("Current plan for the release is written down for this project."),
+        "{brief}"
+    );
     for (id, title) in [
         (&rules[0], "Ship from the main branch"),
         (&rules[1], "Name one release owner"),
@@ -4737,7 +4741,7 @@ async fn brief_lists_the_active_status_first_and_topic_skips_status() {
         let at = brief
             .find(&line)
             .unwrap_or_else(|| panic!("rule one-liner missing: {brief}"));
-        assert!(status_at < at, "{brief}");
+        assert!(handoff_at < at, "{brief}");
     }
     assert!(!brief.contains(&older), "{brief}");
     assert!(!brief.contains("Older plan for the release"), "{brief}");
