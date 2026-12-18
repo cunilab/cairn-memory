@@ -18,8 +18,9 @@ function calls(log) {
     .map((line) => JSON.parse(line))
 }
 
-async function load({ synthetic, completed = [] } = {}) {
+async function load({ synthetic, completed = [], ignored = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cairn-opencode-"))
+  if (ignored) writeFileSync(join(dir, ".cairnignore"), "")
   const log = join(dir, "calls.log")
   const stub = join(dir, "cairn-stub.mjs")
   writeFileSync(
@@ -35,6 +36,20 @@ process.stdin.on("end", () => {
   const prior = existsSync(log) ? readFileSync(log, "utf8") : ""
   const seen = prior.split("\\n").filter(Boolean).map((line) => JSON.parse(line))
   const prompts = seen.filter((row) => row.event === "UserPromptSubmit").length
+  if (event === "PreToolUse") {
+    const command = payload.tool_input.command
+    appendFileSync(log, JSON.stringify({ event, command }) + "\\n")
+    if (command === "cairn save worker") {
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: {
+        hookEventName: event, permissionDecision: "deny", permissionDecisionReason: "Use memory_save."
+      } }))
+    } else if (command === "cairn save malformed") {
+      process.stdout.write(JSON.stringify({ decision: "deny", reason: "Unstructured response" }))
+    } else if (command === "cairn save broken") {
+      process.exit(1)
+    }
+    return
+  }
   let text = ""
   if (event === "SessionStart" && payload.source === "compact") text = "Restored after compaction.\\nTask: keep the latch.\\nFiles: src/latch.rs"
   else if (event === "UserPromptSubmit") text = prompts === 0 ? "BRIEF" : "recall"
@@ -68,9 +83,10 @@ process.stdin.on("end", () => {
       hook: async (name, fn) => {
         hooks[name] = fn
       },
-      get: async () => ({ directory: "/repo" }),
+      get: async () => ({ directory: ignored ? dir : "/repo" }),
       synthetic,
     },
+    tool: { hook: async (name, fn) => { hooks[name] = fn } },
     event: {
       async *subscribe() {
         yield* completed
@@ -220,5 +236,30 @@ test("older hosts deliver a completed turn's reminder once, on the next prompt i
     assert.equal(await context("s1"), "")
   } finally {
     cleanup()
+  }
+})
+
+
+test("only a structured pre-tool denial rejects the shell call, even in an ignored folder", async () => {
+  for (const ignored of [false, true]) {
+    const { hooks, log, cleanup } = await load({ ignored })
+    try {
+      await hooks.prompt({ sessionID: "s1", prompt: { text: "fixture prompt" } })
+      const invoke = (command) => hooks["execute.before"]({ sessionID: "s1", tool: "bash", input: { command } })
+      await invoke("cairn save normal")
+      await invoke("cairn save malformed")
+      await invoke("cairn save broken")
+      await assert.rejects(invoke("cairn save worker"), { message: "Use memory_save." })
+      const seen = calls(log)
+      assert.equal(seen.some((row) => row.event === "UserPromptSubmit"), true)
+      assert.equal(seen.filter((row) => row.event === "PreToolUse").length, 4)
+      if (ignored) {
+        const context = { sessionID: "s1", system: [] }
+        await hooks.context(context)
+        assert.deepEqual(context.system, [])
+      }
+    } finally {
+      cleanup()
+    }
   }
 })

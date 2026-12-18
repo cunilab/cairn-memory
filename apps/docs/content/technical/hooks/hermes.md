@@ -26,6 +26,7 @@ In Hermes Agent, Cairn operates both as the external memory provider and as a st
 | `get_tool_schemas`, `handle_tool_call` | Provides native memory and skill tools (`memory_search`, `memory_save`, etc.). |
 
 Plugin hooks manage tool capture:
+- The coding provider's `pre_tool_call` blocks direct terminal saves from recorded or marked workers when Hermes supplies the calling session ID and directory. Cairn requires at least Hermes v2026.4.23 for the blocking response and checks for session-aware plugin context. Gateway chat keeps its own tool hooks.
 - `post_tool_call` captures file edits and Cairn tool calls. A non-Cairn tool result can add name recall.
 - `transform_tool_result` captures terminal commands and attaches command gotchas and error recall to the result the model sees. Hermes fires it before `post_tool_call` for a single tool call and after it for a parallel batch, so the terminal capture lives in this one hook. A host without it captures terminal commands in `post_tool_call`, with no recall.
 

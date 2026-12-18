@@ -1,6 +1,6 @@
 //! `cairn hook <Event> [--agent a] [--config p] [--cairn-managed]`: the capture and injection
 //! hook of every agent host (apps/docs/content/technical/hooks/index.md#events). The host's event arrives as JSON on stdin; stdout
-//! carries only an injection reply or a native memory write decision. A failure writes one
+//! carries only an injection reply or a tool decision. A failure writes one
 //! stderr line and still exits 0.
 
 mod event;
@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use state::{Locked, SessionState};
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const OBSERVE: &str = "/cairn-memory/observe";
 const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
@@ -163,18 +163,35 @@ fn guard_native_memory(payload: &Payload, tool: &event::Tool<'_>) {
     if let Some(path) = tool.input_text(key)
         && claude_memory::is_memory_path(Path::new(path), payload.cwd().map(Path::new))
     {
-        println!(
-            "{}",
-            json!({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Claude memory files are replaced by Cairn; save this with memory_save instead."
-            }})
+        deny_tool(
+            "claude",
+            "Claude memory files are replaced by Cairn; save this with memory_save instead.",
         );
     }
 }
 
+fn deny_tool(agent: &str, reason: &str) {
+    let reply = match agent {
+        "antigravity" | "grok" => json!({"decision": "deny", "reason": reason}),
+        "hermes" => json!({"action": "block", "message": reason}),
+        _ => json!({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason
+        }}),
+    };
+    println!("{reply}");
+}
+
+fn evidence_warning(error: &str) -> String {
+    format!(
+        "Cairn could not write its local save records ({}) and cannot safely link this save. Run cairn doctor, then retry.",
+        redact_sensitive_content(error)
+    )
+}
+
 fn session(options: &Options) -> Result<(), String> {
+    let end_entered = (options.event == "SessionEnd").then(SystemTime::now);
     let raw = std::io::read_to_string(std::io::stdin()).map_err(|_| "cannot read hook input")?;
     let mut payload = Payload::parse(&raw)?;
     if options.agent == "hermes" {
@@ -192,18 +209,19 @@ fn session(options: &Options) -> Result<(), String> {
     let claude_save = options.event == "PreToolUse"
         && options.agent == "claude"
         && payload.text("tool_name") == Some(crate::setup::claude::SAVE_TOOL);
+    let mut direct_save = false;
     if options.event == "PreToolUse" && !claude_save {
-        // A running Hermes plugin from before the update may still call this and discard stdout.
-        if options.agent == "hermes" {
-            return Ok(());
-        }
         let Some(tool) = payload.tool() else {
             return Ok(());
         };
-        if tool.shell_command().is_none() {
+        let Some(command) = tool.shell_command() else {
             if options.agent == "claude" && !options.keep_native_memory {
                 guard_native_memory(&payload, &tool);
             }
+            return Ok(());
+        };
+        direct_save = is_cairn_save(command);
+        if options.agent == "hermes" && (!direct_save || chat.is_some()) {
             return Ok(());
         }
     } else if !claude_save {
@@ -236,10 +254,77 @@ fn session(options: &Options) -> Result<(), String> {
     let local = chat.is_none() && !gateway_instruction;
     let top = local.then(|| git::top_level(&cwd)).flatten();
     let ignored = local && git::ignored(&cwd, top.as_deref());
-    if (options.agent == "claude" && claude_save) || ignored {
-        note_session_automation(&config, &path, options, &payload, claude_save, ignored)?;
+    let agent = options.agent.as_str();
+    let session_id = payload.session_id();
+    let prompt = (local && matches!(options.event.as_str(), "UserPromptSubmit" | "PreInvocation"))
+        .then(|| payload.prompt_text())
+        .flatten();
+    let first_prompt = prompt.zip(session_id).is_some_and(|(_, id)| {
+        state::claim_first_prompt(&config, agent, id).unwrap_or_else(|error| {
+            eprintln!("cairn hook: {error}");
+            !state::session_saw_prompt(&config, agent, id)
+        })
+    });
+    let worker_preamble = first_prompt
+        && prompt.is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT));
+    if local && direct_save {
+        let worker = session_id.and_then(|id| state::worker(&config, agent, id).ok());
+        let known = worker.as_ref().is_some_and(|worker| worker.automated)
+            || session_id.is_some_and(|id| {
+                let dir = path.parent().unwrap_or(Path::new(".")).join("hook-state");
+                state::session_automated(&dir, &state::key(&config.url, &config.token, agent, id))
+            });
+        if state::env_automated()
+            || known
+            || (agent == "grok" && payload.text("subagentType").is_some())
+        {
+            if let Some(id) = session_id
+                && let Err(error) = state::note_worker(&config, agent, id, ignored)
+            {
+                eprintln!("cairn hook: {error}");
+            }
+            let reason = if ignored || worker.is_some_and(|worker| worker.ignored) {
+                crate::mcp::IGNORED_SAVE
+            } else {
+                "Use memory_save to save from this automated session."
+            };
+            deny_tool(agent, reason);
+            return Ok(());
+        }
+        if agent == "hermes" {
+            return Ok(());
+        }
+    }
+    if let Some(entered) = end_entered
+        && let Some(id) = session_id
+        && let Err(error) = state::end_worker(&config, agent, id, entered)
+    {
+        eprintln!("cairn hook: {error}");
     }
     if claude_save || ignored {
+        if end_entered.is_some() {
+            return Ok(());
+        }
+        if let Err(error) = note_session_automation(
+            &config,
+            &path,
+            options,
+            &payload,
+            claude_save,
+            ignored,
+            worker_preamble,
+        ) {
+            eprintln!("cairn hook: {error}");
+            if claude_save {
+                deny_tool(agent, &evidence_warning(&error));
+            } else if first_prompt
+                && agent == "claude"
+                && let Some(reply) =
+                    inject::output(agent, &options.event, Some(&evidence_warning(&error)))
+            {
+                println!("{reply}");
+            }
+        }
         return Ok(());
     }
     if options.event == "Instruction" {
@@ -273,6 +358,7 @@ fn session(options: &Options) -> Result<(), String> {
         context: OnceCell::new(),
         check: OnceCell::new(),
         payload,
+        worker_preamble,
     };
     let chat_tool = matches!(hook.event, "ChatSearch" | "ChatSave" | "ChatSkill");
     // Fail closed: a server older than 0.1.10 ignores `context.chat` and would treat chat
@@ -304,7 +390,7 @@ fn session(options: &Options) -> Result<(), String> {
         println!("{reply}");
         return Ok(());
     }
-    let text = hook.handle()?;
+    let text = hook.handle(first_prompt)?;
     if let Some(reply) = inject::output(hook.agent, hook.event, text.as_deref()) {
         println!("{reply}");
     }
@@ -355,27 +441,22 @@ fn note_session_automation(
     payload: &Payload,
     claude_save: bool,
     ignored: bool,
+    worker_preamble: bool,
 ) -> Result<(), String> {
     let Some(session_id) = payload.session_id() else {
         return Ok(());
     };
     let agent = options.agent.as_str();
-    if options.event == "SessionEnd" {
-        return state::end_worker(config, agent, session_id);
-    }
     let key = state::key(&config.url, &config.token, &options.agent, session_id);
     let state_dir = config_path
         .parent()
         .unwrap_or(Path::new("."))
         .join("hook-state");
     let automated = Hook::env_automated()
+        || worker_preamble
+        || (agent == "grok" && payload.text("subagentType").is_some())
         || state::session_automated(&state_dir, &key)
-        || state::worker(config, agent, session_id)?.automated
-        || (ignored
-            && options.event == "UserPromptSubmit"
-            && payload
-                .prompt_text()
-                .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT)));
+        || state::worker(config, agent, session_id)?.automated;
     let record = if automated {
         state::note_worker(config, agent, session_id, ignored)
     } else {
@@ -486,24 +567,30 @@ struct Hook<'a> {
     /// The brief reply's `check`: what the server wants looked up on the default branch.
     check: OnceCell<Value>,
     payload: Payload,
+    worker_preamble: bool,
 }
 
 impl Hook<'_> {
     /// The text to inject, if the event injects any.
-    fn handle(&self) -> Result<Option<String>, String> {
+    fn handle(&self, first_prompt: bool) -> Result<Option<String>, String> {
         if !matches!(self.event, "PreToolUse" | "PostToolUseFailure") {
             self.note_automation();
         }
+        let mut save_warning = None;
         // Each event of an automated session is noted: a Claude Code worker stays running until
         // SessionEnd.
         if self.event != "SessionEnd"
-            && (Self::env_automated()
+            && (self.worker_preamble
+                || Self::env_automated()
                 || state::session_automated(&self.state_dir(), &self.key)
                 || self.shared_mark())
             && let Err(message) =
                 state::note_worker(&self.config, self.agent, &self.session_id, false)
         {
             eprintln!("cairn hook: {message}");
+            if first_prompt && self.agent == "claude" {
+                save_warning = Some(evidence_warning(&message));
+            }
         }
         match self.event {
             "PreToolUse" => Ok(self.command_recall(false)),
@@ -533,6 +620,7 @@ impl Hook<'_> {
                     (recall, name) => recall.or(name),
                 };
                 let mut pending = Vec::new();
+                pending.extend(save_warning);
                 pending.extend(brief);
                 if self.agent == "grok" && recall.is_some() {
                     self.with_state(|s| s.pending_prompt_recall = recall.take());
@@ -1153,16 +1241,13 @@ impl Hook<'_> {
         if !Self::env_automated() && first_prompt.is_none() && !grok_child {
             return;
         }
-        let worker = first_prompt
-            .as_deref()
-            .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT));
         // The same bytes `note_correction` scans, so a resent first prompt still matches.
         let prompt_hash = first_prompt
             .as_ref()
             .and_then(|_| self.payload.prompt())
             .map(|capture| sha256_hex(&[&capture.content]));
         self.with_state(|state| {
-            if Self::env_automated() || grok_child {
+            if Self::env_automated() || grok_child || self.worker_preamble {
                 state.automated = true;
             }
             if let Some(hash) = prompt_hash
@@ -1170,14 +1255,14 @@ impl Hook<'_> {
             {
                 state.saw_prompt = true;
                 state.first_prompt = Some(hash);
-                state.automated |= worker;
             }
         });
     }
 
     /// Stored from the env, the first Orca worker prompt, or a Grok `subagentType` event.
     fn session_automated(&self) -> bool {
-        Self::env_automated()
+        self.worker_preamble
+            || Self::env_automated()
             || self.with_state(|state| state.automated).unwrap_or(false)
             || self.shared_mark()
     }
@@ -1718,9 +1803,6 @@ impl Hook<'_> {
     }
 
     fn end(&self) -> Option<String> {
-        if let Err(message) = state::end_worker(&self.config, self.agent, &self.session_id) {
-            eprintln!("cairn hook: {message}");
-        }
         let locked = Locked::open(&self.state_dir(), &self.key)
             .map_err(|message| eprintln!("cairn hook: {message}"))
             .ok()?;

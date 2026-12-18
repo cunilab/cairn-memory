@@ -551,6 +551,15 @@ class CairnProvider(MemoryProvider):
         self.session_id = new_session_id
 
 
+def blocking_pre_tool_supported():
+    # v2026.4.23 already honors block directives. Register only with a session-aware context.
+    try:
+        from hermes_cli import __release_date__
+        return tuple(map(int, __release_date__.split("."))) >= (2026, 4, 23)
+    except (ImportError, AttributeError, ValueError):
+        return False
+
+
 def register(ctx):
     if hasattr(ctx, "register_memory_provider"):
         ctx.register_memory_provider(CairnProvider())
@@ -559,6 +568,19 @@ def register(ctx):
     if GATEWAY:
         return register_gateway(ctx)
     transform = False
+
+    @foreground
+    def before_tool(tool_name, args, session_id=None, platform=None, **_):
+        if tool_name != "terminal":
+            return None
+        surface = getattr(ctx, "session_surface", None)
+        if (platform or (surface() if callable(surface) else None)) not in (None, "", "cli", "tui", "desktop", "acp"):
+            return None
+        result = forward("PreToolUse", session_id, ctx.session_cwd(), timeout=2.5,
+                         tool_name=tool_name, args=args)
+        if (isinstance(result, dict) and result.get("action") == "block"
+                and isinstance(result.get("message"), str) and result["message"].strip()):
+            return {"action": "block", "message": result["message"]}
 
     def post(tool_name, args, result, session_id=None, tool_call_id=None, status=None, error_message=None, **_):
         # Cairn's own tools are read as the MCP tools they mirror (saves and lookups).
@@ -586,6 +608,8 @@ def register(ctx):
         if failed or interrupted:
             forward("Stop", session_id, ctx.session_cwd())
 
+    if callable(getattr(ctx, "session_cwd", None)) and blocking_pre_tool_supported():
+        ctx.register_hook("pre_tool_call", before_tool)
     ctx.register_hook("post_tool_call", after_tool)
     try:
         ctx.register_hook("transform_tool_result", append_recall)

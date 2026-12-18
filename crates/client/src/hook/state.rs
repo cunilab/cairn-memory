@@ -19,7 +19,7 @@ const STALE: Duration = Duration::from_secs(7 * 86_400);
 const LOCK_STALE: Duration = Duration::from_secs(86_400);
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// A Claude Code worker with no event for this long no longer counts as running: its session
-/// crashed. The clock only expires that file; it never orders one event against another.
+/// presumed ended. The wall clock gives an estimate of its age.
 const LIVE: Duration = Duration::from_secs(86_400);
 
 /// Another project of the person, from the brief. `id` is empty for a server that sends none.
@@ -245,6 +245,38 @@ fn worker_path(dir: &Path, agent: &str, session_id: &str, suffix: &str) -> PathB
     dir.join("worker").join(format!("{key}.{suffix}"))
 }
 
+/// Records the first prompt without retaining its text or depending on the device token.
+pub(crate) fn claim_first_prompt(config: &Config, agent: &str, id: &str) -> Result<bool, String> {
+    let Some(dir) = state_dir(config).filter(|_| valid_session_id(id)) else {
+        return Ok(false);
+    };
+    let path = worker_path(&dir, agent, id, "prompt");
+    match create_new(&path).map_err(|error| io_error(&path, "written", error))? {
+        Some(_) => Ok(!session_saw_prompt(config, agent, id)),
+        None => {
+            let meta = path
+                .symlink_metadata()
+                .map_err(|error| io_error(&path, "read", error))?;
+            if !meta.is_file() || meta.len() != 0 {
+                return Err(io_error(
+                    &path,
+                    "read",
+                    std::io::Error::other("invalid first-prompt record"),
+                ));
+            }
+            Ok(false)
+        }
+    }
+}
+
+pub(crate) fn session_saw_prompt(config: &Config, agent: &str, id: &str) -> bool {
+    let key = key(&config.url, &config.token, agent, id);
+    state_dir(config)
+        .and_then(|dir| fs::read(dir.join(format!("{key}.json"))).ok())
+        .and_then(|body| serde_json::from_slice::<SessionState>(&body).ok())
+        .is_some_and(|state| state.saw_prompt || state.first_prompt.is_some())
+}
+
 /// The running Claude Code workers of one server: `worker-live/<S>`, `S` the server. A file there,
 /// named like the worker's facts, has the session's last event as its modification time.
 fn live_folder(config: &Config, dir: &Path) -> PathBuf {
@@ -255,6 +287,16 @@ fn live_folder(config: &Config, dir: &Path) -> PathBuf {
 fn live_path(config: &Config, dir: &Path, session_id: &str) -> PathBuf {
     let key = &sha256_hex(&["worker", "claude", session_id])[..32];
     live_folder(config, dir).join(key)
+}
+
+/// Serializes liveness writes and ends across processes for this server.
+fn lock_live(config: &Config, dir: &Path) -> Result<File, String> {
+    let path = live_folder(config, dir).with_extension("lock");
+    lock_state(
+        &dir.join("worker-live"),
+        &path.file_name().unwrap_or_default().to_string_lossy(),
+        "Claude worker liveness",
+    )
 }
 
 /// `claude-call/<C>`: the session that made a Claude Code tool call, `C` the tool-use id.
@@ -284,27 +326,46 @@ pub(crate) fn note_worker(
     let record = add("auto").and_then(|()| if ignored { add("ignored") } else { Ok(()) });
     if agent == "claude" {
         let path = live_path(config, &dir, session_id);
-        if let Err(error) = private_open(
-            &path,
-            OpenOptions::new().write(true).create(true).truncate(false),
-        )
-        .and_then(|file| file.set_modified(SystemTime::now()))
-        {
-            eprintln!("cairn hook: {}", io_error(&path, "written", error));
+        let touch = || {
+            let _lock = lock_live(config, &dir)?;
+            private_open(
+                &path,
+                OpenOptions::new().write(true).create(true).truncate(false),
+            )
+            .and_then(|file| file.set_modified(SystemTime::now()))
+            .map_err(|error| io_error(&path, "written", error))
+        };
+        if let Err(error) = touch() {
+            eprintln!("cairn hook: {error}");
         }
     }
     record
 }
 
-/// A Claude Code session ended: it no longer counts as running. Its facts stay.
-pub(crate) fn end_worker(config: &Config, agent: &str, session_id: &str) -> Result<(), String> {
+/// A Claude Code session ended. Keep any liveness written since that hook entered.
+pub(crate) fn end_worker(
+    config: &Config,
+    agent: &str,
+    session_id: &str,
+    entered: SystemTime,
+) -> Result<(), String> {
     let Some(dir) = state_dir(config).filter(|_| agent == "claude") else {
         return Ok(());
     };
     let path = live_path(config, &dir, session_id);
-    match fs::remove_file(&path) {
+    if fs::metadata(&path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(());
+    }
+    let _lock = lock_live(config, &dir)?;
+    match fs::metadata(&path).and_then(|meta| meta.modified()) {
+        Ok(modified) if modified <= entered => match fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(io_error(&path, "removed", error))
+            }
+            _ => Ok(()),
+        },
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(io_error(&path, "removed", error))
+            Err(io_error(&path, "read", error))
         }
         _ => Ok(()),
     }
@@ -817,8 +878,8 @@ mod tests {
             note_worker(&config, "codex", "s", false).unwrap();
         }
         note_worker(&config, "claude", "c", false).unwrap();
-        end_worker(&config, "codex", "s").unwrap();
-        end_worker(&config, "claude", "c").unwrap();
+        end_worker(&config, "codex", "s", SystemTime::now()).unwrap();
+        end_worker(&config, "claude", "c", SystemTime::now()).unwrap();
         for (agent, session) in [("codex", "s"), ("claude", "c")] {
             let found = worker(&config, agent, session).unwrap();
             assert!(found.automated && !found.ignored, "{agent}");
@@ -833,7 +894,7 @@ mod tests {
         let config = config_in(&dir, "t1");
         note_worker(&config, "claude", "s", true).unwrap();
         note_worker(&config, "claude", "s", false).unwrap();
-        end_worker(&config, "claude", "s").unwrap();
+        end_worker(&config, "claude", "s", SystemTime::now()).unwrap();
         // A rotation changes the credential, not the record.
         let rotated = config_in(&dir, "t2");
         assert_eq!(
@@ -889,7 +950,7 @@ mod tests {
         }
         note_worker(&config, "claude", "s", false).unwrap();
         assert!(claude_worker_live(&config).unwrap(), "an event touches it");
-        end_worker(&config, "claude", "s").unwrap();
+        end_worker(&config, "claude", "s", SystemTime::now()).unwrap();
         assert!(!claude_worker_live(&config).unwrap());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -900,7 +961,7 @@ mod tests {
         // makes it look running until the next end or a day.
         let dir = dir("late");
         let config = config_in(&dir, "t1");
-        end_worker(&config, "claude", "s").unwrap();
+        end_worker(&config, "claude", "s", SystemTime::now()).unwrap();
         note_worker(&config, "claude", "s", false).unwrap();
         assert!(claude_worker_live(&config).unwrap());
         let _ = fs::remove_dir_all(&dir);

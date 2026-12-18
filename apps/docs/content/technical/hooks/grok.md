@@ -13,7 +13,7 @@ Event processing and deferred context delivery mechanisms for Grok Build CLI.
 - **Child session**: An event that carries `subagentType` marks that session automated, the same way an Orca worker session is marked. Later captures in the session keep `context.origin` `automation` even when they omit the field. Distilled notes are held, and the handoff does not replace the developer's. The parent session omits `subagentType`, so it stays unmarked.
 - **After compaction**: `PreCompact` checkpoints, prints nothing, and arms the restored brief. That flag survives the compact process's `SessionEnd`. The next tool result in that session delivers the restored brief once, in the same process or after a resume. The tool result after that one does not.
 - **`UserPromptSubmit`**: Captures and analyzes the prompt. Prompt recall waits for the next `PostToolUse`. A project named in the prompt is kept and checked on the next tool result, after the brief has stored the project list.
-- **`PreToolUse`**: Evaluates command warnings and attaches advisory notices to the tool batch. Grok delivers this context together with the tool result, not before the command runs.
+- **`PreToolUse`**: Denies a direct worker save or attaches advisory command warnings to the tool batch. Grok delivers this context together with the tool result, not before the command runs.
 - **`PostToolUse`**: Captures tool execution; adds name recall from the kept prompt and from a non-Cairn tool result; returns related gotchas and remedies when commands exit with non-zero status. A command warning for the same gotcha does not hide that card. The failure card is once per error.
 - **Checkpoints**: Supports `Stop`, `PreCompact`, and `SessionEnd` for state distillation.
 

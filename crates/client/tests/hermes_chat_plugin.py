@@ -87,6 +87,7 @@ class Hermes(unittest.TestCase):
         self.config.write_text("{}")
         self.instruction_output = '{"instruction":"custom instruction"}'
         self.prompt_replies = []
+        self.pre_tool_reply = None
         self.instruction_timeouts = []
         env = patch.dict("os.environ", {"HERMES_HOME": home.name})
         env.start()
@@ -102,7 +103,10 @@ class Hermes(unittest.TestCase):
         runtime_cwd.scoped_session_cwd = lambda: self.turn_cwd
         constants = types.ModuleType("hermes_constants")
         constants.hermes_home_key = lambda path=None: str(Path(path or os.environ["HERMES_HOME"]).resolve())
+        self.cli = types.ModuleType("hermes_cli")
+        self.cli.__release_date__ = "2026.4.30"
         modules = patch.dict(sys.modules, {
+            "hermes_cli": self.cli,
             "gateway.session_context": gateway, "agent.delegation_context": delegation,
             "agent.memory_provider": provider, "hermes_constants": constants,
             "agent.runtime_cwd": runtime_cwd,
@@ -152,6 +156,8 @@ class Hermes(unittest.TestCase):
             if self.instruction_output is None:
                 raise self.plugin["subprocess"].TimeoutExpired(command, timeout)
             return types.SimpleNamespace(stdout=self.instruction_output)
+        if event == "PreToolUse":
+            return types.SimpleNamespace(stdout=json.dumps(self.pre_tool_reply))
         if event in ("SessionStart", "UserPromptSubmit"):
             self.assertIs(request.get("system_prompt_instruction"), True)
         if event == "UserPromptSubmit" and self.prompt_replies:
@@ -199,6 +205,36 @@ class Hermes(unittest.TestCase):
 
 
 class CommandLine(Hermes):
+    def test_terminal_pre_hook_only_blocks_explicit_decisions_in_the_coding_provider(self):
+        pre = self.ctx.hooks["pre_tool_call"]
+        args = {"command": "cairn save fixture"}
+        self.assertIsNone(pre("terminal", args, session_id="normal", platform="cli"))
+        self.assertEqual(self.requests[-1][0], "PreToolUse")
+        self.assertEqual(self.requests[-1][1]["session_id"], "normal")
+        self.pre_tool_reply = {"action": "block", "message": "Use memory_save."}
+        self.assertEqual(pre("terminal", args, session_id="worker", platform="cli"), self.pre_tool_reply)
+        before = len(self.requests)
+        self.assertIsNone(pre("terminal", args, session_id="chat", platform="telegram"))
+        self.ctx.session_surface = lambda: "telegram"
+        self.assertIsNone(pre("terminal", args, session_id="chat"))
+        self.ctx.session_surface = lambda: "cli"
+        self.assertIsNone(pre("read_file", args, session_id="worker", platform="cli"))
+        self.assertEqual(len(self.requests), before)
+        self.pre_tool_reply = {"decision": "deny", "reason": "unexpected shape"}
+        self.assertIsNone(pre("terminal", args, session_id="worker", platform="cli"))
+
+        for version, has_session_cwd in (("2026.4.22", True), ("2026.4.23", False)):
+            self.cli.__release_date__ = version
+            old = Context({})
+            if not has_session_cwd:
+                old.session_cwd = None
+            self.plugin["register"](old)
+            self.assertNotIn("pre_tool_call", old.hooks)
+        self.cli.__release_date__ = "2026.4.23"
+        compatible = Context({})
+        self.plugin["register"](compatible)
+        self.assertIn("pre_tool_call", compatible.hooks)
+
     def test_system_instruction_uses_the_bound_cwd_before_first_turn(self):
         provider = self.provider(cwd=None)
         self.turn_cwd = "/checkout"
@@ -216,7 +252,7 @@ class CommandLine(Hermes):
         self.assertEqual(provider.system_prompt_block(), "")
 
     def test_plugin_load_registers_provider_and_tool_hooks_only(self):
-        self.assertEqual(set(self.ctx.hooks), {"post_tool_call", "transform_tool_result", "on_session_end"})
+        self.assertEqual(set(self.ctx.hooks), {"pre_tool_call", "post_tool_call", "transform_tool_result", "on_session_end"})
 
 
     def test_a_gateway_turn_uses_the_session_cwd_not_the_process_cwd(self):
@@ -410,6 +446,9 @@ class CommandLine(Hermes):
 
 
 class Gateway(Hermes):
+    def test_gateway_has_no_coding_shell_gate(self):
+        self.assertNotIn("pre_tool_call", self.ctx.hooks)
+
     gateway = True
 
     def test_system_instruction_cache_is_per_profile_and_expires(self):

@@ -1999,7 +1999,7 @@ fn http_401_names_config_keeps_stdout_valid() {
 }
 
 #[test]
-fn cairnignore_disables_everything() {
+fn cairnignore_keeps_only_the_first_prompt_claim() {
     let server = fake();
     let env = Env::new("hook-ignore", &server.url);
     std::fs::write(env.repo.join(".cairnignore"), "").unwrap();
@@ -2016,7 +2016,15 @@ fn cairnignore_disables_everything() {
         "UserPromptSubmit",
         &json!({"session_id": "s1", "prompt": "hello"}),
     );
-    assert!(server.requests().is_empty() && !env.state_dir().exists() && !env.outbox().exists());
+    assert!(server.requests().is_empty() && !env.outbox().exists());
+    let state = env.state_dir();
+    let entries = std::fs::read_dir(&state).unwrap().collect::<Vec<_>>();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].as_ref().unwrap().file_name(), "worker");
+    let files = files_in(&state.join("worker"));
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].extension().unwrap(), "prompt");
+    assert_eq!(std::fs::metadata(&files[0]).unwrap().len(), 0);
     // A marker above the git top does not apply to the checkout.
     std::fs::remove_file(env.repo.join(".cairnignore")).unwrap();
     std::fs::write(env.repo.parent().unwrap().join(".cairnignore"), "").unwrap();
@@ -8816,4 +8824,329 @@ fn a_claude_link_older_than_ten_minutes_still_links() {
     )
     .unwrap();
     assert!(held(&body) && body["session_id"] == "worker", "{body}");
+}
+
+#[test]
+fn worker_shell_guard_replays_each_host_and_leaves_normal_sessions_alone() {
+    let server = save_server("0.1.20");
+    let env = Env::new("worker-shell-guard", &server.url);
+    let ignored = temp_dir("worker-shell-guard-ignored");
+    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
+    let mut missing = Vec::new();
+    for agent in [
+        "claude",
+        "codex",
+        "opencode",
+        "hermes",
+        "antigravity",
+        "grok",
+    ] {
+        let prompt_event = if agent == "antigravity" {
+            "PreInvocation"
+        } else {
+            "UserPromptSubmit"
+        };
+        let prompt = |cwd: &Path, session, text| {
+            hook_at(
+                &env,
+                cwd,
+                agent,
+                prompt_event,
+                session,
+                json!({"prompt": text}),
+                &[],
+            );
+        };
+        let shell = |cwd: &Path, session, cmd, envs: &[(&str, &str)]| {
+            let payload = match agent {
+                "grok" => {
+                    json!({"session_id": null, "sessionId": session, "toolName": "run_terminal_command", "toolInput": {"command": cmd},
+                           "subagentType": (session == "grok-child").then_some("coder")})
+                }
+                "antigravity" => {
+                    json!({"session_id": null, "conversationId": session, "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+                }
+                "hermes" => json!({"tool_name": "terminal", "args": {"command": cmd}}),
+                "opencode" => json!({"tool_name": "bash", "tool_input": {"command": cmd}}),
+                _ => json!({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+            };
+            let output = hook_at(&env, cwd, agent, "PreToolUse", session, payload, envs);
+            let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+            match agent {
+                "antigravity" | "grok" if reply["decision"] == "deny" => {
+                    reply["reason"].as_str().map(str::to_owned)
+                }
+                "hermes" if reply["action"] == "block" => {
+                    reply["message"].as_str().map(str::to_owned)
+                }
+                _ if reply["hookSpecificOutput"]["permissionDecision"] == "deny" => {
+                    reply["hookSpecificOutput"]["permissionDecisionReason"]
+                        .as_str()
+                        .map(str::to_owned)
+                }
+                _ => None,
+            }
+        };
+        let save = "/synthetic/bin/cairn save -";
+        let normal = format!("{agent}-normal");
+        prompt(&env.repo, &normal, "Review warehouse labels");
+        assert_eq!(shell(&env.repo, &normal, save, &[]), None, "{agent}");
+        assert_eq!(shell(&ignored, &normal, save, &[]), None, "{agent}");
+        if agent == "grok" {
+            assert!(
+                shell(&env.repo, "grok-child", save, &[])
+                    .is_some_and(|reason| reason.contains("memory_save"))
+            );
+        }
+        let worker = format!("{agent}-worker");
+        prompt(&env.repo, &worker, ORCA_WORKER_PROMPT);
+        let permanently_ignored = format!("{agent}-ignored");
+        prompt(&ignored, &permanently_ignored, ORCA_WORKER_PROMPT);
+        let before = server.to("observe").len();
+        let mark = [("CAIRN_SESSION_ORIGIN", "automation")];
+        let env_worker = format!("{agent}-env");
+        let ignored_env = format!("{agent}-ignored-env");
+        for (cwd, session, envs, expected) in [
+            (env.repo.as_path(), worker.as_str(), &[][..], "memory_save"),
+            (&env.repo, env_worker.as_str(), &mark[..], "memory_save"),
+            (&ignored, ignored_env.as_str(), &mark[..], "normal session"),
+            (
+                &ignored,
+                permanently_ignored.as_str(),
+                &[][..],
+                "normal session",
+            ),
+            (
+                &env.repo,
+                permanently_ignored.as_str(),
+                &[][..],
+                "normal session",
+            ),
+        ] {
+            if !shell(cwd, session, save, envs).is_some_and(|reason| reason.contains(expected)) {
+                missing.push((session.to_owned(), expected));
+            }
+        }
+        assert_eq!(shell(&env.repo, &worker, "cairn search fixture", &[]), None);
+        assert_eq!(server.to("observe").len(), before, "{agent}");
+    }
+    assert!(server.to("remember").is_empty());
+    assert!(missing.is_empty(), "missing denials: {missing:?}");
+}
+
+#[test]
+fn ignored_orca_preamble_claim_survives_checkout_changes_end_and_token_rotation() {
+    let server = save_server("0.1.20");
+    let env = Env::new("first-ignored-prompt", &server.url);
+    let ignored = temp_dir("first-ignored-prompt-checkout");
+    std::fs::write(ignored.join(".cairnignore"), "").unwrap();
+    let prompt = |cwd, session, text| {
+        hook_at(
+            &env,
+            cwd,
+            "codex",
+            "UserPromptSubmit",
+            session,
+            json!({"prompt": text}),
+            &[],
+        );
+    };
+    prompt(&env.repo, "moved-normal", "Review the warehouse labels");
+    prompt(&ignored, "ignored-normal", "Count the pallet labels");
+    prompt(&ignored, "ignored-worker", ORCA_WORKER_PROMPT);
+    hook_at(
+        &env,
+        &ignored,
+        "codex",
+        "SessionEnd",
+        "ignored-normal",
+        json!({}),
+        &[],
+    );
+    rotate_token(&env, &server.url);
+    let captured = server.to("observe").len();
+    thread::scope(|scope| {
+        for session in [
+            "ignored-normal",
+            "moved-normal",
+            "ignored-worker",
+            "ignored-normal",
+        ] {
+            let ignored = &ignored;
+            scope.spawn(move || prompt(ignored, session, ORCA_WORKER_PROMPT));
+        }
+    });
+    assert_eq!(server.to("observe").len(), captured);
+    prompt(&env.repo, "ignored-normal", ORCA_WORKER_PROMPT);
+    assert_eq!(origins_for(&server, "ignored-normal"), [Value::Null]);
+
+    let mut mcp = mcp_for(&env, "codex-mcp-client", &[]);
+    for normal in ["ignored-normal", "moved-normal"] {
+        let body = save_via(
+            &server,
+            &mut mcp,
+            json!({"threadId": normal}),
+            &format!("Retain pallet inspection {normal}"),
+        )
+        .unwrap();
+        assert!(body.get("hold").is_none(), "{body}");
+    }
+    assert_eq!(
+        save_via(
+            &server,
+            &mut mcp,
+            json!({"threadId": "ignored-worker"}),
+            "Retain worker inspection"
+        ),
+        Err(IGNORED_SAVE.to_owned())
+    );
+    assert!(
+        files_in(&env.state_dir().join("worker"))
+            .iter()
+            .all(|path| std::fs::metadata(path).unwrap().len() == 0)
+    );
+}
+
+#[test]
+fn claude_denies_the_current_save_and_reports_first_prompt_evidence_failure() {
+    let server = save_server("0.1.20");
+    for (label, blocked) in [
+        ("worker-only", &["worker"][..]),
+        ("link-only", &["claude-call"][..]),
+        ("all", &["worker", "worker-live", "claude-call"][..]),
+    ] {
+        let env = Env::new(label, &server.url);
+        std::fs::create_dir_all(env.state_dir()).unwrap();
+        for component in blocked {
+            std::fs::write(env.state_dir().join(component), "occupied").unwrap();
+        }
+        let prompt = env.prompt("worker", ORCA_WORKER_PROMPT);
+        if blocked.contains(&"worker") {
+            assert!(
+                delivered(&prompt).contains("cairn doctor"),
+                "{label}: {prompt:?}"
+            );
+        }
+        let before = server.to("remember").len();
+        let save = hook_at(
+            &env,
+            &env.repo,
+            "claude",
+            "PreToolUse",
+            "worker",
+            json!({"tool_name": "mcp__cairn__memory_save", "tool_use_id": "toolu_fault", "tool_input": {}}),
+            &[("CAIRN_SESSION_ORIGIN", "automation")],
+        );
+        let reply: Value = serde_json::from_slice(&save.stdout).unwrap_or(Value::Null);
+        let outcome = &reply["hookSpecificOutput"];
+        assert_eq!(outcome["permissionDecision"], "deny", "{label}: {save:?}");
+        assert!(
+            outcome["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .contains("cairn doctor")
+        );
+        assert_eq!(server.to("remember").len(), before);
+
+        for component in blocked {
+            std::fs::remove_file(env.state_dir().join(component)).unwrap();
+        }
+        claude_save_hook(
+            &env,
+            "worker",
+            "toolu_retry",
+            &[("CAIRN_SESSION_ORIGIN", "automation")],
+        );
+        let mut mcp = mcp_for(&env, "claude-code", &[]);
+        assert_eq!(
+            claude_save(
+                &server,
+                &mut mcp,
+                &format!("Count recovered {label} pallets"),
+                "toolu_retry"
+            )
+            .unwrap()["hold"],
+            true
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_in_flight_claude_end_preserves_liveness_refreshed_by_a_resume() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let server = save_server("0.1.20");
+    let env = Env::new("end-resume-liveness", &server.url);
+    env.prompt("worker", ORCA_WORKER_PROMPT);
+    age_liveness(&env, 5);
+    let bin = env.home.join("test-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let git = bin.join("git");
+    let gate = bin.join("gate");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut gate = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(gate)
+        .unwrap();
+    std::fs::write(
+        &git,
+        "#!/bin/bash\n: > \"$0.ready\"\nread -r -t 2 < \"\x24{0%/*}/gate\"\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let ready = git.with_extension("ready");
+    thread::scope(|scope| {
+        let ending = scope.spawn(|| {
+            env.run_with(
+                "SessionEnd",
+                &env.payload("worker", json!({})),
+                &[],
+                &[("PATH", &path)],
+            );
+        });
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !ready.exists() {
+            assert!(Instant::now() < deadline, "end hook never entered Git");
+            thread::sleep(Duration::from_millis(5));
+        }
+        claude_save_hook(&env, "worker", "toolu_resumed", &[]);
+        writeln!(gate).unwrap();
+        ending.join().unwrap();
+    });
+    let mut mcp = mcp_for(&env, "claude-code", &[]);
+    assert_eq!(
+        claude_save(
+            &server,
+            &mut mcp,
+            "Keep ambiguous resume evidence",
+            "toolu_unknown"
+        ),
+        Err(UNLINKED_SAVE.to_owned())
+    );
+    assert!(server.to("remember").is_empty());
+    assert_eq!(
+        claude_save(
+            &server,
+            &mut mcp,
+            "Keep linked resume evidence",
+            "toolu_resumed"
+        )
+        .unwrap()["hold"],
+        true
+    );
+    env.run("SessionEnd", &env.payload("worker", json!({})));
+    assert!(
+        files_in(&env.state_dir().join("worker-live"))
+            .iter()
+            .all(|path| path.extension().is_some_and(|ext| ext == "lock"))
+    );
 }
