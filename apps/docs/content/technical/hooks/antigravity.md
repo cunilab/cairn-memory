@@ -14,6 +14,6 @@ Lifecycle hook integration and deferred context injection for Google's Antigravi
 - **`PreToolUse`**: For `run_command`, returns `allow` with a warning reason on matching commands.
 - **`PostToolUse`**: Captures tool results; adds name recall from a non-Cairn tool result; queues failed-command cards for system injection in the subsequent `PreInvocation`.
 - **`Stop`**: Checkpoints session work.
-- **Limits**: Compact and session-end events are not available in Antigravity, so there is no restored brief.
+- **Compaction**: Antigravity can compact a conversation automatically or with `/compact`. The CLI hook contract has no compaction or context reset event. `SessionStart` means a new conversation. The invocation and step counts on `PreInvocation`, the tool payloads, and the execution state on `Stop` do not identify a compaction. Cairn cannot reliably trigger a restored brief from these events. [Supported hook events and fields](https://antigravity.google/docs/hooks/?tab=cli#supported-events), [Antigravity compact command](https://antigravity.google/docs/commands/compact/).
 
 See [Host delivery matrix](index.md#command-recall-by-host) and [Antigravity CLI setup](../../users/agents/antigravity.md).

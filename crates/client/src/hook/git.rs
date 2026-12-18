@@ -8,6 +8,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const RECENT_FILES_MAX: usize = 20;
@@ -34,6 +35,7 @@ fn git_run(cwd: &Path, args: &[&str], timeout: Duration) -> Option<(Option<i32>,
     if STUCK.load(Ordering::Relaxed) {
         return None;
     }
+    let deadline = Instant::now() + timeout;
     let mut child = Command::new("git")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
@@ -45,11 +47,11 @@ fn git_run(cwd: &Path, args: &[&str], timeout: Duration) -> Option<(Option<i32>,
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let (send, output) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
+        let _ = send.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
     });
-    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait().ok()? {
             Some(status) => break status,
@@ -62,7 +64,12 @@ fn git_run(cwd: &Path, args: &[&str], timeout: Duration) -> Option<(Option<i32>,
             }
         }
     };
-    let bytes = reader.join().ok()?.ok()?;
+    // A descendant can keep stdout open after the git process exits.
+    let bytes = output
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .inspect_err(|_| STUCK.store(true, Ordering::Relaxed))
+        .ok()?
+        .ok()?;
     Some((status.code(), String::from_utf8_lossy(&bytes).into_owned()))
 }
 
@@ -245,33 +252,6 @@ fn symbol_matches(top: &Path, symbols: &[String]) -> Option<std::collections::Ha
     matches!(code, Some(0 | 1)).then(|| text.lines().map(str::to_owned).collect())
 }
 
-/// Paths from `git status --porcelain` (untracked included), repo-relative, deduplicated,
-/// stopping at `limit`.
-pub fn dirty_files(cwd: &Path, limit: usize) -> Vec<String> {
-    let mut files = Vec::new();
-    let Some(status) = git_raw(cwd, &["status", "--porcelain=v1", "-z"]) else {
-        return files;
-    };
-    let mut entries = status.split('\0');
-    while let Some(entry) = entries.next() {
-        if entry.len() < 4 {
-            continue;
-        }
-        let path = &entry[3..];
-        if entry
-            .bytes()
-            .take(2)
-            .any(|status| matches!(status, b'R' | b'C'))
-        {
-            entries.next();
-        }
-        if !path.is_empty() && files.len() < limit && !files.iter().any(|seen| seen == path) {
-            files.push(path.to_owned());
-        }
-    }
-    files
-}
-
 /// `git status` paths (untracked included) then the last five commits' files: repo-relative,
 /// deduplicated, at most 20.
 pub fn recent_files(cwd: &Path) -> Vec<String> {
@@ -340,6 +320,11 @@ fn resolve(path: &Path) -> PathBuf {
 
 /// A structured tool path as a `/`-separated path inside the checkout, else `None`.
 pub fn repo_relative(value: &str, cwd: &Path, top: Option<&Path>) -> Option<String> {
+    repo_path(value, cwd, top).map(|(relative, _)| relative)
+}
+
+/// The checkout-relative label and the exact canonical path, when the entry exists.
+pub fn repo_path(value: &str, cwd: &Path, top: Option<&Path>) -> Option<(String, Option<PathBuf>)> {
     if value.is_empty() || value.contains('\n') || value.len() > 512 {
         return None;
     }
@@ -350,13 +335,21 @@ pub fn repo_relative(value: &str, cwd: &Path, top: Option<&Path>) -> Option<Stri
     } else {
         cwd.join(given)
     };
-    let relative = resolve(&absolute).strip_prefix(top).ok()?.to_path_buf();
+    let canonical = absolute.canonicalize().ok();
+    let fallback;
+    let checked = if let Some(path) = &canonical {
+        path
+    } else {
+        fallback = resolve(&absolute);
+        &fallback
+    };
+    let relative = checked.strip_prefix(top).ok()?;
     let text = relative
         .components()
         .map(|part| part.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/");
-    (!text.is_empty()).then_some(text)
+    (!text.is_empty()).then_some((text, canonical))
 }
 
 /// A usable path that does not land inside `top`. Empty and oversized values are not counted.

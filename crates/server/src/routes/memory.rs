@@ -42,12 +42,29 @@ struct Coaching {
 impl Coaching {
     /// The store's coaching and similarity hints, plus size notes.
     fn from_saved(saved: &mut Saved, title: &str, summary: &str) -> Option<Self> {
+        if saved.status == Status::Held {
+            let hints = if saved.deduplicated && !saved.hints.is_empty() {
+                std::mem::take(&mut saved.hints)
+            } else {
+                vec!["Held because this save came from an automated worker session. A normal session can save it again exactly with the same reason, detail and links, or its owner can accept it in the console.".into()]
+            };
+            return Some(Self {
+                hints,
+                improve: None,
+            });
+        }
         let mut hints = std::mem::take(&mut saved.hints);
         // A similar-memory hint asks the agent to choose, not to improve this save.
         let coaching = hints.iter().any(|hint| !hint.starts_with("Similar to "));
         let improve =
             coaching.then(|| format!("Improve it: save again with supersedes={}.", saved.id));
         hints.extend(length_hints(title, summary));
+        hints.extend(
+            saved
+                .not_shown
+                .take()
+                .map(|reason| format!("Not shown automatically: {reason}.")),
+        );
         (!hints.is_empty()).then_some(Self { hints, improve })
     }
 }
@@ -129,6 +146,7 @@ pub struct Feedback {
 #[derive(Deserialize)]
 pub struct GetMany {
     ids: Vec<String>,
+    /// Include the bounded detail of each accessible record.
     #[serde(default)]
     detail: bool,
     /// One key of `fields`, or `reason` or `detail`. One id only. The reply keeps that text
@@ -200,7 +218,6 @@ pub async fn remember(
     caller: Caller,
     Json(mut body): Json<Value>,
 ) -> Result<Response, ApiError> {
-    let account = caller.account;
     let session_id = match body.get("session_id") {
         None | Some(Value::Null) => None,
         Some(Value::String(value)) => Some(value.clone()),
@@ -222,15 +239,7 @@ pub async fn remember(
         }
     };
     if body.get("items").is_some() {
-        return save_items(
-            &state,
-            &account.person_id,
-            caller.device_id.as_deref(),
-            &context,
-            session_id.as_deref(),
-            body,
-        )
-        .await;
+        return save_items(&state, &caller, &context, session_id.as_deref(), body).await;
     }
     let input: SaveInput =
         serde_json::from_value(body).map_err(|e| ApiError::invalid(e.to_string()))?;
@@ -239,11 +248,12 @@ pub async fn remember(
     let mut saved = state
         .store
         .save_from_session_with_embedding(
-            &account.person_id,
+            &caller.account.person_id,
             input,
             &context,
             caller.device_id.as_deref(),
             session_id.as_deref(),
+            caller.client,
             embedding,
         )
         .await?;
@@ -261,8 +271,7 @@ pub async fn remember(
 /// Each item is saved on its own. A bad item is one `error` result; the others still save.
 async fn save_items(
     state: &AppState,
-    person_id: &str,
-    device_id: Option<&str>,
+    caller: &Caller,
     context: &WorkContext,
     session_id: Option<&str>,
     body: Value,
@@ -288,7 +297,7 @@ async fn save_items(
     }
     let mut results = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
-        let mut result = save_item(state, person_id, device_id, context, session_id, item).await;
+        let mut result = save_item(state, caller, context, session_id, item).await;
         result.error = result.error.map(|error| format!("items[{index}]: {error}"));
         results.push(result);
     }
@@ -297,8 +306,7 @@ async fn save_items(
 
 async fn save_item(
     state: &AppState,
-    person_id: &str,
-    device_id: Option<&str>,
+    caller: &Caller,
     context: &WorkContext,
     session_id: Option<&str>,
     item: &Value,
@@ -321,14 +329,22 @@ async fn save_item(
     match state
         .store
         .save_from_session_with_embedding(
-            person_id, input, context, device_id, session_id, embedding,
+            &caller.account.person_id,
+            input,
+            context,
+            caller.device_id.as_deref(),
+            session_id,
+            caller.client.clone(),
+            embedding,
         )
         .await
     {
         Ok(mut saved) => ItemResult {
             coaching: Coaching::from_saved(&mut saved, &title, &summary),
             id: Some(saved.id),
-            status: if saved.deduplicated {
+            status: if saved.status == Status::Held {
+                "held"
+            } else if saved.deduplicated {
                 "duplicate"
             } else {
                 "saved"
@@ -429,9 +445,9 @@ pub async fn get_many(
             "ids: 1 to 10 ids of at most 128 characters",
         ));
     }
-    if (body.detail || body.field.is_some() || body.timeline) && body.ids.len() != 1 {
+    if (body.field.is_some() || body.timeline) && body.ids.len() != 1 {
         return Err(ApiError::invalid(
-            "detail, field and timeline are for one memory at a time",
+            "field and timeline are for one memory at a time",
         ));
     }
     let mut found: HashMap<String, Memory> = state
@@ -698,6 +714,15 @@ pub async fn session(
 }
 
 /// Forget: the owner's memory stays, hidden from search, with its text kept.
+pub async fn accept_held(
+    State(state): State<AppState>,
+    Web(account): Web,
+    Path(id): Path<String>,
+) -> ApiResult<Value> {
+    state.store.accept_held(&account.person_id, &id).await?;
+    Ok(Json(json!({"id": id, "status": "active"})))
+}
+
 pub async fn forget(
     State(state): State<AppState>,
     caller: Caller,

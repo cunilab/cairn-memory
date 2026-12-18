@@ -9,7 +9,7 @@ use cairn_core::capture::{
 use cairn_core::capture::{redact_sensitive_content, redact_work_context};
 use cairn_core::id::{now_seconds, sha256_hex};
 use cairn_core::memory::{Fields, Scope};
-use cairn_core::process::distill::distill;
+use cairn_core::process::distill::{distill, legacy_handoff};
 
 const HANDOFF_CHAIN_ORIGIN: &str = "system";
 
@@ -242,6 +242,7 @@ impl Store {
         session_id: &str,
         work: &WorkContext,
         recent_files: &[String],
+        project_id: Option<&str>,
     ) -> Result<()> {
         if session_id.trim().is_empty() {
             return Err(StoreError::Validation(
@@ -259,7 +260,7 @@ impl Store {
             session_id,
             &redact_work_context(work),
             SessionTouch {
-                project_id: None,
+                project_id,
                 recent_files: &files,
                 pending: false,
                 device_id: None,
@@ -474,10 +475,11 @@ impl Store {
                 person_id,
                 note.input,
                 &note_work,
-                SaveSource::System,
+                &SaveSource::System,
                 device,
                 session_project.as_deref(),
                 None,
+                automated,
             )
             .await
             {
@@ -486,16 +488,6 @@ impl Store {
                     if saved.deduplicated {
                         notes_deduplicated += 1;
                     } else {
-                        // A worker's new note is history until an agent saves the same text.
-                        if automated {
-                            sqlx::query(
-                                "UPDATE memories SET status = 'held', status_changed_at = now()
-                                  WHERE memory_id = $1 AND status = 'active'",
-                            )
-                            .bind(&saved.id)
-                            .execute(&mut *tx)
-                            .await?;
-                        }
                         notes_created += 1;
                         crate::provenance::record_output(
                             &mut tx,
@@ -521,13 +513,11 @@ impl Store {
         let had_handoff = output.handoff.is_some();
         // An automated session keeps its notes and leaves the checkout's handoff alone.
         if let Some(handoff) = output.handoff.filter(|_| session_ended && !automated) {
-            let mut new = prepare_save(
-                handoff,
-                &work,
-                session_project.is_some(),
-                Origin::System,
-                now_seconds(),
-            )?;
+            let now = now_seconds();
+            let prepare =
+                |input| prepare_save(input, &work, session_project.is_some(), Origin::System, now);
+            let mut new = prepare(handoff)?;
+            let mut identity = legacy_handoff(&observations).map(prepare).transpose()?;
             // Each handoff is its own row. The previous one of this checkout (same person, repo,
             // branch, worktree and project) is superseded and linked newer → older.
             let previous = sqlx::query(
@@ -561,7 +551,10 @@ impl Store {
                 let old_id: String = row.try_get("memory_id")?;
                 let old_hash: String = row.try_get("identity_hash")?;
                 // A pointer changes the identity, so the same handoff must dedupe instead.
-                if old_hash != new.identity_hash {
+                let exact_hash = identity
+                    .as_ref()
+                    .map_or(&new.identity_hash, |memory| &memory.identity_hash);
+                if old_hash != *exact_hash {
                     let created: f64 = row.try_get("created_at")?;
                     let summary: String = row.try_get("summary")?;
                     if let Some((id, task)) = replaced_handoff(
@@ -575,8 +568,14 @@ impl Store {
                     .await?
                     {
                         point_at_replaced(&mut new, &id, &task);
+                        if let Some(identity) = &mut identity {
+                            point_at_replaced(identity, &id, &task);
+                        }
                     }
                 }
+            }
+            if let Some(identity) = identity {
+                new.identity_hash = identity.identity_hash;
             }
             match insert_memory(
                 &mut tx,
@@ -587,6 +586,7 @@ impl Store {
                 device,
                 false,
                 None,
+                false,
             )
             .await
             {
@@ -887,9 +887,12 @@ async fn upsert_session<'e>(
          VALUES ($1, $2, $3, COALESCE($4::jsonb, '{}'::jsonb) || CASE WHEN $5 THEN jsonb_build_object('capture_project_id', $3::text) ELSE '{}'::jsonb END,
                  CASE WHEN $5 THEN now() END, $6)
          ON CONFLICT (person_id, session_id) DO UPDATE
-            SET project_id = COALESCE(EXCLUDED.project_id, sessions.project_id),
+            SET project_id = CASE WHEN $5 THEN COALESCE(EXCLUDED.project_id, sessions.project_id)
+                                  ELSE sessions.project_id END,
                 device_id = COALESCE(EXCLUDED.device_id, sessions.device_id),
                 context = sessions.context || COALESCE($4::jsonb, '{}'::jsonb) || CASE
+                    WHEN sessions.context->>'origin' = 'automation' THEN '{\"origin\":\"automation\"}'::jsonb
+                    ELSE '{}'::jsonb END || CASE
                     WHEN NOT $5 THEN '{}'::jsonb
                     WHEN sessions.context->>'capture_project_id' = $3::text OR (
                         NOT (sessions.context ? 'capture_project_id') AND NOT EXISTS (

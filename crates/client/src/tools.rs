@@ -2,7 +2,7 @@
 //! skill tools by MCP and Hermes. Account and device management have
 //! no tool: a device token is refused there.
 
-use crate::{Client, Error, project};
+use crate::{Client, Error, project, update};
 use cairn_core::retrieve::prompt::PROMPT_QUERY_MAX_BYTES;
 use cairn_core::skill::{BODY_MAX, DESCRIPTION_MAX, MAX_LIMIT, NAME_MAX, NOTE_MAX, TITLE_MAX};
 use serde_json::{Map, Value, json};
@@ -36,7 +36,7 @@ fn applies_when_schema() -> Value {
         "type": ["object", "null"],
         "minProperties": 1,
         "additionalProperties": false,
-        "description": "Limits automatic recall to matching event paths, command prefixes, and agents. Each entry is at most 128 UTF-8 bytes; the object is at most 2048 bytes.",
+        "description": "Automatic recall for matching paths, command prefixes and agents. Entries <=128 UTF-8 bytes, object <=2048 bytes.",
         "properties": {"paths": selector_list(), "commands": selector_list(), "agents": agents},
         "examples": [{"paths":["crates/store/"],"commands":["cargo test"],"agents":["codex"]}]
     })
@@ -45,7 +45,7 @@ fn applies_when_schema() -> Value {
 pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "memory_search",
-        description: "Search Cairn memory for past decisions, rules, gotchas and procedures. Returns cards {id,kind,title,summary,score,why}.",
+        description: "Search Cairn memories. Cards {id,kind,title,summary,score,why}.",
         cli: "search",
         route: "/search",
         schema: || {
@@ -53,17 +53,17 @@ pub const TOOLS: [Tool; 5] = [
                 "query":{"type":"string"},
                 "kind":{"type":"string","enum":["decision","rule","gotcha","procedure","fact","preference","note","handoff","status"]},
                 "limit":{"type":"integer","minimum":1,"maximum":20,"description":"default 5"},
-                "recorded_from":{"type":"string"},
-                "recorded_to":{"type":"string"},
-                "branch":{"type":"string"},
-                "version":{"type":"string"},
-                "projects":{"type":"array","maxItems":5,"items":{"type":"string"}}},
+                "recorded_from":{"type":"string","description":"Recorded on or after this ISO date."},
+                "recorded_to":{"type":"string","description":"Recorded on or before this ISO date."},
+                "branch":{"type":"string","description":"Exact Git branch."},
+                "version":{"type":"string","description":"Version text in a note."},
+                "projects":{"type":"array","maxItems":5,"items":{"type":"string"},"description":"Other project IDs."}},
               "required":["query"]})
         },
     },
     Tool {
         name: "memory_get",
-        description: "Fetch records by id. Detail is off by default.",
+        description: "Fetch IDs. Field and timeline need one ID.",
         cli: "get",
         route: "/get",
         schema: || {
@@ -77,7 +77,7 @@ pub const TOOLS: [Tool; 5] = [
     },
     Tool {
         name: "memory_save",
-        description: "Save verified, reusable knowledge. Per note: title <=10 words, about 80 chars (200 max); summary one sentence, <=30 words, about 240 chars (1000 max). Extra context goes in detail. reason: why true or chosen (required), <=1,000 chars. fields by kind (only these keys; [] = list of texts): decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}. status: newest replaces older. supersedes=<id> replaces an older version. contradicts=<id> for a conflict you cannot replace. Default scope: project in initialized repos, personal otherwise. No secrets, logs or guesses. items: up to 3 notes in one call. aliases: up to 5 short questions this answers. Use a personal rule for a preference. Put an example in detail.",
+        description: "Save verified knowledge. Title <=10 words, ~80 chars (200 max). One-sentence summary <=30 words, ~240 chars (1000 max). Put context and an example in detail. Required reason explains why (1000 chars max). fields by kind ([] = text list): decision {context, alternatives[], consequences}; rule {exceptions}; gotcha {symptom, cause, fix}; procedure {steps[], when}; fact {source}. Status replaces older. supersedes=<id> replaces a version; contradicts=<id> links a conflict you cannot replace. Default scope is project in an initialized repo, otherwise personal. No secrets, logs or guesses. items: up to 3 notes in one call. aliases: up to 5 short questions this answers. Save preferences as personal rules.",
         cli: "save",
         route: "/remember",
         schema: || {
@@ -240,9 +240,64 @@ pub fn missing_required<'a>(schema: &'a Value, args: &Map<String, Value>) -> Vec
         .collect()
 }
 
+/// The first server that accepts `hold` on a save. An older one rejects the unknown field.
+const HOLD_SERVER: update::Version = (0, 1, 20);
+const HOLD_UNCHECKED: &str = "Cairn could not check the server version, so it cannot ask it to hold this automated save. Retry the save.";
+
+/// `memory_save` only: the model's own `hold` never reaches the server. Only the client sets it,
+/// from local evidence, so a model can neither ask for it nor claim it was set.
+fn strip_hold(args: &mut Map<String, Value>) {
+    args.remove("hold");
+    if let Some(Value::Array(items)) = args.get_mut("items") {
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            item.remove("hold");
+        }
+    }
+}
+
+fn set_hold(args: &mut Map<String, Value>) {
+    match args.get_mut("items") {
+        Some(Value::Array(items)) => {
+            for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                item.insert("hold".to_owned(), json!(true));
+            }
+        }
+        _ => {
+            args.insert("hold".to_owned(), json!(true));
+        }
+    }
+}
+
 /// Runs one tool against the server and returns the server's JSON result. The work context
 /// comes from the checkout unless the caller sent one.
-pub fn call(client: &Client, tool: &Tool, mut args: Map<String, Value>) -> Result<Value, Error> {
+pub fn call(client: &Client, tool: &Tool, args: Map<String, Value>) -> Result<Value, Error> {
+    call_held(client, tool, args, false)
+}
+
+/// Like [`call`]. For `memory_save`, `hold` asks the server to hold the save as it holds an
+/// automated session's: the caller has local evidence that the session is automated. A server
+/// before 0.1.20 does not know the field, so it is sent only after the server says it is newer.
+pub fn call_held(
+    client: &Client,
+    tool: &Tool,
+    mut args: Map<String, Value>,
+    hold: bool,
+) -> Result<Value, Error> {
+    if tool.name == "memory_save" {
+        strip_hold(&mut args);
+        if hold {
+            let version = client
+                .get("/cairn-memory/health")
+                .map_err(|_| Error::Input(HOLD_UNCHECKED.to_owned()))?;
+            if version["version"]
+                .as_str()
+                .and_then(update::parse_version)
+                .is_some_and(|version| version >= HOLD_SERVER)
+            {
+                set_hold(&mut args);
+            }
+        }
+    }
     let schema = (tool.schema)();
     if let Some(key) = missing_required(&schema, &args).first() {
         return Err(Error::Input(format!("{key} is required")));
@@ -255,10 +310,25 @@ pub fn call(client: &Client, tool: &Tool, mut args: Map<String, Value>) -> Resul
     {
         args.insert("context".to_owned(), context);
     }
-    client.post(
-        &format!("/cairn-memory{}", tool.route),
-        &Value::Object(args),
-    )
+    let body = Value::Object(args);
+    let result = client.post(&format!("/cairn-memory{}", tool.route), &body);
+    if let Err(Error::Status {
+        status: 400,
+        message,
+    }) = &result
+        && tool.name == "memory_get"
+        && body["detail"] == true
+        && body["ids"].as_array().is_some_and(|ids| ids.len() > 1)
+        && body["field"].is_null()
+        && body["timeline"] != true
+        && message == "detail, field and timeline are for one memory at a time"
+    {
+        return Err(Error::Input(
+            "Batch detail needs a Cairn server at 0.1.20 or later. Use one ID per call on this server."
+                .to_owned(),
+        ));
+    }
+    result
 }
 
 /// Repository, branch, worktree, commit and project id for an initialized folder or checkout.
@@ -439,7 +509,7 @@ mod tests {
         assert_eq!(top["additionalProperties"], false);
         assert_eq!(
             top["description"],
-            "Limits automatic recall to matching event paths, command prefixes, and agents. Each entry is at most 128 UTF-8 bytes; the object is at most 2048 bytes."
+            "Automatic recall for matching paths, command prefixes and agents. Entries <=128 UTF-8 bytes, object <=2048 bytes."
         );
         for key in ["paths", "commands", "agents"] {
             let property = &top["properties"][key];

@@ -31,6 +31,47 @@ pub(crate) async fn save_duplicate(
     project_id: Option<&str>,
     new: &NewMemory,
 ) -> Result<Option<(String, String)>> {
+    save_duplicate_of(
+        tx,
+        person_id,
+        project_id,
+        &Probe {
+            scope: new.scope,
+            title: &new.title,
+            summary: &new.summary,
+            identity_hash: &new.identity_hash,
+            excluded: new
+                .supersedes
+                .iter()
+                .chain(&new.contradicts)
+                .map(String::as_str)
+                .collect(),
+            chat_id_hash: new.chat_id_hash.as_ref().map(|hash| hash.as_str()),
+            branch: new.context.branch.as_deref(),
+        },
+    )
+    .await
+}
+
+/// What the duplicate check reads of a save, or of a stored note being checked again.
+pub(crate) struct Probe<'a> {
+    pub scope: Scope,
+    pub title: &'a str,
+    pub summary: &'a str,
+    pub identity_hash: &'a str,
+    pub excluded: Vec<&'a str>,
+    pub chat_id_hash: Option<&'a str>,
+    pub branch: Option<&'a str>,
+}
+
+pub(crate) const SAVE_DUPLICATE_MIN_LEXEMES: i32 = 5;
+
+pub(crate) async fn save_duplicate_of(
+    tx: &mut PgConnection,
+    person_id: &str,
+    project_id: Option<&str>,
+    new: &Probe<'_>,
+) -> Result<Option<(String, String)>> {
     let text = format!("{} {}", new.title, new.summary);
     let visible = visible("m", "$1");
     let matches = sqlx::query(&format!(
@@ -51,7 +92,7 @@ pub(crate) async fn save_duplicate(
                 AND m.status = 'active' AND m.stale_cause IS NULL AND {visible} AND m.kind <> 'handoff'
                 AND m.chat_id_hash IS NOT DISTINCT FROM $9
                 AND m.identity_hash <> $5 AND m.memory_id <> ALL($6)
-                AND cardinality(input.words) >= 5 AND m.search_tsv @@ input.terms
+                AND cardinality(input.words) >= $10 AND m.search_tsv @@ input.terms
          )
          SELECT memory_id, repo_branch, title, summary FROM matches
           WHERE score >= $7 ORDER BY score DESC, memory_id LIMIT $8"
@@ -60,11 +101,12 @@ pub(crate) async fn save_duplicate(
     .bind(new.scope.as_str())
     .bind(project_id)
     .bind(&text)
-    .bind(&new.identity_hash)
-    .bind(new.supersedes.iter().chain(&new.contradicts).map(String::as_str).collect::<Vec<_>>())
+    .bind(new.identity_hash)
+    .bind(&new.excluded)
     .bind(SUPERSEDE_AT)
     .bind(CANDIDATES as i64)
-    .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
+    .bind(new.chat_id_hash)
+    .bind(SAVE_DUPLICATE_MIN_LEXEMES)
     .fetch_all(tx)
     .await?;
     for row in matches {
@@ -72,7 +114,7 @@ pub(crate) async fn save_duplicate(
         let summary: String = row.try_get("summary")?;
         let branch: Option<String> = row.try_get("repo_branch")?;
         let newer = Side {
-            branch: new.context.branch.as_deref(),
+            branch: new.branch,
             origin: Origin::Agent,
         };
         // Owner and visibility were checked above. For an agent source the origin guard cannot fire.
@@ -392,6 +434,7 @@ fn global_copy(a: &Memory, b: &Memory) -> SaveInput {
         scope: Some(Scope::Global),
         aliases: Vec::new(),
         applies_when: Default::default(),
+        hold: false,
     }
 }
 

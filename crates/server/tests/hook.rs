@@ -349,10 +349,9 @@ fn git(repo: &std::path::Path, args: &[&str]) {
     );
 }
 
-/// `rm` is not a file tool. The checkpoint Edit must still name the deleted path, and a
-/// file that was already dirty at SessionStart must stay off that list.
+/// Shell changes still leave command evidence. File attribution requires a file edit event.
 #[test]
-fn shell_deletes_count_as_changed_files() {
+fn shell_deletes_capture_the_command_without_attributing_paths() {
     let (server, env) = harness("rm-files");
     std::fs::write(env.repo.join("tracked.txt"), "keep\n").unwrap();
     std::fs::write(env.repo.join("other.txt"), "base\n").unwrap();
@@ -369,25 +368,16 @@ fn shell_deletes_count_as_changed_files() {
     });
     env.run("PostToolUse", &env.payload("s", call), &[]);
     env.run("Stop", &env.payload("s", json!({})), &[]);
-    let files: Vec<String> = server
-        .observes()
-        .into_iter()
-        .filter(|body| body["kind"] == "edit")
-        .flat_map(|body| {
-            body["context"]["files"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .filter_map(|file| file.as_str().map(str::to_owned))
-        .collect();
+    let observed = server.observes();
     assert!(
-        files.iter().any(|file| file == "tracked.txt"),
-        "deleted path missing from {files:?}"
+        observed
+            .iter()
+            .any(|body| { body["kind"] == "command" && body["content"] == "rm tracked.txt" }),
+        "{observed:?}"
     );
     assert!(
-        !files.iter().any(|file| file == "other.txt"),
-        "pre-dirty path listed in {files:?}"
+        observed.iter().all(|body| body["kind"] != "edit"),
+        "{observed:?}"
     );
     let _ = std::fs::remove_dir_all(env.home.join(".."));
 }
@@ -569,6 +559,7 @@ fn off_text_asks_nothing() {
     let server = fake_brief(r#"{"brief":"BRIEF","instructions":{"stop_nudge":"off"}}"#);
     let env = Env::new("ask-off", &server.url);
     env.run("SessionStart", &env.payload("s", json!({})), &[]);
+    prompt(&env, "s", "Prepare the package update", json!({}), &[]);
     prompt(&env, "s", "No, never use npm here", json!({}), &[]);
     env.edit("s", &[]);
     let reason = env.stop_reason("Stop", "s", json!({}), &[]);
@@ -588,6 +579,7 @@ fn prompt(env: &Env, session: &str, text: &str, extra: Value, envs: &[(&str, &st
 fn correction_alone_triggers_rule_ask() {
     let (_server, env) = harness("corr-alone");
     let long = format!("No, never use npm here {}", "x".repeat(120));
+    prompt(&env, "s", "Prepare the package update", json!({}), &[]);
     prompt(&env, "s", &long, json!({}), &[]);
     prompt(&env, "s", "always run bun test first", json!({}), &[]);
     let reason = env
@@ -667,6 +659,7 @@ fn correction_quote_and_max_files_stay_within_366_bytes() {
     assert!(!line.is_char_boundary(keep), "byte {keep} falls inside é");
     line.push_str(" and then some more text past the cap");
     assert!(line.len() > 95, "{} bytes", line.len());
+    prompt(&env, "s", "Prepare the package update", json!({}), &[]);
     prompt(&env, "s", &line, json!({}), &[]);
     for index in 0..64 {
         env.edit_path("s", &format!("f{index}.rs"), &[]);
@@ -700,6 +693,7 @@ fn correction_quote_and_max_files_stay_within_366_bytes() {
 #[test]
 fn subagent_corrections_ignored() {
     let (_server, env) = harness("corr-sub");
+    prompt(&env, "child", "Prepare the package update", json!({}), &[]);
     prompt(
         &env,
         "child",
@@ -732,7 +726,7 @@ fn subagent_corrections_ignored() {
     );
 }
 
-const EXPECTED_INSTRUCTION: &str = "Cairn is the only memory. Never use built-in memory files. Call memory_search before deciding, debugging or acting on a name, tool, model or convention new to this conversation. Call memory_save with a reason after decisions, fixes or corrections. Put extra context in detail.";
+const EXPECTED_INSTRUCTION: &str = "Cairn is the only memory. Never use built-in memory files. Call memory_search before deciding, debugging or acting on a name, tool, model or convention new to this conversation. Call memory_save with a reason after decisions, fixes or corrections. Put extra context in detail. Use memory_search filters for dates, branches, versions or other projects.";
 
 fn hook_text(env: &Env, session: &str, event: &str, extra: Value) -> String {
     let output = env.run(event, &env.payload(session, extra), &[]);

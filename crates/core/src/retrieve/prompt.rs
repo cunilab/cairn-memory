@@ -1,4 +1,6 @@
 //! Bounds and text evidence for automatic prompt recall.
+use std::borrow::Cow;
+
 pub const PROMPT_QUERY_MAX_BYTES: usize = 1024;
 
 #[cfg(test)]
@@ -7,6 +9,59 @@ mod tests;
 pub fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
         .filter(|word| word.chars().any(char::is_alphanumeric))
+}
+
+/// Sentences kept besides the whole prompt: the first and the last three.
+const MAX_SENTENCES: usize = 4;
+
+/// The sentences of a prompt that recall scores one by one: split at `.`, `?` or `!` followed by
+/// a space or the end, and at line breaks (so `memory.rs`, `0.1.20` and URLs stay whole). Only
+/// sentences of at least 4 words count. Past `MAX_SENTENCES`, the first and the last three stay:
+/// a question before a long paste and a question after one.
+pub fn sentences(prompt: &str) -> Vec<&str> {
+    let mut kept = Vec::new();
+    let mut start = 0;
+    let mut chars = prompt.char_indices().peekable();
+    let mut cut = |from: usize, to: usize| {
+        let part = prompt[from..to].trim();
+        if words(part).take(4).count() == 4 {
+            if kept.len() == MAX_SENTENCES {
+                kept.remove(1);
+            }
+            kept.push(part);
+        }
+    };
+    while let Some((at, c)) = chars.next() {
+        let end = at + c.len_utf8();
+        if matches!(c, '\n' | '\r')
+            || (matches!(c, '.' | '?' | '!')
+                && chars.peek().is_none_or(|(_, next)| next.is_whitespace()))
+        {
+            cut(start, end);
+            start = end;
+        }
+    }
+    cut(start, prompt.len());
+    kept
+}
+
+/// Select from the entire prompt and preserve the old server's request size and shape.
+pub fn bounded_query(prompt: &str) -> Cow<'_, str> {
+    if prompt.len() <= PROMPT_QUERY_MAX_BYTES {
+        return Cow::Borrowed(prompt);
+    }
+    let parts = sentences(prompt);
+    if parts.is_empty() {
+        return Cow::Borrowed(&prompt[..prompt.floor_char_boundary(PROMPT_QUERY_MAX_BYTES)]);
+    }
+    let part_limit = (PROMPT_QUERY_MAX_BYTES + 1) / parts.len() - 1;
+    Cow::Owned(
+        parts
+            .into_iter()
+            .map(|part| &part[..part.floor_char_boundary(part_limit)])
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 pub fn should_recall(prompt: &str) -> bool {
@@ -62,13 +117,4 @@ pub fn named_preference<'a>(prompt: &'a str, title: &str, summary: &str) -> Opti
         previous = word;
     }
     None
-}
-
-pub fn matching_word<'a>(prompt: &'a str, title: &str, summary: &str) -> Option<&'a str> {
-    [title, summary].into_iter().find_map(|text| {
-        words(prompt)
-            .filter(|word| word.len() <= 32 && word.chars().count() >= 3)
-            .filter(|word| words(text).any(|candidate| candidate.eq_ignore_ascii_case(word)))
-            .max_by_key(|word| word.len())
-    })
 }

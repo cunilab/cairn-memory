@@ -1773,7 +1773,9 @@ async fn coached_candidates_cannot_automatically_merge() {
         .save(&person, rule("Queue claims use leases"), &work)
         .await
         .unwrap();
+    // A weak title hides the note; a short reason alone would only be advice.
     let mut weak = rule("Queue claims still use leases");
+    weak.title = "Queue leases".into();
     weak.reason = "Seen.".into();
     let coached = store.save_from(&person, weak, &work, None).await.unwrap();
     assert!(!coached.hints.is_empty());
@@ -3857,6 +3859,88 @@ async fn active_handoff(store: &cairn_store::Store, person: &str) -> cairn_core:
     .await
     .unwrap();
     store.get(person, &id).await.unwrap()
+}
+
+#[tokio::test]
+async fn word_aware_handoff_deduplicates_a_stored_019_last_request() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("old-handoff").await;
+    let (project, _) = store
+        .init_project(
+            &person,
+            "github.com/acme/old-handoff",
+            Some("E2E Old handoff"),
+        )
+        .await
+        .unwrap();
+    let pid = &project.project_id;
+    let session = "same-request";
+    let task = "Prepare the queue notes";
+    let request = format!(
+        "Please add coverage for queue retry logic and verify the entire path {}",
+        "word".repeat(50)
+    );
+    handoff_prompt(store, &person, session, task, pid).await;
+    for (event, kind, content) in [
+        ("old-edit", "edit", "Changed the queue"),
+        ("new-prompt", "prompt", request.as_str()),
+    ] {
+        store
+            .capture(
+                &person,
+                capture(
+                    event,
+                    session,
+                    kind,
+                    content,
+                    None,
+                    Some(pid),
+                    Some("src/handoff.rs"),
+                ),
+            )
+            .await
+            .unwrap();
+    }
+    let when: String = sqlx::query_scalar("SELECT to_char(max(captured_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') FROM observations WHERE session_id = $1").bind(session).fetch_one(store.pool()).await.unwrap();
+    // Recreate the 0.1.19 stored row from its 100-character request and 90-character summary part.
+    let old_step = format!(
+        "Last request: {}",
+        request.chars().take(100).collect::<String>()
+    );
+    let old_summary = format!(
+        "Task: {task}. {}. 0 open items. 1 project file. Last activity: {when}.",
+        old_step.chars().take(90).collect::<String>()
+    );
+    let old = serde_json::from_value(serde_json::json!({
+        "kind": "handoff", "title": "Handoff: feat", "summary": old_summary,
+        "reason": "Derived from the captures of one session.", "scope": "personal",
+        "fields": {"next_steps": [old_step], "open_questions": [], "files": ["src/handoff.rs"]}
+    }))
+    .unwrap();
+    let work = WorkContext {
+        project_id: Some(pid.to_owned()),
+        repository: Some("github.com/acme/one".into()),
+        branch: Some("feat".into()),
+        worktree: Some("wt-1".into()),
+        ..WorkContext::default()
+    };
+    let saved = store
+        .save_system_with_embedding(&person, old, &work, None)
+        .await
+        .unwrap();
+    assert_eq!(active_handoff(store, &person).await.id, saved.id);
+    store.end_session(&person, session).await.unwrap();
+    store.distill_session(&person, session).await.unwrap();
+    assert_eq!(active_handoff(store, &person).await.id, saved.id);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM memories WHERE kind = 'handoff'")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    db.finish().await;
 }
 
 fn handoff_fields(memory: &cairn_core::memory::Memory) -> cairn_core::memory::fields::Handoff {

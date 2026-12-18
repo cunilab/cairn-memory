@@ -7,6 +7,9 @@ use crate::auth::{Admin, Agent, Web};
 use crate::error::ApiResult;
 use axum::Json;
 use axum::extract::{Path, State};
+use axum::http::{HeaderMap, header::USER_AGENT};
+use cairn_core::account::{ClientInfo, ClientKind, parse_user_agent, version_older};
+use cairn_core::instructions::MAX_INSTRUCTION_BYTES;
 use cairn_store::instructions::{AgentInstructions, InstructionsUpdate};
 use serde::Deserialize;
 
@@ -31,16 +34,53 @@ impl From<Update> for InstructionsUpdate {
     }
 }
 
+pub(super) fn client_info(headers: &HeaderMap) -> Option<ClientInfo> {
+    parse_user_agent(headers.get(USER_AGENT)?.to_str().ok()?)
+}
+
+/// Keep the owner-configured instruction and the brief within their existing byte caps.
+pub(super) fn append_update_reminder(
+    text: &mut String,
+    version: Option<&str>,
+    separator: char,
+    cap: usize,
+) {
+    let Some(client) = version.filter(|version| version_older(version, crate::VERSION)) else {
+        return;
+    };
+    let reminder = format!(
+        "Cairn {client} is older than the server {}. Ask the user to run cairn update.",
+        crate::VERSION
+    );
+    if text.len() + usize::from(!text.is_empty()) + reminder.len() <= cap {
+        if !text.is_empty() {
+            text.push(separator);
+        }
+        text.push_str(&reminder);
+    }
+}
+
 pub async fn global(
     State(state): State<AppState>,
     Agent(account): Agent,
+    headers: HeaderMap,
 ) -> ApiResult<AgentInstructions> {
-    Ok(Json(
-        state
-            .store
-            .agent_instructions(&account.person_id, account.is_admin, None)
-            .await?,
-    ))
+    let mut instructions = state
+        .store
+        .agent_instructions(&account.person_id, account.is_admin, None)
+        .await?;
+    if let Some(info) = client_info(&headers)
+        && info.kind == Some(ClientKind::Hook)
+        && info.agent.as_deref() == Some("hermes")
+    {
+        append_update_reminder(
+            &mut instructions.session_instruction.text,
+            info.version.as_deref(),
+            ' ',
+            MAX_INSTRUCTION_BYTES,
+        );
+    }
+    Ok(Json(instructions))
 }
 
 pub async fn set_global(

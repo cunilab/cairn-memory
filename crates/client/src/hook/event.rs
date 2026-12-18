@@ -12,7 +12,7 @@ const COMMAND_MAX_BYTES: usize = 1024;
 const ERROR_LINE_MAX_BYTES: usize = 200;
 /// `Next:`, `Open:` and `Dead end:` lines kept from one final message.
 const AGENT_LINES_MAX: usize = 10;
-const MARKER: &str = "\n[truncated]";
+pub const MARKER: &str = "\n[truncated]";
 const WORK_TOOLS: [&str; 5] = ["Bash", "Edit", "Write", "MultiEdit", "apply_patch"];
 const FILE_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "apply_patch"];
 
@@ -352,7 +352,11 @@ impl Tool<'_> {
         let has_id = |item: &Value| item["id"].as_str().is_some_and(|id| !id.is_empty());
         if let Some(items) = result["results"].as_array() {
             return items.iter().any(|item| {
-                has_id(item) && matches!(item["status"].as_str(), Some("saved" | "duplicate"))
+                has_id(item)
+                    && matches!(
+                        item["status"].as_str(),
+                        Some("saved" | "duplicate" | "held")
+                    )
             });
         }
         has_id(&result) && result["deduplicated"].is_boolean()
@@ -454,7 +458,7 @@ impl Tool<'_> {
         (self.name == "Read").then(|| self.file_path()).flatten()
     }
 
-    /// The structured path argument; the file itself is never read.
+    /// The structured path argument, without reading or interpreting the tool response.
     fn file_path(&self) -> Option<&str> {
         [
             "file_path",

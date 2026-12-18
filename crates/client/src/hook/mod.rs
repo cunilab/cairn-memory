@@ -7,8 +7,9 @@ mod event;
 pub(crate) mod git;
 mod inject;
 mod outbox;
+mod read_symbols;
 mod readonly;
-mod state;
+pub(crate) mod state;
 
 use crate::{Client, Config, Error, claude_memory, selected_config_path, update, write_private};
 use cairn_core::account::ClientKind;
@@ -23,9 +24,11 @@ use cairn_core::instructions::{
 use cairn_core::process::distill::{
     HANDOFF_FILES_MAX, first_correction, has_typed_line, is_test_command,
 };
-use cairn_core::process::entities::{ENTITY_CAP, is_symbol, normalize_command};
+use cairn_core::process::entities::{
+    ENTITY_CAP, command_prefixes, command_signature, is_symbol, normalize_command,
+};
 use cairn_core::retrieve::command::error_tail;
-use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, should_recall};
+use cairn_core::retrieve::prompt::{bounded_query, should_recall};
 use event::{Capture, Payload};
 use serde_json::{Value, json};
 use state::{Locked, SessionState};
@@ -35,6 +38,25 @@ use std::time::Duration;
 
 const OBSERVE: &str = "/cairn-memory/observe";
 const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// `CAIRN_TEST_RECALL_TIMEOUT_MS` replaces a deadline in a debug build only, so a test on a
+/// starved machine is not run against the product's deadline. A release build ignores it.
+fn deadline(default: Duration) -> Duration {
+    deadline_from(
+        default,
+        cfg!(debug_assertions)
+            .then(|| std::env::var("CAIRN_TEST_RECALL_TIMEOUT_MS").ok())
+            .flatten()
+            .as_deref(),
+    )
+}
+
+fn deadline_from(default: Duration, test_override: Option<&str>) -> Duration {
+    test_override
+        .and_then(|ms| ms.parse().ok())
+        .filter(|_| cfg!(debug_assertions))
+        .map_or(default, Duration::from_millis)
+}
 /// Orca's dispatched-worker preamble. Leading whitespace is ignored. If Orca changes this text, the session is treated like any other.
 const ORCA_WORKER_PROMPT: &str =
     "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
@@ -48,32 +70,6 @@ const DOWN_SECONDS: i64 = 30;
 const CHAT_SCOPE_SERVER: update::Version = (0, 1, 10);
 const NO_PROJECT_HINT: &str =
     "Cairn: no project here (personal memory). Run cairn init to share with a project.";
-/// Already-dirty paths recorded at SessionStart.
-const BASELINE_MAX: usize = 200;
-
-/// Dirty paths that were clean at SessionStart, then tool edits, capped at `HANDOFF_FILES_MAX`.
-fn changed_paths(state: &SessionState, cwd: &std::path::Path) -> Vec<String> {
-    let mut files = Vec::new();
-    let mut push = |path: &str| {
-        if !path.is_empty()
-            && files.len() < HANDOFF_FILES_MAX
-            && !files.iter().any(|seen| seen == path)
-        {
-            files.push(path.to_owned());
-        }
-    };
-    let limit = state.baseline_dirty.len() + HANDOFF_FILES_MAX;
-    for path in git::dirty_files(cwd, limit) {
-        if !state.baseline_dirty.iter().any(|seen| seen == &path) {
-            push(&path);
-        }
-    }
-    for path in &state.edited {
-        push(path);
-    }
-    files
-}
-
 /// `cairn save ...` (any path to the binary): a save through the CLI instead of the MCP tool.
 fn is_cairn_save(command: &str) -> bool {
     let mut words = command.split_whitespace();
@@ -135,6 +131,11 @@ impl Options {
     }
 }
 
+/// `CAIRN_SESSION_ORIGIN=automation` is set: this process runs inside an automated session.
+pub fn env_automated() -> bool {
+    state::env_automated()
+}
+
 /// Returns the exit code. `args` is everything after `hook`.
 pub fn run(args: &[String]) -> Result<i32, Error> {
     let options = Options::parse(args)?;
@@ -188,7 +189,10 @@ fn session(options: &Options) -> Result<(), String> {
     } else {
         None
     };
-    if options.event == "PreToolUse" {
+    let claude_save = options.event == "PreToolUse"
+        && options.agent == "claude"
+        && payload.text("tool_name") == Some(crate::setup::claude::SAVE_TOOL);
+    if options.event == "PreToolUse" && !claude_save {
         // A running Hermes plugin from before the update may still call this and discard stdout.
         if options.agent == "hermes" {
             return Ok(());
@@ -202,7 +206,7 @@ fn session(options: &Options) -> Result<(), String> {
             }
             return Ok(());
         }
-    } else {
+    } else if !claude_save {
         crate::warn_ignored_legacy_config();
     }
     let path = options.config_path().map_err(|e| e.to_string())?;
@@ -231,7 +235,11 @@ fn session(options: &Options) -> Result<(), String> {
     };
     let local = chat.is_none() && !gateway_instruction;
     let top = local.then(|| git::top_level(&cwd)).flatten();
-    if local && git::ignored(&cwd, top.as_deref()) {
+    let ignored = local && git::ignored(&cwd, top.as_deref());
+    if (options.agent == "claude" && claude_save) || ignored {
+        note_session_automation(&config, &path, options, &payload, claude_save, ignored)?;
+    }
+    if claude_save || ignored {
         return Ok(());
     }
     if options.event == "Instruction" {
@@ -309,7 +317,7 @@ fn hermes_instruction(config: Config, gateway: bool, top: Option<&Path>) -> Opti
     if !gateway && !config.nudge() {
         return Some(json!({"instruction": null}));
     }
-    let client = Client::identified(config, RECALL_TIMEOUT, "hermes", ClientKind::Hook);
+    let client = Client::identified(config, deadline(RECALL_TIMEOUT), "hermes", ClientKind::Hook);
     let field = if gateway {
         "chat_instruction"
     } else {
@@ -335,6 +343,57 @@ fn hermes_instruction(config: Config, gateway: bool, top: Option<&Path>) -> Opti
     (!instruction.is_empty()).then(|| json!({"instruction": instruction}))
 }
 
+/// The worker record of a session, kept on this device when the folder is ignored too: it holds
+/// no checkout content. An automated session's explicit save from an ignored folder, or after it
+/// moved on from one, is then refused (the server never saw the session, so it cannot hold it).
+/// Claude Code also records its save calls here; other hosts only the record. The Orca preamble
+/// is a prefix check on the hook payload, in memory only.
+fn note_session_automation(
+    config: &Config,
+    config_path: &Path,
+    options: &Options,
+    payload: &Payload,
+    claude_save: bool,
+    ignored: bool,
+) -> Result<(), String> {
+    let Some(session_id) = payload.session_id() else {
+        return Ok(());
+    };
+    let agent = options.agent.as_str();
+    if options.event == "SessionEnd" {
+        return state::end_worker(config, agent, session_id);
+    }
+    let key = state::key(&config.url, &config.token, &options.agent, session_id);
+    let state_dir = config_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("hook-state");
+    let automated = Hook::env_automated()
+        || state::session_automated(&state_dir, &key)
+        || state::worker(config, agent, session_id)?.automated
+        || (ignored
+            && options.event == "UserPromptSubmit"
+            && payload
+                .prompt_text()
+                .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT)));
+    let record = if automated {
+        state::note_worker(config, agent, session_id, ignored)
+    } else {
+        Ok(())
+    };
+    if claude_save && let Some(tool_use_id) = payload.tool_use_id() {
+        if record.is_err() {
+            // A linked save could see a missing worker record and treat the call as ordinary.
+            if let Err(message) = state::mark_claude_call_ambiguous(config, tool_use_id) {
+                eprintln!("cairn hook: {message}");
+            }
+        } else {
+            state::record_claude_call(config, tool_use_id, session_id)?;
+        }
+    }
+    record
+}
+
 /// A Hermes memory-provider tool call: the MCP tool of the same name, run in the session's folder
 /// (the plugin starts the hook there) and with the session id MCP would add.
 fn provider_tool(config: Config, payload: &Payload, agent: &str) -> Value {
@@ -349,13 +408,22 @@ fn provider_tool(config: Config, payload: &Payload, agent: &str) -> Value {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    if tool.name == "memory_save" {
+        // A model can supply arbitrary arguments. Only the host envelope can name the session.
+        arguments.remove("session_id");
+    }
     if let Some(session) = payload.session_id()
         && matches!(tool.name, "memory_get" | "memory_feedback" | "memory_save")
     {
         arguments.insert("session_id".to_owned(), json!(session));
     }
+    let hold = tool.name == "memory_save"
+        && match crate::mcp::host_save_hold(&config, agent, payload.session_id()) {
+            Ok(hold) => hold,
+            Err(error) => return json!({"error": error.to_string()}),
+        };
     let client = Client::identified(config, crate::REQUEST_TIMEOUT, agent, ClientKind::Mcp);
-    crate::tools::call(&client, tool, arguments)
+    crate::tools::call_held(&client, tool, arguments, hold)
         .unwrap_or_else(|error| json!({"error": error.to_string()}))
 }
 
@@ -425,6 +493,17 @@ impl Hook<'_> {
     fn handle(&self) -> Result<Option<String>, String> {
         if !matches!(self.event, "PreToolUse" | "PostToolUseFailure") {
             self.note_automation();
+        }
+        // Each event of an automated session is noted: a Claude Code worker stays running until
+        // SessionEnd.
+        if self.event != "SessionEnd"
+            && (Self::env_automated()
+                || state::session_automated(&self.state_dir(), &self.key)
+                || self.shared_mark())
+            && let Err(message) =
+                state::note_worker(&self.config, self.agent, &self.session_id, false)
+        {
+            eprintln!("cairn hook: {message}");
         }
         match self.event {
             "PreToolUse" => Ok(self.command_recall(false)),
@@ -572,9 +651,10 @@ impl Hook<'_> {
             }
             "PreCompact" => {
                 // Grok's fixtures send PreCompact, and it drops SessionStart output.
-                if self.agent == "grok" {
-                    self.with_state(|state| state.restore_after_compact = true);
-                }
+                self.with_state(|state| {
+                    state.saw_prompt = true;
+                    state.restore_after_compact |= self.agent == "grok";
+                });
                 if let Some(generation) = self
                     .with_state(|s| s.worked.then_some(s.generation))
                     .flatten()
@@ -670,7 +750,7 @@ impl Hook<'_> {
         !self.server_is_down()
             && Client::identified(
                 self.config.clone(),
-                RECALL_TIMEOUT,
+                deadline(RECALL_TIMEOUT),
                 self.agent,
                 ClientKind::Hook,
             )
@@ -713,7 +793,7 @@ impl Hook<'_> {
         }
         let result = Client::identified(
             self.config.clone(),
-            REQUEST_TIMEOUT,
+            deadline(REQUEST_TIMEOUT),
             self.agent,
             ClientKind::Hook,
         )
@@ -764,15 +844,10 @@ impl Hook<'_> {
 
     fn start(&self) -> Option<String> {
         state::sweep(&self.state_dir());
-        let dirty = if self.chat.is_some() {
-            Vec::new()
-        } else {
-            git::dirty_files(&self.cwd, BASELINE_MAX)
-        };
         self.with_state(|state| {
-            state.baseline_dirty = dirty;
+            state.saw_prompt |= matches!(self.payload.text("source"), Some("resume" | "compact"));
         });
-        // A normal startup records the baseline and does not fetch the brief. Compaction does,
+        // A normal startup does not fetch the brief. Compaction does,
         // without taking or clearing the first-prompt claim. Grok drops this output, so the
         // next tool result carries it.
         if self.payload.text("source") == Some("compact") {
@@ -848,16 +923,11 @@ impl Hook<'_> {
             "context": self.work_context(),
             "recent_files": if self.chat.is_some() { Vec::new() } else { git::recent_files(&self.cwd) },
             "extended_brief": true,
+            "rules_space": true,
         });
         if compact {
             body["compact"] = json!(true);
         }
-        let limit = inject::BRIEF_MAX_BYTES
-            + if compact {
-                cairn_core::process::distill::COMPACTION_CARD_MAX_BYTES
-            } else {
-                0
-            };
         let reply = match self.post("/cairn-memory/session/brief", &body) {
             Ok(reply) => reply,
             Err(error) => {
@@ -886,18 +956,28 @@ impl Hook<'_> {
                 return BriefFetch::failed(fallback);
             }
         };
+        let mut limit =
+            if reply["max_bytes"].as_u64() == Some(inject::BRIEF_WITH_RULES_MAX_BYTES as u64) {
+                inject::BRIEF_WITH_RULES_MAX_BYTES
+            } else {
+                inject::BRIEF_MAX_BYTES
+            };
+        if compact {
+            limit += cairn_core::process::distill::COMPACTION_CARD_MAX_BYTES;
+        }
         if let Some(check) = reply.get("check").filter(|check| check.is_object()) {
             let _ = self.check.set(check.clone());
         }
-        let projects: Vec<(String, String)> = reply["projects"]
+        let projects: Vec<state::ProjectRef> = reply["projects"]
             .as_array()
             .map(|list| {
                 list.iter()
                     .filter_map(|project| {
-                        Some((
-                            project["name"].as_str()?.to_owned(),
-                            project["about"].as_str().unwrap_or_default().to_owned(),
-                        ))
+                        Some(state::ProjectRef {
+                            name: project["name"].as_str()?.to_owned(),
+                            about: project["about"].as_str().unwrap_or_default().to_owned(),
+                            id: project["id"].as_str().unwrap_or_default().to_owned(),
+                        })
                     })
                     .collect()
             })
@@ -1019,20 +1099,20 @@ impl Hook<'_> {
             if s.named.len() >= inject::NAME_CARDS_PER_SESSION {
                 return None;
             }
-            let (name, about) = s
+            // The most specific name wins when one contains another; a tie keeps the list order.
+            let project = s
                 .projects
                 .iter()
-                .find(|(name, _)| !s.named.contains(name) && names_word(text, name))?
+                .filter(|project| {
+                    !s.named.contains(&project.name) && names_word(text, &project.name)
+                })
+                .min_by_key(|project| std::cmp::Reverse(project.name.len()))?
                 .clone();
-            s.named.push(name.clone());
-            let about = if about.is_empty() {
-                "a project in your Cairn".to_owned()
-            } else {
-                about
-            };
-            Some(event::clip(
-                &format!("Cairn project \"{name}\": {about}"),
-                inject::TOPIC_MAX_BYTES,
+            s.named.push(project.name.clone());
+            Some(inject::project_card(
+                &project.name,
+                &project.about,
+                &project.id,
             ))
         })
         .flatten()
@@ -1057,7 +1137,7 @@ impl Hook<'_> {
     /// `CAIRN_SESSION_ORIGIN=automation` marks the whole session. A Claude subagent
     /// payload does not: those events use the parent session id.
     fn env_automated() -> bool {
-        std::env::var("CAIRN_SESSION_ORIGIN").ok().as_deref() == Some("automation")
+        state::env_automated()
     }
 
     /// The env, the first Orca worker prompt, or a Grok event that carries `subagentType`.
@@ -1085,23 +1165,27 @@ impl Hook<'_> {
             if Self::env_automated() || grok_child {
                 state.automated = true;
             }
-            if let Some(hash) = prompt_hash {
-                if state.first_prompt.is_none() {
-                    state.first_prompt = Some(hash);
-                }
-                if !state.saw_prompt {
-                    state.saw_prompt = true;
-                    if worker {
-                        state.automated = true;
-                    }
-                }
+            if let Some(hash) = prompt_hash
+                && !state.saw_prompt
+            {
+                state.saw_prompt = true;
+                state.first_prompt = Some(hash);
+                state.automated |= worker;
             }
         });
     }
 
     /// Stored from the env, the first Orca worker prompt, or a Grok `subagentType` event.
     fn session_automated(&self) -> bool {
-        Self::env_automated() || self.with_state(|state| state.automated).unwrap_or(false)
+        Self::env_automated()
+            || self.with_state(|state| state.automated).unwrap_or(false)
+            || self.shared_mark()
+    }
+
+    /// The session's worker record, which a token rotation does not hide: set where its first
+    /// automated event came, which may be an ignored folder with no state file.
+    fn shared_mark(&self) -> bool {
+        state::worker(&self.config, self.agent, &self.session_id).is_ok_and(|found| found.automated)
     }
 
     /// Suppress the ask for this event: env, state stored from the env, or this event's payload.
@@ -1124,8 +1208,8 @@ impl Hook<'_> {
                 return;
             }
             let hash = sha256_hex(&[content]);
-            let directives = state.first_prompt.as_deref() != Some(hash.as_str());
-            let Some(line) = first_correction(content, &state.delivered_titles, directives) else {
+            let ongoing = state.saw_prompt && state.first_prompt.as_deref() != Some(hash.as_str());
+            let Some(line) = first_correction(content, &state.delivered_titles, ongoing) else {
                 return;
             };
             state.correction = Some(event::clip(&line, 95));
@@ -1135,7 +1219,7 @@ impl Hook<'_> {
     /// The one-time Stop reminder: the session edited files or the user corrected the agent, and
     /// never saved. A test command or a `Decision:` line alone does not ask. Not when the host is
     /// already continuing because of a Stop hook (`stop_hook_active`), not for an automated or
-    /// subagent session, not for OpenCode, and not when the stop text is `off`.
+    /// subagent session, and not when the stop text is `off`. The OpenCode plugin opts into delivery.
     fn stop_nudge(&self) -> Option<String> {
         if self.payload.flag("stop_hook_active")
             || self.payload.flag("stopHookActive")
@@ -1146,7 +1230,7 @@ impl Hook<'_> {
                 ))
             || (self.agent == "antigravity" && !self.payload.flag("fullyIdle"))
             || self.automated()
-            || self.agent == "opencode"
+            || (self.agent == "opencode" && !self.payload.flag("deliver_stop_nudge"))
             || self.chat.is_some()
             || !self.nudging()
         {
@@ -1245,13 +1329,13 @@ impl Hook<'_> {
         // A read is neither captured nor work, but it shares the edit's once-per-path topic note
         // and per-session caps.
         if let Some(given) = tool.read_path() {
-            let path = git::repo_relative(given, &self.cwd, self.top.as_deref());
-            return Ok(path.and_then(|path| {
+            let path = git::repo_path(given, &self.cwd, self.top.as_deref());
+            return Ok(path.and_then(|(path, canonical)| {
                 let symbol = tool
                     .input_text("symbol")
                     .filter(|symbol| symbol.len() <= 200);
                 let text = symbol.map(redact_sensitive_content).unwrap_or_default();
-                self.topic(&path, &text)
+                self.topic(&path, &text, canonical.as_deref())
             }));
         }
         if tool.is_read_only() {
@@ -1288,7 +1372,7 @@ impl Hook<'_> {
                     .map_or("", |(_, text)| text)
                     .to_owned();
                 self.capture(Some(capture))?;
-                notes.extend(self.topic(&path, &text));
+                notes.extend(self.topic(&path, &text, None));
             }
             return Ok((!notes.is_empty()).then(|| notes.join("\n")));
         }
@@ -1300,13 +1384,13 @@ impl Hook<'_> {
             return None;
         }
         let prompt = redact_sensitive_content(text);
-        let prompt = event::truncate(&prompt, PROMPT_QUERY_MAX_BYTES);
+        let prompt = bounded_query(&prompt);
         let wanted = self.with_state(|s| {
             if s.prompt_budget_spent {
                 return false;
             }
             if self.event == "PreInvocation" {
-                let key = sha256_hex(&[prompt]);
+                let key = sha256_hex(&[&prompt]);
                 if s.last_prompt_recall.as_ref() == Some(&key) {
                     return false;
                 }
@@ -1328,7 +1412,7 @@ impl Hook<'_> {
         let body = json!({"prompt": prompt, "session_id": self.session_id, "context": context});
         let reply = Client::identified(
             self.config.clone(),
-            RECALL_TIMEOUT,
+            deadline(RECALL_TIMEOUT),
             self.agent,
             ClientKind::Hook,
         )
@@ -1353,8 +1437,24 @@ impl Hook<'_> {
             None
         };
         let command_fact = command_fact(raw);
-        let command = normalize_command(&redact_sensitive_content(raw));
-        if command.is_empty() || command.chars().count() > 200 || self.server_is_down() {
+        let redacted = redact_sensitive_content(raw);
+        let command = if redacted == raw {
+            let signature = command_signature(raw)?;
+            if signature.len() <= COMMAND_RECALL_MAX_BYTES {
+                signature
+            } else {
+                let mut prefixes = command_prefixes(raw);
+                let legacy = normalize_command(raw);
+                if prefixes.contains(&legacy) {
+                    legacy
+                } else {
+                    prefixes.pop()?
+                }
+            }
+        } else {
+            normalize_command(&redacted)
+        };
+        if command.is_empty() || command.len() > COMMAND_RECALL_MAX_BYTES || self.server_is_down() {
             return None;
         }
         let project_id = if self.chat.is_some() {
@@ -1376,7 +1476,7 @@ impl Hook<'_> {
         }
         let reply = Client::identified(
             self.config.clone(),
-            RECALL_TIMEOUT,
+            deadline(RECALL_TIMEOUT),
             self.agent,
             ClientKind::Hook,
         )
@@ -1389,8 +1489,8 @@ impl Hook<'_> {
         (!text.is_empty() && text.len() <= inject::TOPIC_MAX_BYTES).then(|| text.to_owned())
     }
 
-    /// The note text for the first edit of `path`, within the per-session caps.
-    fn topic(&self, path: &str, tool_text: &str) -> Option<String> {
+    /// The note text for the first read or edit of `path`, within the per-session caps.
+    fn topic(&self, path: &str, tool_text: &str, read: Option<&Path>) -> Option<String> {
         if matches!(self.agent, "antigravity" | "hermes") {
             return None; // The host discards context returned from PostToolUse.
         }
@@ -1422,6 +1522,16 @@ impl Hook<'_> {
                 }
             }
         }
+        if let Some(names) = read.and_then(read_symbols::names) {
+            for name in names {
+                if context.symbols.len() == ENTITY_CAP {
+                    break;
+                }
+                if !context.symbols.contains(&name) {
+                    context.symbols.push(name);
+                }
+            }
+        }
         let body = json!({"path": path, "session_id": self.session_id, "context": context});
         let reply = match self.post("/cairn-memory/session/topic", &body) {
             Ok(reply) => reply,
@@ -1434,15 +1544,15 @@ impl Hook<'_> {
                 return None;
             }
         };
-        let notes: Vec<(&str, &str, &str, &str)> = reply["notes"]
+        let notes: Vec<(&str, &str, &str, &str, &str)> = reply["notes"]
             .as_array()
             .map(|notes| {
                 notes
                     .iter()
                     .filter_map(|note| {
                         let text = |key: &str| note[key].as_str().unwrap_or_default();
-                        Some((text("title"), text("summary"), text("why"), text("age")))
-                            .filter(|(title, ..)| !title.is_empty())
+                        Some((text("id"), text("title"), text("summary"), "", text("age")))
+                            .filter(|(_, title, ..)| !title.is_empty())
                     })
                     .collect()
             })
@@ -1466,15 +1576,14 @@ impl Hook<'_> {
         self.capture_outside(capture, 0)
     }
 
-    /// Paths dirty since SessionStart, plus tool edits, capped. Skipped when that set is empty
+    /// Paths from this session's file-edit calls, capped. Skipped when that set is empty
     /// or the same set was already sent. `outside_edits` rides along as a count.
     fn capture_changed_files(&self) {
         if self.chat.is_some() {
             return;
         }
-        let cwd = self.cwd.clone();
         let Some(Some((files, outside, hash))) = self.with_state(|state| {
-            let files = changed_paths(state, &cwd);
+            let files = &state.edited[..state.edited.len().min(HANDOFF_FILES_MAX)];
             if files.is_empty() {
                 return None;
             }
@@ -1482,7 +1591,7 @@ impl Hook<'_> {
             if state.files_sent.as_deref() == Some(hash.as_str()) {
                 return None;
             }
-            Some((files, state.outside_edits, hash))
+            Some((files.to_vec(), state.outside_edits, hash))
         }) else {
             return;
         };
@@ -1609,6 +1718,9 @@ impl Hook<'_> {
     }
 
     fn end(&self) -> Option<String> {
+        if let Err(message) = state::end_worker(&self.config, self.agent, &self.session_id) {
+            eprintln!("cairn hook: {message}");
+        }
         let locked = Locked::open(&self.state_dir(), &self.key)
             .map_err(|message| eprintln!("cairn hook: {message}"))
             .ok()?;
@@ -1628,34 +1740,20 @@ impl Hook<'_> {
         if let Ok(mut locked) = Locked::open(&self.state_dir(), &self.key) {
             // Hermes ends the session at every CLI exit: a held Stop ask waits for `--resume`.
             // Grok's headless `/compact` exits here too; the next tool result still needs the flag.
-            // An automated session keeps the worker mark for this session id. `sweep` drops it.
-            let worker = locked.state.automated;
-            let keep = if let Some(ask) = locked.state.pending_stop_nudge.take() {
-                Some(SessionState {
-                    nudged: true,
-                    pending_stop_nudge: Some(ask),
-                    automated: worker,
-                    saw_prompt: worker,
+            // A resumed session keeps its prompt and worker markers. `sweep` drops them.
+            let saw_prompt = locked.state.saw_prompt || locked.state.first_prompt.is_some();
+            let pending_stop_nudge = locked.state.pending_stop_nudge.take();
+            let restore_after_compact = self.agent == "grok" && locked.state.restore_after_compact;
+            let automated = locked.state.automated;
+            if saw_prompt || automated || pending_stop_nudge.is_some() || restore_after_compact {
+                locked.state = SessionState {
+                    saw_prompt,
+                    automated,
+                    nudged: pending_stop_nudge.is_some(),
+                    pending_stop_nudge,
+                    restore_after_compact,
                     ..SessionState::default()
-                })
-            } else if self.agent == "grok" && locked.state.restore_after_compact {
-                Some(SessionState {
-                    restore_after_compact: true,
-                    automated: worker,
-                    saw_prompt: worker,
-                    ..SessionState::default()
-                })
-            } else if worker {
-                Some(SessionState {
-                    automated: true,
-                    saw_prompt: true,
-                    ..SessionState::default()
-                })
-            } else {
-                None
-            };
-            if let Some(state) = keep {
-                locked.state = state;
+                };
                 if let Err(message) = locked.save() {
                     eprintln!("cairn hook: {message}");
                 }
@@ -1703,4 +1801,25 @@ fn require_arguments(
         message.push_str(&format!("; unknown argument: {}", unknown.join(", ")));
     }
     Err(Error::Input(message))
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn the_test_override_moves_a_deadline_in_a_debug_build_only() {
+        let default = Duration::from_secs(1);
+        let moved = deadline_from(default, Some("30000"));
+        assert_eq!(
+            moved,
+            if cfg!(debug_assertions) {
+                Duration::from_secs(30)
+            } else {
+                default
+            }
+        );
+        assert_eq!(deadline_from(default, Some("soon")), default);
+        assert_eq!(deadline_from(default, None), default);
+    }
 }

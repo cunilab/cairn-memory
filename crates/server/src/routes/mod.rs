@@ -151,6 +151,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/cairn-memory/memories/{id}", get(memory::get))
         .route("/cairn-memory/memories/{id}/pin", post(memory::pin))
+        .route(
+            "/cairn-memory/memories/{id}/accept",
+            post(memory::accept_held),
+        )
         .route("/cairn-memory/feedback", post(memory::feedback))
         .route("/cairn-memory/forget", post(memory::forget))
         // skills

@@ -6,10 +6,11 @@
 //! its REST mapping live in [`crate::tools`]; this module only speaks the protocol.
 
 use crate::hook::git;
+use crate::hook::state;
 use crate::{Client, Config, Error};
 use crate::{present, tools};
 use cairn_core::account::ClientKind;
-use cairn_core::retrieve::brief::SESSION_BRIEF_MAX_BYTES;
+use cairn_core::retrieve::brief::{SESSION_BRIEF_MAX_BYTES, SESSION_BRIEF_WITH_RULES_MAX_BYTES};
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
 use std::time::Duration;
@@ -18,6 +19,37 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// A line longer than this is skipped with an error, so one message cannot fill memory.
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 const BRIEF_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const IGNORED_SAVE: &str = "This automated session worked in a folder Cairn ignores (.cairnignore), so it can never save from any folder. Save the memory from a normal session.";
+const UNLINKED_SAVE: &str = "Cairn could not link this save to its session. Retry the save; if it fails again, run cairn doctor.";
+
+/// What a save from a session of host `agent` needs before any request: whether to ask the server
+/// to hold it, or why it is refused. `session` is the id the host gave the call, when it did.
+pub(crate) fn host_save_hold(
+    config: &Config,
+    agent: &str,
+    session: Option<&str>,
+) -> Result<bool, Error> {
+    if let Some(session) = session {
+        let worker = state::worker(config, agent, session).map_err(unreadable)?;
+        // A worker that was automated in an ignored folder cannot save from anywhere: the server
+        // never saw it, so it could not hold the save.
+        if worker.ignored {
+            return Err(Error::Input(IGNORED_SAVE.to_owned()));
+        }
+        if worker.automated {
+            return Ok(true);
+        }
+    }
+    // The server may not have seen the session yet, and only this process sees the environment.
+    Ok(state::env_automated())
+}
+
+/// The local worker record could not be read: the save is stopped, not guessed.
+pub(crate) fn unreadable(detail: String) -> Error {
+    Error::Input(format!(
+        "Cairn could not read its local save records ({detail}) and stopped the save. Check the reported problem in the hook-state folder next to your Cairn config file, then retry the save."
+    ))
+}
 
 enum Line {
     Eof,
@@ -63,6 +95,7 @@ pub struct McpServer {
     config: Config,
     initialized: bool,
     session_id: Option<String>,
+    codex: bool,
 }
 
 impl McpServer {
@@ -72,7 +105,24 @@ impl McpServer {
             config,
             initialized: false,
             session_id: None,
+            codex: false,
         }
+    }
+
+    /// Reads `config.json` again; when it holds another credential, switches to it.
+    fn reload_config(&mut self) -> bool {
+        let Some(fresh) = self
+            .config
+            .path()
+            .and_then(|path| Config::load_from(path).ok())
+            .filter(|fresh| *fresh != self.config)
+        else {
+            return false;
+        };
+        self.client =
+            Client::identified(fresh.clone(), crate::REQUEST_TIMEOUT, "", ClientKind::Mcp);
+        self.config = fresh;
+        true
     }
 
     /// `cairn setup` rotates the token in `config.json` under a running session: on a 401, read
@@ -81,23 +131,36 @@ impl McpServer {
         &mut self,
         tool: &tools::Tool,
         arguments: Map<String, Value>,
+        hold: bool,
     ) -> Result<Value, Error> {
-        let result = tools::call(&self.client, tool, arguments.clone());
-        if !matches!(result, Err(Error::Status { status: 401, .. })) {
-            return result;
+        let mut reloaded = false;
+        loop {
+            let result = tools::call_held(&self.client, tool, arguments.clone(), hold);
+            if reloaded
+                || !matches!(result, Err(Error::Status { status: 401, .. }))
+                || !self.reload_config()
+            {
+                return result;
+            }
+            reloaded = true;
         }
-        let Some(fresh) = self
-            .config
-            .path()
-            .and_then(|path| Config::load_from(path).ok())
-            .filter(|fresh| *fresh != self.config)
-        else {
-            return result;
-        };
-        self.client =
-            Client::identified(fresh.clone(), crate::REQUEST_TIMEOUT, "", ClientKind::Mcp);
-        self.config = fresh;
-        tools::call(&self.client, tool, arguments)
+    }
+
+    /// A Claude Code save names no session: the pre-tool hook linked its tool-use id to one. That
+    /// session's record decides, and the save carries its id. With no link, the save is refused
+    /// while a Claude Code worker of this server is running (it may be that worker's), and
+    /// otherwise only the environment decides.
+    fn claude_save(&self, tool_use_id: &str) -> Result<(bool, Option<String>), Error> {
+        match state::claude_call(&self.config, tool_use_id).map_err(unreadable)? {
+            Some(session) => {
+                let hold = host_save_hold(&self.config, "claude", Some(&session))?;
+                Ok((hold, Some(session)))
+            }
+            None if state::claude_worker_live(&self.config).map_err(unreadable)? => {
+                Err(Error::Input(UNLINKED_SAVE.to_owned()))
+            }
+            None => Ok((state::env_automated(), None)),
+        }
     }
 
     /// Run the standalone newline-delimited JSON-RPC stdio transport.
@@ -202,15 +265,27 @@ impl McpServer {
             "context": git::work_context(&cwd, top.as_deref()),
             "recent_files": git::recent_files(&cwd),
             "extended_brief": true,
+            "rules_space": true,
         });
         let client = Client::identified(self.config.clone(), BRIEF_TIMEOUT, "", ClientKind::Mcp);
         let reply = client.post("/cairn-memory/session/brief", &body).ok()?;
         let text = reply["brief"].as_str()?;
-        (!text.is_empty() && text.len() <= SESSION_BRIEF_MAX_BYTES).then(|| text.to_owned())
+        let limit =
+            if reply["max_bytes"].as_u64() == Some(SESSION_BRIEF_WITH_RULES_MAX_BYTES as u64) {
+                SESSION_BRIEF_WITH_RULES_MAX_BYTES
+            } else {
+                SESSION_BRIEF_MAX_BYTES
+            };
+        (!text.is_empty() && text.len() <= limit).then(|| text.to_owned())
     }
 
     fn initialize(&mut self, id: Value, params: Option<Value>) -> String {
         self.initialized = true;
+        self.codex = params
+            .as_ref()
+            .and_then(|params| params.pointer("/clientInfo/name"))
+            .and_then(Value::as_str)
+            == Some("codex-mcp-client");
         let requested_version = params
             .as_ref()
             .and_then(|params| params.get("protocolVersion"))
@@ -221,7 +296,7 @@ impl McpServer {
             .as_ref()
             .and_then(|params| params.pointer("/_meta/sessionId"))
             .and_then(Value::as_str)
-            .filter(|id| !id.trim().is_empty() && id.len() <= 512 && !id.contains('\0'))
+            .filter(|id| state::valid_session_id(id))
             .map(str::to_owned);
         let mut instructions = tools::instructions().to_owned();
         if let Some(brief) = self.checkout_brief(self.session_id.as_deref()) {
@@ -264,12 +339,57 @@ impl McpServer {
             Some(Value::Object(arguments)) => arguments.clone(),
             Some(_) => return rpc_error(id, -32602, "tool arguments must be an object"),
         };
-        if let Some(session) = &self.session_id
+        if name == "memory_save" {
+            // Hooks run under the selected configuration, so a save reads it first.
+            self.reload_config();
+        }
+        let meta = params.get("_meta").filter(|_| name == "memory_save");
+        let meta_id = |key| meta.and_then(|meta| meta.get(key)).and_then(Value::as_str);
+        if name == "memory_save" {
+            // A model can supply arbitrary arguments. Only the host can name the session.
+            arguments.remove("session_id");
+        }
+        let save_session = if self.codex {
+            // Codex's hook session_id is its thread ID. Its MCP sessionId identifies the app session.
+            meta_id("threadId")
+        } else {
+            meta_id("ai.opencode/sessionID")
+        }
+        .filter(|id| state::valid_session_id(id));
+        if let Some(session) = save_session.or(self.session_id.as_deref())
             && matches!(name, "memory_get" | "memory_feedback" | "memory_save")
         {
             arguments.insert("session_id".to_owned(), json!(session));
         }
-        match self.call_with_fresh_config(tool, arguments) {
+        let claude_tool_use_id = if save_session.is_none() {
+            meta_id("claudecode/toolUseId")
+        } else {
+            None
+        };
+        let hold = if name != "memory_save" {
+            false
+        } else if let Some(tool_use_id) = claude_tool_use_id {
+            match self.claude_save(tool_use_id) {
+                Ok((hold, session)) => {
+                    if let Some(session) = session {
+                        arguments.insert("session_id".to_owned(), json!(session));
+                    }
+                    hold
+                }
+                Err(error) => return rpc_result(id, present::failure(&error.to_string())),
+            }
+        } else {
+            let agent = match (save_session, self.codex) {
+                (None, _) => "mcp",
+                (Some(_), true) => "codex",
+                (Some(_), false) => "opencode",
+            };
+            match host_save_hold(&self.config, agent, save_session) {
+                Ok(hold) => hold,
+                Err(error) => return rpc_result(id, present::failure(&error.to_string())),
+            }
+        };
+        match self.call_with_fresh_config(tool, arguments, hold) {
             Ok(value) => rpc_result(id, present::success(&value)),
             Err(error) => rpc_result(id, present::failure(&error.to_string())),
         }

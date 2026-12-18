@@ -11,8 +11,14 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::{Mutex, Once, mpsc};
 use std::thread;
+
+/// Test servers' URLs: a hook that talks to one runs with a recall deadline a starved machine
+/// cannot miss. A hook that talks to a fake server keeps the product's deadlines, which the
+/// stalled-server tests measure.
+static REAL_SERVERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+const PATIENT_MS: &str = "30000";
 
 pub const PASSWORD: &str = "correct horse battery staple";
 
@@ -29,6 +35,11 @@ pub struct Server {
 impl Server {
     /// `None` when no test database is configured (the test is skipped).
     pub fn start() -> Option<Self> {
+        // Debug builds only: the server reads it per request. Set once, before any server runs.
+        static PATIENT: Once = Once::new();
+        PATIENT.call_once(|| unsafe {
+            std::env::set_var("CAIRN_TEST_RECALL_TIMEOUT_MS", PATIENT_MS);
+        });
         let (sender, receiver) = mpsc::channel();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let thread = thread::spawn(move || {
@@ -57,7 +68,11 @@ impl Server {
         });
         match receiver.recv().unwrap() {
             Some((addr, store, handle)) => Some(Self {
-                url: format!("http://{addr}"),
+                url: {
+                    let url = format!("http://{addr}");
+                    REAL_SERVERS.lock().unwrap().push(url.clone());
+                    url
+                },
                 store,
                 handle,
                 stop: Some(stop),
@@ -155,6 +170,15 @@ pub fn isolate(command: &mut Command, config_home: &Path) {
         .env_remove("HERMES_HOME")
         .env_remove("HERMES_DATA_DIR_SUFFIX")
         .env("CAIRN_NO_UPDATE_CHECK", "1");
+    let config = std::fs::read_to_string(config_home.join("cairn/config.json")).unwrap_or_default();
+    if REAL_SERVERS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|url| config.contains(url))
+    {
+        command.env("CAIRN_TEST_RECALL_TIMEOUT_MS", PATIENT_MS);
+    }
 }
 
 /// Runs `command` with `input` as its whole stdin.
@@ -238,7 +262,13 @@ impl Agent {
     }
 
     pub fn mcp_in(&self, dir: &Path) -> Mcp {
-        let mut child = command(&self.home)
+        self.mcp_with_env(dir, &[])
+    }
+
+    pub fn mcp_with_env(&self, dir: &Path, envs: &[(&str, &str)]) -> Mcp {
+        let mut command = command(&self.home);
+        command.envs(envs.iter().copied());
+        let mut child = command
             .current_dir(dir)
             .arg("mcp")
             .stdin(Stdio::piped())

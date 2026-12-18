@@ -21,26 +21,22 @@ import {
 
 export function ProjectSessions({
   sessions,
+  showNoActivity,
+  onShowNoActivityChange,
   initialFilter = "",
   recent = false,
 }: {
   sessions: SessionReport[];
+  showNoActivity: boolean;
+  onShowNoActivityChange: (show: boolean) => void;
   initialFilter?: string;
   recent?: boolean;
 }) {
   const account = useAccount();
-  const withSaves = useMemo(
-    () => sessions.filter(hasSaves).length,
-    [sessions],
-  );
-  const withHandoff = useMemo(
-    () => sessions.filter(hasHandoff).length,
-    [sessions],
-  );
-  const rows = useMemo(
-    () => (recent ? [...sessions].sort((a, b) => b.started_at - a.started_at).slice(0, 5) : sessions),
-    [recent, sessions],
-  );
+  const included = showNoActivity ? sessions : sessions.filter((session) => !session.no_activity);
+  const withSaves = included.filter(hasSaves).length;
+  const withHandoff = included.filter(hasHandoff).length;
+  const rows = recent ? included.slice(0, 5) : included;
 
   const columns = useMemo<ColumnDef<SessionReport>[]>(
     () => [
@@ -109,6 +105,7 @@ export function ProjectSessions({
         id: "handoff",
         header: "Handoff",
         cell: ({ row }) => {
+          if (row.original.no_activity) return <Badge variant="outline">No activity</Badge>;
           const status = renderOutcomeStatus(row.original);
           if (status) return <Badge variant="outline">{status}</Badge>;
           const outcome = row.original.handoff_outcome;
@@ -135,7 +132,7 @@ export function ProjectSessions({
         header: "Why nothing",
         meta: { className: "hidden md:table-cell" },
         cell: ({ row }) => {
-          if (hasSaves(row.original) || hasHandoff(row.original)) {
+          if (row.original.no_activity || hasSaves(row.original) || hasHandoff(row.original)) {
             return <span className="text-muted-foreground">—</span>;
           }
           const status = renderOutcomeStatus(row.original);
@@ -154,9 +151,13 @@ export function ProjectSessions({
   return (
     <div className="flex flex-col gap-3">
       <div className="text-sm text-muted-foreground">
-        <p className="font-medium">{summaryLine(sessions.length, withHandoff, withSaves)}</p>
+        <p className="font-medium">{summaryLine(included.length, withHandoff, withSaves, showNoActivity)}</p>
         <p>Counts are new records during each session&apos;s time window.</p>
       </div>
+      <label className="flex w-fit items-center gap-2 text-sm">
+        <input type="checkbox" checked={showNoActivity} onChange={(event) => onShowNoActivityChange(event.target.checked)} />
+        Show sessions with no activity
+      </label>
       <DataTable
         label="project sessions"
         data={rows}
@@ -167,13 +168,13 @@ export function ProjectSessions({
         filterPlaceholder="Filter sessions"
         empty={
           <p className="p-6 text-sm text-muted-foreground">
-            No sessions recorded for this project yet.
+            {showNoActivity ? "No sessions recorded for this project yet." : "No sessions with activity in this period."}
           </p>
         }
       />
-      {recent && sessions.length > 5 ? (
+      {recent && included.length > 5 ? (
         <Button nativeButton={false} variant="outline" size="sm" render={<Link href="?tab=sessions" />}>
-          All {sessions.length} sessions
+          All {included.length} {showNoActivity ? "sessions" : "sessions with activity"}
         </Button>
       ) : null}
     </div>

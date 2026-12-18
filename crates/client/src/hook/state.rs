@@ -2,20 +2,35 @@
 //! credentials. One JSON file per session under `<config_dir>/hook-state/`, changed
 //! only while holding `<file>.lock` (apps/docs/content/technical/hooks/index.md).
 
-use crate::{create_private_dir, write_private};
+use crate::{Config, create_private_dir, write_private};
 use cairn_core::id::sha256_hex;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const TOPICS_MAX: usize = 64;
-const DELIVERED_TITLES_MAX: usize = 64;
+// A single brief can include more than 64 short titles.
+const DELIVERED_TITLES_MAX: usize = 128;
 const EDITED_MAX: usize = 64;
 const HASHES_MAX: usize = 512;
 const STALE: Duration = Duration::from_secs(7 * 86_400);
 const LOCK_STALE: Duration = Duration::from_secs(86_400);
 const LOCK_WAIT: Duration = Duration::from_secs(1);
+/// A Claude Code worker with no event for this long no longer counts as running: its session
+/// crashed. The clock only expires that file; it never orders one event against another.
+const LIVE: Duration = Duration::from_secs(86_400);
+
+/// Another project of the person, from the brief. `id` is empty for a server that sends none.
+/// Name recall is new in 0.1.20, so no released state file holds the older pair shape.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ProjectRef {
+    pub name: String,
+    pub about: String,
+    #[serde(default)]
+    pub id: String,
+}
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct SessionState {
@@ -33,9 +48,6 @@ pub struct SessionState {
     /// Repo files edited in this session (distinct, at most `EDITED_MAX`), for the Stop reminder.
     #[serde(default)]
     pub edited: Vec<String>,
-    /// Paths already dirty at SessionStart (`git status --porcelain`), at most 200.
-    #[serde(default)]
-    pub baseline_dirty: Vec<String>,
     /// The first eligible event already delivered the brief. Old files used `grok_brief_shown`.
     #[serde(default, alias = "grok_brief_shown")]
     pub brief_delivered: bool,
@@ -97,13 +109,11 @@ pub struct SessionState {
     /// removes the file after seven days.
     #[serde(default)]
     pub automated: bool,
-    /// The first user prompt has been seen. Only that prompt can set `automated` from the
-    /// Orca preamble. A Grok `subagentType` event can set it on its own.
+    /// The session has started its conversation. Only its first prompt can set `automated`
+    /// from the Orca preamble. A resume or compaction also marks the conversation as started.
     #[serde(default)]
     pub saw_prompt: bool,
-    /// sha256 of the redacted first prompt since the last session end. A repeat of that
-    /// prompt is not a later instruction. Absent after a resume or compaction, so the next
-    /// prompt counts as a first prompt.
+    /// SHA-256 of the first prompt of a new session, for hosts that resend that prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_prompt: Option<String>,
     /// The first user correction this session, clipped to 95 bytes. Not set for an automated
@@ -113,9 +123,9 @@ pub struct SessionState {
     /// Normalised titles from briefs injected this session, most recent last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delivered_titles: Vec<String>,
-    /// The person's other projects (name, about) from the brief, for name recall.
+    /// The person's other projects (name, about, id) from the brief, for name recall.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub projects: Vec<(String, String)>,
+    pub projects: Vec<ProjectRef>,
     /// Project names already shown by name recall this session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named: Vec<String>,
@@ -144,7 +154,7 @@ impl SessionState {
         }
     }
 
-    /// Keeps the most recent 64 unique titles. A repeat moves to the end.
+    /// Keeps the most recent unique titles. A repeat moves to the end.
     pub fn remember_titles(&mut self, titles: &[String]) {
         for title in titles {
             if title.is_empty() {
@@ -175,6 +185,290 @@ pub fn key(origin: &str, token: &str, agent: &str, session_id: &str) -> String {
     sha256_hex(&[origin, token, agent, session_id])[..32].to_owned()
 }
 
+pub(crate) fn valid_session_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 512 && !id.contains('\0')
+}
+
+/// `<config dir>/hook-state`, where the worker record lives next to the session files.
+fn state_dir(config: &Config) -> Option<PathBuf> {
+    Some(config.path()?.parent()?.join("hook-state"))
+}
+
+/// Opens `path` private (mode 0600), creating its folder (0700) when it is missing.
+fn private_open(path: &Path, options: &mut OpenOptions) -> std::io::Result<File> {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+    match options.open(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            create_private_dir(path.parent().unwrap_or(Path::new(".")))?;
+            options.open(path)
+        }
+        other => other,
+    }
+}
+
+/// Creates an empty private file. `None` when it was there already: facts are only added.
+fn create_new(path: &Path) -> std::io::Result<Option<File>> {
+    match private_open(path, OpenOptions::new().write(true).create_new(true)) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+        other => other.map(Some),
+    }
+}
+
+fn io_error(path: &Path, action: &str, error: std::io::Error) -> String {
+    format!(
+        "{} cannot be {action}: {error}",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    )
+}
+
+/// `worker/<K>.auto` and `worker/<K>.ignored` are empty files, added once and never removed.
+/// `K` is the host and the session, with no server and no credential: a token rotation, a new
+/// MCP process or `SessionEnd` cannot hide them.
+fn worker_path(dir: &Path, agent: &str, session_id: &str, suffix: &str) -> PathBuf {
+    let key = &sha256_hex(&["worker", agent, session_id])[..32];
+    dir.join("worker").join(format!("{key}.{suffix}"))
+}
+
+/// The running Claude Code workers of one server: `worker-live/<S>`, `S` the server. A file there,
+/// named like the worker's facts, has the session's last event as its modification time.
+fn live_folder(config: &Config, dir: &Path) -> PathBuf {
+    dir.join("worker-live")
+        .join(&sha256_hex(&["worker-live", &config.url])[..32])
+}
+
+fn live_path(config: &Config, dir: &Path, session_id: &str) -> PathBuf {
+    let key = &sha256_hex(&["worker", "claude", session_id])[..32];
+    live_folder(config, dir).join(key)
+}
+
+/// `claude-call/<C>`: the session that made a Claude Code tool call, `C` the tool-use id.
+fn call_path(dir: &Path, tool_use_id: &str) -> PathBuf {
+    let key = &sha256_hex(&["claude-call", tool_use_id])[..32];
+    dir.join("claude-call").join(key)
+}
+
+/// This session of host `agent` is automated. Adds `.auto`, and `.ignored` when the event came in
+/// a `.cairnignore` folder, which the server never saw. A Claude Code session also touches its
+/// liveness file even if the worker record cannot be written.
+pub(crate) fn note_worker(
+    config: &Config,
+    agent: &str,
+    session_id: &str,
+    ignored: bool,
+) -> Result<(), String> {
+    let Some(dir) = state_dir(config).filter(|_| valid_session_id(session_id)) else {
+        return Ok(());
+    };
+    let add = |suffix: &str| {
+        let path = worker_path(&dir, agent, session_id, suffix);
+        create_new(&path)
+            .map(drop)
+            .map_err(|error| io_error(&path, "written", error))
+    };
+    let record = add("auto").and_then(|()| if ignored { add("ignored") } else { Ok(()) });
+    if agent == "claude" {
+        let path = live_path(config, &dir, session_id);
+        if let Err(error) = private_open(
+            &path,
+            OpenOptions::new().write(true).create(true).truncate(false),
+        )
+        .and_then(|file| file.set_modified(SystemTime::now()))
+        {
+            eprintln!("cairn hook: {}", io_error(&path, "written", error));
+        }
+    }
+    record
+}
+
+/// A Claude Code session ended: it no longer counts as running. Its facts stay.
+pub(crate) fn end_worker(config: &Config, agent: &str, session_id: &str) -> Result<(), String> {
+    let Some(dir) = state_dir(config).filter(|_| agent == "claude") else {
+        return Ok(());
+    };
+    let path = live_path(config, &dir, session_id);
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(io_error(&path, "removed", error))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What the worker record says about one session.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Worker {
+    pub automated: bool,
+    /// It was automated in a `.cairnignore` folder, so the server never saw it.
+    pub ignored: bool,
+}
+
+/// "Not found" is the only answer that means no: any other error is for the caller to refuse.
+pub(crate) fn worker(config: &Config, agent: &str, session_id: &str) -> Result<Worker, String> {
+    let Some(dir) = state_dir(config).filter(|_| valid_session_id(session_id)) else {
+        return Ok(Worker::default());
+    };
+    let has = |suffix: &str| {
+        let path = worker_path(&dir, agent, session_id, suffix);
+        match fs::metadata(&path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(io_error(&path, "read", error)),
+        }
+    };
+    let ignored = has("ignored")?;
+    Ok(Worker {
+        automated: ignored || has("auto")?,
+        ignored,
+    })
+}
+
+/// Some automated Claude Code session of this server had a hook event in the last day and did not
+/// end. An entry that cannot be checked counts as running.
+pub(crate) fn claude_worker_live(config: &Config) -> Result<bool, String> {
+    let Some(dir) = state_dir(config) else {
+        return Ok(false);
+    };
+    let folder = live_folder(config, &dir);
+    let entries = match fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(io_error(&folder, "listed", error)),
+    };
+    let now = SystemTime::now();
+    for entry in entries {
+        let fresh = match entry
+            .and_then(|entry| entry.metadata())
+            .and_then(|meta| meta.modified())
+        {
+            Ok(modified) => {
+                now.duration_since(modified)
+                    .unwrap_or_else(|ahead| ahead.duration())
+                    < LIVE
+            }
+            Err(_) => true,
+        };
+        if fresh {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[derive(Deserialize)]
+struct CallLink {
+    session: String,
+}
+
+/// The session in a call link, or why it cannot be read.
+fn read_call(path: &Path) -> Result<String, String> {
+    let body = fs::read(path).map_err(|error| io_error(path, "read", error))?;
+    serde_json::from_slice::<CallLink>(&body)
+        .ok()
+        .map(|link| link.session)
+        .filter(|session| valid_session_id(session))
+        .ok_or_else(|| io_error(path, "read", std::io::Error::other("malformed")))
+}
+
+/// Remembers that `session_id` made the Claude Code call `tool_use_id`. The first writer wins. The
+/// same session again changes nothing; another session, or a link that cannot be read, adds
+/// `<C>.ambiguous`, and nothing links to that call afterwards.
+pub(crate) fn record_claude_call(
+    config: &Config,
+    tool_use_id: &str,
+    session_id: &str,
+) -> Result<(), String> {
+    let Some(dir) = state_dir(config) else {
+        return Ok(());
+    };
+    if !valid_session_id(tool_use_id) || !valid_session_id(session_id) {
+        return Ok(());
+    }
+    let path = call_path(&dir, tool_use_id);
+    let written = |error| io_error(&path, "written", error);
+    match create_new(&path).map_err(written)? {
+        Some(mut file) => file
+            .write_all(
+                serde_json::json!({"session": session_id})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .and_then(|()| file.sync_all())
+            .map_err(written),
+        None if read_call(&path).is_ok_and(|earlier| earlier == session_id) => Ok(()),
+        None => mark_claude_call_ambiguous(config, tool_use_id),
+    }
+}
+
+/// Makes a Claude call unlinked even when its link already exists.
+pub(crate) fn mark_claude_call_ambiguous(config: &Config, tool_use_id: &str) -> Result<(), String> {
+    let Some(dir) = state_dir(config).filter(|_| valid_session_id(tool_use_id)) else {
+        return Ok(());
+    };
+    let path = call_path(&dir, tool_use_id).with_extension("ambiguous");
+    create_new(&path)
+        .map(drop)
+        .map_err(|error| io_error(&path, "written", error))
+}
+
+/// The session that made this call. `None`: unknown or ambiguous. A link that cannot be read is
+/// an error, and is never rewritten.
+pub(crate) fn claude_call(config: &Config, tool_use_id: &str) -> Result<Option<String>, String> {
+    let Some(dir) = state_dir(config).filter(|_| valid_session_id(tool_use_id)) else {
+        return Ok(None);
+    };
+    let path = call_path(&dir, tool_use_id);
+    let ambiguous = path.with_extension("ambiguous");
+    match fs::metadata(&ambiguous) {
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(io_error(&ambiguous, "read", error));
+        }
+        _ => {}
+    }
+    match fs::metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => read_call(&path).map(Some),
+    }
+}
+
+/// `CAIRN_SESSION_ORIGIN=automation` marks the whole session. A Claude subagent payload does
+/// not: those events use the parent session id.
+pub(crate) fn env_automated() -> bool {
+    std::env::var("CAIRN_SESSION_ORIGIN").ok().as_deref() == Some("automation")
+}
+
+/// Whether the stored state of this session says it is automated: the hook's own record, which no
+/// save reads. A missing or damaged file says no.
+pub(crate) fn session_automated(dir: &Path, key: &str) -> bool {
+    fs::read(dir.join(format!("{key}.json")))
+        .ok()
+        .and_then(|body| serde_json::from_slice::<SessionState>(&body).ok())
+        .is_some_and(|state| state.automated)
+}
+
+fn lock_state(dir: &Path, filename: &str, description: &str) -> Result<File, String> {
+    create_private_dir(dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    let path = dir.join(filename);
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let lock = options
+        .open(&path)
+        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+    let started = std::time::Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return Err(format!("{description} is busy")),
+        }
+    }
+}
+
 /// One session's first-brief attempt. The file ends in `.lock`, so `sweep` drops it once it is a
 /// day old and its own state file is gone. The session state stays `<key>.json`.
 pub struct BriefLock {
@@ -184,26 +478,7 @@ pub struct BriefLock {
 impl BriefLock {
     /// Waits up to a second. The process exit drops the file, which releases the lock.
     pub fn acquire(dir: &Path, key: &str) -> Result<Self, String> {
-        create_private_dir(dir)
-            .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-        let lock_path = dir.join(format!("{key}.brief.lock"));
-        let mut options = OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let lock = options
-            .open(&lock_path)
-            .map_err(|error| format!("cannot open {}: {error}", lock_path.display()))?;
-        let started = std::time::Instant::now();
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => return Err("hook brief is busy".to_owned()),
-            }
-        }
+        let lock = lock_state(dir, &format!("{key}.brief.lock"), "hook brief")?;
         Ok(Self { _lock: lock })
     }
 }
@@ -218,33 +493,17 @@ pub struct Locked {
 }
 
 impl Locked {
-    /// Waits up to a second for the lock; a corrupt file starts over empty.
+    /// Waits up to a second for the lock. A file that cannot be read or parsed is moved aside to
+    /// `<key>.json.<milliseconds>.damaged`, and the session starts over empty so hook events keep
+    /// working. The separate worker record still provides save evidence.
     pub fn open(dir: &Path, key: &str) -> Result<Self, String> {
-        create_private_dir(dir)
-            .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-        let lock_path = dir.join(format!("{key}.lock"));
-        let mut options = OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let lock = options
-            .open(&lock_path)
-            .map_err(|error| format!("cannot open {}: {error}", lock_path.display()))?;
-        let started = std::time::Instant::now();
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => return Err("hook state is busy".to_owned()),
-            }
-        }
+        let lock = lock_state(dir, &format!("{key}.lock"), "hook state")?;
         let path = dir.join(format!("{key}.json"));
-        let state: SessionState = fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        let state = match fs::read(&path) {
+            Ok(body) => serde_json::from_slice(&body).or_else(|_| set_aside(dir, key, &path))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => SessionState::default(),
+            Err(_) => set_aside(dir, key, &path)?,
+        };
         let original = serde_json::to_vec(&state).unwrap_or_default();
         Ok(Self {
             path,
@@ -264,11 +523,22 @@ impl Locked {
             .map_err(|error| format!("cannot write {}: {error}", self.path.display()))
     }
 
-    /// SessionEnd: the state goes. The lock file stays (another process may be waiting on it);
+    /// When there is no state to retain, the lock file stays (another process may be waiting on it);
     /// `sweep` removes it later.
     pub fn delete(self) {
         let _ = fs::remove_file(&self.path);
     }
+}
+
+/// Keeps a damaged state file beside it under `<key>.json.<milliseconds>.damaged`, never
+/// replacing an earlier copy, and starts the session empty. The session lock makes the name unique.
+fn set_aside(dir: &Path, key: &str, path: &Path) -> Result<SessionState, String> {
+    let at = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    fs::rename(path, dir.join(format!("{key}.json.{at}.damaged")))
+        .map_err(|error| format!("cannot set aside the damaged {}: {error}", path.display()))?;
+    Ok(SessionState::default())
 }
 
 fn age(path: &Path) -> Option<Duration> {
@@ -279,13 +549,17 @@ fn age(path: &Path) -> Option<Duration> {
 /// Removes the files of sessions that never ended: a state file untouched for seven days, and
 /// with it its lock; a lock whose state is gone only once it is a day old (a session that just
 /// started has a lock and no state yet, and an active old session keeps its lock because its
-/// state file is fresh).
+/// state file is fresh). It also drops Claude Code call links after seven days and liveness files
+/// after a day. It never lists `worker/`: the facts there are not removed.
 pub fn sweep(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
         let is_lock = path.extension().is_some_and(|ext| ext == "lock");
         let state = path.with_extension("json");
         let remove = if is_lock {
@@ -298,6 +572,23 @@ pub fn sweep(dir: &Path) {
         };
         if remove {
             let _ = fs::remove_file(&path);
+        }
+    }
+    forget_older(&dir.join("claude-call"), STALE);
+    for server in fs::read_dir(dir.join("worker-live"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        forget_older(&server.path(), LIVE);
+    }
+}
+
+/// Removes the files of `dir` that are older than `limit`.
+fn forget_older(dir: &Path, limit: Duration) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if age(&entry.path()).is_some_and(|file_age| file_age > limit) {
+            let _ = fs::remove_file(entry.path());
         }
     }
 }
@@ -444,16 +735,286 @@ mod tests {
     }
 
     #[test]
-    fn delivered_titles_keep_the_most_recent_64() {
+    fn delivered_titles_keep_the_most_recent_titles() {
         let mut state = SessionState::default();
-        let titles: Vec<_> = (0..70).map(|index| format!("title {index}")).collect();
+        let titles: Vec<_> = (0..DELIVERED_TITLES_MAX + 6)
+            .map(|index| format!("title {index}"))
+            .collect();
         state.remember_titles(&titles);
-        assert_eq!(state.delivered_titles.len(), 64);
-        assert_eq!(state.delivered_titles[0], "title 6");
-        assert_eq!(state.delivered_titles[63], "title 69");
+        assert_eq!(state.delivered_titles, titles[6..]);
         state.remember_titles(&["title 6".to_owned()]);
-        assert_eq!(state.delivered_titles.len(), 64);
+        assert_eq!(state.delivered_titles.len(), DELIVERED_TITLES_MAX);
         assert_eq!(state.delivered_titles.last().unwrap(), "title 6");
-        assert!(!state.delivered_titles[..63].contains(&"title 6".to_owned()));
+        assert!(
+            !state.delivered_titles[..DELIVERED_TITLES_MAX - 1].contains(&"title 6".to_owned())
+        );
+    }
+
+    fn config_in(dir: &Path, token: &str) -> Config {
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join("config.json");
+        Config::new("https://cairn.test", token)
+            .unwrap()
+            .save(&path)
+            .unwrap();
+        Config::load_from(&path).unwrap()
+    }
+
+    fn state_of(config: &Config) -> PathBuf {
+        state_dir(config).unwrap()
+    }
+
+    /// Sets a file's modification time to `seconds` ago, or ahead when `ahead`.
+    fn set_time(path: &Path, seconds: u64, ahead: bool) {
+        let span = Duration::from_secs(seconds);
+        let time = if ahead {
+            SystemTime::now() + span
+        } else {
+            SystemTime::now() - span
+        };
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn worker_facts_are_added_once_and_survive_session_end() {
+        let dir = dir("facts");
+        let config = config_in(&dir, "t1");
+        assert_eq!(worker(&config, "codex", "s").unwrap(), Worker::default());
+        for _ in 0..2 {
+            note_worker(&config, "codex", "s", false).unwrap();
+        }
+        note_worker(&config, "claude", "c", false).unwrap();
+        end_worker(&config, "codex", "s").unwrap();
+        end_worker(&config, "claude", "c").unwrap();
+        for (agent, session) in [("codex", "s"), ("claude", "c")] {
+            let found = worker(&config, agent, session).unwrap();
+            assert!(found.automated && !found.ignored, "{agent}");
+        }
+        assert_eq!(names(&state_of(&config).join("worker")).len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ignored_stays_whatever_folder_comes_next() {
+        let dir = dir("ignored");
+        let config = config_in(&dir, "t1");
+        note_worker(&config, "claude", "s", true).unwrap();
+        note_worker(&config, "claude", "s", false).unwrap();
+        end_worker(&config, "claude", "s").unwrap();
+        // A rotation changes the credential, not the record.
+        let rotated = config_in(&dir, "t2");
+        assert_eq!(
+            worker(&rotated, "claude", "s").unwrap(),
+            Worker {
+                automated: true,
+                ignored: true
+            }
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_hosts_with_one_session_id_have_two_records() {
+        let dir = dir("hosts");
+        let config = config_in(&dir, "t1");
+        note_worker(&config, "claude", "same", true).unwrap();
+        assert_eq!(worker(&config, "codex", "same").unwrap(), Worker::default());
+        assert!(worker(&config, "claude", "same").unwrap().ignored);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn liveness_ends_with_session_end_and_counts_only_within_a_day_either_way() {
+        let dir = dir("live");
+        let config = config_in(&dir, "t1");
+        let path = live_path(&config, &state_of(&config), "s");
+        assert!(!claude_worker_live(&config).unwrap());
+        // Another host's worker is not a Claude Code worker.
+        note_worker(&config, "codex", "other", false).unwrap();
+        assert!(!claude_worker_live(&config).unwrap());
+        note_worker(&config, "claude", "s", false).unwrap();
+        assert!(claude_worker_live(&config).unwrap());
+        // Another server does not see it.
+        let elsewhere = Config::new("https://other.test", "t1").unwrap();
+        let mut elsewhere_path = dir.clone();
+        elsewhere_path.push("config.json");
+        elsewhere.save(&elsewhere_path).unwrap();
+        let elsewhere = Config::load_from(&elsewhere_path).unwrap();
+        assert!(!claude_worker_live(&elsewhere).unwrap());
+        for (seconds, ahead, live) in [
+            (23 * 3600, false, true),
+            (23 * 3600, true, true),
+            (25 * 3600, false, false),
+            (25 * 3600, true, false),
+        ] {
+            set_time(&path, seconds, ahead);
+            assert_eq!(
+                claude_worker_live(&config).unwrap(),
+                live,
+                "{seconds} {ahead}"
+            );
+        }
+        note_worker(&config, "claude", "s", false).unwrap();
+        assert!(claude_worker_live(&config).unwrap(), "an event touches it");
+        end_worker(&config, "claude", "s").unwrap();
+        assert!(!claude_worker_live(&config).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_late_touch_after_session_end_makes_the_session_live_again() {
+        // Documented limit: no order between events is kept, so a late hook of an ended session
+        // makes it look running until the next end or a day.
+        let dir = dir("late");
+        let config = config_in(&dir, "t1");
+        end_worker(&config, "claude", "s").unwrap();
+        note_worker(&config, "claude", "s", false).unwrap();
+        assert!(claude_worker_live(&config).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_call_link_names_one_session_and_another_session_makes_it_ambiguous() {
+        let dir = dir("call");
+        let config = config_in(&dir, "t1");
+        assert_eq!(claude_call(&config, "toolu_none").unwrap(), None);
+        for (id, first, second) in [("toolu_1", "a", "b"), ("toolu_2", "b", "a")] {
+            record_claude_call(&config, id, first).unwrap();
+            record_claude_call(&config, id, first).unwrap();
+            assert_eq!(claude_call(&config, id).unwrap().as_deref(), Some(first));
+            record_claude_call(&config, id, second).unwrap();
+            assert_eq!(claude_call(&config, id).unwrap(), None, "{id}");
+            // The first session recording again does not undo it.
+            record_claude_call(&config, id, first).unwrap();
+            assert_eq!(claude_call(&config, id).unwrap(), None, "{id}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_call_link_is_an_error_and_is_left_alone() {
+        let dir = dir("call-damaged");
+        let config = config_in(&dir, "t1");
+        let path = call_path(&state_of(&config), "toolu_x");
+        for damage in [&b"{not json"[..], &b""[..]] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, damage).unwrap();
+            assert!(claude_call(&config, "toolu_x").is_err());
+            assert_eq!(fs::read(&path).unwrap(), damage, "the link was rewritten");
+            fs::remove_file(&path).unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rotation_does_not_change_a_link() {
+        let dir = dir("call-rotation");
+        let config = config_in(&dir, "t1");
+        record_claude_call(&config, "toolu_r", "s").unwrap();
+        let rotated = config_in(&dir, "t2");
+        assert_eq!(
+            claude_call(&rotated, "toolu_r").unwrap().as_deref(),
+            Some("s")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_drops_old_links_and_stale_liveness_and_never_worker_facts() {
+        let dir = dir("sweep-record");
+        let config = config_in(&dir, "t1");
+        let state = state_of(&config);
+        for session in ["old", "fresh"] {
+            note_worker(&config, "claude", session, true).unwrap();
+            record_claude_call(&config, &format!("toolu_{session}"), session).unwrap();
+        }
+        // An ambiguous call goes with its call.
+        record_claude_call(&config, "toolu_old", "other").unwrap();
+        for file in names(&state.join("worker")) {
+            set_time(&state.join("worker").join(file), 30 * 86_400, false);
+        }
+        set_time(&live_path(&config, &state, "old"), 25 * 3600, false);
+        let old_call = call_path(&state, "toolu_old");
+        set_time(&old_call, 8 * 86_400, false);
+        set_time(&old_call.with_extension("ambiguous"), 8 * 86_400, false);
+        set_time(&call_path(&state, "toolu_fresh"), 6 * 86_400, false);
+        sweep(&state);
+        assert_eq!(
+            names(&state.join("worker")).len(),
+            4,
+            "worker facts were swept"
+        );
+        assert!(!live_path(&config, &state, "old").exists());
+        assert!(live_path(&config, &state, "fresh").exists());
+        assert_eq!(names(&state.join("claude-call")).len(), 1);
+        assert_eq!(
+            claude_call(&config, "toolu_fresh").unwrap().as_deref(),
+            Some("fresh")
+        );
+        assert_eq!(claude_call(&config, "toolu_old").unwrap(), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_damaged_state_keeps_the_first_copy() {
+        let dir = dir("set-aside");
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!session_automated(&dir, "k"));
+        let mut first = Locked::open(&dir, "k").unwrap();
+        first.state.automated = true;
+        first.save().unwrap();
+        drop(first);
+        assert!(session_automated(&dir, "k"));
+        let path = dir.join("k.json");
+        let copies = |dir: &Path| -> Vec<PathBuf> {
+            names(dir)
+                .into_iter()
+                .filter(|name| name.ends_with(".damaged"))
+                .map(|name| dir.join(name))
+                .collect()
+        };
+        for (round, damage) in ["{first", "{second", "unreadable"].into_iter().enumerate() {
+            let _ = fs::remove_file(&path);
+            if damage == "unreadable" {
+                fs::create_dir(&path).unwrap();
+            } else {
+                fs::write(&path, damage).unwrap();
+            }
+            assert!(!session_automated(&dir, "k"), "{damage}");
+            // The hook opens it: it starts empty and the damaged copy is kept.
+            let mut open = Locked::open(&dir, "k").unwrap();
+            assert!(!open.state.automated, "{damage}");
+            open.state.generation = 1;
+            open.save().unwrap();
+            drop(open);
+            assert_eq!(copies(&dir).len(), round + 1, "{damage}");
+            // The millisecond in the name is the only thing that tells two copies apart.
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let kept: Vec<Vec<u8>> = copies(&dir)
+            .iter()
+            .filter(|copy| copy.is_file())
+            .map(|copy| fs::read(copy).unwrap())
+            .collect();
+        assert!(kept.contains(&b"{first".to_vec()) && kept.contains(&b"{second".to_vec()));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

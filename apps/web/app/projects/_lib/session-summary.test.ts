@@ -10,9 +10,9 @@ test("the sessions table names the time-window count", () => {
 });
 
 test("renders_summary_line", () => {
-  assert.equal(summaryLine(0, 0, 0), "0 sessions, 0 with a handoff, 0 with saves");
-  assert.equal(summaryLine(1, 0, 0), "1 sessions, 0 with a handoff, 0 with saves");
-  assert.equal(summaryLine(5, 3, 2), "5 sessions, 3 with a handoff, 2 with saves");
+  assert.equal(summaryLine(0, 0, 0, false), "0 sessions with activity, 0 with a handoff, 0 with saves");
+  assert.equal(summaryLine(1, 0, 0, false), "1 session with activity, 0 with a handoff, 0 with saves");
+  assert.equal(summaryLine(5, 3, 2, false), "5 sessions with activity, 3 with a handoff, 2 with saves");
 });
 
 test("only notes and agent saves count toward the summary", () => {
@@ -41,4 +41,9 @@ test("formatWhyNone formats fixed why-none codes", () => {
   assert.equal(formatWhyNone(["no_test_runs", "no_fixed_failures"]), "no test runs, no fixed failures");
   assert.equal(formatWhyNone(["all_duplicates", "automated"]), "all duplicates, automated");
   assert.equal(formatWhyNone(["all_forgotten"]), "all matched forgotten notes");
+});
+
+test("the session summary says when sessions without activity are included", () => {
+  assert.match(summaryLine(4, 1, 2, false), /4 sessions with activity/);
+  assert.match(summaryLine(5, 1, 2, true), /5 sessions \(includes sessions with no activity\)/);
 });

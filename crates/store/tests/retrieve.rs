@@ -4,7 +4,7 @@ use cairn_core::process::jobs::JobKind;
 use cairn_core::retrieve::brief::BriefBudget;
 use cairn_core::retrieve::graph::GraphFilter;
 use cairn_core::retrieve::hybrid::fuse;
-use cairn_store::retrieve::{ALIASES_IN_SEARCH, Narrow};
+use cairn_store::retrieve::{ALIASES_IN_SEARCH, Narrow, RecallFacts};
 use cairn_store::testing::{TestDb, rule, save_input};
 
 /// A unit vector with `weight` on axis 0 and the rest on axis `axis`, so cosine to axis 0 is `weight`.
@@ -1566,7 +1566,7 @@ async fn topic_notes_match_the_file_entity_exactly_and_prefer_the_project() {
     assert!(topic.notes.is_empty());
     let card = topic.card.expect("card");
     assert!(
-        card.contains("4 memories \u{2014} rule Project rule (why: file src/a.rs) [0d]; fact Personal three (why: file src/a.rs) [0d]"),
+        card.contains(&format!("2/4 shown \u{2014} rule Project rule (id {ours}) [0d]; fact Personal three (id {newest}) [0d]")),
         "{card}"
     );
     for (who, path) in [(&me, "src/a"), (&stranger, "src/a.rs")] {
@@ -1636,7 +1636,7 @@ async fn topic_ranks_kind_then_votes_then_recency_and_matches_symbols() {
         .await
         .unwrap();
     assert_eq!(first.memory_ids, [ids[0].clone(), ids[2].clone()]);
-    assert!(first.card.unwrap().contains("why: symbol queue::take_lock"));
+    assert!(!first.card.unwrap().contains("(why:"));
     let second = store
         .topic(&me, "src/unrelated.rs", &work, session)
         .await
@@ -1783,6 +1783,88 @@ async fn topic_ranks_a_symbol_ahead_of_a_folder_match() {
         .id;
     let ids = topic_ids(store, &me, "src/jobs/claim_batch.rs", &symbol_work).await;
     assert_eq!(ids, [symbol, folder]);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_busy_file_keeps_its_file_note_and_best_visible_symbol_inside_the_topic_budget() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("busy-topic").await;
+    let other = db.person("private-topic").await;
+    let project = e2e_project(store, &me, "topic-busy").await;
+    let private = e2e_project(store, &other, "topic-private").await;
+    let file = "src/jobs/busy.rs";
+    let file_note = store
+        .save(
+            &me,
+            topic_save("decision", "project", "Lock before reserving a queue entry"),
+            &on_file(Some(&project), file),
+        )
+        .await
+        .unwrap();
+    let mut best = None;
+    let mut symbols = Vec::new();
+    for index in 0..12 {
+        let name = format!("busy_symbol_{index}_call");
+        symbols.push(name.clone());
+        let kind = if index == 3 { "gotcha" } else { "fact" };
+        let saved = store
+            .save(
+                &me,
+                topic_save(
+                    kind,
+                    "project",
+                    &format!("Handle queue symbol number {index}"),
+                ),
+                &WorkContext {
+                    project_id: Some(project.clone()),
+                    symbols: vec![name],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        if index == 3 {
+            best = Some(saved.id);
+        }
+    }
+    let hidden = store
+        .save(
+            &other,
+            topic_save("rule", "project", "Private project busy symbol rule"),
+            &WorkContext {
+                project_id: Some(private),
+                symbols: vec![symbols[3].clone()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project),
+        symbols,
+        ..Default::default()
+    };
+    let topic = store
+        .topic_in(&me, file, &work, Some("busy-read"), None)
+        .await
+        .unwrap();
+    let card = topic.card.as_deref().unwrap();
+    assert!(card.len() <= 300 && !card.contains(&hidden.id), "{card}");
+    assert_eq!(topic.memory_ids, [file_note.id, best.unwrap()], "{card}");
+    let repeat = store
+        .topic_in(&me, file, &work, Some("busy-read"), None)
+        .await
+        .unwrap();
+    assert!(
+        repeat
+            .memory_ids
+            .iter()
+            .all(|id| !topic.memory_ids.contains(id))
+    );
     db.finish().await;
 }
 
@@ -1987,7 +2069,7 @@ async fn topic_own_file_mute_exception_stops_at_the_project() {
         "{from_a:?}"
     );
     let card = from_a.card.expect("three notes make a card");
-    assert!(card.contains(": 3 memories"), "{card}");
+    assert!(card.contains(": 2/3 shown"), "{card}");
 
     // With no project, only the note with no project keeps the exception; B's open note is last.
     let none = store
@@ -2047,7 +2129,7 @@ async fn topic_card_leads_with_a_muted_own_file_note_and_charges_only_what_it_sh
         .unwrap()
     };
     let work = on_file(Some(&project), path);
-    let lead = ": 3 memories \u{2014} decision Muted own-file decision";
+    let lead = "\u{2014} decision Muted own-file decision";
 
     // A full budget shows two notes: the own file first, then the newest folder note.
     let topic = store
@@ -2055,7 +2137,7 @@ async fn topic_card_leads_with_a_muted_own_file_note_and_charges_only_what_it_sh
         .await
         .unwrap();
     let card = topic.card.expect("three candidates make a card");
-    assert!(card.contains(lead), "{card}");
+    assert!(card.contains(&format!("2/3 shown {lead}")), "{card}");
     assert_eq!(topic.memory_ids, [own.clone(), gotchas[1].clone()]);
     assert_eq!(pushed(own.clone()).await, Some(4));
     assert_eq!(pushed(gotchas[1].clone()).await, Some(1));
@@ -2096,7 +2178,7 @@ async fn topic_card_leads_with_a_muted_own_file_note_and_charges_only_what_it_sh
         .await
         .unwrap();
     let card = topic.card.expect("three candidates make a card");
-    assert!(card.contains(lead), "{card}");
+    assert!(card.contains(&format!("1/3 shown {lead}")), "{card}");
     assert_eq!(topic.memory_ids, std::slice::from_ref(&own));
     assert_eq!(pushed(own).await, Some(5));
     assert_eq!(pushed(gotchas[1].clone()).await, Some(1));
@@ -3145,7 +3227,8 @@ async fn command_recall_uses_strict_matches_and_the_shared_session_ledger() {
     let warning = if one.is_empty() { two } else { one };
     assert!(warning.contains("Rust target cache"), "{warning}");
     assert!(
-        warning.contains("why: gotcha for `cargo test --workspace`"),
+        !warning.contains("(why:")
+            && warning.contains(&format!("- Rust target cache (id {gotcha}): ")),
         "{warning}"
     );
     assert_eq!(warning.matches("\n- ").count(), 2, "{warning}");
@@ -3162,9 +3245,9 @@ async fn command_recall_uses_strict_matches_and_the_shared_session_ledger() {
     let tail = "build starting\nError: poisoned target directory\nError: unhappy network proxy";
     let failed = recall("failed", command, Some(tail)).await;
     assert!(
-        failed.contains(
-            "Rust target cache: Error: poisoned target directory (why: same error seen before)"
-        ),
+        failed.contains(&format!(
+            "Rust target cache (id {gotcha}): Error: poisoned target directory [0d]"
+        )),
         "{failed}"
     );
     assert!(failed.contains("Clear target directory"), "{failed}");
@@ -3290,12 +3373,9 @@ async fn command_warning_does_not_hide_the_failed_command_card() {
     };
     let tail = "Error: poisoned target directory";
     let warning = recall("warned", None).await;
-    assert!(
-        warning.contains("why: gotcha for `cargo test --workspace`"),
-        "{warning}"
-    );
+    assert!(warning.contains("Rust target cache (id mem_"), "{warning}");
     let failed = recall("warned", Some(tail)).await;
-    assert!(failed.contains("why: same error seen before"), "{failed}");
+    assert!(failed.contains("Rust target cache (id mem_"), "{failed}");
     assert!(recall("warned", Some(tail)).await.is_empty());
     assert!(recall("warned", None).await.is_empty());
     let source: String = sqlx::query_scalar(
@@ -3308,7 +3388,7 @@ async fn command_warning_does_not_hide_the_failed_command_card() {
     assert!(source.starts_with("error:"), "{source}");
 
     let first = recall("plain", Some(tail)).await;
-    assert!(first.contains("why: same error seen before"), "{first}");
+    assert!(first.contains("Rust target cache (id mem_"), "{first}");
     assert!(recall("plain", Some(tail)).await.is_empty());
     db.finish().await;
 }
@@ -4018,7 +4098,10 @@ async fn a_python_traceback_recalls_the_gotcha_for_its_exception() {
         recalled.contains("Install the latch module first"),
         "{recalled}"
     );
-    assert!(recalled.contains("same error seen before"), "{recalled}");
+    assert!(
+        recalled.contains("Install the latch module first (id mem_"),
+        "{recalled}"
+    );
 }
 
 #[tokio::test]
@@ -5195,5 +5278,158 @@ async fn a_stale_label_stays_searchable_and_out_of_push() {
     ] {
         assert!(!error.contains(title), "{title} was pushed: {error}");
     }
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn documented_command_prefix_reaches_warnings_and_failures() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("command-prefix").await;
+    let (project, _) = store
+        .init_project(
+            &owner,
+            "local:e2e-command-prefix",
+            Some("E2E command prefix"),
+        )
+        .await
+        .unwrap();
+    let project = project.project_id;
+    let work = WorkContext {
+        project_id: Some(project.clone()),
+        ..WorkContext::default()
+    };
+    let failure = "Error: poisoned target directory blocks artifact generation";
+    let save =
+        async |title: &str, evidence: &str| {
+            store.save(&owner, save_input(serde_json::json!({
+            "kind": "gotcha", "scope": "project", "title": title,
+            "summary": failure, "reason": "The failure repeats with old cached artifacts.",
+            "evidence": [evidence], "fields": {"fix": "Regenerate the cached artifacts."},
+        })), &work).await.unwrap().id
+        };
+    let base = save("Rust test target cache", "cargo test").await;
+    let quoted = save(
+        "Python rebuild output folder",
+        "python3 'tools/build local assets.py'",
+    )
+    .await;
+    let _prose = save(
+        "An observation about version control",
+        "The word git appears in this guide",
+    )
+    .await;
+    let recall = async |session: &str, cmd: &str, err: Option<&str>| {
+        store
+            .command_recall(&owner, session, Some(&project), cmd, err)
+            .await
+            .unwrap()
+    };
+    assert!(recall("base", "cargo test", None).await.contains(&base));
+    assert!(
+        recall(
+            "extended",
+            "sudo env X=1 caffeinate -i cargo test --workspace",
+            None
+        )
+        .await
+        .contains(&base)
+    );
+    assert!(
+        recall("extended", "cargo test --workspace", Some(failure))
+            .await
+            .contains(&base)
+    );
+    assert!(
+        recall("other", "cargo build --workspace", None)
+            .await
+            .is_empty()
+    );
+    assert!(
+        recall("other", "cargo build --workspace", Some(failure))
+            .await
+            .is_empty()
+    );
+    assert!(
+        recall(
+            "quoted",
+            "python3 \"tools/build local assets.py\" --fast",
+            None
+        )
+        .await
+        .contains(&quoted)
+    );
+    assert!(
+        recall("other-file", "python3 'tools/build something.py'", None)
+            .await
+            .is_empty()
+    );
+    assert!(recall("prose", "git status", None).await.is_empty());
+    let legacy = store
+        .command_recall_in(
+            &owner,
+            "legacy-command",
+            Some(&project),
+            "python3 'tools/build local",
+            None,
+            None,
+            &RecallFacts {
+                command: Some("python3 'tools/build local assets.py' --fast".into()),
+                ..RecallFacts::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(legacy.contains(&quoted), "{legacy}");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn prompt_recall_puts_more_than_34_bytes_of_summary_on_one_card() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("prompt-card-text").await;
+    let (project, _) = store
+        .init_project(
+            &me,
+            "local:e2e-prompt-card-text",
+            Some("E2E prompt card text"),
+        )
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(project.project_id),
+        ..WorkContext::default()
+    };
+    let summary = "Rebuild the quartz claim index after schema changes and verify the worker logs";
+    let saved = store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "decision", "scope": "project", "title": "Quartz claim index recovery",
+                "summary": summary, "reason": "Recovery depends on rebuilding the old index.",
+                "fields": {"context": "The worker fails on an old schema."},
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
+    let (text, _) = store
+        .prompt_recall(&me, "prompt-card-text", work, summary, None)
+        .await
+        .unwrap();
+    assert!(
+        text.contains("Rebuild the quartz claim index after"),
+        "{text}"
+    );
+    assert!(text.contains(&format!("(id {})", saved.id)), "{text}");
+    assert!(
+        text.ends_with("(end of Cairn notes)") && text.len() <= 300,
+        "{text}"
+    );
     db.finish().await;
 }

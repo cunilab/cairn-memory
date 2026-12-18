@@ -4,8 +4,7 @@ use crate::error::{ApiError, ApiResult};
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use axum::http::header::USER_AGENT;
-use cairn_core::account::{ClientKind, parse_user_agent, version_older};
+use cairn_core::account::ClientKind;
 use cairn_core::capture::{ChatContext, WorkContext, redact_sensitive_content};
 use cairn_core::instructions::MAX_INSTRUCTION_BYTES;
 use cairn_core::memory::{Kind, Relation, Scope};
@@ -15,7 +14,7 @@ use cairn_core::retrieve::command::ERROR_TAIL_MAX_BYTES;
 use cairn_core::retrieve::filter::Filter;
 use cairn_core::retrieve::graph::{Graph, GraphFilter};
 use cairn_core::retrieve::pack::{BUDGET_DEFAULT, Cards};
-use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, should_recall};
+use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, sentences, should_recall};
 use cairn_store::retrieve::RecallFacts;
 use cairn_store::usage::Lookup;
 use serde::Deserialize;
@@ -23,47 +22,39 @@ use serde_json::{Value, json};
 
 const MAX_LIMIT: usize = 20;
 const RECALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
+
+/// `CAIRN_TEST_RECALL_TIMEOUT_MS` replaces the recall deadline in a debug build only, so a test
+/// on a starved machine is not run against the product's deadline. A release build ignores it.
+fn recall_deadline() -> std::time::Duration {
+    recall_deadline_from(
+        cfg!(debug_assertions)
+            .then(|| std::env::var("CAIRN_TEST_RECALL_TIMEOUT_MS").ok())
+            .flatten()
+            .as_deref(),
+    )
+}
+
+fn recall_deadline_from(test_override: Option<&str>) -> std::time::Duration {
+    test_override
+        .and_then(|ms| ms.parse().ok())
+        .filter(|_| cfg!(debug_assertions))
+        .map_or(RECALL_TIMEOUT, std::time::Duration::from_millis)
+}
+const SENTENCE_EMBED_MAX_BYTES: usize = 240;
+/// Keeps the short inputs in a batch with less model padding on mixed-length prompts.
+const SHORT_SENTENCE_BYTES: usize = 85;
+/// Require independent title evidence for a paraphrase with no shared lexemes.
+const PARAPHRASE_TITLE_COSINE_MIN: f32 = 0.38;
 /// Command-recall input byte bound. A longer command fact is omitted by the hook and refused here.
 const COMMAND_RECALL_MAX_BYTES: usize = 800;
 
 /// The current request's integration, and only when the client says it is the hook.
 fn hook_agent(headers: &HeaderMap) -> Option<String> {
-    let info = headers
-        .get(USER_AGENT)
-        .and_then(|value| value.to_str().ok())
-        .and_then(parse_user_agent)?;
+    let info = super::instructions::client_info(headers)?;
     if info.kind != Some(ClientKind::Hook) {
         return None;
     }
     info.agent
-}
-
-/// One line for a hook whose Cairn client is older than this server.
-/// Hermes caches the instruction in its system prompt, so it is not reminded here.
-/// The configured text is never cut to make the line fit.
-fn update_reminder(headers: &HeaderMap, instruction: &str) -> Option<String> {
-    if instruction.is_empty() {
-        return None;
-    }
-    let info = headers
-        .get(USER_AGENT)
-        .and_then(|value| value.to_str().ok())
-        .and_then(parse_user_agent)?;
-    if info.kind != Some(ClientKind::Hook) || info.agent.as_deref() == Some("hermes") {
-        return None;
-    }
-    let client = info.version.as_deref()?;
-    if !version_older(client, crate::VERSION) {
-        return None;
-    }
-    let reminder = format!(
-        "Cairn {client} is older than the server {}. Ask the user to run cairn update.",
-        crate::VERSION
-    );
-    if instruction.len() + 1 + reminder.len() > MAX_INSTRUCTION_BYTES {
-        return None;
-    }
-    Some(reminder)
 }
 
 fn five() -> usize {
@@ -117,6 +108,8 @@ pub struct Brief {
     recent_files: Vec<String>,
     #[serde(default)]
     extended_brief: bool,
+    #[serde(default)]
+    rules_space: bool,
     /// The host compacted the chat and is asking for the brief again.
     #[serde(default)]
     compact: bool,
@@ -146,6 +139,57 @@ async fn vector(state: &AppState, query: &str) -> Option<Vec<f32>> {
         Some(model) => model.query(query).await,
         None => None,
     }
+}
+
+async fn confirms_text(state: &AppState, text: &str, query: &[f32]) -> Option<bool> {
+    vector(state, text).await.map(|text| {
+        text.iter().zip(query).map(|(a, b)| a * b).sum::<f32>() >= PARAPHRASE_TITLE_COSINE_MIN
+    })
+}
+
+/// The prompt's vector, and with two or more scorable sentences each distinct sentence with its
+/// own. Short and long sentences use separate batches, apart from the whole prompt.
+async fn prompt_vectors(
+    state: &AppState,
+    prompt: &str,
+) -> (Option<Vec<f32>>, Vec<(String, Option<Vec<f32>>)>) {
+    let whole = vector(state, prompt).await;
+    let mut parts = sentences(prompt);
+    if parts.len() < 2 {
+        return (whole, Vec::new());
+    }
+    let mut seen = std::collections::HashSet::new();
+    parts.retain(|part| seen.insert(*part));
+    let mut vectors = std::collections::HashMap::new();
+    if let Some(model) = &state.embeddings {
+        let mut texts: Vec<_> = parts
+            .iter()
+            .map(|part| sentence_embedding_text(part))
+            .collect();
+        texts.sort_unstable_by_key(|text| (text.len(), *text));
+        texts.dedup();
+        let (short, long) =
+            texts.split_at(texts.partition_point(|text| text.len() <= SHORT_SENTENCE_BYTES));
+        for batch in [short, long].into_iter().filter(|batch| !batch.is_empty()) {
+            if let Some(embeddings) = model.queries(batch).await {
+                vectors.extend(batch.iter().copied().zip(embeddings));
+            }
+        }
+    }
+    let parts = parts
+        .into_iter()
+        .map(|part| {
+            (
+                part.to_owned(),
+                vectors.get(sentence_embedding_text(part)).cloned(),
+            )
+        })
+        .collect();
+    (whole, parts)
+}
+
+fn sentence_embedding_text(sentence: &str) -> &str {
+    &sentence[..sentence.floor_char_boundary(SENTENCE_EMBED_MAX_BYTES)]
 }
 
 /// `/search`: cards, not rows.
@@ -258,13 +302,22 @@ pub async fn search(
     } else {
         state
             .store
-            .search(
+            .search_ranked(
                 &account.person_id,
                 &body.query,
                 vector.as_deref(),
                 limit,
                 budget,
                 &filter,
+                None,
+                async |title, summary, query| {
+                    let matched = confirms_text(&state, title, query).await;
+                    match (matched, summary) {
+                        // A hit already over the ordinary cosine gate can corroborate from its summary.
+                        (Some(false), Some(summary)) => confirms_text(&state, summary, query).await,
+                        _ => matched,
+                    }
+                },
             )
             .await?
     };
@@ -369,7 +422,16 @@ pub async fn brief(
         validate_chat_session(session_id, context.chat.as_ref())?;
         state
             .store
-            .record_session_files(&account.person_id, session_id, &context, &body.recent_files)
+            .record_session_files(
+                &account.person_id,
+                session_id,
+                &context,
+                &body.recent_files,
+                resolved
+                    .project_id
+                    .as_deref()
+                    .filter(|_| context.chat.is_none()),
+            )
             .await?;
     }
     let check = match (&context.project_id, &context.branch) {
@@ -381,12 +443,19 @@ pub async fn brief(
         }
         _ => None,
     };
-    let budget = if body.extended_brief {
+    let budget = if body.rules_space {
+        BriefBudget::RulesSpace
+    } else if body.extended_brief {
         BriefBudget::Extended
     } else {
         BriefBudget::Legacy
     };
     let mut reply = json!({"max_bytes": budget.max_bytes()});
+    let client = super::instructions::client_info(&headers);
+    let kind = client.as_ref().and_then(|info| info.kind);
+    let hermes = kind == Some(ClientKind::Hook)
+        && client.as_ref().and_then(|info| info.agent.as_deref()) == Some("hermes");
+    let version = client.as_ref().and_then(|info| info.version.as_deref());
     if context.chat.is_some() {
         reply["instructions"] = json!({
             "chat_instruction": state.store.chat_instruction().await?,
@@ -398,9 +467,14 @@ pub async fn brief(
             .effective_instructions(&account.person_id, context.project_id.as_deref())
             .await?;
         let mut session_instruction = instructions.session_instruction.text;
-        if let Some(reminder) = update_reminder(&headers, &session_instruction) {
-            session_instruction.push(' ');
-            session_instruction.push_str(&reminder);
+        // The Hermes project provider asks for just the instruction without a session id.
+        if kind == Some(ClientKind::Hook) && (!hermes || session_id.is_none() && !body.compact) {
+            super::instructions::append_update_reminder(
+                &mut session_instruction,
+                version,
+                ' ',
+                MAX_INSTRUCTION_BYTES,
+            );
         }
         reply["instructions"] = json!({
             "session_instruction": session_instruction,
@@ -436,7 +510,13 @@ pub async fn brief(
         )
         .await?;
     let hit = !brief.text.is_empty();
-    reply["brief"] = json!(brief.text);
+    let mut text = brief.text;
+    // Existing MCP clients read only this field at initialize. Gateway prefetch also reads
+    // the first chat brief, with its system-prompt instruction kept separate.
+    if !body.compact && (kind == Some(ClientKind::Mcp) || hermes && in_chat) {
+        super::instructions::append_update_reminder(&mut text, version, '\n', budget.max_bytes());
+    }
+    reply["brief"] = json!(text);
     if brief.pins_not_shown > 0 {
         reply["pins_not_shown"] = json!(brief.pins_not_shown);
     }
@@ -460,7 +540,7 @@ pub async fn brief(
                 } else {
                     project.about
                 };
-                json!({"name": project.name, "about": about})
+                json!({"id": project.project_id, "name": project.name, "about": about})
             })
             .collect();
         if !projects.is_empty() {
@@ -563,7 +643,7 @@ pub async fn command_recall(
         work.chat.as_ref(),
         &facts,
     );
-    let text = match tokio::time::timeout(RECALL_TIMEOUT, recall).await {
+    let text = match tokio::time::timeout(recall_deadline(), recall).await {
         Ok(result) => result?,
         Err(_) => String::new(),
     };
@@ -603,20 +683,22 @@ pub async fn prompt_recall(
         {
             return Ok::<_, cairn_store::StoreError>((String::new(), true));
         }
-        let embedding = vector(&state, &prompt).await;
+        let (embedding, sentences) = prompt_vectors(&state, &prompt).await;
         state
             .store
-            .prompt_recall_in(
+            .prompt_recall_with_semantics(
                 &account.person_id,
                 &body.session_id,
                 context,
                 &prompt,
                 embedding.as_deref(),
+                &sentences,
                 hook_agent(&headers).as_deref(),
+                async |title, query| confirms_text(&state, title, query).await.unwrap_or(false),
             )
             .await
     };
-    let (text, spent) = match tokio::time::timeout(RECALL_TIMEOUT, recall).await {
+    let (text, spent) = match tokio::time::timeout(recall_deadline(), recall).await {
         Ok(result) => result?,
         Err(_) => (String::new(), false),
     };
@@ -644,4 +726,24 @@ pub async fn graph(
             )
             .await?,
     ))
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn the_test_override_moves_the_recall_deadline_in_a_debug_build_only() {
+        let moved = recall_deadline_from(Some("30000"));
+        assert_eq!(
+            moved,
+            if cfg!(debug_assertions) {
+                std::time::Duration::from_secs(30)
+            } else {
+                RECALL_TIMEOUT
+            }
+        );
+        assert_eq!(recall_deadline_from(Some("soon")), RECALL_TIMEOUT);
+        assert_eq!(recall_deadline_from(None), RECALL_TIMEOUT);
+    }
 }

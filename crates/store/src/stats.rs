@@ -2,6 +2,7 @@
 //! visibility rule as every other read; nothing here compares with an older version.
 
 use crate::memory::{visible, visible_even_if_expired};
+use crate::usage::unmuted;
 use crate::{Result, Store};
 use cairn_core::account::{DeviceHealth, DeviceStatus, device_health};
 use cairn_core::id::now_seconds;
@@ -150,6 +151,15 @@ pub struct MemoryHealth {
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub stale_feedback: i64,
     pub linked_ratio: f64,
+    /// Active, non-stale memories no push shows, as the push filter reads them. One memory can be in
+    /// several groups. `candidates`: new, waiting for a helpful vote. `muted`: muted for this person.
+    /// `wrong_voted`: one wrong vote, not yet stale.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub candidates: i64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub muted: i64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub wrong_voted: i64,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -485,10 +495,24 @@ impl Store {
             auto: link_row.try_get("auto")?,
             durable_with_link_ratio: linked_ratio,
         };
+        let not_pushed = sqlx::query(&format!(
+            "SELECT count(*) FILTER (WHERE m.rank = 'candidate') AS candidates,
+                    count(*) FILTER (WHERE NOT {}) AS muted,
+                    count(*) FILTER (WHERE coalesce(u.wrong, 0) > 0) AS wrong_voted
+               FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
+              WHERE {vis} AND m.status = 'active' AND m.stale_cause IS NULL",
+            unmuted("m", "$1")
+        ))
+        .bind(me)
+        .fetch_one(&self.pool)
+        .await?;
         let memory_health = MemoryHealth {
             stale_missing: stale.by_cause.missing,
             stale_feedback: stale.by_cause.feedback,
             linked_ratio,
+            candidates: not_pushed.try_get("candidates")?,
+            muted: not_pushed.try_get("muted")?,
+            wrong_voted: not_pushed.try_get("wrong_voted")?,
         };
 
         let jobs = self.job_counts(me, input.is_admin).await?;

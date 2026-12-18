@@ -110,9 +110,18 @@ pub fn distill(observations: &[Observation]) -> Distilled {
     };
     Distilled {
         notes,
-        handoff: handoff(observations, &failures),
+        handoff: handoff(observations, &failures, HandoffFormat::Display),
         why_none,
     }
+}
+
+/// The 0.1.19 input for exact handoff deduplication across upgrades.
+pub fn legacy_handoff(observations: &[Observation]) -> Option<SaveInput> {
+    handoff(
+        observations,
+        &failures(observations),
+        HandoffFormat::Identity,
+    )
 }
 
 fn passes_quality(input: &SaveInput) -> bool {
@@ -247,6 +256,7 @@ fn gotchas(observations: &[Observation], failures: &[Failure<'_>]) -> Vec<Note> 
                 scope: None,
                 aliases: Vec::new(),
                 applies_when: Default::default(),
+                hold: false,
             },
             files,
         });
@@ -272,14 +282,22 @@ pub fn has_typed_line(text: &str) -> bool {
     })
 }
 
-/// Count in any prompt.
-const STRONG_PREFIXES: &[&str] = &["no,", "no ", "wrong", "that's wrong", "i told you"];
+const STRONG_PREFIXES: &[&str] = &[
+    "no,",
+    "wrong",
+    "that's wrong",
+    "i told you",
+    "i said",
+    "stop doing",
+    "jangan",
+    "bukan begitu",
+    "salah",
+    "sudah saya bilang",
+];
 
-/// Count only in a prompt that differs from the session's first.
 const DIRECTIVE_PREFIXES: &[&str] = &[
     "don't ",
     "dont ",
-    "do not ",
     "never ",
     "always ",
     "stop ",
@@ -288,67 +306,71 @@ const DIRECTIVE_PREFIXES: &[&str] = &[
     "please always ",
 ];
 
-/// Ordinary replies that share a correction prefix. Matched at the start of the line only.
 const ORDINARY_PHRASES: &[&str] = &[
     "no problem",
     "no worries",
+    "no, thanks",
+    "no, thank you",
+    "no, no problem",
     "don't worry",
     "dont worry",
     "never mind",
     "nevermind",
     "stop here",
+    "jangan khawatir",
+    "salah satu",
 ];
 
-/// A correction starts with a strong or directive prefix (lower-case, start of the line).
-/// `wrong` must end the word, so `wrongly` does not count. An ordinary reply does not either.
-/// Callers that must ignore instruction words in a first prompt use [`first_correction`].
+/// Checks a single line as a possible correction in an ongoing conversation.
 pub fn is_correction(line: &str) -> bool {
-    matches_correction(line, true)
+    first_correction(line, &[], true).is_some()
 }
 
-fn matches_correction(line: &str, directives: bool) -> bool {
-    let lower = line.trim().to_ascii_lowercase();
-    if ordinary_phrase(&lower) {
-        return false;
+fn strip_list_marker(line: &str) -> &str {
+    if let Some(line) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+        return line;
     }
-    STRONG_PREFIXES
-        .iter()
-        .any(|prefix| prefix_matches(&lower, prefix))
-        || (directives
-            && DIRECTIVE_PREFIXES
-                .iter()
-                .any(|prefix| prefix_matches(&lower, prefix)))
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0
+        && let Some(line) = line[digits..].strip_prefix(". ")
+    {
+        return line;
+    }
+    line
 }
 
-fn ordinary_phrase(lower: &str) -> bool {
-    ORDINARY_PHRASES.iter().any(|phrase| {
-        let Some(rest) = lower.strip_prefix(phrase) else {
-            return false;
-        };
-        rest.is_empty() || !rest.starts_with(|c: char| c.is_ascii_alphanumeric())
+fn prefix_matches(lower: &str, prefix: &str) -> bool {
+    lower.strip_prefix(prefix).is_some_and(|rest| {
+        prefix.ends_with([',', ' ']) || !rest.starts_with(char::is_alphanumeric)
     })
 }
 
-/// `wrong` / `that's wrong` match only when `wrong` is the whole word.
-fn prefix_matches(lower: &str, prefix: &str) -> bool {
-    let Some(rest) = lower.strip_prefix(prefix) else {
-        return false;
-    };
-    if prefix.ends_with("wrong") {
-        return rest.is_empty() || !rest.starts_with(|c: char| c.is_ascii_alphabetic());
-    }
-    true
+fn strong_correction(lower: &str) -> bool {
+    STRONG_PREFIXES
+        .iter()
+        .any(|prefix| prefix_matches(lower, prefix))
+}
+
+fn refers_back(lower: &str) -> bool {
+    lower.starts_with("again,")
+        || ((lower.starts_with("do not ") || lower.starts_with("you "))
+            && lower
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| word == "again"))
 }
 
 /// The first correction line in a prompt. Fenced code, boilerplate, a closed `<pasted>` block,
 /// and a pasted Cairn brief are skipped. A known title is skipped wherever it stands, and
-/// scanning continues. `known_titles` are already normalised. Strong openings always count.
-/// Instruction words count only when `directives` is true.
-pub fn first_correction(text: &str, known_titles: &[String], directives: bool) -> Option<String> {
+/// scanning continues. `known_titles` are already normalised. The initial task is never scanned.
+pub fn first_correction(text: &str, known_titles: &[String], ongoing: bool) -> Option<String> {
+    if !ongoing {
+        return None;
+    }
     let raw: Vec<&str> = text.lines().collect();
     let lines: Vec<String> = raw.iter().copied().map(normalize_line).collect();
     let mut index = 0;
     let mut fenced = false;
+    let mut eligible = Vec::new();
     while index < lines.len() {
         let line = &lines[index];
         if is_fence(line) {
@@ -379,12 +401,29 @@ pub fn first_correction(text: &str, known_titles: &[String], directives: bool) -
             index += 1;
             continue;
         }
-        if matches_correction(line, directives) {
-            return Some(line.clone());
+        let line = strip_list_marker(line);
+        if !is_known_title(line, known_titles) {
+            let lower = line.to_ascii_lowercase();
+            if !ORDINARY_PHRASES
+                .iter()
+                .any(|phrase| prefix_matches(&lower, phrase))
+            {
+                eligible.push((line, lower));
+            }
         }
         index += 1;
     }
-    None
+    let sign = eligible
+        .iter()
+        .any(|(_, lower)| strong_correction(lower) || refers_back(lower));
+    eligible.into_iter().find_map(|(line, lower)| {
+        (strong_correction(&lower)
+            || (sign && lower.starts_with("do not "))
+            || DIRECTIVE_PREFIXES
+                .iter()
+                .any(|prefix| prefix_matches(&lower, prefix)))
+        .then(|| line.to_owned())
+    })
 }
 
 fn normalize_line(raw: &str) -> String {
@@ -472,6 +511,7 @@ fn test_fact(observations: &[Observation]) -> Option<Note> {
             scope: None,
             aliases: Vec::new(),
             applies_when: Default::default(),
+            hold: false,
         },
         files: Vec::new(),
     })
@@ -487,7 +527,33 @@ fn kept_detail(source: &str, summary: &str) -> Option<String> {
 
 /// D4: what the next session needs: the task, edited files, the last run, next steps and open
 /// items. The agent's own `Next:`/`Open:` lines win over the ones derived from prompts.
-fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<SaveInput> {
+#[derive(Clone, Copy)]
+enum HandoffFormat {
+    Display,
+    Identity,
+}
+
+impl HandoffFormat {
+    fn clip(self, text: &str, max_chars: usize) -> String {
+        match self {
+            Self::Display => clip_at_word(text, max_chars),
+            Self::Identity => clip(text, max_chars),
+        }
+    }
+
+    fn ends_with_stop(self, text: &str) -> bool {
+        match self {
+            Self::Display => ends_with_stop(text),
+            Self::Identity => text.ends_with(['.', '!', '?']),
+        }
+    }
+}
+
+fn handoff(
+    observations: &[Observation],
+    failures: &[Failure<'_>],
+    format: HandoffFormat,
+) -> Option<SaveInput> {
     let mut next_steps = Vec::new();
     let mut open = Vec::new();
     let mut files = Vec::new();
@@ -522,7 +588,11 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
             }
             // A request may name a command with its --flags; only the markers skip such lines.
             if request.is_none() && !is_next_step(&line) && is_request(&line) {
-                request = Some(clip(line.trim_end_matches(['.', ':', ' ']), TASK_MAX));
+                let line = line.trim_end_matches(['.', ':', ' ']);
+                request = Some(match format {
+                    HandoffFormat::Display => line.to_owned(),
+                    HandoffFormat::Identity => clip(line, TASK_MAX),
+                });
             }
             if is_boilerplate(&line) {
                 continue;
@@ -592,7 +662,10 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
     if next_steps.is_empty()
         && let Some(request) = last_request.filter(|request| Some(request) != task.as_ref())
     {
-        push_unique(&mut next_steps, &format!("Last request: {request}"));
+        push_unique(
+            &mut next_steps,
+            &format!("Last request: {}", format.clip(&request, TASK_MAX)),
+        );
     }
     let outside = observations
         .iter()
@@ -625,16 +698,16 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
         })
         .unwrap_or_else(|| "workspace".to_owned());
     let summary_parts = handoff_parts(
-        task.as_deref(),
-        next_steps.first().map(String::as_str),
+        (task.as_deref(), next_steps.first().map(String::as_str)),
         files.len(),
         outside,
         last_run.as_deref(),
         open.len(),
         &date(last.captured_at),
+        format,
     );
-    let summary_source = join_summary(&summary_parts);
-    let summary = fit_summary(&summary_parts, SUMMARY_SUGGESTED);
+    let summary_source = join_summary(&summary_parts, format);
+    let summary = fit_summary(&summary_parts, SUMMARY_SUGGESTED, format);
     let mut detail = kept_detail(&summary_source, &summary);
     if !agent_dead.is_empty() {
         let block = agent_dead.join("\n");
@@ -660,6 +733,7 @@ fn handoff(observations: &[Observation], failures: &[Failure<'_>]) -> Option<Sav
         scope: Some(Scope::Personal),
         aliases: Vec::new(),
         applies_when: Default::default(),
+        hold: false,
     })
 }
 
@@ -872,6 +946,7 @@ impl Draft {
             scope: None,
             aliases: Vec::new(),
             applies_when: Default::default(),
+            hold: false,
         };
         (input, self.files)
     }
@@ -879,6 +954,21 @@ impl Draft {
 
 fn clip(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
+}
+
+/// Cut `text` to `max_chars` at a word, with `\u{2026}`. Use a character boundary when a nearby
+/// word boundary is missing.
+fn clip_at_word(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(max_chars - 1).collect();
+    let at_word_end = text[head.len()..].starts_with(char::is_whitespace);
+    let cut = match head.rfind(char::is_whitespace) {
+        Some(at) if !at_word_end && head[..at].chars().count() > max_chars / 2 => &head[..at],
+        _ => head.as_str(),
+    };
+    format!("{}\u{2026}", cut.trim_end())
 }
 
 /// A command, heading, quote or option line. A pasted brief (an agent preamble, a README) is full
@@ -907,20 +997,20 @@ fn is_next_step(line: &str) -> bool {
 /// `Task: … Next: … N open items. Last run: `cmd` passed. N project files. Last activity: date.`
 /// A missing part is left out. The parts are in priority order.
 fn handoff_parts(
-    task: Option<&str>,
-    next_step: Option<&str>,
+    (task, next_step): (Option<&str>, Option<&str>),
     files: usize,
     outside: u32,
     last_run: Option<&str>,
     open: usize,
     when: &str,
+    format: HandoffFormat,
 ) -> Vec<String> {
     let mut parts = Vec::new();
     if let Some(task) = task.map(str::trim).filter(|task| !task.is_empty()) {
-        parts.push(format!("Task: {}", clip(task, TASK_MAX)));
+        parts.push(format!("Task: {}", format.clip(task, TASK_MAX)));
     }
     if let Some(step) = next_step.map(str::trim).filter(|step| !step.is_empty()) {
-        parts.push(summary_next(step));
+        parts.push(summary_next(step, format));
     }
     let items = if open == 1 { "item" } else { "items" };
     parts.push(format!("{open} open {items}"));
@@ -942,7 +1032,7 @@ fn handoff_parts(
 }
 
 /// `Next:` or the existing `Last request:` label, at most 90 characters including the label.
-fn summary_next(step: &str) -> String {
+fn summary_next(step: &str, format: HandoffFormat) -> String {
     let step = step
         .strip_prefix("- ")
         .or_else(|| step.strip_prefix("* "))
@@ -953,18 +1043,20 @@ fn summary_next(step: &str) -> String {
     } else {
         format!("Next: {step}")
     };
-    clip(&labelled, NEXT_SUMMARY_MAX)
+    format.clip(&labelled, NEXT_SUMMARY_MAX)
 }
 
+/// A stop, or a stop followed by a closing quote or bracket: `done.)`, `"done."`.
 fn ends_with_stop(text: &str) -> bool {
-    matches!(text.chars().next_back(), Some('.' | '!' | '?'))
+    text.trim_end_matches([')', ']', '}', '"', '\'', '\u{201d}', '\u{2019}', '\u{bb}'])
+        .ends_with(['.', '!', '?', '\u{2026}'])
 }
 
-fn join_summary(parts: &[String]) -> String {
+fn join_summary(parts: &[String], format: HandoffFormat) -> String {
     let mut joined = String::new();
     for (index, part) in parts.iter().enumerate() {
         if index > 0 {
-            if ends_with_stop(&parts[index - 1]) {
+            if format.ends_with_stop(&parts[index - 1]) {
                 joined.push(' ');
             } else {
                 joined.push_str(". ");
@@ -972,23 +1064,23 @@ fn join_summary(parts: &[String]) -> String {
         }
         joined.push_str(part);
     }
-    if !joined.is_empty() && !ends_with_stop(&joined) {
+    if !joined.is_empty() && !format.ends_with_stop(&joined) {
         joined.push('.');
     }
     joined
 }
 
 /// The longest prefix of `parts` that fits in `max_chars`. Later parts are lower priority.
-fn fit_summary(parts: &[String], max_chars: usize) -> String {
+fn fit_summary(parts: &[String], max_chars: usize, format: HandoffFormat) -> String {
     let mut kept = Vec::new();
     for part in parts {
         kept.push(part.clone());
-        if join_summary(&kept).chars().count() > max_chars {
+        if join_summary(&kept, format).chars().count() > max_chars {
             kept.pop();
             break;
         }
     }
-    join_summary(&kept)
+    join_summary(&kept, format)
 }
 
 /// Bytes for the compact card, and for the label plus the card together.
@@ -1004,7 +1096,11 @@ pub fn compaction_card(observations: &[Observation]) -> Option<String> {
     if observations.is_empty() {
         return None;
     }
-    let save = handoff(observations, &failures(observations))?;
+    let save = handoff(
+        observations,
+        &failures(observations),
+        HandoffFormat::Display,
+    )?;
     let files = card_files(&save);
     let text = fit_card(&save.summary, &files);
     (!text.is_empty()).then_some(text)
@@ -1108,6 +1204,10 @@ fn push_unique(list: &mut Vec<String>, value: &str) -> bool {
     list.push(value);
     true
 }
+
+#[cfg(test)]
+#[path = "distill/tests.rs"]
+mod correction_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1288,16 +1388,15 @@ mod tests {
             "Do not call memory_save",
         ] {
             assert_eq!(first_correction(line, &[], false), None, "{line}");
+            assert!(!is_correction(line), "{line}");
+        }
+        for line in [
+            "no, dont use red-widget, use blue-widget",
+            "I told you to use pnpm",
+        ] {
+            assert_eq!(first_correction(line, &[], false), None);
             assert!(is_correction(line), "{line}");
         }
-        assert_eq!(
-            first_correction("no, dont use red-widget, use blue-widget", &[], false).as_deref(),
-            Some("no, dont use red-widget, use blue-widget")
-        );
-        assert_eq!(
-            first_correction("I told you to use pnpm", &[], false).as_deref(),
-            Some("I told you to use pnpm")
-        );
         assert_eq!(
             first_correction("don't use X", &[], true).as_deref(),
             Some("don't use X")
@@ -1717,7 +1816,7 @@ mod tests {
         let task = h
             .summary
             .strip_prefix("Task: ")
-            .and_then(|rest| rest.split_once(". "))
+            .and_then(|rest| rest.split_once("\u{2026} "))
             .map(|(task, _)| task)
             .unwrap_or("");
         assert!(task.chars().count() <= 100, "{task}");
@@ -1752,7 +1851,7 @@ mod tests {
         let shown_task = handoff
             .summary
             .strip_prefix("Task: ")
-            .and_then(|rest| rest.split_once(". "))
+            .and_then(|rest| rest.split_once("\u{2026} "))
             .map(|(task, _)| task)
             .expect(&handoff.summary);
         assert!(
@@ -1764,7 +1863,12 @@ mod tests {
             !handoff.summary.contains(&"é".repeat(80)),
             "the task cap did not apply"
         );
-        let shown_next = handoff.summary.split(". ").nth(1).expect(&handoff.summary);
+        let shown_next = handoff
+            .summary
+            .split_once("\u{2026} Next: ")
+            .and_then(|(_, rest)| rest.split_once(" 0 open"))
+            .map(|(next, _)| format!("Next: {next}"))
+            .expect(&handoff.summary);
         assert!(shown_next.starts_with("Next: "), "{shown_next}");
         assert_eq!(shown_next.chars().count(), 90, "{shown_next}");
         assert!(
@@ -1778,6 +1882,83 @@ mod tests {
         let detail = handoff.detail.expect("uncut source");
         assert!(detail.chars().count() > handoff.summary.chars().count());
         assert!(detail.contains("Last activity: 2026-09-21"), "{detail}");
+    }
+
+    #[test]
+    fn handoff_task_and_next_step_end_at_a_word() {
+        // Real test O3: the task was cut inside "you" and read `...Then finish you.`
+        let request = "Create the file notes.txt in the project folder using the Write tool with the exact text from the brief. Then finish your turn.";
+        let h = distill(&[
+            prompt("p1", request),
+            edit("e1", "src/a.rs"),
+            assistant("a1", "Next: do nothing else until the reviewer has read the whole diff and answered every question"),
+        ])
+        .handoff
+        .expect("handoff");
+        let task = h
+            .summary
+            .strip_prefix("Task: ")
+            .and_then(|rest| rest.split_once("\u{2026} "))
+            .map(|(task, _)| task)
+            .expect(&h.summary);
+        assert!(task.chars().count() <= 99, "{task}");
+        assert!(request.starts_with(task), "{task}");
+        assert!(
+            request[task.len()..].starts_with(' '),
+            "cut inside a word: {task}"
+        );
+        // `…` is a stop: the next part follows with a space, and no `.` is added.
+        assert!(
+            h.summary.contains("\u{2026} Next: do nothing"),
+            "{}",
+            h.summary
+        );
+        assert!(!h.summary.contains("\u{2026}."), "{}", h.summary);
+        let next_shown = h.summary.split(" 0 open").next().unwrap();
+        assert!(next_shown.ends_with('\u{2026}'), "{next_shown}");
+        // The stored next step and the identity of the note keep the plain cut.
+        assert!(
+            h.fields.unwrap()["next_steps"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("Next: do nothing")
+        );
+
+        // A short task is shown as it is.
+        let h = distill(&[
+            prompt("p1", "Fix the queue so it prints ok"),
+            edit("e1", "a.rs"),
+        ])
+        .handoff
+        .expect("handoff");
+        assert!(
+            h.summary
+                .starts_with("Task: Fix the queue so it prints ok. 0 open"),
+            "{}",
+            h.summary
+        );
+    }
+
+    #[test]
+    fn a_closing_quote_or_bracket_after_a_stop_is_a_stop() {
+        for part in [
+            "Task: fix it (done.)",
+            "Task: say \"done.\"",
+            "Task: wait\u{2026})",
+            "Task: ok!'",
+        ] {
+            let joined = join_summary(
+                &[part.to_owned(), "0 open items".to_owned()],
+                HandoffFormat::Display,
+            );
+            assert_eq!(joined, format!("{part} 0 open items."), "{joined}");
+        }
+        // A bracket after a word is not a stop.
+        let joined = join_summary(
+            &["Task: fix (it)".to_owned(), "0 open items".to_owned()],
+            HandoffFormat::Display,
+        );
+        assert_eq!(joined, "Task: fix (it). 0 open items.");
     }
 
     #[test]
@@ -1968,15 +2149,15 @@ mod tests {
         observations.push(pass("c1", "cargo test"));
         observations.push(assistant("a1", &next));
         let parts = handoff_parts(
-            Some(&task),
-            Some(&next),
+            (Some(&task), Some(&next)),
             files.len(),
             1,
             Some("Last run: `cargo test` passed"),
             0,
             &date(1_790_000_000),
+            HandoffFormat::Display,
         );
-        let source = join_summary(&parts);
+        let source = join_summary(&parts, HandoffFormat::Display);
         assert!(
             source.chars().count() > SUMMARY_SUGGESTED,
             "fixture must overflow the summary"
@@ -1984,7 +2165,10 @@ mod tests {
         let distilled = distill(&observations);
         let handoff = distilled.handoff.expect("handoff");
         let capped: String = source.chars().take(DETAIL_MAX).collect();
-        assert_eq!(handoff.summary, fit_summary(&parts, SUMMARY_SUGGESTED));
+        assert_eq!(
+            handoff.summary,
+            fit_summary(&parts, SUMMARY_SUGGESTED, HandoffFormat::Display)
+        );
         assert!(source.starts_with(&handoff.summary), "{source}");
         assert_eq!(handoff.detail.as_deref(), Some(capped.as_str()));
         assert!(capped.chars().count() <= DETAIL_MAX);

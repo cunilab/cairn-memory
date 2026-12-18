@@ -99,7 +99,9 @@ try:
     unknown = call(30, "tools/call", {"name":"memory_save", "arguments":dict(record, colour="red")})
     assert unknown["result"]["isError"] is True and "colour" in unknown["result"]["content"][0]["text"]
     saved = result_json(call(24, "tools/call", {"name":"memory_save", "arguments":record}))
-    assert set(saved) == {"id", "status", "deduplicated"}
+    # A Library entry is a candidate that search finds and nothing pushes; the reply says so in its hints.
+    assert set(saved) == {"id", "status", "deduplicated", "hints"}, saved
+    assert saved["hints"] == ["Not shown automatically: a Library entry is found by search, never pushed."], saved
     assert saved["status"] == "active" and saved["deduplicated"] is False
 
     loaded_result = call(25, "tools/call", {"name":"memory_get", "arguments":{"ids":[saved["id"], "mem_unknown"]}})

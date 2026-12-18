@@ -428,6 +428,7 @@ export function MemorySheet() {
   const canForget = memory?.owner_is_me === true && !memory.project_archived;
 
   const canPin = memory?.can_pin === true;
+  const canAccept = canForget && memory?.status === "held";
   const field = params.get("field");
   useEffect(() => {
     if (!field || !memory) return;
@@ -456,6 +457,25 @@ export function MemorySheet() {
         return;
       }
       toast.error(cause instanceof Error ? cause.message : "Could not change the pin.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function accept() {
+    if (!canAccept || !memory) return;
+    setPending(true);
+    try {
+      await cairn(`memories/${encodeURIComponent(memory.id)}/accept`, { method: "POST" });
+      setAttempt((n) => n + 1);
+      announceMemoriesChanged();
+      toast.success("Memory accepted");
+    } catch (cause) {
+      if (cause instanceof SessionRequiredError) {
+        router.replace(loginHref());
+        return;
+      }
+      toast.error(cause instanceof Error ? cause.message : "Could not accept this memory.");
     } finally {
       setPending(false);
     }
@@ -559,6 +579,11 @@ export function MemorySheet() {
             <SheetDescription className="sr-only">Memory details</SheetDescription>
             {memory ? (
               <div className="flex flex-wrap items-center gap-2 pt-2">
+                {canAccept ? (
+                  <Button type="button" size="sm" disabled={pending} onClick={() => void accept()}>
+                    Accept held note
+                  </Button>
+                ) : null}
                 {canPin ? (
                   <Button type="button" variant={memory.pinned_at == null ? "outline" : "default"} size="sm" disabled={pending} onClick={() => void togglePin()}>
                     <Pin aria-hidden="true" className={memory.pinned_at != null ? "fill-current" : ""} />
@@ -606,7 +631,7 @@ export function MemorySheet() {
               <Body
                 memory={memory}
                 open={(next) => set({ memory: next }, "push")}
-                canEdit={account?.is_admin === true && !memory.project_archived && !editing}
+                canEdit={account?.is_admin === true && !memory.project_archived && memory.status !== "held" && !editing}
                 onEdit={() => beginEdit(memory)}
               />
               {account?.is_admin && !memory.project_archived && editing ? <div className="space-y-3 px-4 pb-4">
@@ -616,7 +641,7 @@ export function MemorySheet() {
                 <DetailField value={detail} onChange={setDetail} />
                 <label className="block text-sm">Fields (JSON)<Textarea value={fields} onChange={(event) => setFields(event.target.value)} /></label>
                 <div className="flex gap-2"><Button disabled={pending || detailOver} onClick={() => void rewrite()}>Save rewrite</Button><Button variant="outline" onClick={() => setEditingId(null)}>Cancel</Button></div>
-              </div> : account?.is_admin && !memory.project_archived ? <div className="px-4 pb-4"><Button variant="outline" onClick={() => beginEdit(memory)}>Rewrite memory…</Button></div> : null}
+              </div> : account?.is_admin && !memory.project_archived && memory.status !== "held" ? <div className="px-4 pb-4"><Button variant="outline" onClick={() => beginEdit(memory)}>Rewrite memory…</Button></div> : null}
               {canForget ? (
                 <div className="mt-auto flex flex-col gap-3 px-4 pb-4">
                   {memory.scope !== "global" ? (

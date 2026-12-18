@@ -5,7 +5,7 @@ use common::App;
 use serde_json::json;
 
 #[tokio::test]
-async fn detail_is_saved_and_searchable_but_requires_an_explicit_single_get() {
+async fn detail_is_saved_and_searchable_but_requires_an_explicit_get() {
     let Some(app) = App::new().await else { return };
     let owner = app.admin("detail-owner").await;
     let device = app.device(&owner, "detail-agent").await;
@@ -47,21 +47,12 @@ async fn detail_is_saved_and_searchable_but_requires_an_explicit_single_get() {
     let request = json!({"ids": [&id], "detail": true});
     let full = app.post("get", request.clone(), &device).await;
     assert!(full["memories"][0]["detail"].as_str() == Some(detail.as_str()));
-    let (status, error) = app
-        .send(
-            "POST",
-            "get",
-            json!({"ids": [&id, &id], "detail": true}),
-            Some(&device),
-        )
+    let repeated = app
+        .post("get", json!({"ids": [&id, &id], "detail": true}), &device)
         .await;
-    assert_eq!(status, 400);
-    assert!(
-        error["error"]
-            .as_str()
-            .unwrap()
-            .contains("one memory at a time")
-    );
+    assert_eq!(repeated["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(repeated["memories"][0]["id"], id);
+    assert_eq!(repeated["memories"][0]["detail"], detail);
 
     let search = app.post("search", json!({"query": unique}), &device).await;
     assert_eq!(search["results"][0]["id"], id, "{search}");

@@ -3,4 +3,10 @@
 /**
  * The dashboard's health card, from the same numbers as `stale` and `links`.
  */
-export type MemoryHealth = { stale_missing: number, stale_feedback: number, linked_ratio: number, };
+export type MemoryHealth = { stale_missing: number, stale_feedback: number, linked_ratio: number, 
+/**
+ * Active, non-stale memories no push shows, as the push filter reads them. One memory can be in
+ * several groups. `candidates`: new, waiting for a helpful vote. `muted`: muted for this person.
+ * `wrong_voted`: one wrong vote, not yet stale.
+ */
+candidates: number, muted: number, wrong_voted: number, };

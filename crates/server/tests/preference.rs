@@ -183,7 +183,10 @@ async fn legacy_preference_and_personal_rule_keep_separate_ids() {
         )
         .await;
     let recall_text = recall["text"].as_str().unwrap();
-    assert!(recall_text.contains("matches \"sol\""), "{recall}");
+    assert!(
+        recall_text.contains(&format!("(id {preference_id})")),
+        "{recall}"
+    );
     assert_eq!(shown("legacy-recall").await, vec![preference_id.clone()]);
 
     let rule = json!({
@@ -222,7 +225,7 @@ async fn legacy_preference_and_personal_rule_keep_separate_ids() {
         .await;
     let named_again_text = named_again["text"].as_str().unwrap();
     assert!(
-        named_again_text.contains("matches \"sol\""),
+        named_again_text.contains(&format!("(id {preference_id})")),
         "{named_again}"
     );
     assert!(
@@ -258,18 +261,22 @@ async fn personal_rule_gets_the_named_prompt_match() {
     let Some(app) = App::new().await else { return };
     let owner = app.admin("personal-rule-owner").await;
     let device = app.device(&owner, "personal-rule-agent").await;
-    app.post(
-        "remember",
-        json!({
-            "kind": "rule",
-            "scope": "personal",
-            "title": "Sol means Codex on high effort",
-            "summary": "Launch the worker on high effort when asked to work with Sol.",
-            "reason": "The coordinator names the worker using this shorthand."
-        }),
-        &device,
-    )
-    .await;
+    let rule_id = app
+        .post(
+            "remember",
+            json!({
+                "kind": "rule",
+                "scope": "personal",
+                "title": "Sol means Codex on high effort",
+                "summary": "Launch the worker on high effort when asked to work with Sol.",
+                "reason": "The coordinator names the worker using this shorthand."
+            }),
+            &device,
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let recall = app
         .post(
             "session/prompt-recall",
@@ -282,7 +289,8 @@ async fn personal_rule_gets_the_named_prompt_match() {
         .await;
     let text = recall["text"].as_str().unwrap();
     assert!(
-        text.contains("Sol means Codex on high effort") && text.contains("why: matches \"sol\""),
+        text.contains("Sol means Codex on high effort")
+            && text.contains(&format!("(id {rule_id})")),
         "{recall}"
     );
     app.finish().await;

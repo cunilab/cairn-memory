@@ -95,6 +95,10 @@ pub struct SaveInput {
     /// Missing and null both mean unrestricted. They stay distinct until save.
     #[serde(default, deserialize_with = "super::applies::deserialize_field")]
     pub applies_when: AppliesWhenField,
+    /// The client asks for this save to be held like an automated session's. It can only make a
+    /// save stricter: false or absent keeps the session's rule, and nothing un-holds a save.
+    #[serde(default)]
+    pub hold: bool,
 }
 
 /// A stored memory as the server returns it.
@@ -156,6 +160,9 @@ pub struct Memory {
     pub created_us: i64,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub updated_at: i64,
+    /// Microsecond update time for ordering notes that share the same second.
+    #[serde(skip)]
+    pub updated_us: i64,
     #[serde(skip)]
     pub evidence_hash: String,
     #[serde(skip)]

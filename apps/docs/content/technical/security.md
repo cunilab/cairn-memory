@@ -11,6 +11,7 @@ description: "Account and device credentials, project visibility and data handli
 
 - **Bootstrap**: The first registered account becomes the sole administrator. Open signups are disabled.
 - **Humans**: Web console users authenticate via cookie-backed sessions. Passwords are hashed with Argon2. Resetting a password revokes active web sessions without invalidating device tokens.
+- **Console mutations**: For requests other than GET and HEAD, the console compares any `Origin` header with its normalized public origin, including scheme and port. Behind a reverse proxy it uses the forwarded scheme and host. Any `Sec-Fetch-Site` header must be `same-origin`. The console returns 403 `cross_origin` if a check fails. Login and logout use this rule too. Scripts and curl can omit both headers.
 - **Role separation**: Account administration, audit viewing, and Fixes management require an administrator session.
 
 ## Device tokens
@@ -19,6 +20,8 @@ description: "Account and device credentials, project visibility and data handli
 - **Scope**: Device tokens have read/write access to memories and skills according to the owning user's project memberships.
 - **Restricted surface**: Device tokens cannot manage accounts, create devices, or view account-wide audit logs.
 - **Revocation**: Revoking a device immediately invalidates its bearer credential.
+- **Save attribution record**: `hook-state` holds the worker record (empty files named by a hash of the host and session ID), a liveness file for each running Claude Code worker (named by hashes of the server URL and the session) and call links (named by a hash of the tool-use ID, holding the session ID), with no prompt text, paths or content. None has the credential in it, so a token rotation keeps them; liveness is per device and server, not per account. A local process can rewrite `claude-call/<key>` to name a different session and make a worker's save follow ordinary rules. Tampering with the local files is outside the threat model. A process that can write this folder can already read the device token and save ordinary notes. The `hold` flag on a save can only make it stricter, and only the client sets it.
+- **Save provenance**: The device's Cairn client reports the recorded agent and chat kind. A device token holder could report either value and already has permission to save ordinary notes, so provenance adds no new trust.
 
 ## Admin API
 
@@ -33,8 +36,9 @@ Administrative endpoints under `/cairn-memory/admin/` require an active administ
 
 - **Secret redaction**: Pre-storage redaction automatically masks API keys, bearer tokens, private keys, and passwords.
 - **Audit trail**: Account creation, project joins, ownership transfers, and memory rewrites produce permanent audit events.
+- **File declarations**: Concurrent changes to a checkout, whether to the final file or an ancestor, are out of scope because they require local write access as the same user, who can already read those files.
 - **Scope isolation**: Personal memories belong strictly to the owner; project memories require membership in `.cairn/project.json`.
-- **Applies here**: A personal memory saved in a project applies only in that place, except a rule or a preference, which applies everywhere. A personal memory saved in a chat stays in that chat, whatever its kind. Explicit search and pins still return all of that person's own memories.
+- **Applies here**: A personal memory saved in a project applies only there by default. Personal rules and preferences saved in a coding checkout can carry across coding projects. Agent retrieval checks the chat tag separately from `applies_here`. Every personal memory saved in a Hermes chat stays in that chat for agent recall, including rules and preferences. The owner's web session can also read those chat memories. Outside chats, explicit search and pins can show the owner's memories from other projects.
 - **Library**: An agent save to global must pass the Library guard, checked against that caller's projects only. Otherwise the reply is 400 `Library entries must not name projects, repo files or memory ids (<reason>); save it with scope project instead.` Promotion checks the text it publishes. Short one-word project names are not checked. The Library is not in the brief.
 - **Related hints**: A save made from a chat gets no related hints, including one shared into a project. Personal memories that apply only in another project are not related. Other related lines come from the caller's non-chat personal memories and the current project.
 

@@ -28,7 +28,7 @@ use cairn_core::retrieve::gate::{self, GateInput};
 use cairn_core::retrieve::graph::{Graph, GraphFilter, build, node_cap};
 use cairn_core::retrieve::hybrid::{CANDIDATES_PER_CHANNEL, POOL, fuse};
 use cairn_core::retrieve::pack::{Cards, Hit, pack, sort_best_first};
-use cairn_core::retrieve::prompt::{matching_word, named_preference};
+use cairn_core::retrieve::prompt::{named_preference, sentences};
 use cairn_core::retrieve::rank::{adjust, adjust_with};
 use serde::Serialize;
 use sqlx::postgres::PgArguments;
@@ -40,6 +40,10 @@ use std::collections::{HashMap, HashSet};
 const NEIGHBOUR_SEEDS: usize = 32;
 // The normal gate admits half-coverage and cosine-only hits. A push needs stronger evidence.
 const PROMPT_RELEVANCE_MIN: f32 = 0.60;
+/// A paraphrase can qualify if both its full-note cosine and its independently embedded title
+/// match. The coding gate includes a neighbouring job-scheduling question that passes this
+/// full-note threshold but fails the title check.
+const PARAPHRASE_COSINE_MIN: f32 = 0.41;
 /// The proven and normal cases of Memory::trust, applied before any SQL limit.
 const PUSH_TRUST: &str =
     "m.stale_cause IS NULL AND m.rank <> 'candidate' AND coalesce(u.wrong, 0) = 0";
@@ -61,7 +65,13 @@ pub struct Candidate {
     pub cosine: Option<f32>,
     /// Share of the query's lexemes the memory's text contains, 0.0..=1.0.
     pub coverage: f32,
+    /// Coverage and cosine against each prompt sentence, in order; empty unless prompt recall
+    /// passed sentences.
+    pub sentences: Vec<(f32, Option<f32>)>,
 }
+
+/// One sentence of a prompt with its query vector (`None` without an embedding model).
+type Sentence = (String, Option<Vec<f32>>);
 
 /// One fused candidate before the gate: the numbers calibration reads (`bench.py --dump-scores`).
 #[derive(Clone, Debug, Serialize)]
@@ -603,10 +613,75 @@ impl Store {
         filter: &Filter,
         weights: Option<(f32, f32)>,
     ) -> Result<Cards> {
+        self.search_ranked(
+            person_id,
+            query,
+            vector,
+            limit,
+            budget,
+            filter,
+            weights,
+            async |_, _, _| None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // title confirmation is provided by the model-owning server
+    pub async fn search_ranked(
+        &self,
+        person_id: &str,
+        query: &str,
+        vector: Option<&[f32]>,
+        limit: usize,
+        budget: usize,
+        filter: &Filter,
+        weights: Option<(f32, f32)>,
+        confirm: impl AsyncFnOnce(&str, Option<&str>, &[f32]) -> Option<bool>,
+    ) -> Result<Cards> {
         let pool = self
             .candidate_pool(person_id, query, vector, filter, None, true)
             .await?;
         let mut hits = rank(&pool, filter, cairn_core::id::now_seconds(), query, weights);
+        if let Some(vector) = vector
+            && hits.iter().all(|hit| {
+                let input = gate_input(&pool, &hit.memory.id, &pool.by_id[&hit.memory.id]);
+                !input.entity_hit && input.coverage == 0.0
+            })
+            && let Some(candidate) = pool
+                .fused
+                .iter()
+                .filter_map(|(id, _)| pool.by_id.get(id))
+                .filter(|c| {
+                    c.coverage == 0.0
+                        && matches(&c.memory, filter)
+                        && cairn_core::retrieve::filter::within_selectors(&c.memory, filter)
+                        && c.cosine
+                            .is_some_and(|cosine| cosine >= PARAPHRASE_COSINE_MIN)
+                })
+                .max_by(|a, b| {
+                    a.cosine
+                        .unwrap_or_default()
+                        .total_cmp(&b.cosine.unwrap_or_default())
+                })
+            && let Some(verified) = confirm(
+                &candidate.memory.title,
+                candidate
+                    .cosine
+                    .filter(|&cosine| cosine >= gate::COSINE_STRONG)
+                    .map(|_| candidate.memory.summary.as_str()),
+                vector,
+            )
+            .await
+        {
+            hits.retain(|hit| verified && hit.memory.id == candidate.memory.id);
+            if verified && hits.is_empty() {
+                hits.push(Hit {
+                    score: gate::relevance(&gate_input(&pool, &candidate.memory.id, candidate)),
+                    memory: candidate.memory.clone(),
+                    why: cairn_core::retrieve::query::match_reason(false, false, true, None),
+                });
+            }
+        }
         hits = current_project_first(hits, filter);
         if filter.kind == Some(Kind::Handoff) {
             hits = one_handoff_per_checkout(hits);
@@ -655,7 +730,7 @@ impl Store {
         query: &str,
         vector: Option<&[f32]>,
         filter: &Filter,
-        prompt_session: Option<(&str, &RecallFacts)>,
+        prompt_session: Option<(&str, &RecallFacts, &[Sentence])>,
         expand_lexical: bool,
     ) -> Result<Pool> {
         if query.trim().is_empty() {
@@ -671,9 +746,10 @@ impl Store {
         }
         let per_channel = CANDIDATES_PER_CHANNEL as i64;
         let mut narrow = Narrow::from(filter);
-        if let Some((session, facts)) = prompt_session {
+        if let Some((session, facts, _)) = prompt_session {
             narrow.for_prompt(session, facts);
         }
+        let sentences = prompt_session.map_or(&[][..], |(_, _, sentences)| sentences);
         let lexical = self
             .lexical_candidates_in(
                 person_id,
@@ -732,6 +808,7 @@ impl Store {
                 &ids,
                 query,
                 vector,
+                sentences,
                 prompt_session.is_none(),
             )
             .await?
@@ -757,10 +834,11 @@ impl Store {
         query: &str,
         vector: Option<&[f32]>,
     ) -> Result<Vec<Candidate>> {
-        self.load_candidates_inner(person_id, projects, ids, query, vector, true)
+        self.load_candidates_inner(person_id, projects, ids, query, vector, &[], true)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)] // the sentences ride the same query; a struct would only rename them
     async fn load_candidates_inner(
         &self,
         person_id: &str,
@@ -768,29 +846,50 @@ impl Store {
         ids: &[String],
         query: &str,
         vector: Option<&[f32]>,
+        sentences: &[Sentence],
         with_attachments: bool,
     ) -> Result<Vec<Candidate>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         // The gate sees the best of the memory's own vector and its aliases' (`least` skips NULLs).
-        let nearest = if ALIASES_IN_SEARCH {
-            "least(m.embedding <=> $4::vector,
-                   (SELECT min(a.embedding <=> $4::vector) FROM memory_aliases a
-                     WHERE a.memory_id = m.memory_id AND a.embedding IS NOT NULL))"
-        } else {
-            "(m.embedding <=> $4::vector)"
+        let nearest = |vector: &str| {
+            if ALIASES_IN_SEARCH {
+                format!(
+                    "least(m.embedding <=> {vector},
+                       (SELECT min(a.embedding <=> {vector}) FROM memory_aliases a
+                         WHERE a.memory_id = m.memory_id AND a.embedding IS NOT NULL))"
+                )
+            } else {
+                format!("(m.embedding <=> {vector})")
+            }
         };
-        let cosine =
-            format!("CASE WHEN $4::vector IS NULL THEN NULL ELSE (1 - {nearest})::float4 END");
+        let cosine = format!(
+            "CASE WHEN $4::vector IS NULL THEN NULL ELSE (1 - {})::float4 END",
+            nearest("$4::vector")
+        );
+        // The same two measures for each prompt sentence ($6 texts, $7 vectors, '' for none), in
+        // sentence order, in this one query.
+        let sentence_cosine = nearest("v.t::vector");
         let rows = sqlx::query(&format!(
             "WITH q AS (SELECT coalesce(array_agg(DISTINCT lexeme), '{{}}') AS lx
                           FROM unnest(to_tsvector('english', $3)))
+             , sq AS (SELECT s.ord,
+                             (SELECT coalesce(array_agg(DISTINCT lexeme), '{{}}')
+                                FROM unnest(to_tsvector('english', s.t))) AS lx
+                        FROM unnest($6::text[]) WITH ORDINALITY AS s(t, ord))
              {MEMORY_COLUMNS},
                     {cosine} AS cosine,
                     CASE WHEN cardinality(q.lx) = 0 THEN 0::float4 ELSE
                       ((SELECT count(*) FROM unnest({SEARCH_VECTOR}) t WHERE t.lexeme = ANY(q.lx))::float4
-                        / cardinality(q.lx))::float4 END AS coverage
+                        / cardinality(q.lx))::float4 END AS coverage,
+                    (SELECT coalesce(array_agg(CASE WHEN cardinality(sq.lx) = 0 THEN 0::float4 ELSE
+                              ((SELECT count(*) FROM unnest({SEARCH_VECTOR}) t WHERE t.lexeme = ANY(sq.lx))::float4
+                                / cardinality(sq.lx))::float4 END ORDER BY sq.ord), '{{}}')
+                       FROM sq) AS sentence_coverage,
+                    (SELECT coalesce(array_agg(CASE WHEN v.t = '' THEN NULL
+                              ELSE (1 - {sentence_cosine})::float4 END ORDER BY v.ord), '{{}}')
+                       FROM unnest($7::text[]) WITH ORDINALITY AS v(t, ord)) AS sentence_cosine
                FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id, q
               WHERE m.memory_id = ANY($2) AND {}",
             searchable("m", "$1", "$5")
@@ -800,6 +899,13 @@ impl Store {
         .bind(query)
         .bind(vector.map(vector_text))
         .bind(projects)
+        .bind(sentences.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>())
+        .bind(
+            sentences
+                .iter()
+                .map(|(_, vector)| vector.as_deref().map(vector_text).unwrap_or_default())
+                .collect::<Vec<_>>(),
+        )
         .fetch_all(&self.pool)
         .await?;
         let (sources, mut memories): (Vec<_>, Vec<_>) = rows
@@ -819,10 +925,13 @@ impl Store {
             .into_iter()
             .zip(memories)
             .map(|(row, memory)| {
+                let coverage: Vec<f32> = row.try_get("sentence_coverage")?;
+                let cosine: Vec<Option<f32>> = row.try_get("sentence_cosine")?;
                 Ok(Candidate {
                     memory,
                     cosine: row.try_get("cosine")?,
                     coverage: row.try_get("coverage")?,
+                    sentences: coverage.into_iter().zip(cosine).collect(),
                 })
             })
             .collect()
@@ -913,10 +1022,25 @@ impl Store {
         prompt: &str,
         vector: Option<&[f32]>,
     ) -> Result<(String, bool)> {
-        self.prompt_recall_in(person_id, session_id, context, prompt, vector, None)
-            .await
+        let sentences = sentences(prompt);
+        let sentences: Vec<Sentence> = if sentences.len() > 1 {
+            sentences
+                .into_iter()
+                .map(|s| (s.to_owned(), None))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.prompt_recall_in(
+            person_id, session_id, context, prompt, vector, &sentences, None,
+        )
+        .await
     }
 
+    /// `sentences` are the prompt's scorable sentences with their vectors, or none when the
+    /// prompt has fewer than two. A note's relevance is the best of the whole prompt and each
+    /// sentence, so an added instruction or a long paste does not dilute a matching question.
+    #[allow(clippy::too_many_arguments)] // the route threads the prompt, its vector and its sentences; a struct would only rename them
     pub async fn prompt_recall_in(
         &self,
         person_id: &str,
@@ -924,7 +1048,33 @@ impl Store {
         context: WorkContext,
         prompt: &str,
         vector: Option<&[f32]>,
+        sentences: &[Sentence],
         agent: Option<&str>,
+    ) -> Result<(String, bool)> {
+        self.prompt_recall_with_semantics(
+            person_id,
+            session_id,
+            context,
+            prompt,
+            vector,
+            sentences,
+            agent,
+            async |_, _| false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // semantic verification is supplied by the model-owning server
+    pub async fn prompt_recall_with_semantics(
+        &self,
+        person_id: &str,
+        session_id: &str,
+        context: WorkContext,
+        prompt: &str,
+        vector: Option<&[f32]>,
+        sentences: &[Sentence],
+        agent: Option<&str>,
+        verify_title: impl AsyncFnOnce(&str, &[f32]) -> bool,
     ) -> Result<(String, bool)> {
         let facts = RecallFacts {
             agent: agent.map(str::to_owned),
@@ -940,12 +1090,13 @@ impl Store {
                 prompt,
                 vector,
                 &filter,
-                Some((session_id, &facts)),
+                Some((session_id, &facts, sentences)),
                 false,
             )
             .await?;
         let now = cairn_core::id::now_seconds();
         let mut ranked = Vec::new();
+        let mut paraphrase: Option<(f32, &Memory, &[f32])> = None;
         for (id, _) in &pool.fused {
             let Some(candidate) = pool.by_id.get(id) else {
                 continue;
@@ -963,20 +1114,43 @@ impl Store {
                 .then(|| named_preference(prompt, &memory.title, &memory.summary))
                 .flatten();
             let relevance = if named.is_some() {
-                gate::relevance(&input).max(gate::ENTITY_RELEVANCE)
-            } else if gate::keep(&input) {
-                gate::relevance(&input)
+                Some(gate::relevance(&input).max(gate::ENTITY_RELEVANCE))
             } else {
-                continue;
+                let each = candidate.sentences.iter().zip(sentences).map(
+                    |(&(coverage, cosine), (_, vector))| {
+                        let input = GateInput {
+                            entity_hit: false,
+                            coverage,
+                            cosine,
+                        };
+                        (input, vector.as_deref())
+                    },
+                );
+                std::iter::once((input, vector))
+                    .chain(each)
+                    .filter_map(|(input, vector)| {
+                        if input.coverage == 0.0
+                            && let (Some(cosine), Some(vector)) = (input.cosine, vector)
+                            && cosine >= PARAPHRASE_COSINE_MIN
+                            && paraphrase.is_none_or(|(best, ..)| cosine > best)
+                        {
+                            paraphrase = Some((cosine, memory, vector));
+                        }
+                        gate::keep(&input).then(|| gate::relevance(&input))
+                    })
+                    .max_by(f32::total_cmp)
             };
-            if relevance >= PROMPT_RELEVANCE_MIN {
-                let why = named.or_else(|| matching_word(prompt, &memory.title, &memory.summary));
-                ranked.push((
-                    relevance * (1.0 + adjust(memory, &context, now)),
-                    memory,
-                    why,
-                ));
+            if let Some(relevance) =
+                relevance.filter(|relevance| *relevance >= PROMPT_RELEVANCE_MIN)
+            {
+                ranked.push((relevance * (1.0 + adjust(memory, &context, now)), memory));
             }
+        }
+        if ranked.is_empty()
+            && let Some((cosine, memory, vector)) = paraphrase
+            && verify_title(&memory.title, vector).await
+        {
+            ranked.push((cosine, memory));
         }
         if ranked.is_empty() && context.chat.is_some() {
             return Ok((String::new(), false));
@@ -1000,7 +1174,7 @@ impl Store {
         if skill.is_none() && ranked.is_empty() {
             return Ok((String::new(), false));
         }
-        let ids: Vec<_> = ranked.iter().map(|(_, memory, _)| &memory.id).collect();
+        let ids: Vec<_> = ranked.iter().map(|(_, memory)| &memory.id).collect();
         let mut narrow = Narrow::from(&filter);
         narrow.for_prompt(session_id, &facts);
         let statement = format!(
@@ -1018,40 +1192,33 @@ impl Store {
             .collect::<std::result::Result<_, sqlx::Error>>()?;
         let chosen: Vec<_> = ranked
             .into_iter()
-            .filter(|(_, memory, _)| eligible.contains(&memory.id))
+            .filter(|(_, memory)| eligible.contains(&memory.id))
             .take(2.min(remaining - usize::from(skill.is_some())))
-            .map(|(_, memory, why)| {
-                let why = why.map_or_else(
-                    || "matches your prompt".to_owned(),
-                    |word| format!("matches \"{word}\" in your prompt"),
-                );
-                (
-                    memory,
-                    &memory.title[..memory.title.floor_char_boundary(40)],
-                    &memory.summary[..memory.summary.floor_char_boundary(34)],
-                    why,
-                    card_age(memory.created_at, now),
-                )
-            })
+            .map(|(_, memory)| (memory, card_age(memory.created_at, now)))
             .collect();
         let skill_title = skill
             .as_ref()
             .map(|(_, title, _)| format!("Skill: {title}"));
         let mut notes = Vec::new();
         if let (Some((_, _, description)), Some(title)) = (&skill, &skill_title) {
-            let description = if chosen.is_empty() {
-                description
-            } else {
-                &description[..description.floor_char_boundary(80)]
-            };
-            notes.push((title.as_str(), description, "matches your prompt", ""));
+            notes.push((
+                "",
+                title.as_str(),
+                description.as_str(),
+                "matches your prompt",
+                "",
+            ));
         }
-        notes.extend(
-            chosen.iter().map(|(_, title, summary, why, age)| {
-                (*title, *summary, why.as_str(), age.as_str())
-            }),
-        );
-        let (text, count) = topic_notes("your prompt", &notes);
+        notes.extend(chosen.iter().map(|(memory, age)| {
+            (
+                memory.id.as_str(),
+                memory.title.as_str(),
+                memory.summary.as_str(),
+                "",
+                age.as_str(),
+            )
+        }));
+        let (text, count) = cairn_core::retrieve::brief::prompt_notes(&notes);
         let skill_shown = count > 0 && skill.is_some();
         if let Some((id, ..)) = skill.filter(|_| skill_shown) {
             sqlx::query("INSERT INTO session_skill_shown (person_id, session_id, skill_id) VALUES ($1, $2, $3)")
@@ -1070,7 +1237,7 @@ impl Store {
         Ok((text, count == remaining))
     }
 
-    /// The session brief reserves only the cards rendered in L0 and L1.
+    /// The session brief reserves only the cards it renders.
     /// Brief cards count for deduplication and usage, not against `SESSION_PUSH_LIMIT`.
     pub async fn brief(
         &self,
@@ -1083,8 +1250,7 @@ impl Store {
             .await
     }
 
-    /// `compact` prepends the restored label and this session's card. The L0 and L1 budgets
-    /// stay as they are; the card is extra and capped.
+    /// `compact` restores eligible cards and prepends this session's work card within its own cap.
     pub async fn brief_for(
         &self,
         person_id: &str,
@@ -1105,7 +1271,12 @@ impl Store {
             None
         };
         let mut tx = self.pool.begin().await?;
-        let mut shown = already_shown(&mut tx, person_id, session_id).await?.ids;
+        let shown = already_shown(&mut tx, person_id, session_id).await?.ids;
+        let (mut excluded, previously_shown) = if compact {
+            (Vec::new(), shown)
+        } else {
+            (shown, Vec::new())
+        };
 
         let visible = visible("m", "$1");
         let project = "(m.scope = 'project' AND m.project_id = $2 AND EXISTS (
@@ -1116,11 +1287,11 @@ impl Store {
             &mut *tx,
             person_id,
             context.project_id.as_deref(),
-            &shown,
+            &excluded,
             context.chat.as_ref(),
         )
         .await?;
-        shown.extend(pins.iter().map(|pin| pin.id.clone()));
+        excluded.extend(pins.iter().map(|pin| pin.id.clone()));
 
         let unmuted = unmuted("m", "$1");
         let mut handoff = if context.repository.is_some() || context.chat.is_some() {
@@ -1187,7 +1358,7 @@ impl Store {
         .bind(person_id)
         .bind(&context.project_id)
         .bind(&context.branch)
-        .bind(&shown)
+        .bind(&excluded)
         .bind(handoff)
         .bind(chat_key(context.chat.as_ref()))
         .fetch_all(&mut *tx)
@@ -1203,15 +1374,25 @@ impl Store {
             usize::MAX,
             budget,
         );
-        if compact {
+        let new_ids;
+        let record_ids = if compact {
             brief.text = cairn_core::process::distill::restored_text(&brief.text, card.as_deref());
-        }
+            new_ids = brief
+                .memory_ids
+                .iter()
+                .filter(|id| !previously_shown.contains(id))
+                .cloned()
+                .collect();
+            &new_ids
+        } else {
+            &brief.memory_ids
+        };
         finish_push(
             tx,
             person_id,
             session_id,
             Lookup::Brief.as_str(),
-            &brief.memory_ids,
+            record_ids,
         )
         .await?;
         Ok(brief)
@@ -1303,10 +1484,20 @@ impl Store {
         chat: Option<&ChatContext>,
         facts: &RecallFacts,
     ) -> Result<String> {
-        let command = entities::normalize_command(&redact_sensitive_content(command));
-        if command.is_empty() || command.contains('\0') || command.chars().count() > 200 {
+        // The 0.1.19 hook also sent the original fact alongside its three-word signature.
+        let command = facts
+            .command
+            .as_deref()
+            .filter(|fact| {
+                entities::normalize_command(fact) == command
+                    && redact_sensitive_content(fact) == *fact
+            })
+            .unwrap_or(command);
+        let command = redact_sensitive_content(command);
+        let prefixes = entities::command_prefixes(&command);
+        let Some(signature) = prefixes.last() else {
             return Ok(String::new());
-        }
+        };
         let tail = failure.map(error_tail);
         let phrase = match tail.as_deref() {
             Some(tail) if !tail.is_empty() => {
@@ -1342,7 +1533,7 @@ impl Store {
         let source = if failure.is_some() {
             error_source.unwrap_or_else(|| "recall".to_owned())
         } else {
-            let source = format!("command:{}", sha256_hex(&[&command]));
+            let source = format!("command:{}", sha256_hex(&[signature]));
             let sent: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM session_shown
                   WHERE person_id = $1 AND session_id = $2 AND source = $3)",
@@ -1383,10 +1574,10 @@ impl Store {
         // A failure also reaches a memory about a file the command names (`python3 src/a.py`).
         let candidates = if phrase.is_some() {
             "m.memory_id IN (SELECT memory_id FROM entities
-                WHERE (kind = 'command' AND name = $3) OR (kind = 'file' AND name = ANY($8)))"
+                WHERE (kind = 'command' AND name = ANY($3)) OR (kind = 'file' AND name = ANY($8)))"
         } else {
             "m.memory_id IN
-            (SELECT memory_id FROM entities WHERE kind = 'command' AND name = $3)"
+            (SELECT memory_id FROM entities WHERE kind = 'command' AND name = ANY($3))"
         };
         // Three adjacent lexemes keep generic failure lines out of automatic recall. Evidence is
         // read only here, on the few rows the command or its files already matched.
@@ -1420,7 +1611,7 @@ impl Store {
         let query = sqlx::query_as(&sql)
             .bind(person_id)
             .bind(project_id)
-            .bind(&command)
+            .bind(&prefixes)
             .bind(&exclude)
             .bind(limit as i64)
             .bind(chat_key(chat));
@@ -1441,23 +1632,18 @@ impl Store {
         let now = cairn_core::id::now_seconds();
         let notes: Vec<_> = rows
             .iter()
-            .map(|(_, kind, title, summary, created_at)| {
-                let why = if phrase.is_some() {
-                    "same error seen before".to_owned()
-                } else {
-                    format!("{kind} for `{command}`")
-                };
+            .map(|(id, _, title, summary, created_at)| {
                 (
+                    id.as_str(),
                     title.as_str(),
                     summary.as_str(),
-                    why,
                     card_age(*created_at, now),
                 )
             })
             .collect();
         let notes: Vec<_> = notes
             .iter()
-            .map(|(t, s, why, age)| (*t, *s, why.as_str(), age.as_str()))
+            .map(|(id, t, s, age)| (*id, *t, *s, "", age.as_str()))
             .collect();
         let label = if failure.is_some() {
             "failed command"
@@ -1600,8 +1786,8 @@ impl Store {
                 .map(|(kind, note)| {
                     (
                         kind,
+                        note.id.as_str(),
                         note.title.as_str(),
-                        note.why.as_str(),
                         note.age.as_str(),
                     )
                 })
@@ -1613,9 +1799,10 @@ impl Store {
                 .iter()
                 .map(|note| {
                     (
+                        note.id.as_str(),
                         note.title.as_str(),
                         note.summary.as_str(),
-                        note.why.as_str(),
+                        "",
                         note.age.as_str(),
                     )
                 })

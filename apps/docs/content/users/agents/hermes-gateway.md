@@ -19,7 +19,7 @@ HERMES_HOME=/path/to/gateway/profile cairn setup hermes --gateway
 
 - **Tools exposed**: Exposes native `memory_search`, `memory_save`, and the four [global skill tools](../reference/mcp.md#tools) (excluding terminal/code-editing tools).
 - **Restart**: Start the gateway process again after setup, then send `/new`. A gateway that was running during setup shows no Cairn tools until it starts again; a tool call it still makes returns an error saying so.
-- **Status checks**: `cairn doctor` and `hermes memory status` read the profile's files only. They cannot tell whether the running gateway process has loaded Cairn.
+- **Status checks**: The Hermes checks in `cairn doctor` and `hermes memory status` use the profile's files. They cannot tell whether the running gateway process has loaded Cairn.
 - **Chat salt**: Preserves the profile's chat salt to retain access to existing chat memories.
 - **Removal**: Run `HERMES_HOME=/path/to/gateway/profile cairn setup hermes --remove`.
 

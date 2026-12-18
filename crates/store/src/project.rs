@@ -143,6 +143,7 @@ pub struct SessionReport {
     pub ended_at: Option<i64>,
     pub branch: Option<String>,
     pub automated: bool,
+    pub no_activity: bool,
     #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub distilled_at: Option<i64>,
     pub notes_written: Option<i32>,
@@ -155,6 +156,14 @@ pub struct SessionReport {
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub agent_saves: i64,
 }
+
+const NO_SESSION_ACTIVITY: &str = "NOT (
+    s.context ? 'capture_project_id' OR s.pending_since IS NOT NULL OR s.distilled_at IS NOT NULL
+    OR EXISTS (SELECT 1 FROM observations o WHERE o.person_id = s.person_id AND o.session_id = s.session_id)
+    OR EXISTS (SELECT 1 FROM memory_sessions ms WHERE ms.person_id = s.person_id AND ms.session_id = s.session_id)
+    OR EXISTS (SELECT 1 FROM session_shown ss WHERE ss.person_id = s.person_id AND ss.session_id = s.session_id AND ss.source <> 'brief')
+    OR EXISTS (SELECT 1 FROM session_skill_shown ss WHERE ss.person_id = s.person_id AND ss.session_id = s.session_id)
+)";
 
 const SESSION_COLUMNS: &str = "s.person_id,
     (s.context ? 'chat') AS chat,
@@ -192,6 +201,7 @@ fn session_report(row: &sqlx::postgres::PgRow) -> Result<SessionReport> {
         ended_at: row.try_get("ended_at")?,
         branch: row.try_get("branch")?,
         automated: row.try_get("automated")?,
+        no_activity: row.try_get("no_activity")?,
         distilled_at: row.try_get("distilled_at")?,
         notes_written: row.try_get("notes_written")?,
         digest_written: row.try_get("digest_written")?,
@@ -585,7 +595,8 @@ impl Store {
             "SELECT m.person_id, a.email, (p.owner_id = m.person_id) AS is_owner, {} AS joined_at,
                     EXTRACT(EPOCH FROM greatest(
                         (SELECT max(s.started_at) FROM sessions s
-                          WHERE s.project_id = m.project_id AND s.person_id = m.person_id),
+                          WHERE s.project_id = m.project_id AND s.person_id = m.person_id
+                            AND NOT ({NO_SESSION_ACTIVITY})),
                         (SELECT max(x.created_at) FROM memories x
                           WHERE x.project_id = m.project_id AND x.owner_id = m.person_id
                             AND x.scope = 'project')))::bigint AS last_active_at
@@ -684,7 +695,7 @@ impl Store {
         &self,
         project_ids: &[String],
     ) -> Result<HashMap<String, ProjectCounts>> {
-        let rows = sqlx::query(
+        let rows = sqlx::query(&format!(
             "SELECT p.project_id,
                     (SELECT count(*) FROM memories m WHERE m.project_id = p.project_id AND m.scope = 'project'
                         AND m.status = 'active') AS memories,
@@ -699,9 +710,10 @@ impl Store {
                     EXTRACT(EPOCH FROM greatest(
                         (SELECT max(m.updated_at) FROM memories m
                           WHERE m.project_id = p.project_id AND m.scope = 'project' AND m.status <> 'forgotten'),
-                        (SELECT max(s.started_at) FROM sessions s WHERE s.project_id = p.project_id)))::bigint AS last_activity_at
+                        (SELECT max(s.started_at) FROM sessions s
+                          WHERE s.project_id = p.project_id AND NOT ({NO_SESSION_ACTIVITY}))))::bigint AS last_activity_at
                FROM projects p WHERE p.project_id = ANY($1)",
-        )
+        ))
         .bind(project_ids)
         .fetch_all(&self.pool)
         .await?;
@@ -765,18 +777,21 @@ impl Store {
         person_id: &str,
         project_id: &str,
         days: i32,
+        include_no_activity: bool,
     ) -> Result<Vec<SessionReport>> {
         self.require_member(person_id, project_id).await?;
         let rows = sqlx::query(&format!(
-            "SELECT {SESSION_COLUMNS}, s.project_id
+            "SELECT {SESSION_COLUMNS}, s.project_id, ({NO_SESSION_ACTIVITY}) AS no_activity
                FROM sessions s
               WHERE s.project_id = $1
                 AND s.started_at >= now() - make_interval(days => $2)
+                AND ($3 OR NOT ({NO_SESSION_ACTIVITY}))
               ORDER BY s.started_at DESC, s.session_id DESC
               LIMIT 50"
         ))
         .bind(project_id)
         .bind(days)
+        .bind(include_no_activity)
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(session_report).collect()
@@ -790,7 +805,7 @@ impl Store {
         session_id: &str,
     ) -> Result<Option<(SessionReport, Option<String>)>> {
         let row = sqlx::query(&format!(
-            "SELECT {SESSION_COLUMNS}, s.project_id
+            "SELECT {SESSION_COLUMNS}, s.project_id, ({NO_SESSION_ACTIVITY}) AS no_activity
                FROM sessions s
               WHERE s.person_id = $1 AND s.session_id = $2
                 AND (

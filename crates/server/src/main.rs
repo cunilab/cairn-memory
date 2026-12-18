@@ -31,18 +31,9 @@ async fn main() {
         });
     let model_dir = option_value(&args, "--embedding-model-dir")
         .or_else(|| env::var("CAIRN_EMBEDDING_MODEL_DIR").ok());
-    let embeddings =
-        model_dir.and_then(
-            |path| match LocalEmbeddings::load(std::path::Path::new(&path)) {
-                Ok(model) => Some(model),
-                Err(_) => {
-                    eprintln!(
-                        "local embedding model unavailable; using lexical/entity/link recall"
-                    );
-                    None
-                }
-            },
-        );
+    let model = model_dir.map(|path| {
+        tokio::task::spawn_blocking(move || LocalEmbeddings::load(std::path::Path::new(&path)))
+    });
     let schema = option_value(&args, "--schema")
         .or_else(|| env::var("CAIRN_SCHEMA").ok())
         .unwrap_or_else(|| DEFAULT_SCHEMA.to_owned());
@@ -52,18 +43,28 @@ async fn main() {
             eprintln!("failed to open Cairn PostgreSQL storage: {error}");
             process::exit(1);
         });
+    let embeddings = match model {
+        Some(model) => match model.await {
+            Ok(Ok(model)) => Some(model),
+            _ => {
+                eprintln!("local embedding model unavailable; using lexical/entity/link recall");
+                None
+            }
+        },
+        None => None,
+    };
     // The address agents are given (`cairn setup <url>`); without it the console shows the
     // address it was reached on.
     let mut state =
         AppState::new(store, embeddings).with_public_url(env::var("CAIRN_PUBLIC_URL").ok());
     state.debug_scores = env::var("CAIRN_DEBUG_SCORES").as_deref() == Ok("1");
-    worker::spawn(&state);
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .unwrap_or_else(|error| {
             eprintln!("failed to bind {address}: {error}");
             process::exit(1);
         });
+    worker::spawn(&state);
     println!("Cairn REST server listening on http://{address}");
     if let Err(error) = axum::serve(listener, router(state)).await {
         eprintln!("Cairn server stopped: {error}");

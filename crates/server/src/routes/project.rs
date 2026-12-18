@@ -407,6 +407,7 @@ pub async fn conflicts(
 #[derive(Deserialize)]
 pub struct SessionsQuery {
     pub days: Option<i32>,
+    pub include_no_activity: Option<bool>,
 }
 
 pub async fn sessions(
@@ -422,7 +423,12 @@ pub async fn sessions(
     Ok(Json(
         state
             .store
-            .project_sessions(&account.person_id, &project_id, days)
+            .project_sessions(
+                &account.person_id,
+                &project_id,
+                days,
+                query.include_no_activity.unwrap_or(true),
+            )
             .await?,
     ))
 }

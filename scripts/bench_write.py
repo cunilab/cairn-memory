@@ -550,10 +550,13 @@ def main():
         plain_rows = rows(plain_project)
         reports = http.call(f"/projects/{plain_project}/sessions", token=device)
         injected_bytes = sum(len(out.encode("utf-8")) for _, out in work_out)
+        handoff_fields = handoff.get("fields", {})
         checks = {
             "W1": bool(any(m["kind"] == "decision" for m in notes) and any(m["kind"] == "gotcha" for m in notes) and all(m["scope"] == "project" and m["rank"] == "candidate" for m in notes)),
-            "W2": len(digest) == 0 and "src/a.ts" in handoff.get("fields", {}).get("files", []) and "src/old.ts" in handoff.get("fields", {}).get("files", []) and "Last run: `rm src/old.ts` passed" in handoff.get("summary", ""),
-            "W3": handoff.get("fields", {}).get("next_steps") == ["next: wire the web report"] and "src/old.ts" in handoff.get("fields", {}).get("files", []),
+            "W2": (len(digest) == 0 and "src/a.ts" in handoff_fields.get("files", [])
+                   and "Last run: `rm src/old.ts` passed" in handoff.get("summary", "")),
+            "W3": (handoff_fields.get("next_steps") == ["next: wire the web report"]
+                   and handoff_fields.get("files") == ["src/a.ts"]),
             "W4": len(work_stops) == 2 and "rule" in work_stops[0].lower() and "never edit migrations" in work_stops[0].lower() and not work_stops[1],
             "W5": not any(out for event, out in chat_out if event == "Stop") and len(chat_handoffs) == 1 and chat_handoffs[0]["id"] == handoff.get("id"),
             "W6": (not any(out for event, out in sub_out if event == "Stop")

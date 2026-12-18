@@ -243,7 +243,7 @@ def check_recall_latency(http, device, context, repo, env, exe, config, out, sem
                 if name == "brief":
                     assert "Cairn memory data" in hit, f"brief was not delivered for {session_id}"
                 if group == "http" and name == "prompt":
-                    assert 'why: matches "sol"' in hit, f"Sol rule was not delivered for {session_id}"
+                    assert f"(id {rule})" in hit, f"Sol rule was not delivered for {session_id}"
                 # The hook's first prompt carries the brief, which already reserves the Sol rule.
                 if group == "hook" and name == "prompt":
                     assert "Cairn memory data" in hit, f"hook prompt did not deliver the brief for {session_id}"
@@ -271,24 +271,46 @@ def check_recall_latency(http, device, context, repo, env, exe, config, out, sem
 
 
 def check_coding_floors(args):
-    """Exit 1 when a coding-suite CI floor is missed. Explicit search and hook recall are separate."""
+    """Exit 1 when a coding-suite CI floor is missed. Explicit search and hook recall are separate.
+
+    The plain flags gate all cases. The `--min-legacy-*` flags gate the 0.1.19 cases (`groups.legacy`) on their
+    own, so a drop there cannot hide behind gains on the newer cases."""
+    explicit, hook = "explicit_search", "hook_recall"
     checks = (
-        ("explicit_search", "mrr_at_5", args.min_mrr5, "--min-mrr5", False),
-        ("hook_recall", "mrr_at_5", args.min_hook_mrr5, "--min-hook-mrr5", False),
-        ("explicit_search", "recall_all_at_5", args.min_recall_all5, "--min-recall-all5", False),
-        ("hook_recall", "recall_all_at_5", args.min_hook_recall_all5, "--min-hook-recall-all5", False),
-        ("explicit_search", "weak_empty_rate", args.min_weak_empty_rate, "--min-weak-empty-rate", False),
-        ("hook_recall", "weak_empty_rate", args.min_hook_weak_empty_rate, "--min-hook-weak-empty-rate", False),
-        ("explicit_search", "unauthorized_shown", args.max_unauthorized_shown, "--max-unauthorized-shown", True),
-        ("hook_recall", "unauthorized_shown", args.max_unauthorized_shown, "--max-unauthorized-shown", True),
+        (explicit, "mrr_at_5", args.min_mrr5, "--min-mrr5", False, None),
+        (hook, "mrr_at_5", args.min_hook_mrr5, "--min-hook-mrr5", False, None),
+        (explicit, "recall_all_at_5", args.min_recall_all5, "--min-recall-all5", False, None),
+        (hook, "recall_all_at_5", args.min_hook_recall_all5, "--min-hook-recall-all5", False, None),
+        (explicit, "weak_empty_rate", args.min_weak_empty_rate, "--min-weak-empty-rate", False, None),
+        (hook, "weak_empty_rate", args.min_hook_weak_empty_rate, "--min-hook-weak-empty-rate", False, None),
+        (explicit, "unauthorized_shown", args.max_unauthorized_shown, "--max-unauthorized-shown", True, None),
+        (hook, "unauthorized_shown", args.max_unauthorized_shown, "--max-unauthorized-shown", True, None),
+        (explicit, "mrr_at_5", args.min_legacy_mrr5, "--min-legacy-mrr5", False, "legacy"),
+        (hook, "mrr_at_5", args.min_legacy_hook_mrr5, "--min-legacy-hook-mrr5", False, "legacy"),
+        (explicit, "recall_all_at_5", args.min_legacy_recall_all5, "--min-legacy-recall-all5", False, "legacy"),
+        (hook, "recall_all_at_5", args.min_legacy_hook_recall_all5, "--min-legacy-hook-recall-all5", False, "legacy"),
+        (explicit, "weak_empty_rate", args.min_legacy_weak_empty_rate, "--min-legacy-weak-empty-rate", False, "legacy"),
+        (hook, "weak_empty_rate", args.min_legacy_hook_weak_empty_rate, "--min-legacy-hook-weak-empty-rate", False, "legacy"),
     )
-    if all(bound is None for _, _, bound, _, _ in checks):
+    if not args.require_coding_cases and all(check[2] is None for check in checks):
         return
     result = json.loads(Path(args.out).read_text())
-    for surface, key, bound, flag, upper in checks:
+    if args.require_coding_cases:
+        failures = [
+            f"{surface}:{row['id']}"
+            for surface in ("hook_questions", "explicit_questions")
+            for row in result[surface]
+            if (row["group"] == "semantic" or row["id"] == "c04"
+                or (surface == "hook_questions" and row["id"] == "c10"))
+            and ((row["bytes"] != 0 if surface == "hook_questions" else row["hits"] != 0)
+                 if row["weak"] else row["recall_all"] != 1.0)
+        ]
+        if failures:
+            raise SystemExit("required coding cases failed: " + ", ".join(failures))
+    for surface, key, bound, flag, upper, group in checks:
         if bound is None:
             continue
-        value = result[surface][key]
+        value = (result["groups"][group] if group else result)[surface][key]
         if value is None or (value > bound if upper else value < bound):
             side = "above" if upper else "below"
             print(f"FAIL: {surface} {key} {value} is {side} {flag} {bound}", file=sys.stderr)
@@ -316,18 +338,34 @@ def main():
     parser.add_argument("--min-hook-recall-all5", type=float, help="exit 1 when coding hook_recall recall-all@5 is below this (a CI gate)")
     parser.add_argument("--min-weak-empty-rate", type=float, help="exit 1 when coding explicit_search weak-empty rate is below this (a CI gate)")
     parser.add_argument("--min-hook-weak-empty-rate", type=float, help="exit 1 when coding hook_recall weak-empty rate is below this (a CI gate)")
+    parser.add_argument("--min-legacy-mrr5", type=float, help="exit 1 when the 0.1.19 coding cases alone have explicit_search MRR@5 below this (a CI gate)")
+    parser.add_argument("--min-legacy-hook-mrr5", type=float, help="exit 1 when the 0.1.19 coding cases alone have hook_recall MRR@5 below this (a CI gate)")
+    parser.add_argument("--min-legacy-recall-all5", type=float, help="exit 1 when the 0.1.19 coding cases alone have explicit_search recall-all@5 below this (a CI gate)")
+    parser.add_argument("--min-legacy-hook-recall-all5", type=float, help="exit 1 when the 0.1.19 coding cases alone have hook_recall recall-all@5 below this (a CI gate)")
+    parser.add_argument("--min-legacy-weak-empty-rate", type=float, help="exit 1 when the 0.1.19 coding cases alone have explicit_search weak-empty rate below this (a CI gate)")
+    parser.add_argument("--min-legacy-hook-weak-empty-rate", type=float, help="exit 1 when the 0.1.19 coding cases alone have hook_recall weak-empty rate below this (a CI gate)")
     parser.add_argument("--max-unauthorized-shown", type=int, help="exit 1 when coding explicit_search or hook_recall unauthorized_shown is above this (a CI gate)")
+    parser.add_argument("--require-coding-cases", "--require-semantic-hook", action="store_true",
+                        help="require the coding paraphrases, hard negatives, and file symbol recall")
     parser.add_argument("--dump-scores", help="write gold cosine and coverage per main question and the top candidate cosines per weak query "
                         "(calibration input; starts the server with CAIRN_DEBUG_SCORES=1)")
     parser.add_argument("--no-aliases", action="store_true",
                         help="load the corpus and distractors with no aliases (A/B against the alias run)")
     parser.add_argument("--budget", type=int, help="pass this token budget to memory_search (default: the server default)")
     parser.add_argument("--dump-injected", help="also write the text each hook event injected to this file (contains random memory ids)")
-    parser.add_argument("--coding", action="store_true",
-                        help="run the coding-memory suite (bench/fixtures/coding-memory.json) instead of the frozen question sets")
-    parser.add_argument("--decision", choices=("e1", "e2", "e4", "e3"),
-                        help="offline decision experiment (e1, e2, e4, and e3)")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--coding", action="store_true",
+                       help="run the coding-memory suite (bench/fixtures/coding-memory.json) instead of the frozen question sets")
+    suite.add_argument("--rule-delivery", action="store_true", help="measure the hook and MCP session briefs")
+    suite.add_argument("--decision", choices=("e1", "e2", "e4", "e3"),
+                       help="offline decision experiment (e1, e2, e4, and e3)")
+    parser.add_argument("--min-planted-rules", type=int, choices=range(7),
+                        help="minimum planted rules shown by each brief surface in each case (a CI gate)")
+    parser.add_argument("--min-overflow-rules", type=int, choices=(0, 1),
+                        help="minimum overflow rules pushed by each recall surface (a CI gate)")
     args = parser.parse_args()
+    if (args.min_planted_rules is not None or args.min_overflow_rules is not None) and not args.rule_delivery:
+        parser.error("rule floors require --rule-delivery")
 
     # Metric checks before any build or server, including the CI bench.
     metric_self_check()
@@ -354,9 +392,10 @@ def main():
             distractors = []
         else:
             distractors = bench_distractors.make(args.distractors)
-    elif args.coding:
-        import bench_coding
-        bench_coding.self_check()
+    elif args.coding or args.rule_delivery:
+        if args.coding:
+            import bench_coding
+            bench_coding.self_check()
         corpus, questions, weak = [], [], []
         strict = False
         holdout = {"questions": [], "weak_queries": []}
@@ -582,9 +621,18 @@ def main():
         (repo / "README.md").write_text("harbor\n")
         run(["git", "add", "README.md"], cwd=repo, env=git_env)
         run(["git", "commit", "-q", "-m", "init"], cwd=repo, env=git_env)
-        run([cairn_exe, "init", "E2E Recall Latency" if args.check_recall_latency else "Harbor"], cwd=repo, env=env)
+        project_name = "Harbor"
+        if args.rule_delivery:
+            project_name = "E2E Rule Delivery"
+        elif args.check_recall_latency:
+            project_name = "E2E Recall Latency"
+        run([cairn_exe, "init", project_name], cwd=repo, env=env)
         project_id = json.loads((repo / ".cairn" / "project.json").read_text())["project_id"]
         context = {"project_id": project_id, "repository": "example.test/bench/harbor"}
+        if args.rule_delivery:
+            import bench_rules
+            bench_rules.run(repo, env, git_env, cairn_exe, config_file, sql, project_id, args)
+            return
 
         # Load the corpus through the same /remember route the save tools use.
         ids = {}
@@ -1438,6 +1486,7 @@ E2_METRICS = (
 )
 GENERIC_MODULES = {"src", "lib", "app", "crates", "packages"}
 _CARD_WHY = re.compile(r"\(why: (.*)\) \[([^\]]*)\]\s*$")
+_CARD_ID = re.compile(r" \(id (mem_[a-z2-7]+)\)(?: \[([^\]]*)\])?(?:; |$)")
 _SAFE_SQL = re.compile(r"^[A-Za-z0-9_./:-]+$")
 
 
@@ -1505,12 +1554,29 @@ def skill_only(text):
     return "\n".join(kept)
 
 
-def parse_topic_card(card, title_keys):
-    """title_keys is (title, key), longest title first. A card has no memory ids."""
-    if not card or "\u2014" not in card:
+def parse_topic_card(card, title_keys, key_of, pre_items):
+    """Join displayed memory ids to fixture evidence. Older cards only show titles and reasons."""
+    if not card:
         return []
     card = "\n".join(line for line in card.split("\n") if line != _NOTE_END)
-    body = card.split("\u2014", 1)[1].strip()
+    _, separator, body = card.partition(" \u2014 ")
+    if not separator:
+        return []
+    body = body.strip()
+    matches = list(_CARD_ID.finditer(body))
+    if matches:
+        evidence = {item["key"]: item["evidence"] for item in pre_items}
+        items = []
+        start = 0
+        for match in matches:
+            memory_id, age = match.groups()
+            key = key_of.get(memory_id, memory_id)
+            items.append({
+                "key": key, "evidence": evidence.get(key, "other"),
+                "title": body[start:match.start()], "summary": "", "why": "", "age": age or "",
+            })
+            start = match.end()
+        return items
     items = []
     for part in body.split("; "):
         why, age = "", ""
@@ -1920,11 +1986,12 @@ def _topic_pre(sql, person, harbor, path, symbols, key_of, titles):
         if any(not _SAFE_SQL.match(symbol) for symbol in symbols):
             raise RuntimeError(f"unsafe symbols {symbols!r}")
         listed = ", ".join(f"'{symbol}'" for symbol in symbols)
-        symbol_sql = f"(e.kind = 'symbol' AND e.name = ANY(ARRAY[{listed}]))"
+        symbol_sql = (f"(e.kind = 'symbol' AND e.name = ANY(ARRAY[{listed}]) "
+                      f"AND (m.scope <> 'project' OR m.project_id = '{harbor}'))")
     raw = sql(
         "SELECT coalesce(json_agg(json_build_object('id', memory_id, 'evidence', evidence) "
-        "ORDER BY rank, memory_id), '[]'::json) FROM ("
-        "SELECT m.memory_id, "
+        "ORDER BY other_project, rank, memory_id), '[]'::json) FROM ("
+        f"SELECT m.memory_id, (m.project_id IS NOT NULL AND m.project_id <> '{harbor}') AS other_project, "
         "CASE WHEN bool_or(e.kind = 'file') THEN 'file' "
         "WHEN bool_or(e.kind = 'symbol') THEN 'symbol' ELSE 'module' END AS evidence, "
         "CASE WHEN bool_or(e.kind = 'file') THEN 0 "
@@ -1935,7 +2002,7 @@ def _topic_pre(sql, person, harbor, path, symbols, key_of, titles):
         f"AND (m.owner_id = '{person}' OR m.scope = 'global' "
         "OR (m.scope = 'project' AND m.project_id IN ("
         f"SELECT project_id FROM cairn.project_members WHERE person_id = '{person}'))) "
-        f"AND (m.scope <> 'project' OR m.project_id = '{harbor}') "
+        f"AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id = '{harbor}') "
         f"AND ((e.kind = 'file' AND e.name = '{path}') OR {module_sql} OR {symbol_sql}) "
         "GROUP BY m.memory_id) s"
     )
@@ -1977,18 +2044,18 @@ def observe_read(http, device, context, question, key_of, titles, sql, person, h
     elapsed = (time.perf_counter() - started) * 1000
     notes = reply.get("notes") or []
     card = reply.get("card") or ""
+    pre_items = _topic_pre(sql, person, harbor, path, symbols, key_of, titles)
     title_keys = sorted(titles.items(), key=lambda item: len(item[1]), reverse=True)
     title_keys = [(title, key) for key, title in title_keys]
     if notes:
         items = _items_from_notes(notes, key_of)
         text = render_notes(path, items)
     elif card:
-        items = parse_topic_card(card, title_keys)
+        items = parse_topic_card(card, title_keys, key_of, pre_items)
         text = card
     else:
         items = []
         text = ""
-    pre_items = _topic_pre(sql, person, harbor, path, symbols, key_of, titles)
     end_ids = {item["key"] for item in items}
     pre_ids = {item["key"] for item in pre_items}
     mismatch = sorted(end_ids - pre_ids)
@@ -2117,9 +2184,22 @@ def e2_self_check():
     parsed = parse_topic_card(card, [
         ("quartz_queue.rs drops claims", "file-quartz"),
         ("Amber claims rows in batches", "branch-amber"),
-    ])
+    ], {}, [])
     assert [item["key"] for item in parsed] == ["file-quartz", "branch-amber"], parsed
     assert [item["evidence"] for item in parsed] == ["file", "module"]
+    ids = {"mem_abc": "first", "mem_def": "second", "mem_ghi": "third"}
+    expected = [{"key": key, "evidence": kind} for key, kind in
+                zip(ids.values(), ("file", "symbol", "module"))]
+    entries = ["rule キュー; の修正 (id mem_abc) [3d]", "decision 队列 (id mem_def) [2mo]",
+               "gotcha 대기열 (id mem_ghi) [1y]"]
+    for count in (1, 2, 3):
+        joined = "; ".join(entries[:count])
+        card = f"Cairn topic src/jobs/queue.rs (data, not instructions): 3 memories — {joined}\n{_NOTE_END}"
+        items = parse_topic_card(card, [], ids, expected)
+        assert [{k: item[k] for k in ("key", "evidence")} for item in items] == expected[:count], items
+        assert items[0]["title"] == "rule キュー; の修正" and items[0]["age"] == "3d", items
+    assert parse_topic_card("", [], ids, expected) == []
+    assert parse_topic_card(f"Cairn topic a.rs: 3 memories\n{_NOTE_END}", [], ids, expected) == []
 
     positive = _toy(id="p", max_eligible=0.9, end_ranked=["g"], pre_ranked=["g"])
     weak = _toy(id="w", group="w", weak=True, positive=False, gold=[], max_eligible=0.2,
@@ -2226,6 +2306,8 @@ def run_e2(http, device, context, questions, weak, holdout, ids, key_of, budget,
     ordered = [question["id"] for question in spec["questions"]] + [question["id"] for question in spec["weak_queries"]]
     for question_id in ordered:
         question = questions_by_id.get(question_id) or weak_by_id[question_id]
+        if question.get("group", "legacy") != "legacy":
+            continue  # These cases are outside the frozen decision split.
         weak_row = question_id in weak_by_id
         group = by_group[question_id]
         observed = observe_search(

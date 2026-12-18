@@ -1054,3 +1054,156 @@ async fn held_notes_stay_off_the_default_list_until_the_held_filter() {
     assert!(stats["memories"]["by_status"].get("held").is_none());
     app.finish().await;
 }
+
+#[tokio::test]
+async fn brief_only_project_sessions_can_be_hidden_without_losing_the_row() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("empty-session").await;
+    let device = app.device(&admin, "session-device").await;
+    let project = app
+        .project(&device, "https://example.test/e2e/sessions")
+        .await;
+    let list = format!("projects/{project}/sessions");
+    let context = json!({"project_id": project, "branch": "main"});
+    for session in ["empty", "active", "saved-only"] {
+        app.post(
+            "session/brief",
+            json!({"session_id": session, "context": context}),
+            &device,
+        )
+        .await;
+    }
+    app.post("session/end", json!({"session_id": "empty"}), &device)
+        .await;
+    app.post(
+        "observe",
+        json!({
+            "event_id": "active-prompt", "session_id": "active", "kind": "prompt",
+            "context": context, "content": "How should the ledger record credits?"
+        }),
+        &device,
+    )
+    .await;
+    let mut note = rule("Always record the ledger credit");
+    note["context"] = context;
+    note["session_id"] = json!("saved-only");
+    app.save(&device, note).await;
+
+    let all = app
+        .get(&format!("{list}?include_no_activity=true"), &admin)
+        .await;
+    let flags: std::collections::BTreeMap<_, _> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["session_id"].as_str().unwrap(),
+                row["no_activity"].as_bool(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            ("active", Some(false)),
+            ("empty", Some(true)),
+            ("saved-only", Some(false))
+        ]
+        .into()
+    );
+    let active = app
+        .get(&format!("{list}?include_no_activity=false"), &admin)
+        .await;
+    assert_eq!(active.as_array().unwrap().len(), 2);
+    assert!(
+        active
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["no_activity"] == false)
+    );
+    let inspection = app
+        .get(
+            &format!(
+                "memories/session?person_id={}&session_id=empty",
+                all.as_array().unwrap()[0]["person_id"].as_str().unwrap()
+            ),
+            &admin,
+        )
+        .await;
+    assert_eq!(inspection["session"]["no_activity"], true);
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn saves_keep_request_provenance_on_a_shared_device() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("save-origin").await;
+    let device = app.device(&admin, "shared-device").await;
+    let project = app
+        .project(&device, "https://example.test/e2e/save-origin")
+        .await;
+    let mut ids = Vec::new();
+    for (title, agent, token, group) in [
+        (
+            "Reserve credits before posting",
+            "cairn/0.1.20 (claude; mcp)",
+            &device,
+            false,
+        ),
+        (
+            "Settle invoice tax separately",
+            "cairn/0.1.20 (hermes; hook)",
+            &device,
+            true,
+        ),
+        (
+            "Record the receipt sequence",
+            "cairn/0.1.20 (codex; cli)",
+            &device,
+            false,
+        ),
+        (
+            "Verify credits before closing",
+            "cairn/0.1.20 (hermes; hook)",
+            &admin,
+            false,
+        ),
+    ] {
+        let mut body = rule(title);
+        body["scope"] = json!("project");
+        body["context"] = json!({"project_id": project});
+        if group {
+            body["context"]["chat"] = json!({"kind": "group", "platform": "telegram",
+                "chat_id_hash": "c".repeat(64)});
+        }
+        let (code, reply) = app
+            .send_with(
+                "POST",
+                "remember",
+                body,
+                Some(token),
+                &[("user-agent", agent)],
+            )
+            .await;
+        assert_eq!(code, 200, "{reply}");
+        ids.push(reply["id"].as_str().unwrap().to_owned());
+    }
+    let expected = [
+        (Some("claude"), Some("mcp"), "none"),
+        (Some("hermes"), Some("hook"), "group"),
+        (Some("codex"), Some("cli"), "none"),
+        (None, Some("web"), "none"),
+    ];
+    for (id, expected) in ids.iter().zip(expected) {
+        let (agent, client, chat): (Option<String>, Option<String>, String) = sqlx::query_as(
+            "SELECT save_agent, save_client_kind, save_chat_kind FROM memories WHERE memory_id = $1",
+        ).bind(id).fetch_one(app.db.store.pool()).await.unwrap();
+        assert_eq!(
+            (agent.as_deref(), client.as_deref(), chat.as_str()),
+            expected
+        );
+    }
+    app.finish().await;
+}

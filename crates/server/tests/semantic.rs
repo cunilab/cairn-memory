@@ -98,6 +98,53 @@ async fn meaning_finds_memories_and_never_crosses_people() {
 }
 
 #[tokio::test]
+async fn a_strong_paraphrase_can_be_confirmed_by_the_summary() {
+    let Some(model) = model() else { return };
+    let Some(app) = App::with_model(Some(model)).await else {
+        return;
+    };
+    let user = app.admin("paraphrase-summary").await;
+    let device = app.device(&user, "E2E retrieval").await;
+    let project = app
+        .post(
+            "projects/init",
+            json!({
+                "repository": "local:paraphrase-summary", "name": "E2E paraphrase summary",
+            }),
+            &device,
+        )
+        .await["project_id"]
+        .clone();
+
+    let corpus: serde_json::Value =
+        serde_json::from_str(include_str!("../../../bench/fixtures/corpus.json")).unwrap();
+    let mut note = corpus["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["key"] == "dec-money-integer-cents")
+        .unwrap()
+        .clone();
+    note.as_object_mut().unwrap().remove("key");
+    note["scope"] = json!("project");
+    note["context"]["project_id"] = project.clone();
+    let id = app.save(&device, note).await;
+    app.settle().await;
+    let found = app
+        .post(
+            "search",
+            json!({
+                "query": "how should prices be represented to stop fractional slips",
+                "context": {"project_id": project},
+            }),
+            &device,
+        )
+        .await;
+    assert_eq!(ids(&found), [id], "{found}");
+    app.finish().await;
+}
+
+#[tokio::test]
 async fn consolidation_keeps_near_duplicates_active() {
     let Some(model) = model() else { return };
     let Some(app) = App::with_model(Some(model)).await else {
@@ -355,6 +402,7 @@ async fn paraphrase_gives_a_hint_on_save() {
             &person,
             input,
             &cairn_core::capture::WorkContext::default(),
+            None,
             None,
             None,
             Some(again),

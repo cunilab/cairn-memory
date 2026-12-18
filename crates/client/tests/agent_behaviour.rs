@@ -181,12 +181,16 @@ fn memory_save_coaches_retry_and_explicit_correction() {
     );
     let mut mcp = team.owner.mcp_in(&dir);
 
+    // A weak title hides the note; the short reason is only advice. The reply says so.
     let mut weak = decision();
     weak["reason"] = json!("Checked.");
+    weak["title"] = json!("Queue jobs");
     let saved = mcp.ok("memory_save", weak.clone());
     let id = saved["id"].as_str().unwrap();
     assert_eq!(saved["status"], "active");
-    assert_eq!(saved["hints"].as_array().unwrap().len(), 1);
+    let hints = saved["hints"].as_array().unwrap();
+    assert_eq!(hints.len(), 3, "{saved}");
+    assert_eq!(hints[2], "Not shown automatically: its title is too weak.");
     assert_eq!(
         saved["improve"],
         format!("Improve it: save again with supersedes={id}.")
@@ -233,9 +237,13 @@ fn memory_save_coaches_retry_and_explicit_correction() {
     let close = mcp.ok("memory_save", better);
     let close_id = close["id"].as_str().unwrap();
     assert_ne!(close_id, new_id.as_str());
-    let [hint] = close["hints"].as_array().unwrap().as_slice() else {
+    let [hint, not_shown] = close["hints"].as_array().unwrap().as_slice() else {
         panic!("{close}");
     };
+    assert_eq!(
+        not_shown,
+        "Not shown automatically: it looks like a duplicate of another note."
+    );
     let hint = hint.as_str().unwrap();
     assert!(hint.starts_with(&format!("Looks like {new_id} 'Use Postgres SKIP LOCKED")));
     assert!(hint.ends_with(&format!("Use supersedes={new_id}.")));
