@@ -120,6 +120,15 @@ macro_rules! memory_columns {
 
 /// The columns of `memory_from_row`, for a caller that adds its own columns and joins.
 pub(crate) const MEMORY_COLUMNS: &str = memory_columns!("''");
+/// Matches `Memory::trust` before pagination and counting.
+pub(crate) const TRUST_SQL: &str = "CASE
+    WHEN m.status = 'held' THEN 'new'
+    WHEN (m.status = 'active' AND m.stale_cause IS NOT NULL) OR u.wrong > 0 THEN 'doubted'
+    WHEN m.rank = 'candidate' THEN 'new'
+    WHEN u.helpful >= 2 OR m.proof_count >= 3 THEN 'proven'
+    ELSE 'normal'
+END";
+
 pub(crate) const MEMORY_SELECT: &str = concat!(
     memory_columns!("''"),
     " FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id"
@@ -809,13 +818,6 @@ impl Store {
         let q = filter.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
         let matches = search_matches("websearch_to_tsquery('english', $10)");
         let status_sql = status_match_sql("$5");
-        // Match Memory::trust before LIMIT so the filter covers every page.
-        let trust = "CASE
-            WHEN (m.status = 'active' AND m.stale_cause IS NOT NULL) OR u.wrong > 0 THEN 'doubted'
-            WHEN m.rank = 'candidate' THEN 'new'
-            WHEN u.helpful >= 2 OR m.proof_count >= 3 THEN 'proven'
-            ELSE 'normal'
-        END";
         let rows = sqlx::query(&format!(
             "{MEMORY_SELECT}
              WHERE {scope} AND ($2::text IS NULL OR m.project_id = $2)
@@ -824,7 +826,7 @@ impl Store {
                AND ($6::text IS NULL OR (m.updated_at, m.memory_id) < ($6::timestamptz, $7::text))
                AND ($9::text IS NULL OR m.repo_branch = $9)
                AND ($10::text IS NULL OR {matches})
-               AND ($11::text IS NULL OR ({trust}) = $11)
+               AND ($11::text IS NULL OR ({TRUST_SQL}) = $11)
                AND (NOT $12 OR m.chat_id_hash IS NULL)
              ORDER BY m.updated_at DESC, m.memory_id DESC LIMIT $8"
         ))

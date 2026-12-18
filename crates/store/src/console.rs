@@ -5,21 +5,14 @@
 
 use super::memory::StatusFilter;
 use crate::memory::{
-    MEMORY_SELECT_WITH_DETAIL, active_project_memory, collection_memory, owned, search_matches,
-    status_match_sql, visible_with_archive,
+    MEMORY_SELECT_WITH_DETAIL, TRUST_SQL, active_project_memory, collection_memory, owned,
+    search_matches, status_match_sql, visible_with_archive,
 };
 use crate::view::PinQuota;
 use crate::{Result, Store, StoreError};
 use cairn_core::memory::{Kind, Memory, Scope, TrustLevel};
 use cairn_core::retrieve::brief::{PERSONAL_PIN_QUOTA, PROJECT_PIN_QUOTA};
 use sqlx::Row;
-
-const TRUST: &str = "CASE
-    WHEN (m.status = 'active' AND m.stale_cause IS NOT NULL) OR u.wrong > 0 THEN 'doubted'
-    WHEN m.rank = 'candidate' THEN 'new'
-    WHEN u.helpful >= 2 OR m.proof_count >= 3 THEN 'proven'
-    ELSE 'normal'
-END";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConsoleMatch {
@@ -100,7 +93,7 @@ fn where_sql(filter: &ConsoleFilter) -> String {
            AND {status_sql}
            AND ($6::text IS NULL OR m.repo_branch = $6)
            AND ($7::text IS NULL OR {predicate})
-           AND ($8::text IS NULL OR ({TRUST}) = $8)
+           AND ($8::text IS NULL OR ({TRUST_SQL}) = $8)
            AND (NOT $9 OR m.pinned_at IS NOT NULL)",
         scope = scope_sql(filter),
     )
