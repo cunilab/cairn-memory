@@ -10,7 +10,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked -p cairn-server \
     && cp target/release/cairn-server /cairn-server
 
-FROM python:3.13-slim-bookworm AS embedding-model
+FROM python:3.15-slim-bookworm AS embedding-model
 WORKDIR /provision
 COPY crates/server/assets/minilm crates/server/assets/minilm
 COPY scripts/download_embedding_model.py scripts/download_embedding_model.py
