@@ -225,7 +225,7 @@ Delivery of relevant stored knowledge to an agent. Recall can arrive on the firs
 
 ### Session brief
 
-Opening context supplied to a supported agent. Pins (L0) lead. After the checkout handoff, L1 lists the current status, preferences and re-learned memories. Up to 4,096 bytes of eligible unpinned rules follow L1. Proven records come first in each group, then the newest. MCP shows `{id, title}` entries and hooks show titles. The total ceiling is 5,896 bytes. Older clients keep rules in L1 and receive up to 1,800 or 1,200 bytes. Text is cut at a word boundary with `...`. A hidden project list feeds name recall and is not injected. After compaction the host receives the [restored brief](#restored-brief) once.
+Opening context supplied to a supported agent. Pins (L0) lead. L1 shows the latest eligible current status with its ID and summary, then the checkout handoff, preferences and re-learned memories. Up to 4,096 bytes of eligible unpinned rules follow L1. Proven records come first in each group, then the newest. MCP shows `{id, title}` entries and hooks show titles. The total ceiling is 5,896 bytes. Older clients keep rules in L1 and receive up to 1,800 or 1,200 bytes. Text is cut at a word boundary with `...`. A hidden project list feeds name recall and is not injected. After compaction the host receives the [restored brief](#restored-brief) once.
 
 ### L0 Identity
 
@@ -233,7 +233,7 @@ Personal and current-project pins, the first part of the brief. They are split e
 
 ### L1 Essential
 
-The second part of the brief: the checkout handoff, then one-line titles for the current status, preferences and re-learned memories (saved at least three times). Proven records come first, then the newest. When that handoff replaced another session's later handoff, the card adds one line, `Another session also left a handoff: <task> (<id>)`, inside the same budget. Plain project decisions and gotchas are not in this list. The overflow line counts both L1 items and unpinned rules that did not fit.
+The second part of the brief shows the latest eligible current status with its ID and summary, then the checkout handoff and one-line titles for preferences and re-learned memories (saved at least three times). Those one-line titles list proven records first, then the newest. When that handoff replaced another session's later handoff, the card adds one line, `Another session also left a handoff: <task> (<id>)`, inside the same budget. Plain project decisions and gotchas are not in this list. The overflow line counts both L1 items and unpinned rules that did not fit.
 
 ### L2 Contextual
 

@@ -44,6 +44,7 @@ const PROMPT_RELEVANCE_MIN: f32 = 0.60;
 /// match. The coding gate includes a neighbouring job-scheduling question that passes this
 /// full-note threshold but fails the title check.
 const PARAPHRASE_COSINE_MIN: f32 = 0.41;
+const PARAPHRASE_TITLE_LIMIT: usize = 3;
 /// The proven and normal cases of Memory::trust, applied before any SQL limit.
 const PUSH_TRUST: &str =
     "m.stale_cause IS NULL AND m.rank <> 'candidate' AND coalesce(u.wrong, 0) = 0";
@@ -1059,7 +1060,7 @@ impl Store {
             vector,
             sentences,
             agent,
-            async |_, _| false,
+            async |titles| Some(vec![false; titles.len()]),
         )
         .await
     }
@@ -1074,7 +1075,7 @@ impl Store {
         vector: Option<&[f32]>,
         sentences: &[Sentence],
         agent: Option<&str>,
-        verify_title: impl AsyncFnOnce(&str, &[f32]) -> bool,
+        verify_titles: impl AsyncFnOnce(&[(&str, &[f32])]) -> Option<Vec<bool>>,
     ) -> Result<(String, bool)> {
         let facts = RecallFacts {
             agent: agent.map(str::to_owned),
@@ -1096,7 +1097,7 @@ impl Store {
             .await?;
         let now = cairn_core::id::now_seconds();
         let mut ranked = Vec::new();
-        let mut paraphrase: Option<(f32, &Memory, &[f32])> = None;
+        let mut paraphrases = Vec::new();
         for (id, _) in &pool.fused {
             let Some(candidate) = pool.by_id.get(id) else {
                 continue;
@@ -1126,19 +1127,24 @@ impl Store {
                         (input, vector.as_deref())
                     },
                 );
-                std::iter::once((input, vector))
+                let mut best_paraphrase = None;
+                let relevance = std::iter::once((input, vector))
                     .chain(each)
                     .filter_map(|(input, vector)| {
                         if input.coverage == 0.0
                             && let (Some(cosine), Some(vector)) = (input.cosine, vector)
                             && cosine >= PARAPHRASE_COSINE_MIN
-                            && paraphrase.is_none_or(|(best, ..)| cosine > best)
+                            && best_paraphrase.is_none_or(|(best, _)| cosine > best)
                         {
-                            paraphrase = Some((cosine, memory, vector));
+                            best_paraphrase = Some((cosine, vector));
                         }
                         gate::keep(&input).then(|| gate::relevance(&input))
                     })
-                    .max_by(f32::total_cmp)
+                    .max_by(f32::total_cmp);
+                if let Some((cosine, vector)) = best_paraphrase {
+                    paraphrases.push((cosine, memory, vector));
+                }
+                relevance
             };
             if let Some(relevance) =
                 relevance.filter(|relevance| *relevance >= PROMPT_RELEVANCE_MIN)
@@ -1146,11 +1152,21 @@ impl Store {
                 ranked.push((relevance * (1.0 + adjust(memory, &context, now)), memory));
             }
         }
-        if ranked.is_empty()
-            && let Some((cosine, memory, vector)) = paraphrase
-            && verify_title(&memory.title, vector).await
-        {
-            ranked.push((cosine, memory));
+        if ranked.is_empty() && !paraphrases.is_empty() {
+            paraphrases.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
+            paraphrases.truncate(PARAPHRASE_TITLE_LIMIT);
+            let titles: Vec<_> = paraphrases
+                .iter()
+                .map(|(_, memory, vector)| (memory.title.as_str(), *vector))
+                .collect();
+            let index = match verify_titles(&titles).await {
+                Some(matches) => matches.into_iter().position(|matched| matched),
+                // Whole-note cosine must clear the push floor when the title is unavailable.
+                None => (paraphrases[0].0 >= PROMPT_RELEVANCE_MIN).then_some(0),
+            };
+            if let Some(&(cosine, memory, _)) = index.and_then(|i| paraphrases.get(i)) {
+                ranked.push((cosine, memory));
+            }
         }
         if ranked.is_empty() && context.chat.is_some() {
             return Ok((String::new(), false));

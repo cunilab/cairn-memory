@@ -338,10 +338,22 @@ pub fn session_brief(
     let mut handoffs = Vec::new();
     let mut rules = Vec::new();
     let mut rest = Vec::new();
+    let mut current_status = None;
     for memory in essentials {
         if memory.kind == Kind::Handoff {
             handoffs.push(memory);
-        } else if (matches!(memory.kind, Kind::Rule | Kind::Preference | Kind::Status)
+        } else if memory.kind == Kind::Status {
+            let newest = |note: &Memory| (note.updated_at, note.updated_us);
+            if memory.status == crate::memory::Status::Active
+                && !memory_ids.contains(&memory.id)
+                && current_status.is_none_or(|old: &Memory| {
+                    newest(memory) > newest(old)
+                        || (newest(memory) == newest(old) && memory.id < old.id)
+                })
+            {
+                current_status = Some(memory);
+            }
+        } else if (matches!(memory.kind, Kind::Rule | Kind::Preference)
             || (memory.proof_count >= PROVEN_SAVES && memory.kind != Kind::Handoff))
             && !memory_ids.iter().any(|id| id == &memory.id)
         {
@@ -351,9 +363,8 @@ pub fn session_brief(
         }
     }
     rules.sort_by(|left, right| {
-        (right.kind == Kind::Status)
-            .cmp(&(left.kind == Kind::Status))
-            .then(kind_rank(left).cmp(&kind_rank(right)))
+        kind_rank(left)
+            .cmp(&kind_rank(right))
             .then(proven(right).cmp(&proven(left)))
             .then(right.updated_at.cmp(&left.updated_at))
             .then(right.updated_us.cmp(&left.updated_us))
@@ -394,6 +405,9 @@ pub fn session_brief(
         let mut ids = pin_ids.clone();
         let stop = ceiling.saturating_sub(1 + BRIEF_CLOSE.len() + reserve);
         text.push_str(ESSENTIAL_OPEN);
+        if let Some(status) = current_status {
+            render_layer(&mut text, &[status], now, essential_limit, stop, &mut ids);
+        }
         render_layer(&mut text, &handoffs, now, essential_limit, stop, &mut ids);
         let shown = append_rules(&mut text, &rules, essential_limit, stop, &mut ids);
         render_layer(&mut text, &rest, now, essential_limit, stop, &mut ids);
@@ -644,7 +658,6 @@ fn render_layer(
             break;
         }
         let comma = usize::from(!text.ends_with('['));
-        // A handoff is rendered first. Its card uses the same rungs as any other memory.
         let cap = if memory.kind == Kind::Handoff {
             520
         } else {
@@ -668,6 +681,7 @@ fn brief_card(memory: &Memory, now: i64, room: usize) -> Option<String> {
     } else {
         match memory.kind {
             Kind::Handoff => "last handoff".to_owned(),
+            Kind::Status => "current status".to_owned(),
             kind => match memory.scope {
                 Scope::Personal => format!("personal {}", kind.as_str()),
                 _ => format!("project {}", kind.as_str()),

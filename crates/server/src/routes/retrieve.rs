@@ -694,7 +694,21 @@ pub async fn prompt_recall(
                 embedding.as_deref(),
                 &sentences,
                 hook_agent(&headers).as_deref(),
-                async |title, query| confirms_text(&state, title, query).await.unwrap_or(false),
+                async |titles| {
+                    let model = state.embeddings.as_ref()?;
+                    let texts: Vec<_> = titles.iter().map(|(title, _)| *title).collect();
+                    let embedded = model.queries(&texts).await?;
+                    Some(
+                        embedded
+                            .iter()
+                            .zip(titles)
+                            .map(|(title, (_, query))| {
+                                title.iter().zip(*query).map(|(a, b)| a * b).sum::<f32>()
+                                    >= PARAPHRASE_TITLE_COSINE_MIN
+                            })
+                            .collect(),
+                    )
+                },
             )
             .await
     };

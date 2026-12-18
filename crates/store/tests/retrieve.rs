@@ -5433,3 +5433,82 @@ async fn prompt_recall_puts_more_than_34_bytes_of_summary_on_one_card() {
     );
     db.finish().await;
 }
+
+#[tokio::test]
+async fn prompt_paraphrase_checks_a_second_candidate_after_a_title_mismatch() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let person = db.person("me").await;
+    let store = &db.store;
+    let context = WorkContext::default();
+    let mut ids = Vec::new();
+    for (title, cosine) in [
+        ("Granite weather vane", 0.70),
+        ("Approval queue policy", 0.64),
+    ] {
+        let id = store.save(&person, rule(title), &context).await.unwrap().id;
+        store
+            .upsert_embedding(
+                &id,
+                &current_embedding_hash(store, &id).await,
+                &tilted(cosine, 1),
+            )
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    let (text, _) = store
+        .prompt_recall_with_semantics(
+            &person,
+            "title-shortlist",
+            context,
+            "Worker session saves remain held pending review.",
+            Some(&tilted(1.0, 1)),
+            &[],
+            None,
+            async |titles| {
+                Some(
+                    titles
+                        .iter()
+                        .map(|(title, _)| *title == "Approval queue policy")
+                        .collect(),
+                )
+            },
+        )
+        .await
+        .unwrap();
+    assert!(text.contains(&ids[1]) && !text.contains(&ids[0]), "{text}");
+    sqlx::query("UPDATE memories SET status = 'superseded' WHERE memory_id = $1")
+        .bind(&ids[0])
+        .execute(store.pool())
+        .await
+        .unwrap();
+    for (session, cosine, has_title, expected) in [
+        ("missing-strong-title", 0.64, false, true),
+        ("missing-weak-title", 0.59, false, false),
+        ("actual-title-mismatch", 0.64, true, false),
+    ] {
+        sqlx::query("UPDATE memories SET embedding = $2::vector WHERE memory_id = $1")
+            .bind(&ids[1])
+            .bind(vector_literal(&tilted(cosine, 1)))
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let (text, _) = store
+            .prompt_recall_with_semantics(
+                &person,
+                session,
+                WorkContext::default(),
+                "Worker session saves remain held pending review.",
+                Some(&tilted(1.0, 1)),
+                &[],
+                None,
+                async |titles| has_title.then(|| vec![false; titles.len()]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(text.contains(&ids[1]), expected, "{session}: {text}");
+    }
+    db.finish().await;
+}
