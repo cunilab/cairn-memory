@@ -38,18 +38,47 @@ pub struct Side<'a> {
 
 /// The band actually applied (apps/docs/content/technical/retrieval.md). A supersede becomes a plain `relates` when the two
 /// memories belong to different branches (branch-specific knowledge), when an `agent` memory would
-/// be replaced by a `system` one, or when their rare tokens differ.
+/// be replaced by a `system` one, or when the claims disagree.
 pub fn guard(band: Band, newer: Side, older: Side, newer_text: &str, older_text: &str) -> Band {
     if band != Band::Supersede {
         return band;
     }
     let other_branch = matches!((newer.branch, older.branch), (Some(a), Some(b)) if a != b);
     let system_over_agent = newer.origin == Origin::System && older.origin == Origin::Agent;
-    if other_branch || system_over_agent || rare_tokens_differ(newer_text, older_text) {
+    if other_branch || system_over_agent || !duplicate_claim(newer_text, older_text) {
         Band::Relate
     } else {
         Band::Supersede
     }
+}
+
+/// A high similarity score alone cannot establish that two claims agree.
+pub fn duplicate_claim(a: &str, b: &str) -> bool {
+    !rare_tokens_differ(a, b) && !opposite_polarity(a, b)
+}
+
+pub fn opposite_polarity(a: &str, b: &str) -> bool {
+    // shortcut: explicit negation and enable/disable flips, extend with labelled examples.
+    let a = a.to_ascii_lowercase();
+    let b = b.to_ascii_lowercase();
+    let has = |text: &str, words: &[&str]| {
+        text.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
+            .any(|word| {
+                words.contains(&word)
+                    || (words.contains(&"not") && (word.ends_with("n't") || word.ends_with("n’t")))
+            })
+    };
+    let negative = ["not", "never", "no", "without"];
+    if has(&a, &negative) != has(&b, &negative) {
+        return true;
+    }
+    let enabled = ["enable", "enabled", "enables", "enabling"];
+    let disabled = ["disable", "disabled", "disables", "disabling"];
+    let polarity = |text: &str| (has(text, &enabled), has(text, &disabled));
+    matches!(
+        (polarity(&a), polarity(&b)),
+        ((true, false), (false, true)) | ((false, true), (true, false))
+    )
 }
 
 /// Words from a title and summary that carry a version, number, path, file name, or backticks.

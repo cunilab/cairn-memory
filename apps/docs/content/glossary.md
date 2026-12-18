@@ -79,7 +79,7 @@ An optional line on a save reply. It names up to two rules or decisions at a cos
 
 ### Similar memory hint
 
-An optional line on a save reply that names an active memory of the same kind and cohort at a cosine similarity of at least 0.85. The save keeps its own record. Only exact duplicates can raise the proof count. See [Trust and corrections](users/memory/trust.md#corrections-links-and-forgetting).
+An optional line on a save reply that names an active memory of the same kind and cohort with a matching claim and a cosine similarity of at least 0.85. The save keeps its own record. Only exact duplicates can raise the proof count. See [Trust and corrections](users/memory/trust.md#corrections-links-and-forgetting).
 
 ### Suggest
 

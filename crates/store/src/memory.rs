@@ -1863,11 +1863,11 @@ async fn nearest_similar(
     }
     let vector = crate::embed::vector_text(vector);
     let threshold = f64::from(SIMILAR_AT);
-    let similar = match new.scope {
+    let similar: Vec<(String, String, String)> = match new.scope {
         Scope::Personal => {
             sqlx::query_as(
                 "WITH cohort AS MATERIALIZED (
-                    SELECT m.memory_id, m.title, m.embedding FROM memories m
+                    SELECT m.memory_id, m.title, m.summary, m.embedding FROM memories m
                      WHERE m.embedding IS NOT NULL AND m.status = 'active' AND m.stale_cause IS NULL
                        AND m.kind = $4 AND m.scope = 'personal' AND m.owner_id = $2
                        AND m.chat_id_hash IS NOT DISTINCT FROM $7
@@ -1875,10 +1875,10 @@ async fn nearest_similar(
                        AND (m.kind IN ('rule','preference') OR coalesce(m.project_id, '') = coalesce($3, ''))
                        AND NOT (m.identity_hash = $5 AND coalesce(m.project_id, '') = coalesce($3, ''))
                  )
-                 SELECT memory_id, title FROM cohort
+                 SELECT memory_id, title, summary FROM cohort
                   WHERE 1 - (embedding <=> $1::vector) >= $6
                   ORDER BY embedding <=> $1::vector, memory_id
-                  LIMIT 1",
+                  LIMIT $8",
             )
             .bind(&vector)
             .bind(person_id)
@@ -1887,7 +1887,8 @@ async fn nearest_similar(
             .bind(&new.identity_hash)
             .bind(threshold)
             .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
-            .fetch_optional(&mut *tx)
+            .bind(cairn_core::process::consolidate::CANDIDATES as i64)
+            .fetch_all(&mut *tx)
             .await?
         }
         Scope::Project => {
@@ -1896,7 +1897,7 @@ async fn nearest_similar(
             };
             sqlx::query_as(
                 "WITH cohort AS MATERIALIZED (
-                    SELECT m.memory_id, m.title, m.embedding FROM memories m
+                    SELECT m.memory_id, m.title, m.summary, m.embedding FROM memories m
                      WHERE m.embedding IS NOT NULL AND m.status = 'active' AND m.stale_cause IS NULL
                        AND m.kind = $4 AND m.scope = 'project' AND m.project_id = $3
                        AND EXISTS (SELECT 1 FROM project_members pm
@@ -1904,10 +1905,10 @@ async fn nearest_similar(
                        AND NOT (m.owner_id = $2 AND m.identity_hash = $5
                                 AND coalesce(m.project_id, '') = coalesce($3, ''))
                  )
-                 SELECT memory_id, title FROM cohort
+                 SELECT memory_id, title, summary FROM cohort
                   WHERE 1 - (embedding <=> $1::vector) >= $6
                   ORDER BY embedding <=> $1::vector, memory_id
-                  LIMIT 1",
+                  LIMIT $7",
             )
             .bind(&vector)
             .bind(person_id)
@@ -1915,12 +1916,19 @@ async fn nearest_similar(
             .bind(new.kind.as_str())
             .bind(&new.identity_hash)
             .bind(threshold)
-            .fetch_optional(&mut *tx)
+            .bind(cairn_core::process::consolidate::CANDIDATES as i64)
+            .fetch_all(&mut *tx)
             .await?
         }
-        Scope::Global => None,
+        Scope::Global => Vec::new(),
     };
-    Ok(similar)
+    let claim = format!("{} {}", new.title, new.summary);
+    Ok(similar
+        .into_iter()
+        .find(|(_, title, summary)| {
+            cairn_core::process::consolidate::duplicate_claim(&claim, &format!("{title} {summary}"))
+        })
+        .map(|(id, title, _)| (id, title)))
 }
 
 /// Up to two active rules or decisions in this save's personal (not chat) or project cohort, closest first. Chat saves get none.
