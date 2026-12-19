@@ -27,6 +27,8 @@ Trunk-based development, automated CI gates, GitHub multi-platform release asset
 
 Record failed checks separately from missing optional local checks. For a missing check, record why it could not run. For a check left to CI, record the job name. An optional local Rust test can display its database skip with `-- --show-output`. The Rust tests job requires PostgreSQL and fails if its database setting is missing.
 
+For host checks, record the host version, whether the model was scripted or real, and any checks scheduled after deployment. See [0.1.21 verification evidence](../users/releases/0.1.21.md#local-verification-limits) for the compatibility matrix, replay coverage, and Orca follow-up.
+
 ## Cut a release
 
 Version numbers follow semantic versioning (`vMAJOR.MINOR.PATCH`) defined in the root `Cargo.toml`.
