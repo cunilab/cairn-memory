@@ -225,6 +225,29 @@ pub enum Fields {
 }
 
 impl Fields {
+    /// Normalize optional fields on explicit saves before the usual shape and length checks.
+    pub fn normalize_save(kind: Kind, value: &mut Option<Value>) {
+        let Some(object) = value.as_mut().and_then(Value::as_object_mut) else {
+            return;
+        };
+        for &(key, shape) in field_spec(kind) {
+            let Some(item) = object.get_mut(key) else {
+                continue;
+            };
+            if shape == FieldKind::Text
+                && let Some(items) = item.as_array()
+                && let Some(texts) = items.iter().map(Value::as_str).collect::<Option<Vec<_>>>()
+            {
+                *item = Value::String(texts.join("; "));
+            }
+            if item.as_str().is_some_and(|text| text.trim().is_empty())
+                || item.as_array().is_some_and(Vec::is_empty)
+            {
+                object.remove(key);
+            }
+        }
+    }
+
     /// Wrong or unknown keys for the kind are a validation error (400).
     pub fn parse(kind: Kind, value: Option<Value>) -> Result<Self, Error> {
         let value = match value {
