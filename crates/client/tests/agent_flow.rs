@@ -650,7 +650,7 @@ fn doctor_reports_each_check_and_fails_when_the_server_is_unreachable() {
     let Some(server) = Server::start() else {
         return;
     };
-    let team = team(&server.url, "doctor");
+    let team = team(&server.url, "doctor-project");
     let (dir, _, _) = shared_project(&team, "doctor");
     let run = |agent: &Agent, dir: &std::path::Path| {
         command(&agent.home)
@@ -685,7 +685,10 @@ fn doctor_reports_each_check_and_fails_when_the_server_is_unreachable() {
             .success()
     );
     let text = String::from_utf8_lossy(&run(&team.owner, &bare).stdout).into_owned();
-    let line = text.lines().find(|l| l.contains("project")).unwrap_or("");
+    let line = text
+        .lines()
+        .find(|line| line.split_whitespace().nth(1) == Some("project"))
+        .unwrap_or("");
     assert!(line.starts_with("warn  project"), "{text}");
     assert!(line.contains("run cairn init"), "{text}");
 
