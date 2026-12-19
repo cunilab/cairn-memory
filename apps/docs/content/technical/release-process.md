@@ -23,6 +23,10 @@ Trunk-based development, automated CI gates, GitHub multi-platform release asset
   7. Multi-arch Docker container builds
   8. Benchmark evaluation (`bench.py` v1 and v2 gates)
 
+## Release evidence
+
+Record failed checks separately from missing optional local checks. For a missing check, record why it could not run. For a check left to CI, record the job name. An optional local Rust test can display its database skip with `-- --show-output`. The Rust tests job requires PostgreSQL and fails if its database setting is missing.
+
 ## Cut a release
 
 Version numbers follow semantic versioning (`vMAJOR.MINOR.PATCH`) defined in the root `Cargo.toml`.
