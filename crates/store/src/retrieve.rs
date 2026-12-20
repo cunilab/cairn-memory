@@ -185,6 +185,9 @@ impl Narrow {
                   AND NOT EXISTS (SELECT 1 FROM session_shown s
                        WHERE s.person_id = {person} AND s.session_id = ${session}
                          AND s.memory_id = {alias}.memory_id){}
+                  AND ({alias}.kind <> 'rule' OR NOT EXISTS (SELECT 1 FROM memory_sessions ms
+                       WHERE ms.person_id = {person} AND ms.session_id = ${session}
+                         AND ms.memory_id = {alias}.memory_id AND ms.role = 'saved'))
                   AND cairn_applies_when({alias}.applies_when, ${fact_path}, ${fact_command}, ${fact_agent})",
                 unmuted(alias, person), self.chat_sql(alias, session + 1)
             );
@@ -1683,6 +1686,7 @@ impl Store {
         let names = fact_path + 4;
         let all_shown = fact_path + 5;
         let files = fact_path + 6;
+        let session_arg = fact_path + 7;
         let title = "trim(lower(regexp_replace(m.title, '[^[:alnum:]]+', ' ', 'g')))";
         let summary = "trim(lower(regexp_replace(m.summary, '[^[:alnum:]]+', ' ', 'g')))";
         let applies = format!(
@@ -1700,7 +1704,10 @@ impl Store {
                 OR EXISTS (SELECT 1 FROM unnest(${names}::text[]) cue
                     WHERE starts_with({title} || ' ', cue || ' ')
                        OR strpos(' ' || {title} || ' ', ' with ' || cue || ' ') > 0
-                       OR strpos(' ' || {summary} || ' ', ' with ' || cue || ' ') > 0)))"
+                       OR strpos(' ' || {summary} || ' ', ' with ' || cue || ' ') > 0))
+                AND NOT EXISTS (SELECT 1 FROM memory_sessions ms
+                    WHERE ms.person_id = $1 AND ms.session_id = ${session_arg}
+                      AND ms.memory_id = m.memory_id AND ms.role = 'saved'))"
         );
         let sql = format!(
             "SELECT m.memory_id, m.kind, m.title, m.summary, EXTRACT(EPOCH FROM m.created_at)::bigint
@@ -1740,6 +1747,7 @@ impl Store {
             .bind(names)
             .bind(shown.ids.into_iter().collect::<Vec<_>>())
             .bind(entities::command_files(&command))
+            .bind(session_id)
             .fetch_all(&mut *tx)
             .await?;
 
