@@ -20,9 +20,9 @@ function AuditSubject({ event, openMemory }: { event: AuditEvent; openMemory: (i
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1">
       {title ? (
-        <RowLink className="text-sm" onClick={() => openMemory(id)}>{title}</RowLink>
+        <RowLink className="min-w-0 text-sm [overflow-wrap:anywhere]" onClick={() => openMemory(id)}>{title}</RowLink>
       ) : name && id.startsWith("proj_") ? (
-        <RowLink className="text-sm" href={`/projects/${encodeURIComponent(id)}`}>{name}</RowLink>
+        <RowLink className="min-w-0 text-sm [overflow-wrap:anywhere]" href={`/projects/${encodeURIComponent(id)}`}>{name}</RowLink>
       ) : name ? (
         <span className="text-sm [overflow-wrap:anywhere]">{name}</span>
       ) : (
