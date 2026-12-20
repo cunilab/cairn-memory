@@ -152,11 +152,14 @@ Before the whole-run limit, the individual request deadlines could add up as fol
 | Session end | Up to 6 seconds for the changed-file list, replay and close. The common case with no queued captures could still spend 4 seconds on two requests. |
 | Hermes instruction and native memory tools | Up to 1 second for the instruction. An automated native save could run a server-version check and then the save, up to 60 seconds each. Gateway chat tools use a 1-second chat support check before a 2-second tool request. |
 
-A local disk [outbox](../../glossary.md#outbox) (`outbox.json` in config dir, or `CAIRN_OUTBOX`) queues transient capture failures:
+A local disk [outbox](../../glossary.md#outbox) (`outbox.json` in config dir, or `CAIRN_OUTBOX`) queues transient failures: captures and session closes. A failure is no answer, a 429 or a 5xx:
 
 - **Binding**: Bound strictly to the server URL and device token hash.
-- **Capacity**: Buffers up to 256 events (oldest dropped when full). Retries up to 10 times with backoff.
-- **Replay**: Successfully delivered hook events automatically flush and replay queued records.
+- **Capacity**: Buffers up to 256 events (oldest dropped when full). Each failed replay adds one to the event's attempt counter, and an event is dropped after 10 attempts. There is no backoff: the next replay tries it again at once.
+- **Replay**: Hooks replay the queue, oldest first, at most 20 events or 2 seconds, after a delivered capture and whenever a close is pending. A replay stops at its first retryable failure, so the order holds.
+- **Closes**: A queued session close is stored as a `/session/end` request, and the file is then written at version 4. A close blocks later captures of its session: they queue behind it until it is delivered.
+- **Older clients**: A 0.1.20 client cannot read a version 4 file, so it queues in `outbox.<device>.json` beside it. Cairn replays that file after the main one.
+- **Busy file**: A capture that cannot be sent waits up to 300 ms for the file lock even when the hook budget is spent.
 
 ## Setup
 

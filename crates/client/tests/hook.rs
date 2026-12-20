@@ -3287,6 +3287,38 @@ fn outbox_binding_isolated() {
 }
 
 #[test]
+fn captures_a_0_1_20_binary_queued_beside_a_close_are_replayed() {
+    // A 0.1.20 binary reads `outbox.json` at version 4 as foreign and queues in the file beside it.
+    let server = fake();
+    let env = Env::new("hook-old-queue", &server.url);
+    let main =
+        json!({"version": 4, "origin": server.url, "device": device_of(TOKEN), "events": []});
+    std::fs::write(env.outbox(), main.to_string()).unwrap();
+    let beside = env
+        .home
+        .join("cairn")
+        .join(format!("outbox.{}.json", device_of(TOKEN)));
+    write_outbox(
+        &beside,
+        &server.url,
+        TOKEN,
+        &["hk_old0".into(), "hk_old1".into()],
+    );
+    env.prompt("s1", "a new prompt");
+    let sent: Vec<_> = server
+        .observed()
+        .iter()
+        .map(|b| b["event_id"].clone())
+        .collect();
+    assert!(
+        sent.contains(&json!("hk_old0")) && sent.contains(&json!("hk_old1")),
+        "{sent:?}"
+    );
+    assert!(queued_ids(&beside).is_empty());
+    assert!(queued_ids(&env.outbox()).is_empty());
+}
+
+#[test]
 fn outbox_cap_and_disk_errors_keep_bytes() {
     let server = fake_with(|_, _| (503, "{}".to_owned()));
     let env = Env::new("hook-cap", &server.url);

@@ -280,18 +280,39 @@ impl Outbox {
     /// write only; an event queued meanwhile stays, and one delivered twice is dropped by the
     /// server (same event id). Chat captures wait for a caller that confirmed chat support.
     pub fn replay(&self, config: &Config, agent: &str, chat_ok: bool) {
-        if !self.path.exists() {
+        if !self.replay_file(config, agent, chat_ok) {
             return;
+        }
+        // A 0.1.20 binary cannot read this file once it holds a close, so it queues beside it.
+        let beside = self
+            .path
+            .with_file_name(format!("outbox.{}.json", self.device));
+        if beside != self.path {
+            let beside = Self {
+                path: beside,
+                origin: self.origin.clone(),
+                device: self.device.clone(),
+            };
+            beside.replay_file(config, agent, chat_ok);
+        }
+    }
+
+    /// `false` when a failed request or the budget stopped the replay, so the file beside it waits.
+    fn replay_file(&self, config: &Config, agent: &str, chat_ok: bool) -> bool {
+        if !self.path.exists() {
+            return true;
         }
         // A close must be acknowledged before a second process replays past it.
         let Ok(_replay) = self.lock_file(".replay.lock", Duration::ZERO, Duration::ZERO) else {
-            return;
+            return true;
         };
         let batch: Vec<Pending> = {
             let Ok(_lock) = self.lock(Duration::ZERO) else {
-                return;
+                return true;
             };
-            let Some(queue) = self.read() else { return };
+            let Some(queue) = self.read() else {
+                return true;
+            };
             queue
                 .events
                 .into_iter()
@@ -306,9 +327,11 @@ impl Outbox {
         let deadline = Instant::now() + REPLAY_BUDGET;
         let mut done = HashSet::new();
         let mut failed: Option<(String, String)> = None;
+        let mut stopped = false;
         for pending in batch {
             let left = budget::network(deadline.saturating_duration_since(Instant::now()));
             if left.is_zero() {
+                stopped = true;
                 break;
             }
             let client = Client::identified(config.clone(), left, agent, ClientKind::Hook);
@@ -332,8 +355,12 @@ impl Outbox {
                 Err(error) => {
                     self.failure(&error);
                     match error {
-                        Error::Status { status: 401, .. } => break,
+                        Error::Status { status: 401, .. } => {
+                            stopped = true;
+                            break;
+                        }
                         error if retryable(&error) => {
+                            stopped = true;
                             if !budget::network(Duration::from_millis(20)).is_zero() {
                                 failed = Some((
                                     pending.event_id,
@@ -350,12 +377,14 @@ impl Outbox {
             }
         }
         if done.is_empty() && failed.is_none() {
-            return;
+            return !stopped;
         }
         let Ok(_lock) = self.lock(LOCK_WAIT) else {
-            return;
+            return !stopped;
         };
-        let Some(mut queue) = self.read() else { return };
+        let Some(mut queue) = self.read() else {
+            return !stopped;
+        };
         queue.events.retain_mut(|pending| {
             if done.contains(&pending.event_id) {
                 return false;
@@ -373,6 +402,7 @@ impl Outbox {
             queue.version = CAPTURE_VERSION;
         }
         let _ = self.write(&queue);
+        !stopped
     }
 }
 
