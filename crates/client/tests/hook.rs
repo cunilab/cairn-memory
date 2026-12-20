@@ -2438,7 +2438,9 @@ fn concurrent_prompts_cannot_recall_before_the_brief_reservation() {
         release.1.notify_all();
     });
     assert_eq!(server.to("brief").len(), 1);
-    assert_eq!(server.to("prompt-recall").len(), 2);
+    // The hook that found the brief lock busy does not wait, so it leaves its recall out: recall
+    // must follow the brief's reservation.
+    assert_eq!(server.to("prompt-recall").len(), 1);
     let handoffs = server
         .requests()
         .into_iter()
@@ -9496,6 +9498,41 @@ fn a_killed_prompt_hook_does_not_use_up_the_session_brief() {
         injected(&reply).is_some_and(|text| text.contains("BRIEF")),
         "{reply:?}"
     );
+}
+
+#[test]
+fn a_second_brief_eligible_hook_of_the_session_does_not_wait_for_the_brief_lock() {
+    // Two events of one session arrive together. The first holds the brief lock until it has
+    // printed; the second must go on without it. The next event asks for the brief again.
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/session/brief") {
+            thread::sleep(Duration::from_millis(1800));
+        }
+        default_reply(request)
+    });
+    let env = Arc::new(Env::new("brief-lock-parallel", &server.url));
+    let first = {
+        let env = env.clone();
+        thread::spawn(move || env.prompt("s1", "Please explain the queue saturation"))
+    };
+    wait_until(|| !server.to("brief").is_empty());
+    let started = Instant::now();
+    let second = env.prompt("s1", "And the retry policy as well");
+    let waited = started.elapsed();
+    assert!(
+        waited < Duration::from_millis(600),
+        "the second hook waited {waited:?} for the brief lock"
+    );
+    assert!(
+        injected(&second).is_none_or(|text| !text.contains("BRIEF")),
+        "{second:?}"
+    );
+    let first = first.join().unwrap();
+    assert!(
+        injected(&first).is_some_and(|text| text.contains("BRIEF")),
+        "{first:?}"
+    );
+    assert_eq!(server.to("brief").len(), 1, "one brief request so far");
 }
 
 #[test]

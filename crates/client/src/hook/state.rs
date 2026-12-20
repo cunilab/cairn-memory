@@ -307,6 +307,7 @@ fn lock_live(config: &Config, dir: &Path) -> Result<File, String> {
         &dir.join("worker-live"),
         &path.file_name().unwrap_or_default().to_string_lossy(),
         "Claude worker liveness",
+        LOCK_WAIT,
     )
 }
 
@@ -534,7 +535,12 @@ pub(crate) fn session_automated(dir: &Path, key: &str) -> bool {
         .is_some_and(|state| state.automated)
 }
 
-fn lock_state(dir: &Path, filename: &str, description: &str) -> Result<File, String> {
+fn lock_state(
+    dir: &Path,
+    filename: &str,
+    description: &str,
+    wait: Duration,
+) -> Result<File, String> {
     create_private_dir(dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
     let path = dir.join(filename);
     let mut options = OpenOptions::new();
@@ -545,7 +551,7 @@ fn lock_state(dir: &Path, filename: &str, description: &str) -> Result<File, Str
         .open(&path)
         .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
     let started = std::time::Instant::now();
-    let wait = super::budget::local(LOCK_WAIT);
+    let wait = super::budget::local(wait);
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(lock),
@@ -564,9 +570,16 @@ pub struct BriefLock {
 }
 
 impl BriefLock {
-    /// Waits up to a second. The process exit drops the file, which releases the lock.
+    /// Does not wait: a busy lock means another hook of the session is delivering the brief, and
+    /// the next event asks again if that hook fails. The process exit drops the file, which
+    /// releases the lock.
     pub fn acquire(dir: &Path, key: &str) -> Result<Self, String> {
-        let lock = lock_state(dir, &format!("{key}.brief.lock"), "hook brief")?;
+        let lock = lock_state(
+            dir,
+            &format!("{key}.brief.lock"),
+            "hook brief",
+            Duration::ZERO,
+        )?;
         Ok(Self { _lock: lock })
     }
 }
@@ -585,7 +598,7 @@ impl Locked {
     /// `<key>.json.<milliseconds>.damaged`, and the session starts over empty so hook events keep
     /// working. The separate worker record still provides save evidence.
     pub fn open(dir: &Path, key: &str) -> Result<Self, String> {
-        let lock = lock_state(dir, &format!("{key}.lock"), "hook state")?;
+        let lock = lock_state(dir, &format!("{key}.lock"), "hook state", LOCK_WAIT)?;
         let path = dir.join(format!("{key}.json"));
         let state = match fs::read(&path) {
             Ok(body) => serde_json::from_slice(&body).or_else(|_| set_aside(dir, key, &path))?,

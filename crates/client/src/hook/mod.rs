@@ -372,6 +372,7 @@ fn session(options: &Options) -> Result<(), String> {
         check: OnceCell::new(),
         brief_fetched: Cell::new(false),
         brief_claim: RefCell::default(),
+        brief_busy: Cell::new(false),
         replay_after: Cell::new(false),
         replayed: Cell::new(false),
         payload,
@@ -601,6 +602,8 @@ struct Hook<'a> {
     brief_fetched: Cell<bool>,
     /// A fetched brief waits here, with its lock, until its output is printed.
     brief_claim: RefCell<Option<BriefClaim>>,
+    /// Another hook of the session holds the brief lock and has not delivered the brief yet.
+    brief_busy: Cell<bool>,
     replay_after: Cell<bool>,
     replayed: Cell<bool>,
     payload: Payload,
@@ -1085,6 +1088,13 @@ impl Hook<'_> {
             return None;
         }
         let Ok(lock) = state::BriefLock::acquire(&self.state_dir(), &self.key) else {
+            // Another hook of the session is delivering the brief. Prompt recall must follow the
+            // brief's reservation on the server, so this hook leaves it out as well.
+            self.brief_busy.set(
+                !self
+                    .with_state(|state| state.brief_delivered)
+                    .unwrap_or(true),
+            );
             return None;
         };
         if self
@@ -1596,7 +1606,11 @@ impl Hook<'_> {
     }
 
     fn prompt_recall(&self, text: &str) -> Option<String> {
-        if !should_recall(text) || self.server_is_down() || !budget::fits(LATE_CALL_MIN) {
+        if !should_recall(text)
+            || self.brief_busy.get()
+            || self.server_is_down()
+            || !budget::fits(LATE_CALL_MIN)
+        {
             return None;
         }
         let prompt = redact_sensitive_content(text);
