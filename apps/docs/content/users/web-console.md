@@ -36,7 +36,7 @@ The memories "where" label is the project name, Global, Personal, or `Personal Â
 
 Project Overview shows the five newest sessions with activity. The Sessions tab shows up to 50 from the last 30 days. Both hide brief-only sessions by default. Select **Show sessions with no activity** to include them. Their rows and session pages say **No activity**, and the summary says which sessions it counts. Session save counts track new records created during a session window.
 
-Project owners edit the project session instruction on the project page. That instruction is the full copy the hook delivers. The marked block in an agent file is only the pointer line.
+Project owners edit the project session instruction on the project page. The hook supplies the full instruction with the session brief. Grok receives it with its first tool result. The marked block in an agent file is the pointer line.
 
 A memory sheet with no detail says "No detail". The summary stays short. Extra context goes in detail. Administrators add or edit that text from **Rewrite memory** (up to 8,000 characters). Saving a rewrite, including a detail-only edit, stores a new version. An empty detail clears it on that version. The previous version keeps the detail it had. **Forget memory** asks `Forget '<title>'? Agents and search will no longer see it. Cairn keeps the record as history.` The title stays "Forget this memory?" and the button stays "Forget memory". A replaced handoff names the old task and links its id. That link opens the replaced handoff in the same sheet.
 
