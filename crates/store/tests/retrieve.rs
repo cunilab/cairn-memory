@@ -5674,3 +5674,51 @@ async fn a_rule_saved_just_before_the_brief_still_reaches_the_session() {
     );
     db.finish().await;
 }
+
+#[tokio::test]
+async fn command_recall_finds_a_rule_by_a_cue_in_its_summary_or_punctuated_title() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("rule-cue-text").await;
+    let work = WorkContext::default();
+    let summary_rule = store
+        .save(
+            &owner,
+            save_input(serde_json::json!({
+                "kind": "rule", "scope": "personal", "title": "Commit hygiene",
+                "summary": "Always run `git status` before you commit.",
+                "reason": "Stray files get committed."
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
+    let title_rule = store
+        .save(
+            &owner,
+            save_input(serde_json::json!({
+                "kind": "rule", "scope": "personal", "title": "Cargo-Nextest: run one suite",
+                "summary": "Never run the whole workspace in one go.",
+                "reason": "The machine runs out of disk."
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
+    let recall = async |session: &str, cmd: &str| {
+        store
+            .command_recall(&owner, session, None, cmd, None)
+            .await
+            .unwrap()
+    };
+    assert!(recall("s1", "git status").await.contains(&summary_rule.id));
+    assert!(
+        recall("s2", "cargo nextest run")
+            .await
+            .contains(&title_rule.id)
+    );
+    assert!(recall("s3", "ls").await.is_empty());
+    db.finish().await;
+}

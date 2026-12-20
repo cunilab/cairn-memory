@@ -1728,6 +1728,25 @@ impl Store {
                     WHERE ms.person_id = $1 AND ms.session_id = ${session_arg}
                       AND ms.memory_id = m.memory_id AND ms.role = 'saved'))"
         );
+        // The OR below decides, but as it stands the planner reads every visible memory to test it.
+        // This top-level conjunct holds only a superset of what the OR can match, so the planner
+        // starts from the few entity hits and the rules whose text holds a cue word. On 100,000
+        // memories with 10,000 rules it takes the lookup from 75-105 ms to 15-25 ms.
+        let narrowed = format!(
+            "AND m.memory_id IN (
+                SELECT memory_id FROM entities
+                 WHERE (kind = 'command' AND name = ANY($3)) OR (kind = 'file' AND name = ANY(${files}))
+                UNION ALL
+                SELECT r.memory_id FROM memories r
+                 WHERE r.kind = 'rule' AND r.status = 'active'
+                   AND (r.applies_when ? 'commands'
+                        OR EXISTS (SELECT 1 FROM unnest(${pairs}::text[]) cue
+                            WHERE strpos(lower(r.title), split_part(cue, ' ', 1)) > 0
+                               OR strpos(lower(r.summary), split_part(cue, ' ', 1)) > 0)
+                        OR EXISTS (SELECT 1 FROM unnest(${names}::text[]) cue
+                            WHERE strpos(lower(r.title), cue) > 0
+                               OR strpos(lower(r.summary), cue) > 0)))"
+        );
         let sql = format!(
             "SELECT m.memory_id, m.kind, m.title, m.summary, EXTRACT(EPOCH FROM m.created_at)::bigint
                FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
@@ -1737,6 +1756,7 @@ impl Store {
                 AND ((m.kind IN ('gotcha', 'procedure') AND m.memory_id <> ALL($4)
                       AND {candidates} {error_match}) OR {rule_matches})
                 {}
+                {narrowed}
                 {applies}
               ORDER BY (m.kind = 'rule') DESC, (m.kind = 'gotcha') DESC, coalesce(u.helpful, 0) DESC,
                        m.updated_at DESC, m.memory_id
