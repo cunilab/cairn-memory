@@ -48,6 +48,7 @@ pub fn run(home: &Path) -> Vec<Check> {
                 Ok(dir) => check("ok", "worker-state", redact(&dir.display().to_string())),
                 Err(error) => check("fail", "worker-state", redact(&error)),
             });
+            checks.push(outbox_check(&config, &path));
             checks.extend(server_checks(config));
         }
         Err(error) => checks.push(check("fail", "server", error.to_string())),
@@ -82,6 +83,31 @@ fn config_check(path: &Path) -> Check {
     }
     let _ = meta;
     check("ok", "config", path.display().to_string())
+}
+
+/// Local only: reads the outbox files beside the selected config, never their content or the server.
+/// An outbox file that cannot be read stops every replay and holds back every live capture (it is
+/// queued in a new spill file instead of sent), so the warning says so.
+fn outbox_check(config: &Config, config_path: &Path) -> Check {
+    let dir = config_path.parent().unwrap_or(Path::new("."));
+    let Some(blocked) = crate::hook::outbox_blocked(config, dir) else {
+        return check(
+            "warn",
+            "outbox",
+            "both outbox files belong to another server or device; a capture that cannot be sent is not kept",
+        );
+    };
+    if blocked.is_empty() {
+        return check("ok", "outbox", "no unreadable file");
+    }
+    check(
+        "warn",
+        "outbox",
+        format!(
+            "{}. Nothing queued is sent, and live captures wait in new spill files instead of being sent, until the file is fixed or removed",
+            blocked.join("; ")
+        ),
+    )
 }
 
 fn server_checks(config: Config) -> Vec<Check> {

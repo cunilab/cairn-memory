@@ -8,6 +8,12 @@ mod event;
 pub(crate) mod git;
 mod inject;
 mod outbox;
+
+/// The outbox files this device cannot read, for `cairn doctor`: `None` when both outbox files
+/// belong to another server or device.
+pub(crate) fn outbox_blocked(config: &crate::Config, config_dir: &Path) -> Option<Vec<String>> {
+    outbox::Outbox::open(config, config_dir).map(|outbox| outbox.blocked())
+}
 mod read_symbols;
 mod readonly;
 pub(crate) mod state;

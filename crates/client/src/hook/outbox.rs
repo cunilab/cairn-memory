@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -128,6 +129,16 @@ fn write_new(path: &Path, body: &[u8]) -> std::io::Result<()> {
     linked
 }
 
+/// Whether `name` is a spill file of the target whose name plus `SPILL` is `prefix`.
+fn is_spill(name: &OsStr, prefix: &OsStr) -> bool {
+    // Bytes, not a lossy copy: a name that is not UTF-8 must still find its own spills.
+    let name = name.as_encoded_bytes();
+    name.starts_with(prefix.as_encoded_bytes()) && name.ends_with(b".json")
+}
+
+/// The spill files that loaded as ours, each with its path.
+type Spills = Vec<(PathBuf, Queue)>;
+
 /// What a file on disk turned out to be: an absent file is an empty queue of ours.
 enum Loaded {
     Ours(Queue),
@@ -222,9 +233,11 @@ pub struct Outbox {
 }
 
 impl Outbox {
-    /// `$CAIRN_OUTBOX` or `<config_dir>/outbox.json`; a file bound to another origin or device
-    /// (or not an outbox) is left alone and `outbox.<device>.json` beside it is used instead.
-    /// `None` when that one is foreign too.
+    /// `$CAIRN_OUTBOX` or `<config_dir>/outbox.json`; a readable queue bound to another origin or
+    /// device is left alone and `outbox.<device>.json` beside it is used instead. `None` when that
+    /// one is foreign too. A file that cannot be read or is no queue is never a reason to switch:
+    /// it stays selected, so everything that reads it fails closed and warns, and the device keeps
+    /// one file pair.
     pub fn open(config: &Config, config_dir: &Path) -> Option<Self> {
         let digest = Sha256::digest(format!("cairn-outbox-v3\0{}", config.token));
         let device = format!("{digest:x}")[..32].to_owned();
@@ -241,7 +254,7 @@ impl Outbox {
                 device: device.clone(),
                 closes: false,
             })
-            .find(|outbox| outbox.read().is_some())
+            .find(|outbox| !matches!(outbox.load(&outbox.path), Loaded::Foreign))
     }
 
     /// The closes file next to this capture file.
@@ -311,13 +324,27 @@ impl Outbox {
                 return Loaded::Ours(self.empty());
             }
             Err(error) => {
-                return Loaded::Unreadable(format!("cannot read outbox file {name} ({error})"));
+                return Loaded::Unreadable(format!(
+                    "cannot read outbox file {name} ({})",
+                    error.kind()
+                ));
             }
         };
         let mut queue: Queue = match serde_json::from_str(&text) {
             Ok(queue) => queue,
+            // Never the serde message: it can quote the request text it choked on.
             Err(error) => {
-                return Loaded::Unreadable(format!("outbox file {name} is unreadable ({error})"));
+                let category = match error.classify() {
+                    serde_json::error::Category::Io => "io",
+                    serde_json::error::Category::Syntax => "syntax",
+                    serde_json::error::Category::Data => "data",
+                    serde_json::error::Category::Eof => "unexpected end",
+                };
+                return Loaded::Unreadable(format!(
+                    "outbox file {name} is unreadable ({category} error at line {} column {})",
+                    error.line(),
+                    error.column()
+                ));
             }
         };
         if queue.origin != self.origin || queue.device != self.device {
@@ -508,18 +535,13 @@ impl Outbox {
     fn spills(&self) -> Result<Vec<PathBuf>, String> {
         let mut prefix = self.path.file_name().unwrap_or_default().to_os_string();
         prefix.push(SPILL);
-        let prefix = prefix.to_string_lossy().into_owned();
         let dir = self
             .path
             .parent()
             .filter(|dir| !dir.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let cannot = |error: std::io::Error| {
-            format!(
-                "cannot list the outbox directory {} ({error})",
-                dir.display()
-            )
-        };
+        let cannot =
+            |error: std::io::Error| format!("cannot list the outbox directory ({})", error.kind());
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -528,11 +550,7 @@ impl Outbox {
         let mut found = Vec::new();
         for entry in entries {
             let path = entry.map_err(cannot)?.path();
-            let named = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json"));
-            if named {
+            if path.file_name().is_some_and(|name| is_spill(name, &prefix)) {
                 found.push(path);
             }
         }
@@ -540,18 +558,28 @@ impl Outbox {
         Ok(found)
     }
 
-    /// The spill files that are ours; a foreign one is skipped and kept, an unreadable one is an
-    /// error: it may hold work of any session.
-    fn spilled(&self) -> Result<Vec<(PathBuf, Queue)>, String> {
-        let mut ours = Vec::new();
+    /// The spill files that are ours and what could not be read; a foreign one is skipped and
+    /// kept. `Err` when the directory cannot be listed.
+    fn spill_scan(&self) -> Result<(Spills, Vec<String>), String> {
+        let (mut ours, mut problems) = (Vec::new(), Vec::new());
         for path in self.spills()? {
             match self.load(&path) {
                 Loaded::Ours(queue) => ours.push((path, queue)),
                 Loaded::Foreign => {}
-                Loaded::Unreadable(message) => return Err(message),
+                Loaded::Unreadable(message) => problems.push(message),
             }
         }
-        Ok(ours)
+        Ok((ours, problems))
+    }
+
+    /// The spill files that are ours; an unreadable one is an error: it may hold work of any
+    /// session.
+    fn spilled(&self) -> Result<Vec<(PathBuf, Queue)>, String> {
+        let (ours, problems) = self.spill_scan()?;
+        match problems.into_iter().next() {
+            Some(message) => Err(message),
+            None => Ok(ours),
+        }
     }
 
     /// The file and its spill files, for a locked section; `Err` when either cannot be used.
@@ -592,8 +620,12 @@ impl Outbox {
             Loaded::Foreign => {}
             Loaded::Unreadable(message) => problems.push(message),
         }
-        match self.spilled() {
-            Ok(spills) => events.extend(spills.into_iter().flat_map(|(_, queue)| queue.events)),
+        // One spill that cannot be read must not hide the others.
+        match self.spill_scan() {
+            Ok((spills, more)) => {
+                events.extend(spills.into_iter().flat_map(|(_, queue)| queue.events));
+                problems.extend(more);
+            }
             Err(message) => problems.push(message),
         }
         (events, problems)
@@ -609,9 +641,20 @@ impl Outbox {
     }
 
     /// Whether an event matching `matches` waits. Unreadable work is unknown, and unknown counts
-    /// as waiting, with a warning that names the file.
+    /// as waiting, with a warning that names the file. The reads run under both locks, capture
+    /// first and never waiting: a fold in flight can hide a queued event between two reads, so a
+    /// busy lock counts as waiting too. Both are released before this returns, so before any POST.
     fn any_waiting(&self, matches: impl Fn(&Pending) -> bool) -> bool {
+        let locks = self
+            .lock(Duration::ZERO)
+            .and_then(|first| Ok((first, self.closes_side().lock(Duration::ZERO)?)));
+        // shortcut: a lock file that cannot even be opened (read-only folder) is read unlocked;
+        // nothing can fold there either. Upgrade if a fold can run without the lock file.
+        if matches!(&locks, Err(busy) if busy == BUSY) {
+            return true;
+        }
         let (events, problems) = self.waiting();
+        drop(locks);
         problems.iter().for_each(|message| warn(message));
         !problems.is_empty() || events.iter().any(matches)
     }
@@ -624,6 +667,13 @@ impl Outbox {
         self.any_waiting(|entry| {
             entry.path.is_some() && session_id.is_none_or(|id| entry.body["session_id"] == id)
         })
+    }
+
+    /// What blocks this outbox: the files that cannot be read, each with its basename and the error
+    /// category only. A blocked outbox sends nothing, and every live capture waits in a new spill
+    /// file until the file is fixed or removed. For `cairn doctor`.
+    pub fn blocked(&self) -> Vec<String> {
+        self.waiting().1
     }
 
     fn health_path(&self) -> PathBuf {
@@ -751,7 +801,9 @@ impl Outbox {
                 Err(error) => {
                     self.failure(&error);
                     match error {
-                        Error::Status { status: 401, .. } => break,
+                        Error::Status {
+                            status: 401 | 403, ..
+                        } => break,
                         error if retryable(&error) => {
                             if !budget::network(Duration::from_millis(20)).is_zero() {
                                 failed = Some((
@@ -857,7 +909,7 @@ mod tests {
     #[test]
     fn a_busy_lock_spills_the_event_and_the_pending_checks_see_it() {
         let (outbox, dir) = outbox_in("spill");
-        let _holder = outbox.lock(Duration::ZERO).unwrap();
+        let holder = outbox.lock(Duration::ZERO).unwrap();
         let started = Instant::now();
         let result = outbox.enqueue(
             "hk_a",
@@ -869,6 +921,7 @@ mod tests {
         assert!(started.elapsed() >= ENQUEUE_FLOOR);
         assert!(outbox.read().unwrap().events.is_empty());
         assert_eq!(outbox.spills().unwrap().len(), 1);
+        drop(holder);
         assert!(outbox.pending_session("s1"));
         assert!(!outbox.pending_close(Some("s1")));
         outbox
@@ -1192,6 +1245,167 @@ mod tests {
         enqueue_one(&nested, "end_1", "s1", true);
         assert!(nested.path.exists());
         assert_eq!(ids(&nested.closes_side()), ["end_1"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ---- Batch 14: fixes for the batch 13 review ----
+
+    const TORN: &str = r#"{"version":3,"origin":"http://127.0.0.1:1","dev"#;
+
+    #[test]
+    fn a_pending_check_counts_a_busy_lock_as_pending_and_frees_both_locks() {
+        // A fold runs under the capture lock (or the closes lock): the files can look empty
+        // between its steps, so the check must not trust a read taken while either is held.
+        let (outbox, dir) = outbox_in("pending-lock");
+        assert!(!outbox.pending_session("s1"), "nothing waits, no lock held");
+        assert!(!outbox.pending_close(None));
+        drop(outbox.lock_both(Duration::ZERO).unwrap());
+        let fold = outbox.lock(Duration::ZERO).unwrap();
+        assert!(outbox.pending_session("s1"), "capture lock busy");
+        assert!(outbox.pending_close(Some("s1")));
+        drop(fold);
+        let fold = outbox.closes_side().lock(Duration::ZERO).unwrap();
+        assert!(outbox.pending_session("s1"), "closes lock busy");
+        assert!(outbox.pending_close(None));
+        drop(fold);
+        assert!(!outbox.pending_session("s1"));
+        drop(outbox.lock_both(Duration::ZERO).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_spill_that_cannot_be_read_does_not_hide_the_readable_ones() {
+        let (outbox, dir) = outbox_in("blocked-count");
+        let torn = dir.join(format!("outbox.json{SPILL}{:020}-1.json", 1));
+        fs::write(&torn, TORN).unwrap();
+        for (at, id) in [(2, "x"), (3, "y")] {
+            let spill = dir.join(format!("outbox.json{SPILL}{at:020}-{at}.json"));
+            queue_file(&spill, &outbox.device, vec![at_stamp(at, id)]);
+        }
+        assert_eq!(outbox.health().unwrap().0, 2, "the readable spills count");
+        assert_eq!(outbox.waiting().1.len(), 1, "the torn one is a problem");
+        assert!(outbox.waiting().1[0].contains("outbox.json.spill."));
+        assert!(torn.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn at_stamp(queued_at: u64, id: &str) -> Pending {
+        at(queued_at, pending(id, "s", false))
+    }
+
+    #[test]
+    fn an_unreadable_file_is_named_but_never_quoted() {
+        let (outbox, dir) = outbox_in("no-quote");
+        let origin = &outbox.origin;
+        let device = &outbox.device;
+        let bad_number = format!(
+            r#"{{"version":3,"origin":"{origin}","device":"{device}","events":[{{"event_id":"a","body":{{}},"attempts":"SENTINEL_FIELD","last_error":null}}]}}"#
+        );
+        let bad_variant = format!(
+            r#"{{"version":4,"origin":"{origin}","device":"{device}","events":[{{"event_id":"a","body":{{}},"attempts":0,"last_error":null,"path":"SENTINEL_VARIANT"}}]}}"#
+        );
+        for (name, text, sentinel) in [
+            ("outbox.json", bad_number, "SENTINEL_FIELD"),
+            ("outbox.json.closes.json", bad_variant, "SENTINEL_VARIANT"),
+            (
+                "outbox.json.spill.1.json",
+                "{\"x\": SENTINEL_SYNTAX}".into(),
+                "SENTINEL_SYNTAX",
+            ),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, text).unwrap();
+            let Loaded::Unreadable(message) = outbox.load(&path) else {
+                panic!("{name} should be unreadable");
+            };
+            assert!(!message.contains(sentinel), "{message}");
+            assert!(message.contains(name), "the basename: {message}");
+            assert!(
+                message.contains("line") && message.contains("column"),
+                "{message}"
+            );
+            assert!(
+                !message.contains(dir.to_str().unwrap()),
+                "no directory: {message}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_spill_name_is_matched_on_its_bytes_not_on_a_lossy_copy() {
+        use std::os::unix::ffi::OsStrExt;
+        let prefix = OsStr::from_bytes(b"outbox\xff.json.spill.");
+        let named = |bytes: &[u8]| is_spill(OsStr::from_bytes(bytes), prefix);
+        assert!(named(
+            b"outbox\xff.json.spill.00000000000000000001-1-0.json"
+        ));
+        assert!(!named(
+            b"outbox\xfe.json.spill.00000000000000000001-1-0.json"
+        ));
+        assert!(!named(
+            b"outbox\xff.json.spill.00000000000000000001-1-0.json.tmp"
+        ));
+        assert!(!named(b"outbox\xff.json"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_target_whose_name_is_not_utf8_still_finds_its_own_spills() {
+        use std::os::unix::ffi::OsStrExt;
+        let (outbox, dir) = outbox_in("non-utf8");
+        let outbox = Outbox {
+            path: dir.join(OsStr::from_bytes(b"outbox\xff.json")),
+            ..outbox
+        };
+        if let Err(message) = outbox.spill(pending("hk_a", "s1", false)) {
+            // APFS refuses a name that is not UTF-8 (EILSEQ); Linux filesystems take it.
+            assert!(message.contains("os error 92"), "{message}");
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+        assert_eq!(outbox.spills().unwrap().len(), 1, "the spill is found");
+        assert!(outbox.pending_session("s1"), "an online end would queue");
+        assert_eq!(outbox.health().unwrap().0, 1, "and the depth counts it");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_main_file_stays_selected_and_only_a_foreign_one_gives_way() {
+        use std::os::unix::fs::PermissionsExt;
+        let (outbox, dir) = outbox_in("open-main");
+        let config = Config::new(&outbox.origin, "cdt_testtoken1234567890").unwrap();
+        let mine = |dir: &Path| Outbox::open(&config, dir).unwrap().path;
+        let device = Outbox::open(&config, &dir).unwrap().device;
+        let main = dir.join("outbox.json");
+        let origin = config.url.clone();
+        queue_file(&main, &device, vec![at_stamp(1, "a")]);
+        assert_eq!(mine(&dir), main, "readable and ours");
+        fs::write(&main, "not a queue").unwrap();
+        assert_eq!(
+            mine(&dir),
+            main,
+            "a file that is no queue is not a reason to switch"
+        );
+        fs::write(&main, TORN).unwrap();
+        assert_eq!(mine(&dir), main);
+        queue_file(&main, &device, vec![at_stamp(1, "a")]);
+        fs::set_permissions(&main, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&main).is_ok() {
+            return; // root reads anything
+        }
+        assert_eq!(mine(&dir), main, "unreadable: fail closed on main");
+        fs::set_permissions(&main, fs::Permissions::from_mode(0o600)).unwrap();
+        let foreign = Queue {
+            version: CAPTURE_VERSION,
+            origin,
+            device: "e".repeat(32),
+            events: Vec::new(),
+        };
+        write_private(&main, &serde_json::to_vec(&foreign).unwrap()).unwrap();
+        assert_eq!(mine(&dir), dir.join(format!("outbox.{device}.json")));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -3319,8 +3319,9 @@ fn outbox_cap_and_disk_errors_keep_bytes() {
 
 #[test]
 fn a_held_outbox_lock_is_survived_without_losing_or_inventing_events() {
-    // Locked from outside for the whole hook (a stuck process): a delivered capture replays
-    // nothing and leaves the queue as it was.
+    // Locked from outside for the whole hook (a stuck process): a fold in flight could hide a
+    // queued close, so a busy lock counts as pending work. The capture is kept in a spill file,
+    // not sent and not lost, and the queue stays as it was; the next hook delivers it all.
     let server = fake();
     let env = Env::new("hook-lock", &server.url);
     write_outbox(
@@ -3337,9 +3338,22 @@ fn a_held_outbox_lock_is_survived_without_losing_or_inventing_events() {
         .open(env.home.join("cairn/outbox.json.lock"))
         .unwrap();
     lock.try_lock().unwrap();
-    env.prompt("s1", "delivered anyway");
-    assert_eq!(server.observed().len(), 1, "delivered, nothing replayed");
+    env.prompt("s1", "held back");
+    assert_eq!(server.observed().len(), 0, "kept, nothing sent or replayed");
     assert_eq!(std::fs::read(env.outbox()).unwrap(), before);
+    assert_eq!(spill_files(&env.outbox()).len(), 1, "the capture is kept");
+    drop(lock);
+    env.prompt("s1", "the lock is free");
+    assert!(
+        kept_ids(&env.outbox()).is_empty(),
+        "{:?}",
+        kept_ids(&env.outbox())
+    );
+    assert_eq!(
+        server.observed().len(),
+        3,
+        "the new capture, the waiting one and the kept one"
+    );
 
     // Locked and offline: the capture goes to a spill file beside the outbox.
     let down = fake_with(|_, _| (503, "{}".to_owned()));
@@ -10435,4 +10449,185 @@ fn a_busy_closes_lock_stops_the_replay_and_frees_the_capture_lock() {
     drop(holder);
     env.prompt("trigger", "the closes lock is free");
     assert!(sent_events(&server, before).contains(&"close s1".to_owned()));
+}
+
+// ---- Batch 14: fixes for the batch 13 review ----
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_main_queue_keeps_the_device_on_main_so_a_close_waits_behind_its_capture() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = fake();
+    let env = Env::new("b14-unreadable-main", &server.url);
+    let outbox = env.outbox();
+    env.edit("s1", "src/a.rs", "work");
+    write_queue(
+        &outbox,
+        &server.url,
+        3,
+        vec![queued_event("A", "s1", 50, false)],
+    );
+    std::fs::set_permissions(&outbox, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&outbox).is_ok() {
+        return; // root reads anything
+    }
+    let output = env.run("SessionEnd", &env.payload("s1", json!({})));
+    let alternative = outbox.with_file_name(format!("outbox.{}.json", device_of(TOKEN)));
+    assert!(
+        server.to("end").is_empty(),
+        "the close went ahead of A: {}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("outbox.json"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!alternative.exists(), "the device stayed on main");
+    assert_eq!(queued_ids(&closes_of(&outbox)).len(), 1, "the close waits");
+    std::fs::set_permissions(&outbox, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let before = server.requests().len();
+    for turn in 0..5 {
+        if kept_ids(&outbox).is_empty() {
+            break;
+        }
+        env.prompt("t", &format!("drain {turn}"));
+    }
+    assert!(kept_ids(&outbox).is_empty(), "{:?}", kept_ids(&outbox));
+    let sent = sent_events(&server, before);
+    let at = |id: &str| sent.iter().position(|sent| sent == id).unwrap();
+    assert!(at("A") < at("close s1"), "{sent:?}");
+}
+
+#[test]
+fn a_403_during_replay_stops_it_and_leaves_both_rows_pending() {
+    // A proxy that denies the whole replay must not make the events look delivered.
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/observe") || request.path.ends_with("/end") {
+            return (403, "{}".to_owned());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("b14-403-all", &server.url);
+    let outbox = env.outbox();
+    write_queue(
+        &outbox,
+        &server.url,
+        3,
+        vec![queued_event("S", "s1", 200, false)],
+    );
+    write_queue(
+        &closes_of(&outbox),
+        &server.url,
+        4,
+        vec![queued_event("E", "s1", 300, true)],
+    );
+    let before = server.requests().len();
+    env.prompt("trigger", "the proxy denies everything");
+    let sent = sent_events(&server, before);
+    assert!(!sent.contains(&"close s1".to_owned()), "{sent:?}");
+    assert_eq!(queued_ids(&outbox), ["S"], "the denied capture stays");
+    assert_eq!(
+        queued_ids(&closes_of(&outbox)),
+        ["E"],
+        "and so does the close"
+    );
+}
+
+#[test]
+fn a_403_on_the_capture_only_does_not_let_its_close_go_first() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/observe") && request.body["event_id"] == "S" {
+            return (403, "{}".to_owned());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("b14-403-capture", &server.url);
+    let outbox = env.outbox();
+    write_queue(
+        &outbox,
+        &server.url,
+        3,
+        vec![queued_event("S", "s1", 200, false)],
+    );
+    write_queue(
+        &closes_of(&outbox),
+        &server.url,
+        4,
+        vec![queued_event("E", "s1", 300, true)],
+    );
+    let before = server.requests().len();
+    env.prompt("trigger", "only S is denied");
+    let sent = sent_events(&server, before);
+    assert!(
+        !sent.contains(&"close s1".to_owned()),
+        "the close went ahead of S: {sent:?}"
+    );
+    assert_eq!(queued_ids(&outbox), ["S"]);
+    assert_eq!(queued_ids(&closes_of(&outbox)), ["E"]);
+}
+
+#[test]
+fn a_damaged_outbox_file_is_warned_about_without_quoting_its_content() {
+    let server = fake();
+    let env = Env::new("b14-no-quote", &server.url);
+    let outbox = env.outbox();
+    let mut capture = queued_event("D", "s1", 50, false);
+    capture["attempts"] = json!("SENTINEL_FIELD");
+    write_spill(&outbox, &server.url, 50, 7, capture);
+    let mut close = queued_event("E", "s1", 60, true);
+    close["path"] = json!("SENTINEL_VARIANT");
+    write_queue(&closes_of(&outbox), &server.url, 4, vec![close]);
+    let output = env.prompt("s1", "two damaged files");
+    let text = stderr(&output);
+    assert!(text.contains("outbox.json.spill."), "{text}");
+    assert!(text.contains("outbox.json.closes.json"), "{text}");
+    assert!(!text.contains("SENTINEL"), "{text}");
+}
+
+fn doctor_outbox_line(env: &Env) -> String {
+    let output = command(&env.home)
+        .env("CAIRN_CONFIG", env.config())
+        .current_dir(&env.repo)
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.lines()
+        .find(|line| line.split_whitespace().nth(1) == Some("outbox"))
+        .unwrap_or_else(|| panic!("no outbox line: {text}"))
+        .to_owned()
+}
+
+#[test]
+fn a_blocked_outbox_holds_live_captures_and_doctor_says_so_without_the_content() {
+    let server = fake();
+    let env = Env::new("b14-doctor", &server.url);
+    let outbox = env.outbox();
+    assert!(doctor_outbox_line(&env).starts_with("ok"), "no outbox yet");
+    let torn = outbox.with_file_name("outbox.json.spill.00000000000000000020-2.json");
+    std::fs::write(
+        &torn,
+        r#"{"version":3,"origin":"x","device":"y","events":[{"attempts":"SENTINEL_FIELD"}"#,
+    )
+    .unwrap();
+    // The check holds the live capture back: it is queued in a fresh spill, not sent.
+    let before = server.observed().len();
+    env.prompt("s1", "a blocked outbox");
+    assert_eq!(server.observed().len(), before, "no live capture was sent");
+    assert_eq!(
+        spill_files(&outbox).len(),
+        2,
+        "it waits beside the torn file"
+    );
+    let line = doctor_outbox_line(&env);
+    assert!(line.starts_with("warn"), "{line}");
+    assert!(
+        line.contains("outbox.json.spill.00000000000000000020-2.json"),
+        "{line}"
+    );
+    assert!(line.contains("live captures"), "{line}");
+    assert!(!line.contains("SENTINEL"), "{line}");
+    std::fs::remove_file(&torn).unwrap();
+    assert!(doctor_outbox_line(&env).starts_with("ok"));
 }
