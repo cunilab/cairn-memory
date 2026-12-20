@@ -9497,3 +9497,38 @@ fn a_killed_prompt_hook_does_not_use_up_the_session_brief() {
         "{reply:?}"
     );
 }
+
+#[test]
+fn parallel_sessions_on_a_slow_server_keep_every_capture() {
+    // Each hook's request is cut at the budget's network limit, so all of them reach the outbox
+    // lock at the deadline. A busy lock must not cost a capture.
+    const SESSIONS: usize = 24;
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/observe") {
+            thread::sleep(Duration::from_millis(2500));
+        }
+        default_reply(request)
+    });
+    let env = Arc::new(Env::new("parallel-slow", &server.url));
+    let handles: Vec<_> = (0..SESSIONS)
+        .map(|i| {
+            let env = env.clone();
+            thread::spawn(move || {
+                let mut cmd = command(&env.home);
+                cmd.current_dir(&env.repo)
+                    .env("CAIRN_TEST_RECALL_TIMEOUT_MS", "1200")
+                    .args(["hook", "UserPromptSubmit", "--agent", "claude", "--config"])
+                    .arg(env.config());
+                let payload = env.payload(
+                    &format!("p{i}"),
+                    json!({"prompt": format!("Prompt number {i}")}),
+                );
+                with_stdin(&mut cmd, &payload.to_string());
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    assert_eq!(queued_ids(&env.outbox()).len(), SESSIONS);
+}
