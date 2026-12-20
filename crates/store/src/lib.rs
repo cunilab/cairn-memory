@@ -188,6 +188,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0039_session_rule_recall",
         include_str!("../../../migrations/0039_session_rule_recall.sql"),
     ),
+    (
+        "0040_active_rule_created_idx",
+        include_str!("../../../migrations/0040_active_rule_created_idx.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on

@@ -1293,7 +1293,9 @@ impl Store {
         let shown = already_shown(&mut tx, person_id, session_id).await?.ids;
         if let Some(session_id) = session_id {
             sqlx::query(
-                "UPDATE sessions SET rule_recall_after = now()
+                // Ten seconds back: a rule whose save began before this brief and committed after
+                // its query has an older `created_at`. The session ledger drops any repeat.
+                "UPDATE sessions SET rule_recall_after = now() - interval '10 seconds'
                  WHERE person_id = $1 AND session_id = $2 AND rule_recall_after IS NULL",
             )
             .bind(person_id)
@@ -1433,6 +1435,23 @@ impl Store {
         session_id: &str,
         context: &WorkContext,
     ) -> Result<String> {
+        // Nothing can be pending without a cursor, or without a newer rule: answer before the
+        // transaction and the per-person lock. `memories_active_rule_created_idx` serves this probe.
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sessions s
+                             WHERE s.person_id = $1 AND s.session_id = $2
+                               AND s.rule_recall_after IS NOT NULL
+                               AND EXISTS (SELECT 1 FROM memories m
+                                            WHERE m.kind = 'rule' AND m.status = 'active'
+                                              AND m.created_at > s.rule_recall_after))",
+        )
+        .bind(person_id)
+        .bind(session_id)
+        .fetch_one(&self.pool)
+        .await?;
+        if !pending {
+            return Ok(String::new());
+        }
         let mut tx = self.pool.begin().await?;
         let session = Some(session_id);
         let shown = already_shown(&mut tx, person_id, session).await?;

@@ -5589,3 +5589,88 @@ async fn prompt_paraphrase_checks_a_second_candidate_after_a_title_mismatch() {
     }
     db.finish().await;
 }
+
+async fn session_row(db: &TestDb, person: &str, id: &str) {
+    sqlx::query("INSERT INTO sessions (person_id, session_id) VALUES ($1, $2)")
+        .bind(person)
+        .bind(id)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn new_rules_answers_without_the_person_lock_when_nothing_can_be_pending() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("new-rules-idle").await;
+    let work = WorkContext::default();
+    session_row(&db, &owner, "idle").await;
+    // Another request of this person holds the lock that serializes session pushes.
+    let mut holder = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':session_shown'), hashtext($1))")
+        .bind(&owner)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let ask = || async {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            store.new_rules(&owner, "idle", &work),
+        )
+        .await
+        .expect("new_rules waited for the person lock")
+        .unwrap()
+    };
+    // No brief, no cursor.
+    assert!(ask().await.is_empty());
+    // A cursor with no newer rule.
+    sqlx::query("UPDATE sessions SET rule_recall_after = now() WHERE session_id = 'idle'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(ask().await.is_empty());
+    holder.rollback().await.unwrap();
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_rule_saved_just_before_the_brief_still_reaches_the_session() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("new-rules-overlap").await;
+    let work = WorkContext::default();
+    session_row(&db, &owner, "reader").await;
+    store
+        .brief(&owner, &work, Some("reader"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    // The save began before the brief and committed after its query: its created_at is older.
+    let id = store
+        .save(&owner, rule("Kumquat crates stay sealed"), &work)
+        .await
+        .unwrap()
+        .id;
+    sqlx::query(
+        "UPDATE memories SET created_at = now() - interval '4 seconds' WHERE memory_id = $1",
+    )
+    .bind(&id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let card = store.new_rules(&owner, "reader", &work).await.unwrap();
+    assert!(card.contains(&id), "{card}");
+    // The ledger keeps it from coming back.
+    assert!(
+        store
+            .new_rules(&owner, "reader", &work)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.finish().await;
+}
