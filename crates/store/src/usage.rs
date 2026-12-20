@@ -9,9 +9,9 @@ use sqlx::{PgConnection, Postgres, Transaction};
 pub const RETRIEVAL_RETENTION_DAYS: i64 = 120;
 pub(crate) const SHOWN_RETENTION_DAYS: i64 = 7;
 pub(crate) const SESSION_PUSH_LIMIT: usize = 8;
-/// L2 automatic recall budget items (`source = 'brief'` deduplicates without consuming L2 slots).
+/// L2 automatic recall budget items (a brief source, `brief` or `brief_mcp`, deduplicates without consuming L2 slots).
 pub(crate) const SESSION_RECALL_BUDGET: &str = "SELECT memory_id AS id FROM session_shown
-      WHERE person_id = $1 AND session_id = $2 AND source <> 'brief'
+      WHERE person_id = $1 AND session_id = $2 AND source NOT IN ('brief', 'brief_mcp')
      UNION ALL
      SELECT skill_id AS id FROM session_skill_shown WHERE person_id = $1 AND session_id = $2";
 
@@ -19,7 +19,7 @@ pub(crate) const SESSION_RECALL_BUDGET: &str = "SELECT memory_id AS id FROM sess
 pub(crate) struct SessionShown {
     /// All memory and skill IDs already sent in this session (including brief), for deduplication.
     pub ids: Vec<String>,
-    /// Cards charged against `SESSION_PUSH_LIMIT` (excludes `source = 'brief'`).
+    /// Cards charged against `SESSION_PUSH_LIMIT` (excludes the brief sources).
     pub recall_count: usize,
 }
 
@@ -251,7 +251,7 @@ pub(crate) async fn already_shown(
     .execute(&mut **tx)
     .await?;
     let rows: Vec<(String, bool)> = sqlx::query_as(
-        "SELECT memory_id AS id, (source <> 'brief') AS counts_toward_budget
+        "SELECT memory_id AS id, (source NOT IN ('brief', 'brief_mcp')) AS counts_toward_budget
            FROM session_shown WHERE person_id = $1 AND session_id = $2
          UNION ALL
          SELECT skill_id AS id, true AS counts_toward_budget

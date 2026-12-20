@@ -2234,6 +2234,10 @@ fn grok_compact_arms_the_next_tool_result_once() {
     assert!(again.contains("BRIEF"), "{again}");
     assert_eq!(server.to("brief").len(), 3);
     assert_eq!(server.to("brief")[2].body["compact"], true);
+    assert!(
+        server.to("brief")[2].body["retry"].is_null(),
+        "a compaction restore is not a retry"
+    );
     assert!(injected(&grok_hook(&env, "PostToolUse", "g1", tool("t4"))).is_none());
 }
 
@@ -9576,6 +9580,14 @@ fn a_killed_prompt_hook_does_not_use_up_the_session_brief() {
     assert!(
         injected(&reply).is_some_and(|text| text.contains("BRIEF")),
         "{reply:?}"
+    );
+    let briefs = server.to("brief");
+    assert_eq!(briefs.len(), 2);
+    assert!(briefs[0].body["compact"].is_null() && briefs[0].body["retry"].is_null());
+    assert_eq!(
+        (&briefs[1].body["compact"], &briefs[1].body["retry"]),
+        (&json!(true), &json!(true)),
+        "the retry of a first brief says so"
     );
 }
 

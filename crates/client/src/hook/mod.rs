@@ -1147,6 +1147,10 @@ impl Hook<'_> {
         });
         if compact {
             body["compact"] = json!(true);
+            // The retry of a first brief; a server that predates the field ignores it.
+            if first {
+                body["retry"] = json!(true);
+            }
         }
         let reply = match self.post("/cairn-memory/session/brief", &body) {
             Ok(reply) => reply,

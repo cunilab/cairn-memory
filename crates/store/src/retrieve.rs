@@ -58,6 +58,22 @@ fn essential_order() -> String {
     )
 }
 
+/// The ledger source of a brief the MCP server delivered at `initialize`.
+const BRIEF_MCP_SOURCE: &str = "brief_mcp";
+
+/// Who asks for a brief. The server reads MCP from the client kind of the request; only the
+/// retry is a flag from the hook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BriefFrom {
+    /// A hook. With `compact` it repeats every card the session was shown.
+    Hook,
+    /// The MCP server: its cards are recorded as `brief_mcp`.
+    Mcp,
+    /// A hook asking again for a first brief that may not have reached its session: a compact
+    /// brief that leaves out the cards MCP delivered.
+    HookRetry,
+}
+
 /// A candidate with the inputs of the relevance gate.
 #[derive(Clone, Debug)]
 pub struct Candidate {
@@ -1278,6 +1294,26 @@ impl Store {
         budget: BriefBudget,
         compact: bool,
     ) -> Result<SessionBrief> {
+        self.brief_from(
+            person_id,
+            context,
+            session_id,
+            budget,
+            compact,
+            BriefFrom::Hook,
+        )
+        .await
+    }
+
+    pub async fn brief_from(
+        &self,
+        person_id: &str,
+        context: &WorkContext,
+        session_id: Option<&str>,
+        budget: BriefBudget,
+        compact: bool,
+        from: BriefFrom,
+    ) -> Result<SessionBrief> {
         let card = if compact {
             match session_id {
                 Some(id) => {
@@ -1303,8 +1339,22 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
+        // A retried first brief repeats what hooks reserved but never showed, not what MCP delivered.
+        let delivered_by_mcp: Vec<String> = match session_id {
+            Some(id) if from == BriefFrom::HookRetry => {
+                sqlx::query_scalar(
+                    "SELECT memory_id FROM session_shown
+                      WHERE person_id = $1 AND session_id = $2 AND source = 'brief_mcp'",
+                )
+                .bind(person_id)
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?
+            }
+            _ => Vec::new(),
+        };
         let (mut excluded, previously_shown) = if compact {
-            (Vec::new(), shown)
+            (delivered_by_mcp, shown)
         } else {
             (shown, Vec::new())
         };
@@ -1422,7 +1472,11 @@ impl Store {
             tx,
             person_id,
             session_id,
-            Lookup::Brief.as_str(),
+            if from == BriefFrom::Mcp {
+                BRIEF_MCP_SOURCE
+            } else {
+                Lookup::Brief.as_str()
+            },
             record_ids,
         )
         .await?;

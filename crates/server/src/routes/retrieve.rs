@@ -15,7 +15,7 @@ use cairn_core::retrieve::filter::Filter;
 use cairn_core::retrieve::graph::{Graph, GraphFilter};
 use cairn_core::retrieve::pack::{BUDGET_DEFAULT, Cards};
 use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, sentences, should_recall};
-use cairn_store::retrieve::RecallFacts;
+use cairn_store::retrieve::{BriefFrom, RecallFacts};
 use cairn_store::usage::Lookup;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -125,6 +125,9 @@ pub struct Brief {
     /// The host compacted the chat and is asking for the brief again.
     #[serde(default)]
     compact: bool,
+    /// A hook repeating a first brief that may not have reached its session (with `compact`).
+    #[serde(default)]
+    retry: bool,
 }
 
 #[derive(Deserialize)]
@@ -516,12 +519,17 @@ pub async fn brief(
     }
     let brief = state
         .store
-        .brief_for(
+        .brief_from(
             &account.person_id,
             &brief_context,
             session_id,
             budget,
             body.compact,
+            match kind {
+                Some(ClientKind::Mcp) => BriefFrom::Mcp,
+                Some(ClientKind::Hook) if body.retry && body.compact => BriefFrom::HookRetry,
+                _ => BriefFrom::Hook,
+            },
         )
         .await?;
     let hit = !brief.text.is_empty();

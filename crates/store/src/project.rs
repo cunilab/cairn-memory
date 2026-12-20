@@ -164,7 +164,7 @@ const NO_SESSION_ACTIVITY: &str = "NOT (
     s.context ? 'capture_project_id' OR s.pending_since IS NOT NULL OR s.distilled_at IS NOT NULL
     OR EXISTS (SELECT 1 FROM observations o WHERE o.person_id = s.person_id AND o.session_id = s.session_id)
     OR EXISTS (SELECT 1 FROM memory_sessions ms WHERE ms.person_id = s.person_id AND ms.session_id = s.session_id)
-    OR EXISTS (SELECT 1 FROM session_shown ss WHERE ss.person_id = s.person_id AND ss.session_id = s.session_id AND ss.source <> 'brief')
+    OR EXISTS (SELECT 1 FROM session_shown ss WHERE ss.person_id = s.person_id AND ss.session_id = s.session_id AND ss.source NOT IN ('brief', 'brief_mcp'))
     OR EXISTS (SELECT 1 FROM session_skill_shown ss WHERE ss.person_id = s.person_id AND ss.session_id = s.session_id)
 )";
 
