@@ -55,7 +55,7 @@ A line in the agent's final message, `Dead end: what - why`. Distill stores it i
 
 ### Replaced handoff
 
-The handoff a different session wrote after this session started, when this session's handoff replaces it. The new handoff keeps `replaced_handoff` with that id and task, at most 100 characters, and names it in `detail`. The brief card adds `Another session also left a handoff: <task> (<id>)` inside the L1 budget. The summary stays the same. This session's own checkpoint, a handoff older than this session, and a handoff with the same identity store no pointer. That one stays the one row. The replaced row stays superseded and opens by id. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+The handoff a different session wrote after this session started, when this session's handoff replaces it. The new handoff keeps `replaced_handoff` with that id and task, at most 100 characters, and names it in `detail`. The brief card adds `Another session also left a handoff: <task> (<id>)` inside the Now budget. The summary stays the same. This session's own checkpoint, a handoff older than this session, and a handoff with the same identity store no pointer. That one stays the one row. The replaced row stays superseded and opens by id. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
 
 ### Evidence
 
@@ -171,7 +171,7 @@ The usual trust label for a verified record without enough helpful feedback or r
 
 ### Proven
 
-Trust earned through at least two helpful votes or a proof count of at least three from exact repeat saves. Inside each one-liner group, proven records come first, then the newest. L1 groups are status, preferences and other re-learned kinds. Unpinned rules have their own group after L1.
+Trust earned through at least two helpful votes or a proof count of at least three from exact repeat saves. Inside each one-liner group, proven records come first, then the newest. Now groups include status, preferences and other re-learned kinds. Unpinned rules have their own group after Now.
 
 ### Re-learned
 
@@ -225,27 +225,27 @@ Delivery of relevant stored knowledge to an agent. Recall can arrive on the firs
 
 ### Session brief
 
-Opening context supplied to a supported agent. Pins (L0) lead. L1 shows the latest eligible current status with its ID and summary, then the checkout handoff, preferences and re-learned memories. Up to 4,096 bytes of eligible unpinned rules follow L1. Proven records come first in each group, then the newest. MCP shows `{id, title}` entries and hooks show titles. The total ceiling is 5,896 bytes. Older clients keep rules in L1 and receive up to 1,800 or 1,200 bytes. Text is cut at a word boundary with `...`. A hidden project list feeds name recall and is not injected. After compaction the host receives the [restored brief](#restored-brief) once.
+Opening context supplied to a supported agent. Always gives eligible pins first priority within capacity. Now shows the latest eligible current status with its ID and summary, then the checkout handoff, preferences and re-learned memories. Up to 4,096 bytes of eligible unpinned rules follow Now. Proven records come first in each group, then the newest. MCP shows `{id, title}` entries and hooks show titles. The total ceiling is 5,896 bytes. Older clients keep rules in Now and receive up to 1,800 or 1,200 bytes. Text is cut at a word boundary with `...`. A hidden project list feeds name recall and is not injected. After compaction the host receives the [restored brief](#restored-brief) once.
 
-### L0 Identity
+### Always
 
 Personal and current-project pins, the first part of the brief. They are split evenly between both scopes with spillover and ordered oldest first within each.
 
-### L1 Essential
+### Now
 
-The second part of the brief shows the latest eligible current status with its ID and summary, then the checkout handoff and one-line titles for preferences and re-learned memories (saved at least three times). Those one-line titles list proven records first, then the newest. When that handoff replaced another session's later handoff, the card adds one line, `Another session also left a handoff: <task> (<id>)`, inside the same budget. Plain project decisions and gotchas are not in this list. The overflow line counts both L1 items and unpinned rules that did not fit.
+The second part of the brief shows the latest eligible current status with its ID and summary, then the checkout handoff and one-line titles for preferences and re-learned memories (saved at least three times). Those one-line titles list proven records first, then the newest. When that handoff replaced another session's later handoff, the card adds one line, `Another session also left a handoff: <task> (<id>)`, inside the same budget. Plain project decisions and gotchas are not in this list. The overflow line counts both Now items and unpinned rules that did not fit.
 
-### L2 Contextual
+### Here
 
 Cards delivered when relevant to a file, command, failure, or prompt. A session ledger limits repeat delivery and counts cards against the session budget. A command warning does not block the failure card for that memory. The failure card is once per error. Each memory on a note shows its id after its title. Each of these notes ends with the line `(end of Cairn notes)` inside its 300 bytes. A line break in the memory text becomes a space.
 
-### L3 Search
+### Search
 
 Explicit search, such as an agent calling `memory_search` or a person running `cairn search`.
 
 ### Pin
 
-An owned personal or project memory selected to lead eligible briefs in L0. [Pin management](users/memory/pins.md#pin-management)
+An owned personal or project memory selected to lead eligible briefs in Always. [Pin management](users/memory/pins.md#pin-management)
 
 ### Card
 
@@ -303,7 +303,7 @@ A lifecycle boundary, such as a stop event or pre-compaction, at which Cairn can
 
 ### Restored brief
 
-The brief a host receives once after it compacts the chat. It brings back eligible pins, essentials and rules the session already saw. It starts with "Restored after compaction." When the session has observations, the handoff summary follows, then up to five project paths (`Files: a, b, +N more`). The card is built from those observations and does not wait for distillation. The label and the card add at most 600 bytes. L0, L1 and the rules block keep their budgets. If distill has already saved this session's handoff, that handoff is left out of L1 and the card is shown instead. Grok sends no compact `SessionStart`. `PreCompact` arms this brief, the flag survives the compact process's `SessionEnd`, and the next tool result in that session delivers it once, in the same process or after a resume. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
+The brief a host receives once after it compacts the chat. It brings back eligible pins, essentials and rules the session already saw. It starts with "Restored after compaction." When the session has observations, the handoff summary follows, then up to five project paths (`Files: a, b, +N more`). The card is built from those observations and does not wait for distillation. The label and the card add at most 600 bytes. Always, Now and the rules block keep their budgets. If distill has already saved this session's handoff, that handoff is left out of Now and the card is shown instead. Grok sends no compact `SessionStart`. `PreCompact` arms this brief, the flag survives the compact process's `SessionEnd`, and the next tool result in that session delivers it once, in the same process or after a resume. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
 
 ### Job
 
