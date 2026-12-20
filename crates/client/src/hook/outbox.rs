@@ -91,15 +91,6 @@ fn cap(queue: &mut Queue) -> usize {
     dropped
 }
 
-/// Removes every file; `false` when one stays. A file already gone is fine.
-fn remove_all(files: Vec<PathBuf>) -> bool {
-    files.into_iter().fold(true, |clean, file| {
-        let gone =
-            fs::remove_file(file).is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound);
-        clean && !gone
-    })
-}
-
 pub struct Outbox {
     path: PathBuf,
     origin: String,
@@ -126,6 +117,24 @@ impl Outbox {
                 device: device.clone(),
             })
             .find(|outbox| outbox.read().is_some())
+    }
+
+    /// Removes every file; `false` when one stays, with a warning that names it and the OS
+    /// error but nothing of the request. A file already gone is fine.
+    fn remove_all(&self, files: Vec<PathBuf>) -> bool {
+        files.into_iter().fold(true, |clean, file| {
+            let stays = fs::remove_file(&file).is_err_and(|error| {
+                let gone = error.kind() == std::io::ErrorKind::NotFound;
+                if !gone {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    eprintln!(
+                        "cairn hook: cannot remove outbox file {name} ({error}); it blocks the replay until it is gone"
+                    );
+                }
+                !gone
+            });
+            clean && !stays
+        })
     }
 
     /// The queue on disk; an absent file is an empty queue; `None` when it is not ours.
@@ -203,9 +212,33 @@ impl Outbox {
         write_private(&self.path, &body).map_err(|error| format!("cannot write outbox: {error}"))
     }
 
-    /// Appends one event. Under the lock the spill files that are ours are folded in first, and
-    /// the whole set is cut to 256, oldest first. `Ok(dropped)` counts those.
+    /// Appends one event. Replay sends this file before the one beside it, so the event goes to
+    /// the last of the two that already holds work of its session (a close never overtakes its
+    /// capture, a capture never overtakes a close, and an unrelated full queue loses nothing).
     pub fn enqueue(
+        &self,
+        event_id: &str,
+        body: &Value,
+        error: &Error,
+        path: Option<Close>,
+    ) -> Result<usize, String> {
+        let beside = self.beside().filter(|beside| {
+            body["session_id"].as_str().is_some_and(|session| {
+                beside
+                    .queued()
+                    .is_some_and(|events| events.iter().any(|e| e.body["session_id"] == session))
+            })
+        });
+        beside
+            .as_ref()
+            .unwrap_or(self)
+            .enqueue_here(event_id, body, error, path)
+    }
+
+    /// Under the lock the spill files that are ours are folded in first, then the event is added
+    /// unless the folded set holds it, and the whole set is cut to 256, oldest first.
+    /// `Ok(dropped)` counts those.
+    fn enqueue_here(
         &self,
         event_id: &str,
         body: &Value,
@@ -228,23 +261,27 @@ impl Outbox {
         let mut queue = self
             .read()
             .ok_or("outbox is bound to another server or device")?;
+        let folded = self.fold(&mut queue);
+        // After the fold: a spilled copy of this event must count once, not twice, against the cap.
         if queue
             .events
             .iter()
             .any(|pending| pending.event_id == event_id)
         {
-            return Ok(0);
-        }
-        let folded = self.fold(&mut queue);
-        pending.queued_at = now_nanos();
-        queue.events.push(pending);
-        if path.is_some() {
-            queue.version = CLOSE_VERSION;
+            if folded.is_empty() {
+                return Ok(0);
+            }
+        } else {
+            pending.queued_at = now_nanos();
+            queue.events.push(pending);
+            if path.is_some() {
+                queue.version = CLOSE_VERSION;
+            }
         }
         let dropped = cap(&mut queue);
         self.write(&queue)?;
         // A file that stays is skipped by the next fold, and replay waits until it is gone.
-        remove_all(folded);
+        self.remove_all(folded);
         Ok(dropped)
     }
 
@@ -365,7 +402,7 @@ impl Outbox {
         if dropped > 0 {
             eprintln!("cairn hook: outbox full; dropped {dropped} oldest request(s)");
         }
-        remove_all(files)
+        self.remove_all(files)
     }
 
     /// The file a 0.1.20 binary queues in when this one holds a close (`None` when this is it).
@@ -416,7 +453,7 @@ impl Outbox {
 
     pub fn health(&self) -> Option<(usize, Option<HookError>)> {
         let _lock = self.lock(LOCK_WAIT).ok()?;
-        let depth = self.queued()?.len();
+        let depth = self.waiting()?.len();
         let error = fs::read(self.health_path())
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -726,6 +763,44 @@ mod tests {
         assert_eq!(ids[CAP - 1], format!("new_{CAP:03}"));
         assert_eq!(outbox.read().unwrap().events.len(), CAP);
         assert!(outbox.spills().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_event_that_is_both_spilled_and_enqueued_counts_once_against_the_cap() {
+        // The spill landed, the process died before remembering its hash, and the hook runs the
+        // same event again with the lock free: 255 distinct events plus X is 256, not 257.
+        let (outbox, dir) = outbox_in("dup-cap");
+        let old: Vec<Pending> = (0..CAP as u64 - 1)
+            .map(|i| at(1000 + i, pending(&format!("old_{i:03}"), "s", false)))
+            .collect();
+        queue_file(&outbox.path, &outbox.device, old);
+        outbox.spill(pending("hk_x", "s", false)).unwrap();
+        let again = |id: &str| {
+            outbox
+                .enqueue(
+                    id,
+                    &serde_json::json!({}),
+                    &Error::Request("x".into()),
+                    None,
+                )
+                .unwrap()
+        };
+        assert_eq!(again("hk_x"), 0, "X counts once");
+        let queue = outbox.read().unwrap();
+        assert_eq!(queue.events.len(), CAP);
+        assert_eq!(
+            queue.events[0].event_id, "old_000",
+            "no unique capture lost"
+        );
+        assert_eq!(
+            queue.events.iter().filter(|e| e.event_id == "hk_x").count(),
+            1
+        );
+        assert!(outbox.spills().is_empty(), "the fold is still cleaned up");
+        assert_eq!(again("hk_x"), 0, "a third time changes nothing");
+        assert_eq!(again("hk_y"), 1, "a new event still drops the oldest");
+        assert_eq!(outbox.read().unwrap().events[0].event_id, "old_001");
         let _ = fs::remove_dir_all(&dir);
     }
 
