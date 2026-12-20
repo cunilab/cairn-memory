@@ -95,6 +95,7 @@ fn library_guard_requires_project_context_for_short_names() {
         "Check the repo 'main' after merging.",
         "Check the repository \"main\" after merging.",
         "Check the repository: ‘Ivy’ before release.",
+        "Check project `main` before release.",
         "The target is LongerName.",
     ] {
         assert!(library_guard(text, &names).is_err(), "{text}");

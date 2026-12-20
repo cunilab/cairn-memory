@@ -85,7 +85,7 @@ pub fn library_guard(text: &str, project_names: &[String]) -> Result<(), String>
 fn qualified_short_name(prefix: &str, before: Option<char>, after: Option<char>) -> bool {
     let line = prefix.rsplit(['\n', '\r']).next().unwrap_or_default();
     let head = match before {
-        Some(open @ ('\'' | '"' | '‘' | '“')) => {
+        Some(open @ ('\'' | '"' | '`' | '‘' | '“')) => {
             let close = match open {
                 '‘' => '’',
                 '“' => '”',
