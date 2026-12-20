@@ -3369,15 +3369,20 @@ fn a_held_outbox_lock_is_survived_without_losing_or_inventing_events() {
     assert_eq!(server.observed().len(), 1, "delivered, nothing replayed");
     assert_eq!(std::fs::read(env.outbox()).unwrap(), before);
 
-    // Locked and offline: the capture cannot be retained and the hook says so.
+    // Locked and offline: the capture goes to a spill file beside the outbox.
     let down = fake_with(|_, _| (503, "{}".to_owned()));
     let env = Env::new("hook-lock-down", &down.url);
     std::fs::create_dir_all(env.home.join("cairn")).unwrap();
     let lock = std::fs::File::create(env.home.join("cairn/outbox.json.lock")).unwrap();
     lock.try_lock().unwrap();
     let output = env.prompt("s1", "cannot be kept");
-    assert!(stderr(&output).contains("busy"), "{}", stderr(&output));
+    assert!(
+        !stderr(&output).contains("not retained"),
+        "{}",
+        stderr(&output)
+    );
     assert!(!env.outbox().exists());
+    assert_eq!(spill_files(&env.outbox()).len(), 1);
 }
 
 #[test]
@@ -9609,11 +9614,53 @@ fn a_second_brief_eligible_hook_of_the_session_does_not_wait_for_the_brief_lock(
     assert_eq!(server.to("brief").len(), 1, "one brief request so far");
 }
 
-#[test]
-fn parallel_sessions_on_a_slow_server_keep_every_capture() {
+/// Every event the outbox keeps: the queue file and the spill files beside it.
+fn kept_ids(outbox: &Path) -> Vec<String> {
+    let mut ids = if outbox.exists() {
+        queued_ids(outbox)
+    } else {
+        Vec::new()
+    };
+    ids.extend(spill_files(outbox).iter().flat_map(|file| queued_ids(file)));
+    ids
+}
+
+fn spill_files(outbox: &Path) -> Vec<PathBuf> {
+    let prefix = format!("{}.spill.", outbox.file_name().unwrap().to_str().unwrap());
+    let mut files: Vec<PathBuf> = std::fs::read_dir(outbox.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name.starts_with(&prefix) && name.ends_with(".json")
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// A spill file as a hook writes it: one event, stamped with the time it was queued.
+fn write_spill(outbox: &Path, origin: &str, at: u64, pid: u32, event: Value) -> PathBuf {
+    let version = if event.get("path").is_some() { 4 } else { 3 };
+    let path = outbox.with_file_name(format!("outbox.json.spill.{at:020}-{pid}.json"));
+    let queue = json!({"version": version, "origin": origin, "device": device_of(TOKEN), "events": [event]});
+    std::fs::write(&path, queue.to_string()).unwrap();
+    path
+}
+
+fn queued_event(id: &str, session: &str, at: u64, close: bool) -> Value {
+    let mut event = json!({"event_id": id, "attempts": 0, "last_error": null, "queued_at": at,
+        "body": {"event_id": id, "session_id": session, "kind": "prompt", "content": id, "context": {}}});
+    if close {
+        event["path"] = json!("/cairn-memory/session/end");
+    }
+    event
+}
+
+fn run_parallel_slow_sessions(sessions: usize) {
     // Each hook's request is cut at the budget's network limit, so all of them reach the outbox
     // lock at the deadline. A busy lock must not cost a capture.
-    const SESSIONS: usize = 24;
     let server = fake_with(|_, request| {
         if request.path.ends_with("/observe") {
             thread::sleep(Duration::from_millis(2500));
@@ -9621,7 +9668,7 @@ fn parallel_sessions_on_a_slow_server_keep_every_capture() {
         default_reply(request)
     });
     let env = Arc::new(Env::new("parallel-slow", &server.url));
-    let handles: Vec<_> = (0..SESSIONS)
+    let handles: Vec<_> = (0..sessions)
         .map(|i| {
             let env = env.clone();
             thread::spawn(move || {
@@ -9641,5 +9688,152 @@ fn parallel_sessions_on_a_slow_server_keep_every_capture() {
     for handle in handles {
         handle.join().unwrap();
     }
-    assert_eq!(queued_ids(&env.outbox()).len(), SESSIONS);
+    let ids = kept_ids(&env.outbox());
+    assert_eq!(ids.len(), sessions, "{ids:?}");
+    assert_eq!(
+        ids.iter().collect::<std::collections::HashSet<_>>().len(),
+        sessions,
+        "every capture kept exactly once"
+    );
+}
+
+#[test]
+fn parallel_sessions_on_a_slow_server_keep_every_capture() {
+    run_parallel_slow_sessions(24);
+}
+
+#[test]
+fn twice_as_many_parallel_sessions_on_a_slow_server_keep_every_capture() {
+    run_parallel_slow_sessions(48);
+}
+
+#[test]
+fn a_lock_held_past_the_floor_spills_the_capture_and_a_later_hook_replays_it() {
+    let healthy = Arc::new(AtomicBool::new(false));
+    let gate = healthy.clone();
+    let server = fake_with(move |_, request| {
+        if request.path.ends_with("/observe") && !gate.load(Ordering::Relaxed) {
+            return (503, "{}".to_owned());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("spill-busy", &server.url);
+    let holder = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(env.home.join("cairn").join("outbox.json.lock"))
+        .unwrap();
+    holder.lock().unwrap();
+    let output = env.prompt("s1", "while the lock is held");
+    assert!(
+        !stderr(&output).contains("not retained"),
+        "{}",
+        stderr(&output)
+    );
+    let spilled = spill_files(&env.outbox());
+    assert_eq!(spilled.len(), 1, "{}", stderr(&output));
+    let id = queued_ids(&spilled[0]).remove(0);
+    drop(holder);
+
+    healthy.store(true, Ordering::Relaxed);
+    let refused = server.observed().len();
+    env.prompt("s2", "the lock is free again");
+    let sent: Vec<String> = server.observed()[refused..]
+        .iter()
+        .map(|body| body["event_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        sent.iter().filter(|sent| **sent == id).count(),
+        1,
+        "{sent:?}"
+    );
+    assert!(kept_ids(&env.outbox()).is_empty());
+    assert!(spill_files(&env.outbox()).is_empty());
+}
+
+#[test]
+fn replay_follows_queue_order_across_the_outbox_spill_files_and_the_file_beside_it() {
+    let server = fake();
+    let env = Env::new("spill-order", &server.url);
+    let outbox = env.outbox();
+    let origin = server.url.as_str();
+    // Queue order by time: Z, A, B, close, then the 0.1.20 file's D. Z and B sit in spill files,
+    // and a second copy of A stands for a spill that replay folded in before it was removed.
+    std::fs::write(
+        &outbox,
+        json!({"version": 4, "origin": origin, "device": device_of(TOKEN), "events": [
+            queued_event("A", "s1", 100, false),
+            queued_event("K", "s1", 300, true),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    write_spill(&outbox, origin, 200, 7, queued_event("B", "s1", 200, false));
+    write_spill(&outbox, origin, 50, 8, queued_event("Z", "s2", 50, false));
+    write_spill(&outbox, origin, 150, 9, queued_event("A", "s1", 100, false));
+    std::fs::write(
+        outbox.with_file_name(format!("outbox.{}.json", device_of(TOKEN))),
+        json!({"version": 3, "origin": origin, "device": device_of(TOKEN), "events": [queued_event("D", "s1", 0, false)]}).to_string(),
+    )
+    .unwrap();
+    env.prompt("trigger", "send everything queued");
+    let sent: Vec<String> = server
+        .requests()
+        .iter()
+        .filter(|request| request.path.ends_with("/observe") || request.path.ends_with("/end"))
+        .map(|request| {
+            if request.path.ends_with("/end") {
+                format!("close {}", request.body["session_id"].as_str().unwrap())
+            } else {
+                request.body["event_id"].as_str().unwrap().to_owned()
+            }
+        })
+        .collect();
+    assert_eq!(&sent[1..], ["Z", "A", "B", "close s1", "D"], "{sent:?}");
+    assert!(kept_ids(&outbox).is_empty());
+    assert!(spill_files(&outbox).is_empty());
+}
+
+#[test]
+fn a_half_written_or_foreign_spill_is_skipped_kept_and_not_retried_in_a_loop() {
+    let server = fake();
+    let env = Env::new("spill-broken", &server.url);
+    let outbox = env.outbox();
+    write_spill(
+        &outbox,
+        &server.url,
+        10,
+        1,
+        queued_event("GOOD", "s1", 10, false),
+    );
+    let torn = outbox.with_file_name("outbox.json.spill.00000000000000000020-2.json");
+    std::fs::write(&torn, r#"{"version":3,"origin":"http://127.0.0.1:1","dev"#).unwrap();
+    let foreign = write_spill(
+        &outbox,
+        "http://other.example",
+        30,
+        3,
+        queued_event("FOREIGN", "s1", 30, false),
+    );
+    let partial = outbox.with_file_name("outbox.json.spill.00000000000000000040-4.json.tmp");
+    std::fs::write(&partial, r#"{"version":3"#).unwrap();
+    for turn in 0..2 {
+        let started = Instant::now();
+        env.prompt("s1", &format!("turn {turn}"));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+    let sent: Vec<String> = server
+        .observed()
+        .iter()
+        .map(|body| body["event_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        sent.iter().filter(|id| *id == "GOOD").count(),
+        1,
+        "{sent:?}"
+    );
+    assert!(!sent.iter().any(|id| id == "FOREIGN"));
+    assert!(torn.exists() && foreign.exists() && partial.exists());
+    assert_eq!(spill_files(&outbox).len(), 2);
 }
