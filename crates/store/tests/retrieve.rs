@@ -5647,10 +5647,12 @@ async fn the_new_rules_probe_stays_false_for_rules_the_session_can_never_be_show
     let other = db.person("probe-other").await;
     let work = WorkContext::default();
     session_row(&db, &owner, "s").await;
-    sqlx::query("UPDATE sessions SET rule_recall_after = now() - interval '1 hour' WHERE session_id = 's'")
-        .execute(store.pool())
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE sessions SET rule_recall_after = now() - interval '1 hour' WHERE session_id = 's'",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
     // The person lock is held, so an answer that needs the full path waits behind it.
     let mut holder = store.pool().begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':session_shown'), hashtext($1))")
@@ -5666,19 +5668,32 @@ async fn the_new_rules_probe_stays_false_for_rules_the_session_can_never_be_show
         .await
     };
     let idle = async |why: &str| {
-        let answer = ask().await.unwrap_or_else(|_| panic!("{why}: waited for the person lock"));
+        let answer = ask()
+            .await
+            .unwrap_or_else(|_| panic!("{why}: waited for the person lock"));
         assert!(answer.unwrap().is_empty(), "{why}");
     };
-    store.save(&other, rule("Other person's personal rule"), &work).await.unwrap();
+    store
+        .save(&other, rule("Other person's personal rule"), &work)
+        .await
+        .unwrap();
     idle("another person's personal rule").await;
-    let candidate = store.save(&owner, rule("Rule still a candidate"), &work).await.unwrap().id;
+    let candidate = store
+        .save(&owner, rule("Rule still a candidate"), &work)
+        .await
+        .unwrap()
+        .id;
     sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
         .bind(&candidate)
         .execute(store.pool())
         .await
         .unwrap();
     idle("a candidate").await;
-    let own = store.save(&owner, rule("Rule this session saved"), &work).await.unwrap().id;
+    let own = store
+        .save(&owner, rule("Rule this session saved"), &work)
+        .await
+        .unwrap()
+        .id;
     sqlx::query("INSERT INTO memory_sessions (person_id, session_id, memory_id, role) VALUES ($1, 's', $2, 'saved')")
         .bind(&owner)
         .bind(&own)
@@ -5686,7 +5701,11 @@ async fn the_new_rules_probe_stays_false_for_rules_the_session_can_never_be_show
         .await
         .unwrap();
     idle("the session's own save").await;
-    let seen = store.save(&owner, rule("Rule already shown"), &work).await.unwrap().id;
+    let seen = store
+        .save(&owner, rule("Rule already shown"), &work)
+        .await
+        .unwrap()
+        .id;
     sqlx::query("INSERT INTO session_shown (person_id, session_id, memory_id, source) VALUES ($1, 's', $2, 'brief')")
         .bind(&owner)
         .bind(&seen)
@@ -5700,7 +5719,10 @@ async fn the_new_rules_probe_stays_false_for_rules_the_session_can_never_be_show
         .execute(store.pool())
         .await
         .unwrap();
-    assert!(ask().await.is_err(), "a promoted rule must take the full path");
+    assert!(
+        ask().await.is_err(),
+        "a promoted rule must take the full path"
+    );
     holder.rollback().await.unwrap();
     let card = store.new_rules(&owner, "s", &work).await.unwrap();
     assert!(card.contains(&candidate), "{card}");
@@ -5721,18 +5743,30 @@ async fn two_rule_saves_committing_out_of_order_around_a_poll_both_arrive_once()
         .await
         .unwrap();
     // Save A starts first and commits last; save B starts later and commits before the poll.
-    let a = store.save(&owner, rule("Rule A commits last"), &work).await.unwrap().id;
-    let b = store.save(&owner, rule("Rule B commits first"), &work).await.unwrap().id;
-    sqlx::query("UPDATE memories SET created_at = now() - interval '3 seconds' WHERE memory_id = $1")
-        .bind(&a)
-        .execute(store.pool())
+    let a = store
+        .save(&owner, rule("Rule A commits last"), &work)
         .await
-        .unwrap();
-    sqlx::query("UPDATE memories SET created_at = now() - interval '2 seconds' WHERE memory_id = $1")
-        .bind(&b)
-        .execute(store.pool())
+        .unwrap()
+        .id;
+    let b = store
+        .save(&owner, rule("Rule B commits first"), &work)
         .await
-        .unwrap();
+        .unwrap()
+        .id;
+    sqlx::query(
+        "UPDATE memories SET created_at = now() - interval '3 seconds' WHERE memory_id = $1",
+    )
+    .bind(&a)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE memories SET created_at = now() - interval '2 seconds' WHERE memory_id = $1",
+    )
+    .bind(&b)
+    .execute(store.pool())
+    .await
+    .unwrap();
     // The poll that sees B only: A is not committed yet.
     sqlx::query("UPDATE memories SET status = 'superseded' WHERE memory_id = $1")
         .bind(&a)

@@ -2970,3 +2970,51 @@ async fn prompt_recall_scores_each_sentence_of_the_prompt() {
     assert_eq!(text("s-off", off_topic.to_owned()).await, "");
     app.finish().await;
 }
+
+/// The client gives up after 1 s. A server that answers later than that would mark a card shown
+/// that the session never received, so this route stops well before: at 400 ms, not 750 ms.
+#[tokio::test]
+async fn new_rules_stops_waiting_well_before_the_clients_one_second() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let person = app.get("auth/me", &admin).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let device = app.device(&admin, "laptop").await;
+    let work = cairn_core::capture::WorkContext::default();
+    let body = json!({"session_id": "s1", "context": {}});
+    app.post("session/brief", body.clone(), &device).await;
+    let id = app
+        .db
+        .store
+        .save(
+            &person,
+            cairn_store::testing::rule("Cobalt harbor rule"),
+            &work,
+        )
+        .await
+        .unwrap()
+        .id;
+    // Another request of this person holds the lock that serializes session pushes.
+    let mut holder = app.db.store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':session_shown'), hashtext($1))")
+        .bind(&person)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let reply = app.post("session/new-rules", body.clone(), &device).await;
+    let waited = started.elapsed();
+    assert_eq!(reply["text"], "", "{reply}");
+    assert!(
+        waited >= std::time::Duration::from_millis(300)
+            && waited < std::time::Duration::from_millis(600),
+        "the route waited {waited:?}"
+    );
+    holder.rollback().await.unwrap();
+    // The abandoned request committed nothing: the card is still due.
+    let reply = app.post("session/new-rules", body, &device).await;
+    assert!(reply["text"].as_str().unwrap().contains(&id), "{reply}");
+    app.finish().await;
+}

@@ -210,7 +210,11 @@ fn a_brief_cut_by_the_budget_after_the_server_answered_does_not_empty_the_next_b
 #[test]
 fn a_killed_prompt_hook_does_not_empty_the_next_brief() {
     let world = world("brief-killed");
-    stall(&world, "/session/prompt-recall", Some(Duration::from_secs(30)));
+    stall(
+        &world,
+        "/session/prompt-recall",
+        Some(Duration::from_secs(30)),
+    );
     let payload = payload(&world, "s1", first_prompt());
     let mut cmd = hook_command(&world, "UserPromptSubmit");
     let mut child = cmd

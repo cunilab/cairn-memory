@@ -22,23 +22,35 @@ use serde_json::{Value, json};
 
 const MAX_LIMIT: usize = 20;
 const RECALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
+/// The hook gives up on its new-rules request after 1 s, and a connection on a remote server
+/// spends part of that before the request arrives. An answer that commits after the client left
+/// would mark a card shown that the session never saw, so this route stops well before.
+const NEW_RULES_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(400);
 
-/// `CAIRN_TEST_RECALL_TIMEOUT_MS` replaces the recall deadline in a debug build only, so a test
+/// `CAIRN_TEST_RECALL_TIMEOUT_MS` replaces a recall deadline in a debug build only, so a test
 /// on a starved machine is not run against the product's deadline. A release build ignores it.
 fn recall_deadline() -> std::time::Duration {
-    recall_deadline_from(
-        cfg!(debug_assertions)
-            .then(|| std::env::var("CAIRN_TEST_RECALL_TIMEOUT_MS").ok())
-            .flatten()
-            .as_deref(),
-    )
+    deadline_from(RECALL_TIMEOUT, test_override())
 }
 
-fn recall_deadline_from(test_override: Option<&str>) -> std::time::Duration {
+fn new_rules_deadline() -> std::time::Duration {
+    deadline_from(NEW_RULES_TIMEOUT, test_override())
+}
+
+fn test_override() -> Option<String> {
+    cfg!(debug_assertions)
+        .then(|| std::env::var("CAIRN_TEST_RECALL_TIMEOUT_MS").ok())
+        .flatten()
+}
+
+fn deadline_from(
+    default: std::time::Duration,
+    test_override: Option<String>,
+) -> std::time::Duration {
     test_override
         .and_then(|ms| ms.parse().ok())
         .filter(|_| cfg!(debug_assertions))
-        .map_or(RECALL_TIMEOUT, std::time::Duration::from_millis)
+        .map_or(default, std::time::Duration::from_millis)
 }
 const SENTENCE_EMBED_MAX_BYTES: usize = 240;
 /// Keeps the short inputs in a batch with less model padding on mixed-length prompts.
@@ -579,7 +591,7 @@ pub async fn new_rules(
             .new_rules(&account.person_id, &body.session_id, &work)
             .await
     };
-    let text = match tokio::time::timeout(recall_deadline(), recall).await {
+    let text = match tokio::time::timeout(new_rules_deadline(), recall).await {
         Ok(result) => result?,
         Err(_) => String::new(),
     };
@@ -784,7 +796,7 @@ mod deadline_tests {
 
     #[test]
     fn the_test_override_moves_the_recall_deadline_in_a_debug_build_only() {
-        let moved = recall_deadline_from(Some("30000"));
+        let moved = deadline_from(RECALL_TIMEOUT, Some("30000".into()));
         assert_eq!(
             moved,
             if cfg!(debug_assertions) {
@@ -793,7 +805,12 @@ mod deadline_tests {
                 RECALL_TIMEOUT
             }
         );
-        assert_eq!(recall_deadline_from(Some("soon")), RECALL_TIMEOUT);
-        assert_eq!(recall_deadline_from(None), RECALL_TIMEOUT);
+        assert_eq!(
+            deadline_from(RECALL_TIMEOUT, Some("soon".into())),
+            RECALL_TIMEOUT
+        );
+        assert_eq!(deadline_from(RECALL_TIMEOUT, None), RECALL_TIMEOUT);
+        // The client's new-rules timeout is 1 s: this route stops well before it.
+        assert!(NEW_RULES_TIMEOUT <= std::time::Duration::from_millis(500));
     }
 }
