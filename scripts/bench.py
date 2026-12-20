@@ -570,7 +570,8 @@ def main():
 
         clean = {k: v for k, v in os.environ.items() if not k.startswith("CAIRN_") and not k.startswith("ORCA_")}
         env = dict(clean, HOME=str(work / "home"), XDG_CONFIG_HOME=str(work / "config"),
-                   CAIRN_NO_UPDATE_CHECK="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
+                   CAIRN_NO_UPDATE_CHECK="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null",
+                   GIT_CEILING_DIRECTORIES=str(work.resolve()))
         (work / "home").mkdir()
 
         port = free_port()

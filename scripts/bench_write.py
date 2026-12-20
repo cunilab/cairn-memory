@@ -267,6 +267,7 @@ def run_save_scenario(name, server_exe, cairn, model_dir):
             raise RuntimeError("postgres did not become ready")
         pg_version = psql(container, "SHOW server_version")
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CAIRN_", "ORCA_"))}
+        env["GIT_CEILING_DIRECTORIES"] = str(work.resolve())
         env.update(HOME=str(work / "home"), XDG_CONFIG_HOME=str(work / "config"), CAIRN_NO_UPDATE_CHECK="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null", GIT_AUTHOR_NAME="bench", GIT_AUTHOR_EMAIL="bench@example.test", GIT_COMMITTER_NAME="bench", GIT_COMMITTER_EMAIL="bench@example.test")
         (work / "home").mkdir()
         server_port = free_port()
@@ -460,6 +461,7 @@ def main():
         else:
             raise RuntimeError("postgres did not become ready")
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CAIRN_", "ORCA_"))}
+        env["GIT_CEILING_DIRECTORIES"] = str(work.resolve())
         env.update(HOME=str(work / "home"), XDG_CONFIG_HOME=str(work / "config"), CAIRN_NO_UPDATE_CHECK="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null", GIT_AUTHOR_NAME="bench", GIT_AUTHOR_EMAIL="bench@example.test", GIT_COMMITTER_NAME="bench", GIT_COMMITTER_EMAIL="bench@example.test")
         (work / "home").mkdir()
         server_port = free_port()
