@@ -21,6 +21,8 @@ const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// A Claude Code worker with no event for this long no longer counts as running: its session
 /// presumed ended. The wall clock gives an estimate of its age.
 const LIVE: Duration = Duration::from_secs(86_400);
+/// A first-prompt marker is one empty file per session; only a very old one is dropped.
+const PROMPT_MARKER: Duration = Duration::from_secs(30 * 86_400);
 
 /// Another project of the person, from the brief. `id` is empty for a server that sends none.
 /// Name recall is new in 0.1.20, so no released state file holds the older pair shape.
@@ -629,7 +631,7 @@ fn age(path: &Path) -> Option<Duration> {
 /// with it its lock; a lock whose state is gone only once it is a day old (a session that just
 /// started has a lock and no state yet, and an active old session keeps its lock because its
 /// state file is fresh). It also drops Claude Code call links after seven days and liveness files
-/// after a day. It never lists `worker/`: the facts there are not removed.
+/// after a day. In `worker/` it removes only `.prompt` markers older than 30 days; the other facts stay.
 pub fn sweep(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -660,6 +662,18 @@ pub fn sweep(dir: &Path) {
         .flatten()
     {
         forget_older(&server.path(), LIVE);
+    }
+    for marker in fs::read_dir(dir.join("worker"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = marker.path();
+        if path.extension().is_some_and(|ext| ext == "prompt")
+            && age(&path).is_some_and(|marker_age| marker_age > PROMPT_MARKER)
+        {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -1049,6 +1063,51 @@ mod tests {
             Some("fresh")
         );
         assert_eq!(claude_call(&config, "toolu_old").unwrap(), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_drops_only_old_first_prompt_markers_from_worker_records() {
+        let dir = dir("sweep-prompt");
+        let config = config_in(&dir, "t1");
+        let state = state_of(&config);
+        for session in ["old", "fresh"] {
+            assert!(claim_first_prompt(&config, "claude", session).is_ok());
+            note_worker(&config, "claude", session, true).unwrap();
+        }
+        let worker = state.join("worker");
+        let (old_marker, fresh_marker) = (
+            worker_path(&state, "claude", "old", "prompt"),
+            worker_path(&state, "claude", "fresh", "prompt"),
+        );
+        for file in names(&worker) {
+            let path = worker.join(file);
+            let days = if path == old_marker {
+                31
+            } else if path == fresh_marker {
+                29
+            } else {
+                60
+            };
+            set_time(&path, days * 86_400, false);
+        }
+        sweep(&state);
+        let left = names(&worker);
+        assert!(
+            !worker_path(&state, "claude", "old", "prompt").exists(),
+            "{left:?}"
+        );
+        assert!(
+            worker_path(&state, "claude", "fresh", "prompt").exists(),
+            "{left:?}"
+        );
+        assert_eq!(
+            left.iter()
+                .filter(|name| !name.ends_with(".prompt"))
+                .count(),
+            4,
+            "other worker facts were swept: {left:?}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
