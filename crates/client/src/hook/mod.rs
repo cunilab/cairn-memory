@@ -1105,9 +1105,14 @@ impl Hook<'_> {
         }
         // An earlier ask that was never delivered may have committed its cards on the server, and
         // a plain brief leaves out the cards already shown. Compact repeats them.
-        let retry = self
-            .with_state(|state| std::mem::replace(&mut state.brief_requested, true))
-            .unwrap_or(false);
+        // If the mark cannot be kept, no request goes out: it could commit the cards with nothing
+        // to tell the next ask to repeat them. The next eligible event asks again.
+        let Some(retry) =
+            self.with_state(|state| std::mem::replace(&mut state.brief_requested, true))
+        else {
+            self.brief_busy.set(true);
+            return None;
+        };
         let fetch = self.brief(true, retry);
         // Marked only once the output is printed: a hook killed before that drops the output, and
         // the next event must ask again. The lock is kept until then.

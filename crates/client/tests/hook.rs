@@ -9837,3 +9837,122 @@ fn a_half_written_or_foreign_spill_is_skipped_kept_and_not_retried_in_a_loop() {
     assert!(torn.exists() && foreign.exists() && partial.exists());
     assert_eq!(spill_files(&outbox).len(), 2);
 }
+
+#[test]
+fn a_close_waits_for_an_older_clients_capture_in_the_file_beside_the_outbox() {
+    // 0.1.20 cannot read a version 4 outbox, so it queued session s1's capture beside it. The
+    // session ends online: its close must not overtake that capture.
+    let server = fake();
+    let env = Env::new("close-beside", &server.url);
+    let outbox = env.outbox();
+    let origin = server.url.as_str();
+    env.run(
+        "PostToolUse",
+        &env.payload("s1", edit_call("src/a.rs", "new", "one")),
+    );
+    std::fs::write(
+        &outbox,
+        json!({"version": 4, "origin": origin, "device": device_of(TOKEN), "events": [
+            queued_event("K", "other", 100, true),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let beside = outbox.with_file_name(format!("outbox.{}.json", device_of(TOKEN)));
+    std::fs::write(
+        &beside,
+        json!({"version": 3, "origin": origin, "device": device_of(TOKEN), "events": [
+            queued_event("D", "s1", 0, false),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let output = env.run("SessionEnd", &env.payload("s1", json!({})));
+    assert!(server.to("end").is_empty(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("session close queued"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(queued_ids(&outbox).len(), 2, "the close waits behind K");
+    assert_eq!(queued_ids(&beside), ["D"]);
+}
+
+/// Immutable (macOS `uchg`) until dropped: nothing can remove the file.
+#[cfg(target_os = "macos")]
+struct Immutable(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Immutable {
+    fn new(path: &Path) -> Self {
+        let status = std::process::Command::new("chflags")
+            .arg("uchg")
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Self(path.to_owned())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Immutable {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("chflags")
+            .arg("nouchg")
+            .arg(&self.0)
+            .status();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_spill_that_cannot_be_removed_stops_the_replay_before_it_sends_anything() {
+    let server = fake();
+    let env = Env::new("spill-stuck", &server.url);
+    let outbox = env.outbox();
+    let spill = write_spill(
+        &outbox,
+        &server.url,
+        50,
+        7,
+        queued_event("X", "s2", 50, false),
+    );
+    let stuck = Immutable::new(&spill);
+    let sent = |server: &Fake| {
+        server
+            .observed()
+            .iter()
+            .filter(|body| body["event_id"] == "X")
+            .count()
+    };
+    env.prompt("s1", "the first hook cannot remove the spill file");
+    assert_eq!(sent(&server), 0, "X is not sent while its spill file stays");
+    assert_eq!(queued_ids(&outbox), ["X"], "the queue is left as written");
+    assert!(spill.exists());
+    drop(stuck);
+    env.prompt("s1", "now the file can go");
+    assert_eq!(sent(&server), 1, "X is sent once, never twice");
+    assert!(kept_ids(&outbox).is_empty());
+}
+
+#[test]
+fn a_brief_is_not_requested_when_the_session_state_cannot_be_saved() {
+    // The mark that a brief was asked for is what makes the next ask compact. If it cannot be
+    // kept, no request goes out: the next event asks again, plainly.
+    let server = fake();
+    let env = Env::new("brief-mark", &server.url);
+    let blocked = session_state_file(&env, &server.url, "claude", "s1").with_extension("json.tmp");
+    std::fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+    let first = env.prompt("s1", "Please explain the queue saturation");
+    assert!(server.to("brief").is_empty(), "{}", stderr(&first));
+    assert!(injected(&first).is_none_or(|text| !text.contains("BRIEF")));
+    std::fs::remove_dir_all(&blocked).unwrap();
+    let second = env.prompt("s1", "Please explain the queue saturation");
+    assert_eq!(server.to("brief").len(), 1);
+    assert!(server.to("brief")[0].body["compact"].is_null());
+    assert!(
+        injected(&second).is_some_and(|text| text.contains("BRIEF")),
+        "{second:?}"
+    );
+}
