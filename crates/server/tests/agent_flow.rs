@@ -967,6 +967,24 @@ async fn an_applies_when_with_no_matching_entity_says_so_and_a_library_save_says
         "Not shown automatically: a Library entry is found by search, never pushed."
     );
     assert_eq!(rank_of(&app, &library).await, "candidate");
+
+    let rule = app
+        .post(
+            "remember",
+            json!({
+                "kind": "rule",
+                "scope": "global",
+                "title": "Cap every retry loop",
+                "summary": "Cap retries and add a backoff before calling a service again.",
+                "reason": "A loop without a cap took down a service.",
+            }),
+            &device,
+        )
+        .await;
+    assert_eq!(
+        rule["hints"].as_array().unwrap().last().unwrap(),
+        "Not shown automatically: a Library rule can arrive as a new-rule or command card once it leaves candidate rank; other Library entries are found by search."
+    );
     app.finish().await;
 }
 

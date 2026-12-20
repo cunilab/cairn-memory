@@ -50,7 +50,7 @@ flowchart TD
 
 ### Delivery rules and budgeting
 
-- **New rules in open sessions**. When someone saves or replaces a rule after your session brief, Cairn 0.1.21 can show it at the next hook that can add context. The card covers applicable personal, project and Library rules saved by another session. It shows the newest ones and gives a search hint for the rest. This update needs a 0.1.21 hook and server. Sessions that got their brief on an older hook or server can use search for updates until they fetch another brief.
+- **New rules in open sessions**. When someone saves or replaces a rule after your session brief, Cairn 0.1.21 can show it at the next hook that can add context. The card covers applicable personal, project and Library rules saved by another session. A Library rule can arrive on this card, or on a matching command, once it leaves candidate rank; other Library entries are found by search. It shows the newest ones and gives a search hint for the rest. This update needs a 0.1.21 hook and server. Sessions that got their brief on an older hook or server can use search for updates until they fetch another brief.
 
 - **Session brief cap**: Fits within 5,896 bytes when the client requests `rules_space: true`. Requests without that flag keep rules in Now and receive up to 1,800 bytes with `extended_brief: true` (900 B for each layer), or up to 1,200 bytes with neither flag (up to 600 B for Always, with Now using the remainder).
 - **Always pin split and overflow**: Personal and project pins each get half of Always, with unused room spilling over to the other scope. When not all pins fit, Always reports `"N more pinned not shown"`.
