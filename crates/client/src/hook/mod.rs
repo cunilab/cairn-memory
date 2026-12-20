@@ -3,6 +3,7 @@
 //! carries only an injection reply or a tool decision. A failure writes one
 //! stderr line and still exits 0.
 
+pub(crate) mod budget;
 mod event;
 pub(crate) mod git;
 mod inject;
@@ -37,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const OBSERVE: &str = "/cairn-memory/observe";
+const SESSION_END: &str = "/cairn-memory/session/end";
 const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// `CAIRN_TEST_RECALL_TIMEOUT_MS` replaces a deadline in a debug build only, so a test on a
@@ -139,6 +141,7 @@ pub fn env_automated() -> bool {
 /// Returns the exit code. `args` is everything after `hook`.
 pub fn run(args: &[String]) -> Result<i32, Error> {
     let options = Options::parse(args)?;
+    budget::start(&options.agent, &options.event);
     // Grok imports Claude's hooks. Its native Cairn hooks own capture when installed.
     if options.agent == "claude"
         && options.managed
@@ -196,6 +199,11 @@ fn session(options: &Options) -> Result<(), String> {
     let mut payload = Payload::parse(&raw)?;
     if options.agent == "hermes" {
         payload.normalize_hermes();
+        if options.event == "Instruction"
+            && let Some(ms) = payload.value("hook_timeout_ms").and_then(Value::as_u64)
+        {
+            budget::shorten(Duration::from_millis(ms.min(2000)));
+        }
     }
     let chat = if options.agent == "hermes" {
         payload
@@ -358,6 +366,8 @@ fn session(options: &Options) -> Result<(), String> {
         context: OnceCell::new(),
         check: OnceCell::new(),
         brief_fetched: Cell::new(false),
+        replay_after: Cell::new(false),
+        replayed: Cell::new(false),
         payload,
         worker_preamble,
     };
@@ -401,6 +411,9 @@ fn session(options: &Options) -> Result<(), String> {
         println!("{reply}");
     }
     hook.report_repo_state();
+    if hook.event != "SessionEnd" {
+        hook.replay_pending();
+    }
     Ok(())
 }
 
@@ -573,6 +586,8 @@ struct Hook<'a> {
     /// The brief reply's `check`: what the server wants looked up on the default branch.
     check: OnceCell<Value>,
     brief_fetched: Cell<bool>,
+    replay_after: Cell<bool>,
+    replayed: Cell<bool>,
     payload: Payload,
     worker_preamble: bool,
 }
@@ -928,13 +943,14 @@ impl Hook<'_> {
                 "server did not answer; not asked again for {DOWN_SECONDS} s"
             )));
         }
-        let result = Client::identified(
-            self.config.clone(),
-            deadline(REQUEST_TIMEOUT),
-            self.agent,
-            ClientKind::Hook,
-        )
-        .post(path, body);
+        let cap = deadline(REQUEST_TIMEOUT);
+        let remaining = budget::network(cap);
+        if remaining.is_zero() {
+            return Err(Error::Request("hook time budget exhausted".to_owned()));
+        }
+        let result =
+            Client::identified(self.config.clone(), remaining, self.agent, ClientKind::Hook)
+                .post(path, body);
         if let Err(error) = &result
             && let Some(outbox) = outbox::Outbox::open(&self.config, &self.config_dir)
         {
@@ -942,7 +958,7 @@ impl Hook<'_> {
         }
         match &result {
             // Only "no answer" (timeout, refused, unreachable); a 5xx answers quickly.
-            Err(Error::Request(_)) => {
+            Err(Error::Request(_)) if remaining == cap => {
                 let down =
                     json!({"origin": self.config.url, "until": now_seconds() + DOWN_SECONDS});
                 let _ = write_private(&self.down_file(), down.to_string().as_bytes());
@@ -1796,21 +1812,34 @@ impl Hook<'_> {
             body["ok"] = json!(ok);
         }
         let outbox = outbox::Outbox::open(&self.config, &self.config_dir);
+        if let Some(outbox) = &outbox
+            && outbox.pending_close(Some(&self.session_id))
+        {
+            self.replay_outbox(outbox);
+        }
         let (depth, health) = outbox.as_ref().and_then(|o| o.health()).unwrap_or_default();
         body["outbox_depth"] = json!(depth);
         if let Some(error) = &health {
             body["hook_error_class"] = json!(error.class);
             body["hook_error_at"] = json!(error.at);
         }
-        let error = match self.post(OBSERVE, &body) {
+        let sent = if outbox
+            .as_ref()
+            .is_some_and(|o| o.pending_close(Some(&self.session_id)))
+        {
+            Err(Error::Request(
+                "earlier session close is still queued".to_owned(),
+            ))
+        } else {
+            self.post(OBSERVE, &body)
+        };
+        let error = match sent {
             Ok(_) => {
                 if let Some(outbox) = &outbox {
                     outbox.clear_error(&health);
                 }
                 remember();
-                if let Some(outbox) = outbox::Outbox::open(&self.config, &self.config_dir) {
-                    outbox.replay(&self.config, self.agent, &event_id, self.chat.is_some());
-                }
+                self.replay_after.set(true);
                 return Ok(());
             }
             Err(error) => error,
@@ -1823,13 +1852,30 @@ impl Hook<'_> {
         }
         let outbox = outbox::Outbox::open(&self.config, &self.config_dir)
             .ok_or("outbox is bound to another server or device; the capture was not retained")?;
-        let dropped = outbox.enqueue(&event_id, &body, &error)?;
+        let dropped = outbox.enqueue(&event_id, &body, &error, None)?;
         remember();
         if dropped > 0 {
             eprintln!("cairn hook: outbox full; dropped {dropped} oldest capture(s)");
         }
         eprintln!("cairn hook: capture queued for replay ({error})");
         Ok(())
+    }
+
+    fn replay_outbox(&self, outbox: &outbox::Outbox) {
+        if !self.server_is_down() && !self.replayed.replace(true) {
+            outbox.replay(&self.config, self.agent, self.chat.is_some());
+        }
+    }
+
+    fn replay_pending(&self) {
+        if self.server_is_down() || self.replayed.get() {
+            return;
+        }
+        if let Some(outbox) = outbox::Outbox::open(&self.config, &self.config_dir)
+            && (self.replay_after.get() || outbox.pending_close(None))
+        {
+            self.replay_outbox(&outbox);
+        }
     }
 
     /// Keeps the session's work: on a stored result `dirty` clears unless more work arrived
@@ -1911,11 +1957,45 @@ impl Hook<'_> {
                 body["nudge_asked"] = json!(nudged);
                 body["nudge_saved"] = json!(saved);
             }
-            if let Err(error) = self.post("/cairn-memory/session/end", &body) {
-                self.warn(
-                    "Cairn session close unavailable; idle distillation remains pending",
-                    &error,
-                );
+            let outbox = outbox::Outbox::open(&self.config, &self.config_dir);
+            let sent = if outbox
+                .as_ref()
+                .is_some_and(|outbox| outbox.pending_session(&self.session_id))
+            {
+                Err(Error::Request(
+                    "earlier session work is still queued".to_owned(),
+                ))
+            } else {
+                self.post(SESSION_END, &body)
+            };
+            if let Err(error) = sent {
+                if outbox::retryable(&error)
+                    && let Some(outbox) = outbox
+                {
+                    match outbox.enqueue(
+                        &new_id("end"),
+                        &body,
+                        &error,
+                        Some(outbox::Close::SessionEnd),
+                    ) {
+                        Ok(dropped) => {
+                            if dropped > 0 {
+                                eprintln!(
+                                    "cairn hook: outbox full; dropped {dropped} oldest request(s)"
+                                );
+                            }
+                            eprintln!("cairn hook: session close queued for replay ({error})");
+                        }
+                        Err(message) => {
+                            eprintln!("cairn hook: session close was not retained ({message})")
+                        }
+                    }
+                } else {
+                    self.warn(
+                        "Cairn session close unavailable; idle distillation remains pending",
+                        &error,
+                    );
+                }
             }
         }
         None

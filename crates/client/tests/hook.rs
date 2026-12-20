@@ -3526,6 +3526,167 @@ fn a_dead_server_costs_one_timeout_not_one_per_call() {
 }
 
 #[test]
+fn slow_session_end_fits_the_three_second_hosts_and_replays_the_close() {
+    let mut overruns = Vec::new();
+    for agent in ["claude", "codex", "grok"] {
+        let slow = Arc::new(AtomicBool::new(false));
+        let gate = slow.clone();
+        let server = fake_with(move |_, request| {
+            if gate.load(Ordering::Relaxed)
+                && (request.path.ends_with("/observe") || request.path.ends_with("/end"))
+            {
+                thread::sleep(Duration::from_millis(1750));
+            }
+            default_reply(request)
+        });
+        let env = Env::new(&format!("slow-end-{agent}"), &server.url);
+        let invoke = |event, extra| {
+            let mut cmd = command(&env.home);
+            cmd.args(["hook", event, "--agent", agent, "--config"])
+                .arg(env.config())
+                .current_dir(&env.repo);
+            with_stdin(&mut cmd, &env.payload("slow-end", extra).to_string())
+        };
+        assert!(
+            invoke("PostToolUse", edit_call("src/a.rs", "new", "one"))
+                .status
+                .success()
+        );
+        let normal = Instant::now();
+        assert!(invoke("SessionEnd", json!({})).status.success());
+        assert!(normal.elapsed() < Duration::from_secs(3));
+        assert_eq!(server.to("end").len(), 1);
+        invoke("PostToolUse", edit_call("src/b.rs", "more", "two"));
+        slow.store(true, Ordering::Relaxed);
+        let start = Instant::now();
+        let reply = invoke("SessionEnd", json!({}));
+        let elapsed = start.elapsed();
+        eprintln!("{agent} SessionEnd after two slow requests: {elapsed:?}");
+        assert!(reply.status.success());
+        if elapsed >= Duration::from_secs(3) {
+            overruns.push((agent, elapsed));
+            continue;
+        }
+        let queued = std::fs::read_to_string(env.outbox()).unwrap();
+        assert!(queued.contains("/session/end"), "{queued}");
+        slow.store(false, Ordering::Relaxed);
+        let _ = std::fs::remove_file(env.home.join("cairn/server-down.json"));
+        let count = server.to("end").len();
+        invoke(
+            "UserPromptSubmit",
+            json!({"prompt": "Continue with the next task"}),
+        );
+        assert_eq!(server.to("end").len(), count + 1);
+        assert!(queued_ids(&env.outbox()).is_empty());
+    }
+    assert!(overruns.is_empty(), "{overruns:?}");
+}
+
+#[test]
+fn slow_prompt_with_outbox_and_brief_fits_the_host_limit() {
+    let mut overruns = Vec::new();
+    for (agent, event, seconds) in [
+        ("claude", "UserPromptSubmit", 5),
+        ("codex", "UserPromptSubmit", 5),
+        ("antigravity", "PreInvocation", 5),
+        ("opencode", "UserPromptSubmit", 4),
+        ("hermes", "UserPromptSubmit", 6),
+    ] {
+        let server = fake_with(|_, request| {
+            let ms = if request.path.ends_with("prompt-recall") {
+                850
+            } else {
+                1825
+            };
+            thread::sleep(Duration::from_millis(ms));
+            default_reply(request)
+        });
+        let env = Env::new(&format!("slow-prompt-{agent}"), &server.url);
+        write_outbox(
+            &env.outbox(),
+            &server.url,
+            TOKEN,
+            &["hk_old0".to_owned(), "hk_old1".to_owned()],
+        );
+        let mut cmd = command(&env.home);
+        cmd.args(["hook", event, "--agent", agent, "--config"])
+            .arg(env.config())
+            .current_dir(&env.repo);
+        let start = Instant::now();
+        let output = with_stdin(
+            &mut cmd,
+            &env.payload(
+                "s1",
+                json!({"prompt": "Please explain the queue saturation"}),
+            )
+            .to_string(),
+        );
+        let elapsed = start.elapsed();
+        eprintln!("{agent} {event} with slow observe, replay and brief: {elapsed:?}");
+        assert!(output.status.success());
+        if elapsed >= Duration::from_secs(seconds) {
+            overruns.push((agent, elapsed));
+        }
+    }
+    assert!(overruns.is_empty(), "{overruns:?}");
+}
+
+#[test]
+fn slow_stop_and_topic_fit_the_short_plugin_limits() {
+    let mut overruns = Vec::new();
+    for (agent, event, seconds) in [
+        ("opencode", "Stop", 4),
+        ("opencode", "PostToolUse", 4),
+        ("hermes", "Stop", 6),
+    ] {
+        let slow = Arc::new(AtomicBool::new(false));
+        let gate = slow.clone();
+        let server = fake_with(move |_, request| {
+            if gate.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(1750));
+            }
+            default_reply(request)
+        });
+        let env = Env::new(&format!("slow-{agent}-{event}"), &server.url);
+        let invoke = |event, payload| {
+            let mut cmd = command(&env.home);
+            cmd.args(["hook", event, "--agent", agent, "--config"])
+                .arg(env.config())
+                .env("CAIRN_CAPTURE_ASSISTANT", "1")
+                .current_dir(&env.repo);
+            with_stdin(&mut cmd, &env.payload("slow-event", payload).to_string())
+        };
+        let edit = edit_call("src/a.rs", "new", "one");
+        if event == "Stop" {
+            assert!(invoke("PostToolUse", edit.clone()).status.success());
+        }
+        write_outbox(
+            &env.outbox(),
+            &server.url,
+            TOKEN,
+            &["hk_old0".to_owned(), "hk_old1".to_owned()],
+        );
+        slow.store(true, Ordering::Relaxed);
+        let start = Instant::now();
+        let output = invoke(
+            event,
+            if event == "Stop" {
+                json!({"last_assistant_message": "Next: finish testing."})
+            } else {
+                edit
+            },
+        );
+        let elapsed = start.elapsed();
+        eprintln!("{agent} {event} with slow requests: {elapsed:?}");
+        assert!(output.status.success(), "{output:?}");
+        if elapsed >= Duration::from_secs(seconds) {
+            overruns.push((agent, event, elapsed));
+        }
+    }
+    assert!(overruns.is_empty(), "{overruns:?}");
+}
+
+#[test]
 fn parallel_edits_of_one_file_inject_one_note() {
     // Release both edits from capture together so they compete to reserve the topic lookup.
     let gate = Arc::new((Mutex::new(0usize), Condvar::new()));

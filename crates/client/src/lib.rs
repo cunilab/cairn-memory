@@ -283,6 +283,7 @@ fn is_loopback(host: &str) -> bool {
 /// follows a redirect, so the token cannot leave the configured origin.
 pub struct Client {
     agent: ureq::Agent,
+    timeout: Duration,
     base: String,
     token: String,
     config_path: Option<PathBuf>,
@@ -320,6 +321,7 @@ impl Client {
         }
         Self {
             agent: builder.build().into(),
+            timeout,
             base: config.url,
             token: config.token,
             config_path: config.path,
@@ -328,16 +330,40 @@ impl Client {
 
     pub fn get(&self, path: &str) -> Result<Value, Error> {
         let request = self.agent.get(format!("{}{path}", self.base));
+        let request = if hook::budget::active() {
+            request
+                .config()
+                .timeout_global(Some(self.hook_timeout()?))
+                .build()
+        } else {
+            request
+        };
         self.read(request.header("authorization", self.bearer()).call())
     }
 
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, Error> {
         let request = self.agent.post(format!("{}{path}", self.base));
+        let request = if hook::budget::active() {
+            request
+                .config()
+                .timeout_global(Some(self.hook_timeout()?))
+                .build()
+        } else {
+            request
+        };
         self.read(
             request
                 .header("authorization", self.bearer())
                 .send_json(body),
         )
+    }
+
+    fn hook_timeout(&self) -> Result<Duration, Error> {
+        let remaining = hook::budget::network(self.timeout);
+        if remaining.is_zero() {
+            return Err(Error::Request("hook time budget exhausted".to_owned()));
+        }
+        Ok(remaining)
     }
 
     fn bearer(&self) -> String {

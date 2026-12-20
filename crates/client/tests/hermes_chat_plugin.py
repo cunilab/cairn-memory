@@ -244,7 +244,7 @@ class CommandLine(Hermes):
         block = provider.system_prompt_block()
         self.assertEqual(block.count("custom instruction"), 1)
         self.assertEqual(self.requests, [("Instruction", {"session_id": "host-session", "cwd": "/checkout",
-                                                         "gateway": False})])
+                                                         "gateway": False, "hook_timeout_ms": 2000})])
         self.assertEqual(self.instruction_timeouts, [2])
         provider.on_turn_start(1, "first prompt")
         self.assertEqual(provider.prefetch("first prompt"), "recall")
@@ -458,7 +458,7 @@ class Gateway(Hermes):
         with patch.object(self.plugin["time"], "monotonic", return_value=100) as now:
             self.assertIn("custom instruction", provider.system_prompt_block())
             self.assertEqual(self.requests, [("Instruction", {"session_id": "host-session", "cwd": None,
-                                                             "gateway": True})])
+                                                             "gateway": True, "hook_timeout_ms": 2000})])
             self.assertEqual(self.instruction_timeouts, [2])
             self.instruction_output = '{"instruction":"updated instruction"}'
             now.return_value = 159

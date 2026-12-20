@@ -3,7 +3,7 @@
 //! successful POST (apps/docs/content/technical/hooks/index.md#outbox). The lock is held only to read or write the file, never
 //! while a request is in flight, so a capture that fails during a replay is still kept.
 
-use super::OBSERVE;
+use super::{OBSERVE, SESSION_END, budget};
 use crate::{Client, Config, Error, create_private_dir, write_private};
 use cairn_core::account::ClientKind;
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,8 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const VERSION: u32 = 3;
+const CAPTURE_VERSION: u32 = 3;
+const CLOSE_VERSION: u32 = 4;
 const CAP: usize = 256;
 const MAX_ATTEMPTS: u32 = 10;
 const REPLAY_LIMIT: usize = 20;
@@ -41,10 +42,18 @@ pub struct HookError {
 #[derive(Serialize, Deserialize)]
 struct Pending {
     event_id: String,
-    /// The redacted `/observe` body; never the token.
+    /// The redacted request body; never the token.
     body: Value,
     attempts: u32,
     last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<Close>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) enum Close {
+    #[serde(rename = "/cairn-memory/session/end")]
+    SessionEnd,
 }
 
 /// A transient failure worth queueing: no answer, 429 or 5xx.
@@ -87,7 +96,7 @@ impl Outbox {
     /// The queue on disk; an absent file is an empty queue; `None` when it is not ours.
     fn read(&self) -> Option<Queue> {
         let empty = || Queue {
-            version: VERSION,
+            version: CAPTURE_VERSION,
             origin: self.origin.clone(),
             device: self.device.clone(),
             events: Vec::new(),
@@ -96,7 +105,10 @@ impl Outbox {
             return (!self.path.exists()).then(empty);
         };
         let mut queue: Queue = serde_json::from_str(&text).ok()?;
-        if queue.version != VERSION || queue.origin != self.origin || queue.device != self.device {
+        if !matches!(queue.version, CAPTURE_VERSION | CLOSE_VERSION)
+            || queue.origin != self.origin
+            || queue.device != self.device
+        {
             return None;
         }
         // An older gateway may have queued a capture before sender metadata was removed.
@@ -115,8 +127,12 @@ impl Outbox {
 
     /// Waits up to `wait` for the lock; the holder only reads or writes one small file.
     fn lock(&self, wait: Duration) -> Result<File, String> {
+        self.lock_file(".lock", wait)
+    }
+
+    fn lock_file(&self, suffix: &str, wait: Duration) -> Result<File, String> {
         let mut name = self.path.file_name().unwrap_or_default().to_os_string();
-        name.push(".lock");
+        name.push(suffix);
         let lock_path = self.path.with_file_name(name);
         if let Some(dir) = lock_path.parent() {
             create_private_dir(dir)
@@ -130,6 +146,7 @@ impl Outbox {
             .open(&lock_path)
             .map_err(|error| format!("cannot open outbox lock: {error}"))?;
         let started = Instant::now();
+        let wait = budget::local(wait);
         loop {
             match lock.try_lock() {
                 Ok(()) => return Ok(lock),
@@ -147,7 +164,13 @@ impl Outbox {
     }
 
     /// Appends one event; at 256 the oldest is dropped. `Ok(dropped)` counts those.
-    pub fn enqueue(&self, event_id: &str, body: &Value, error: &Error) -> Result<usize, String> {
+    pub fn enqueue(
+        &self,
+        event_id: &str,
+        body: &Value,
+        error: &Error,
+        path: Option<Close>,
+    ) -> Result<usize, String> {
         let _lock = self.lock(LOCK_WAIT)?;
         let mut queue = self
             .read()
@@ -164,11 +187,32 @@ impl Outbox {
             body: body.clone(),
             attempts: 0,
             last_error: Some(error.to_string().chars().take(200).collect()),
+            path,
         });
+        if path.is_some() {
+            queue.version = CLOSE_VERSION;
+        }
         let dropped = queue.events.len().saturating_sub(CAP);
         queue.events.drain(..dropped);
         self.write(&queue)?;
         Ok(dropped)
+    }
+
+    pub(super) fn pending_session(&self, session_id: &str) -> bool {
+        self.read().is_some_and(|queue| {
+            queue
+                .events
+                .iter()
+                .any(|entry| entry.body["session_id"] == session_id)
+        })
+    }
+
+    pub(super) fn pending_close(&self, session_id: Option<&str>) -> bool {
+        self.read().is_some_and(|queue| {
+            queue.events.iter().any(|entry| {
+                entry.path.is_some() && session_id.is_none_or(|id| entry.body["session_id"] == id)
+            })
+        })
     }
 
     fn health_path(&self) -> PathBuf {
@@ -231,10 +275,14 @@ impl Outbox {
     /// skipping the event just sent. Never an error. The lock covers the read and the final
     /// write only; an event queued meanwhile stays, and one delivered twice is dropped by the
     /// server (same event id). Chat captures wait for a caller that confirmed chat support.
-    pub fn replay(&self, config: &Config, agent: &str, skip_event_id: &str, chat_ok: bool) {
+    pub fn replay(&self, config: &Config, agent: &str, chat_ok: bool) {
         if !self.path.exists() {
             return;
         }
+        // A close must be acknowledged before a second process replays past it.
+        let Ok(_replay) = self.lock_file(".replay.lock", Duration::ZERO) else {
+            return;
+        };
         let batch: Vec<Pending> = {
             let Ok(_lock) = self.lock(Duration::ZERO) else {
                 return;
@@ -243,8 +291,11 @@ impl Outbox {
             queue
                 .events
                 .into_iter()
-                .filter(|pending| pending.event_id != skip_event_id)
-                .filter(|pending| chat_ok || pending.body["context"].get("chat").is_none())
+                .filter(|pending| {
+                    chat_ok
+                        || (pending.body["context"].get("chat").is_none()
+                            && pending.body.get("chat").is_none())
+                })
                 .take(REPLAY_LIMIT)
                 .collect()
         };
@@ -252,19 +303,24 @@ impl Outbox {
         let mut done = HashSet::new();
         let mut failed: Option<(String, String)> = None;
         for pending in batch {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = budget::network(deadline.saturating_duration_since(Instant::now()));
             if left.is_zero() {
                 break;
             }
             let client = Client::identified(config.clone(), left, agent, ClientKind::Hook);
             let (depth, health) = self.health().unwrap_or_default();
             let mut body = pending.body;
-            body["outbox_depth"] = serde_json::json!(depth);
-            if let Some(error) = &health {
-                body["hook_error_class"] = serde_json::json!(error.class);
-                body["hook_error_at"] = serde_json::json!(error.at);
-            }
-            match client.post(OBSERVE, &body) {
+            let path = if pending.path.is_some() {
+                SESSION_END
+            } else {
+                body["outbox_depth"] = serde_json::json!(depth);
+                if let Some(error) = &health {
+                    body["hook_error_class"] = serde_json::json!(error.class);
+                    body["hook_error_at"] = serde_json::json!(error.at);
+                }
+                OBSERVE
+            };
+            match client.post(path, &body) {
                 Ok(_) => {
                     self.clear_error(&health);
                     done.insert(pending.event_id);
@@ -274,10 +330,12 @@ impl Outbox {
                     match error {
                         Error::Status { status: 401, .. } => break,
                         error if retryable(&error) => {
-                            failed = Some((
-                                pending.event_id,
-                                error.to_string().chars().take(200).collect(),
-                            ));
+                            if !budget::network(Duration::from_millis(20)).is_zero() {
+                                failed = Some((
+                                    pending.event_id,
+                                    error.to_string().chars().take(200).collect(),
+                                ));
+                            }
                             break;
                         }
                         _ => {
@@ -307,6 +365,9 @@ impl Outbox {
                 _ => true,
             }
         });
+        if queue.events.iter().all(|pending| pending.path.is_none()) {
+            queue.version = CAPTURE_VERSION;
+        }
         let _ = self.write(&queue);
     }
 }

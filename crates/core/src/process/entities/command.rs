@@ -106,19 +106,19 @@ pub fn command_rule_cues(command: &str) -> (Vec<String>, Vec<String>) {
     let mut previous = "";
     for arg in words {
         let (flag, value) = arg.split_once('=').unwrap_or((previous, arg));
-        if flag == "--model" || flag == "--tool" || (flag == "--agent" && !model) {
-            if !value.chars().any(char::is_whitespace) {
-                let terms: Vec<_> = value
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|text| !text.is_empty())
-                    .collect();
-                if let [name] = terms.as_slice()
-                    && name.len() >= 3
-                {
-                    names.push(name.to_lowercase());
-                }
-                pairs.extend(terms.windows(2).map(|pair| pair.join(" ").to_lowercase()));
+        if (flag == "--model" || flag == "--tool" || (flag == "--agent" && !model))
+            && !value.chars().any(char::is_whitespace)
+        {
+            let terms: Vec<_> = value
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|text| !text.is_empty())
+                .collect();
+            if let [name] = terms.as_slice()
+                && name.len() >= 3
+            {
+                names.push(name.to_lowercase());
             }
+            pairs.extend(terms.windows(2).map(|pair| pair.join(" ").to_lowercase()));
         }
         previous = arg;
     }

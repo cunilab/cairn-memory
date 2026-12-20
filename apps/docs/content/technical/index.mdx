@@ -43,6 +43,8 @@ flowchart LR
 
 ## Decisions and why
 
+- **Hook deadlines cover the whole event**. The hook divides the available time among Git, network requests and local writes. The outbox keeps captures and session closes in delivery order when the remaining time is too short to finish.
+
 - **A session already knows the rules it saved**. Prompt and command recall use the saved-in-session link to keep those rules out of that session's automatic recall.
 
 - **Rule updates use the session brief as a starting point**. The server records the starting point on the session and advances it when it sends a rule update. The rule card shares the regular recall budget and records only the rules it displays. Rules saved by the same session and rules outside its scope are left out.

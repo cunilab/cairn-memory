@@ -120,6 +120,38 @@ The hook and server execute 19 ordered regex patterns replacing secrets with `[R
 
 ## Outbox
 
+A hook has one time limit for all of its requests and Git commands. Cairn leaves half a second for the host to start and finish the process and reserves part of the remaining time to write the outbox. A capture or session close it cannot send in time waits for a later hook. A close waits behind earlier captures for that session, and a resumed session sends the queued close before sending new captures. The server-down cooldown still skips network calls. Checkpoints retry after the next meaningful turn when the server cannot accept them.
+
+Outboxes that have a pending session close use a newer format. Cairn 0.1.19 and 0.1.20 leave that file alone. A 0.1.21 hook can finish replaying it.
+
+### Time limits by host
+
+The numbers are seconds. Each entry lists the limit Cairn setup or the adapter gives the host, followed by Cairn's whole-run budget for network and Git. A dash means Cairn does not register that event on that host.
+
+| Host | Session start | Prompt or invocation | Before tool | After tool | After tool failure | Stop | Before compaction | Session end |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Claude Code | 10 / 9.35 | 5 / 4.35 | 3 / 2.35 | 10 / 9.35 | 3 / 2.35 | 10 / 9.35 | 10 / 9.35 | 3 / 2.35 |
+| Codex | 10 / 9.35 | 5 / 4.35 | 3 / 2.35 | 10 / 9.35 | — | 10 / 9.35 | — | 3 / 2.35 |
+| Grok Build | 10 / 9.35 | 5 / 4.35 | 3 / 2.35 | 10 / 9.35 | — | 10 / 9.35 | 10 / 9.35 | 3 / 2.35 |
+| OpenCode | 4 / 3.35 | 4 / 3.35 | 2.5 / 1.85 | 4 / 3.35 | — | 4 / 3.35 | — | — |
+| Hermes | 6 / 5.35 | 6 / 5.35 | 2.5 / 1.85 | 7 / 6.35 | — | 6 / 5.35 | 6 / 5.35 | 6 / 5.35 |
+| Antigravity CLI | 10 / 9.35 | 5 / 4.35 | 3 / 2.35 | 10 / 9.35 | — | 10 / 9.35 | — | — |
+
+Hermes uses up to 2 seconds for instruction lookup and 65 seconds for its native memory tool subprocess. The lookup budget can be shorter when its caller has already spent part of the time. OpenCode runs the Stop and session-start subprocesses separately during compaction. Subagent Stop events, where forwarded, use the Stop budget.
+
+Before the whole-run limit, the individual request deadlines could add up as follows. A rule update could add 1 second on events that deliver context after the first brief. Local work could add up to 2 seconds for each Git command and 1 second for each lock acquisition, plus input parsing and disk writes. Repository hooks check the checkout root, and work context can add two Git calls. A brief can add status and recent history. Repo-state reporting can check up to 200 paths individually, plus the file list, branch, merged branches, commit and symbols. A timed-out Git command stopped further Git calls for that event.
+
+| Event | Previous sequential request deadlines |
+| --- | --- |
+| Session start | No request for ordinary startup. Up to 4 seconds for compact brief and repo-state reporting. Grok defers this work to the next tool result. |
+| Prompt or invocation | Up to 9 seconds for capture, replay, brief, prompt recall and repo-state reporting. Grok fetched its brief on a tool result, so its prompt path used up to 5 seconds. Hermes chat can spend 1 second checking chat support and skips repository reporting. |
+| Before tool and tool failure | Up to 1 second for command recall. Hermes before-tool policy runs locally. |
+| After tool | Up to 4 seconds per edited file for capture and replay, up to 32 seconds for 16 topic lookups, 1 second for failed-command recall and another second for the Hermes terminal warning. Grok's first tool result can also fetch a brief and report repo state, up to 4 seconds. A failed compaction brief can prompt another brief attempt. Hermes chat checks chat support first. |
+| Stop | Up to 10 seconds for assistant capture, the changed-file list, two replays and checkpointing. Hermes chat checks chat support first and has no changed-file list. |
+| Before compaction | Up to 6 seconds for the changed-file list, replay and checkpointing. |
+| Session end | Up to 6 seconds for the changed-file list, replay and close. The common case with no queued captures could still spend 4 seconds on two requests. |
+| Hermes instruction and native memory tools | Up to 1 second for the instruction. An automated native save could run a server-version check and then the save, up to 60 seconds each. Gateway chat tools use a 1-second chat support check before a 2-second tool request. |
+
 A local disk [outbox](../../glossary.md#outbox) (`outbox.json` in config dir, or `CAIRN_OUTBOX`) queues transient capture failures:
 
 - **Binding**: Bound strictly to the server URL and device token hash.

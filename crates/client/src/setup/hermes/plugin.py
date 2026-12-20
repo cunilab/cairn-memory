@@ -99,7 +99,8 @@ def context(reply):
 
 
 def fetch_instruction(session_id, cwd, timeout):
-    reply = forward("Instruction", session_id, cwd, timeout=timeout, gateway=GATEWAY)
+    reply = forward("Instruction", session_id, cwd, timeout=timeout, gateway=GATEWAY,
+                    hook_timeout_ms=int(timeout * 1000))
     if isinstance(reply, dict) and "instruction" in reply:
         text = reply["instruction"]
         if text is None:

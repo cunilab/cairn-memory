@@ -536,10 +536,11 @@ fn lock_state(dir: &Path, filename: &str, description: &str) -> Result<File, Str
         .open(&path)
         .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
     let started = std::time::Instant::now();
+    let wait = super::budget::local(LOCK_WAIT);
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(lock),
-            Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
+            Err(TryLockError::WouldBlock) if started.elapsed() < wait => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(_) => return Err(format!("{description} is busy")),
