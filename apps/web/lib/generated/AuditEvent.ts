@@ -3,7 +3,11 @@
 /**
  * Metadata only; feeds the web Activity page.
  */
-export type AuditEvent = { audit_id: string, action: string, subject_id: string | null, device_id: string | null, 
+export type AuditEvent = { audit_id: string, action: string, subject_id: string | null, 
+/**
+ * The current name of a project, device or account the viewer may open.
+ */
+subject_name?: string, device_id: string | null, 
 /**
  * The device's name, for a device the person owns (a system action may name it in metadata).
  */

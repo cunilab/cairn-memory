@@ -20,6 +20,10 @@ pub struct AuditEvent {
     pub audit_id: String,
     pub action: String,
     pub subject_id: Option<String>,
+    /// The current name of a project, device or account the viewer may open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub subject_name: Option<String>,
     pub device_id: Option<String>,
     /// The device's name, for a device the person owns (a system action may name it in metadata).
     #[serde(default, skip_serializing_if = "Option::is_none")]
