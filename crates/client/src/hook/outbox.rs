@@ -1,9 +1,11 @@
-//! The offline outbox: captures that could not be delivered wait in
-//! `<config_dir>/outbox.json`, bound to one origin and device, and are replayed after the next
-//! successful POST (apps/docs/content/technical/hooks/index.md#outbox). The lock is held only to read or write the file, never
-//! while a request is in flight, so a capture that fails during a replay is still kept. An event
-//! that finds the lock busy past its wait goes to a spill file beside the outbox, written without
-//! the lock; `replay` folds the spill files into the queue in the order they were queued.
+//! The offline outbox (apps/docs/content/technical/hooks/index.md#outbox). Events that could not
+//! be delivered wait in two files bound to one origin and device: the capture file
+//! (`outbox.json`, or `outbox.<device>.json` when the main file belongs to another device),
+//! which stays version 3 so a 0.1.20 client reads it, and `<capture file>.closes.json` (version
+//! 4) for session closes, which 0.1.20 never opens. Replay merges both by `queued_at` into one
+//! queue. A file lock is held only to read or write a file, never while a request is in flight.
+//! An event that finds its lock busy goes to a spill file beside its target, written without the
+//! lock; the next locked section folds the spill files in.
 
 use super::{OBSERVE, SESSION_END, budget};
 use crate::{Client, Config, Error, create_private_dir, write_private};
@@ -14,6 +16,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CAPTURE_VERSION: u32 = 3;
@@ -27,8 +30,10 @@ const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// host reserve covers it, and losing the capture is worse than a late exit.
 const ENQUEUE_FLOOR: Duration = Duration::from_millis(300);
 const BUSY: &str = "outbox is busy";
-/// `<outbox file name>.spill.<queued_at>-<pid>.json`: one event, written whole or not at all.
+const BOUND: &str = "outbox is bound to another server or device";
+/// `<target file name>.spill.<queued_at>-<pid>-<n>.json`: one event, written whole or not at all.
 const SPILL: &str = ".spill.";
+const CLOSES: &str = ".closes.json";
 
 #[derive(Serialize, Deserialize)]
 struct Queue {
@@ -55,18 +60,27 @@ struct Pending {
     last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     path: Option<Close>,
-    /// Nanoseconds since the epoch when the event was durably queued; 0 for a 0.1.20 entry.
-    /// Places a spilled event among the queue's.
+    /// Nanoseconds since the epoch when the event was durably queued; 0 for a 0.1.20 entry,
+    /// which counts as oldest. Orders the two files and the spill files into one queue.
     #[serde(default)]
     queued_at: u64,
 }
 
+/// Strictly increasing within the process, so two events of one hook never share a stamp. A
+/// wall clock that steps backwards can still reorder events queued within that step.
 fn now_nanos() -> u64 {
-    SystemTime::now()
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let wall = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| u64::try_from(elapsed.as_nanos()).ok())
-        .unwrap_or(0)
+        .unwrap_or(0);
+    let mut next = wall;
+    let _ = LAST.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
+        next = wall.max(last + 1);
+        Some(next)
+    });
+    next
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -98,10 +112,113 @@ fn cap(queue: &mut Queue) -> usize {
     dropped
 }
 
+fn warn(message: &str) {
+    eprintln!("cairn hook: {message}");
+}
+
+/// Creates `path` with `body`, whole, and never replaces a file already there
+/// (`ErrorKind::AlreadyExists`): staged under another name, then linked into place.
+fn write_new(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".new");
+    let staged = path.with_file_name(name);
+    write_private(&staged, body)?;
+    let linked = fs::hard_link(&staged, path);
+    let _ = fs::remove_file(&staged);
+    linked
+}
+
+/// What a file on disk turned out to be: an absent file is an empty queue of ours.
+enum Loaded {
+    Ours(Queue),
+    Foreign,
+    Unreadable(String),
+}
+
+/// Merges the spill files into `queue` by `queued_at` (a 0.1.20 entry counts as oldest),
+/// skipping an event the queue already holds, so a retry keeps its place and attempts. Returns
+/// the files merged; the caller removes them only after it has written `queue`.
+fn fold(queue: &mut Queue, spills: Vec<(PathBuf, Queue)>) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for (file, spill) in spills {
+        files.push(file);
+        for pending in spill.events {
+            if queue
+                .events
+                .iter()
+                .any(|queued| queued.event_id == pending.event_id)
+            {
+                continue;
+            }
+            let at = queue
+                .events
+                .iter()
+                .position(|queued| queued.queued_at > pending.queued_at)
+                .unwrap_or(queue.events.len());
+            queue.events.insert(at, pending);
+        }
+    }
+    files
+}
+
+/// The two files as one queue: each keeps its own order, and the next entry is whichever head
+/// was queued first (the capture file on a tie). An event id appears once.
+fn merge(captures: Vec<Pending>, closes: Vec<Pending>) -> Vec<Pending> {
+    let (mut captures, mut closes) = (
+        captures.into_iter().peekable(),
+        closes.into_iter().peekable(),
+    );
+    let mut seen = HashSet::new();
+    let mut merged = Vec::new();
+    loop {
+        let capture_first = match (captures.peek(), closes.peek()) {
+            (None, None) => break,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (Some(capture), Some(close)) => capture.queued_at <= close.queued_at,
+        };
+        let next = if capture_first {
+            captures.next()
+        } else {
+            closes.next()
+        };
+        if let Some(next) = next
+            && seen.insert(next.event_id.clone())
+        {
+            merged.push(next);
+        }
+    }
+    merged
+}
+
+/// One prefix of the merged queue, at most `REPLAY_LIMIT`. A chat entry waits for a caller that
+/// confirmed chat support, and so does everything later of its session: a close never goes ahead
+/// of a capture that could not be sent.
+fn select(events: Vec<Pending>, chat_ok: bool) -> Vec<Pending> {
+    let mut held = HashSet::new();
+    let mut batch = Vec::new();
+    for pending in events {
+        let session = pending.body["session_id"].as_str().map(str::to_owned);
+        let chat =
+            pending.body["context"].get("chat").is_some() || pending.body.get("chat").is_some();
+        if (chat && !chat_ok) || session.as_ref().is_some_and(|id| held.contains(id)) {
+            held.extend(session);
+        } else if batch.len() < REPLAY_LIMIT {
+            batch.push(pending);
+        } else {
+            break;
+        }
+    }
+    batch
+}
+
+/// The capture file (`closes == false`) or the closes file of one origin and device.
+#[derive(Clone)]
 pub struct Outbox {
     path: PathBuf,
     origin: String,
     device: String,
+    closes: bool,
 }
 
 impl Outbox {
@@ -122,49 +239,99 @@ impl Outbox {
                 path,
                 origin: config.url.clone(),
                 device: device.clone(),
+                closes: false,
             })
             .find(|outbox| outbox.read().is_some())
     }
 
-    /// Removes every file; `false` when one stays, with a warning that names it and the OS
-    /// error but nothing of the request. A file already gone is fine.
-    fn remove_all(&self, files: Vec<PathBuf>) -> bool {
-        files.into_iter().fold(true, |clean, file| {
-            let stays = fs::remove_file(&file).is_err_and(|error| {
-                let gone = error.kind() == std::io::ErrorKind::NotFound;
-                if !gone {
-                    let name = file.file_name().unwrap_or_default().to_string_lossy();
-                    eprintln!(
-                        "cairn hook: cannot remove outbox file {name} ({error}); it blocks the replay until it is gone"
-                    );
-                }
-                !gone
-            });
-            clean && !stays
-        })
+    /// The closes file next to this capture file.
+    fn closes_side(&self) -> Self {
+        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
+        name.push(CLOSES);
+        Self {
+            path: self.path.with_file_name(name),
+            closes: true,
+            ..self.clone()
+        }
     }
 
-    /// The queue on disk; an absent file is an empty queue; `None` when it is not ours.
-    fn read(&self) -> Option<Queue> {
-        self.load(&self.path)
+    fn version(&self) -> u32 {
+        if self.closes {
+            CLOSE_VERSION
+        } else {
+            CAPTURE_VERSION
+        }
     }
 
-    fn load(&self, path: &Path) -> Option<Queue> {
-        let empty = || Queue {
-            version: CAPTURE_VERSION,
+    fn empty(&self) -> Queue {
+        Queue {
+            version: self.version(),
             origin: self.origin.clone(),
             device: self.device.clone(),
             events: Vec::new(),
+        }
+    }
+
+    /// Removes every file; the error names each one that stays and the OS error but nothing
+    /// of the request. A file already gone is fine.
+    fn remove_all(&self, files: Vec<PathBuf>) -> Result<(), String> {
+        let stays: Vec<String> = files
+            .into_iter()
+            .filter_map(|file| {
+                let error = fs::remove_file(&file).err()?;
+                (error.kind() != std::io::ErrorKind::NotFound).then(|| {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    format!("cannot remove outbox file {name} ({error}); it blocks the replay until it is gone")
+                })
+            })
+            .collect();
+        if stays.is_empty() {
+            Ok(())
+        } else {
+            Err(stays.join("; "))
+        }
+    }
+
+    /// The queue on disk; `None` when it is not ours or cannot be read.
+    fn read(&self) -> Option<Queue> {
+        match self.load(&self.path) {
+            Loaded::Ours(queue) => Some(queue),
+            _ => None,
+        }
+    }
+
+    /// Only a file that is really absent is an empty queue. One that is another origin's or
+    /// device's is `Foreign`; one that cannot be read or has the wrong version or kind for this
+    /// side is `Unreadable`.
+    fn load(&self, path: &Path) -> Loaded {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Loaded::Ours(self.empty());
+            }
+            Err(error) => {
+                return Loaded::Unreadable(format!("cannot read outbox file {name} ({error})"));
+            }
         };
-        let Ok(text) = fs::read_to_string(path) else {
-            return (!path.exists()).then(empty);
+        let mut queue: Queue = match serde_json::from_str(&text) {
+            Ok(queue) => queue,
+            Err(error) => {
+                return Loaded::Unreadable(format!("outbox file {name} is unreadable ({error})"));
+            }
         };
-        let mut queue: Queue = serde_json::from_str(&text).ok()?;
-        if !matches!(queue.version, CAPTURE_VERSION | CLOSE_VERSION)
-            || queue.origin != self.origin
-            || queue.device != self.device
+        if queue.origin != self.origin || queue.device != self.device {
+            return Loaded::Foreign;
+        }
+        if queue.version != self.version()
+            || queue
+                .events
+                .iter()
+                .any(|event| event.path.is_some() != self.closes)
         {
-            return None;
+            return Loaded::Unreadable(format!(
+                "outbox file {name} has an unexpected version or kind"
+            ));
         }
         // An older gateway may have queued a capture before sender metadata was removed.
         for event in &mut queue.events {
@@ -177,7 +344,7 @@ impl Outbox {
                 chat.remove("owner");
             }
         }
-        Some(queue)
+        Loaded::Ours(queue)
     }
 
     /// Waits up to `wait` for the lock; the holder only reads or writes one small file.
@@ -214,43 +381,53 @@ impl Outbox {
         }
     }
 
+    /// The capture-file lock, then the closes-file lock without waiting, always in that order.
+    /// When the second is busy the first is released and retried until `wait` is spent.
+    fn lock_both(&self, wait: Duration) -> Result<(File, File), String> {
+        let started = Instant::now();
+        loop {
+            let first = self.lock(wait.saturating_sub(started.elapsed()))?;
+            match self.closes_side().lock(Duration::ZERO) {
+                Ok(second) => return Ok((first, second)),
+                Err(_) if started.elapsed() < wait => {
+                    drop(first);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(busy) => return Err(busy),
+            }
+        }
+    }
+
     fn write(&self, queue: &Queue) -> Result<(), String> {
         let body = serde_json::to_vec(queue).map_err(|error| error.to_string())?;
         write_private(&self.path, &body).map_err(|error| format!("cannot write outbox: {error}"))
     }
 
-    /// Appends one event to this queue. In the file beside the outbox, which a 0.1.20 client of
-    /// this device must keep reading as version 3, a close and every later event of its session
-    /// go to `outbox.<device>.closes.json` instead, which replay sends after that file.
-    pub fn enqueue(
-        &self,
-        event_id: &str,
-        body: &Value,
-        error: &Error,
-        path: Option<Close>,
-    ) -> Result<usize, String> {
-        let closes = (self.path == self.device_file("").path)
-            .then(|| self.device_file(".closes"))
-            .filter(|closes| {
-                path.is_some()
-                    || body["session_id"].as_str().is_some_and(|session| {
-                        closes.queued().is_some_and(|events| {
-                            events
-                                .iter()
-                                .any(|e| e.path.is_some() && e.body["session_id"] == session)
-                        })
-                    })
-            });
-        closes
-            .as_ref()
-            .unwrap_or(self)
-            .enqueue_here(event_id, body, error, path)
+    /// Creates the empty version 3 capture file if there is none, so a close written first keeps
+    /// the device on this file pair: another device cannot claim the main file meanwhile.
+    fn bind(&self) -> Result<(), String> {
+        if self.path.exists() {
+            return Ok(());
+        }
+        if let Some(dir) = self.path.parent() {
+            create_private_dir(dir)
+                .map_err(|error| format!("cannot create outbox directory: {error}"))?;
+        }
+        let body = serde_json::to_vec(&self.empty()).map_err(|error| error.to_string())?;
+        match write_new(&self.path, &body) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                Err(format!("cannot write outbox: {error}"))
+            }
+            _ => Ok(()),
+        }
     }
 
-    /// Under the lock the spill files that are ours are folded in first, then the event is added
-    /// unless the folded set holds it, and the whole set is cut to 256, oldest first.
-    /// `Ok(dropped)` counts those.
-    fn enqueue_here(
+    /// Appends one event: a capture to the capture file, a close to the closes file. Under the
+    /// target's lock its spill files are folded in first, then the event is added unless either
+    /// file or their spills already hold its id, and the captures are cut to 256, oldest first.
+    /// `Ok(dropped)` counts those. Anything of this device that cannot be read is warned about and
+    /// the event goes to a fresh spill file instead, so it is never lost nor placed blindly.
+    pub fn enqueue(
         &self,
         event_id: &str,
         body: &Value,
@@ -265,68 +442,70 @@ impl Outbox {
             path,
             queued_at: 0,
         };
-        let _lock = match self.lock_file(".lock", LOCK_WAIT, ENQUEUE_FLOOR) {
+        let (target, other) = if path.is_some() {
+            self.bind()?;
+            (self.closes_side(), self.clone())
+        } else {
+            (self.clone(), self.closes_side())
+        };
+        let _lock = match target.lock_file(".lock", LOCK_WAIT, ENQUEUE_FLOOR) {
             Ok(lock) => lock,
-            Err(busy) if busy == BUSY => return self.spill(pending).map(|()| 0),
+            Err(busy) if busy == BUSY => return target.spill(pending).map(|()| 0),
             Err(other) => return Err(other),
         };
-        let mut queue = self
-            .read()
-            .ok_or("outbox is bound to another server or device")?;
-        let folded = self.fold(&mut queue);
-        // After the fold: a spilled copy of this event must count once, not twice, against the cap.
-        if queue
-            .events
-            .iter()
-            .any(|pending| pending.event_id == event_id)
-        {
+        let (mut queue, spills) = match target.gather() {
+            Ok(gathered) => gathered,
+            Err(message) if message == BOUND => return Err(message),
+            Err(message) => {
+                warn(&message);
+                return target.spill(pending).map(|()| 0);
+            }
+        };
+        let folded = fold(&mut queue, spills);
+        let known = |events: &[Pending]| events.iter().any(|queued| queued.event_id == event_id);
+        // After the fold: a spilled copy of this event counts once, not twice, against the cap.
+        if known(&queue.events) || known(&other.scan().0) {
             if folded.is_empty() {
                 return Ok(0);
             }
         } else {
             pending.queued_at = now_nanos();
             queue.events.push(pending);
-            if path.is_some() {
-                queue.version = CLOSE_VERSION;
-            }
         }
         let dropped = cap(&mut queue);
-        self.write(&queue)?;
+        target.write(&queue)?;
         // A file that stays is skipped by the next fold, and replay waits until it is gone.
-        self.remove_all(folded);
+        if let Err(message) = target.remove_all(folded) {
+            warn(&message);
+        }
         Ok(dropped)
     }
 
-    /// The lock stayed busy: the event gets a file of its own, written without the lock and
-    /// renamed into place whole (`write_private`), so replay never sees half of it. Nothing is
-    /// deleted here: the files may be another device's or a torn one, and the 256 cap is applied
-    /// only when a locked fold merges them into the queue, so a spill overflow is temporary.
+    /// The lock stayed busy, or something of this device is unreadable: the event gets a file
+    /// of its own, written without the lock and linked into place whole, never over another
+    /// file. Nothing is deleted here: the files may be another device's or a broken one, and the
+    /// 256 cap is applied only when a locked fold merges them into the queue.
     fn spill(&self, mut pending: Pending) -> Result<(), String> {
         pending.queued_at = now_nanos();
-        let queue = Queue {
-            version: if pending.path.is_some() {
-                CLOSE_VERSION
-            } else {
-                CAPTURE_VERSION
-            },
-            origin: self.origin.clone(),
-            device: self.device.clone(),
-            events: vec![pending],
-        };
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let mut name = self.path.file_name().unwrap_or_default().to_os_string();
         name.push(format!(
-            "{SPILL}{:020}-{}.json",
-            queue.events[0].queued_at,
-            std::process::id()
+            "{SPILL}{:020}-{}-{}.json",
+            pending.queued_at,
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
         ));
+        let mut queue = self.empty();
+        queue.events.push(pending);
         let body = serde_json::to_vec(&queue).map_err(|error| error.to_string())?;
-        write_private(&self.path.with_file_name(name), &body)
+        write_new(&self.path.with_file_name(name), &body)
             .map_err(|error| format!("cannot write outbox spill file: {error}"))
     }
 
-    /// The spill files, oldest first. Names sort by queue time; a `.tmp` left by a crash does not
-    /// end in `.json` and is never read.
-    fn spills(&self) -> Vec<PathBuf> {
+    /// The spill files of this file, oldest first. Names sort by queue time; a `.tmp` or `.new`
+    /// left by a crash does not end in `.json` and is never read. `Err` when the directory cannot
+    /// be listed; a missing directory has no spill files.
+    fn spills(&self) -> Result<Vec<PathBuf>, String> {
         let mut prefix = self.path.file_name().unwrap_or_default().to_os_string();
         prefix.push(SPILL);
         let prefix = prefix.to_string_lossy().into_owned();
@@ -335,134 +514,115 @@ impl Outbox {
             .parent()
             .filter(|dir| !dir.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let mut found: Vec<PathBuf> = fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json"))
-            })
-            .collect();
-        found.sort();
-        found
-    }
-
-    /// The spill files that are ours; an unreadable, torn or foreign one is skipped and kept.
-    fn spilled(&self) -> Vec<(PathBuf, Queue)> {
-        self.spills()
-            .into_iter()
-            .filter_map(|path| Some((path.clone(), self.load(&path)?)))
-            .collect()
-    }
-
-    /// Every event waiting, spilled ones included; `None` when the queue file is not ours.
-    fn queued(&self) -> Option<Vec<Pending>> {
-        let mut events = self.read()?.events;
-        events.extend(
-            self.spilled()
-                .into_iter()
-                .flat_map(|(_, queue)| queue.events),
-        );
-        Some(events)
-    }
-
-    /// Merges the spill files that are ours into `queue` by `queued_at` (a 0.1.20 entry counts as
-    /// oldest), skipping an event the queue already holds. Returns the files merged; the caller
-    /// removes them only after it has written `queue`.
-    fn fold(&self, queue: &mut Queue) -> Vec<PathBuf> {
-        let mut files = Vec::new();
-        for (file, spill) in self.spilled() {
-            files.push(file);
-            for pending in spill.events {
-                if queue
-                    .events
-                    .iter()
-                    .any(|queued| queued.event_id == pending.event_id)
-                {
-                    continue;
-                }
-                let at = queue
-                    .events
-                    .iter()
-                    .position(|queued| queued.queued_at > pending.queued_at)
-                    .unwrap_or(queue.events.len());
-                if pending.path.is_some() {
-                    queue.version = CLOSE_VERSION;
-                }
-                queue.events.insert(at, pending);
+        let cannot = |error: std::io::Error| {
+            format!(
+                "cannot list the outbox directory {} ({error})",
+                dir.display()
+            )
+        };
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(cannot(error)),
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(cannot)?.path();
+            let named = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json"));
+            if named {
+                found.push(path);
             }
         }
-        files
+        found.sort();
+        Ok(found)
     }
 
-    /// Folds the spill files into `queue`, cuts it to 256 oldest first, writes it, and only then
-    /// removes the files, so a crash between the two leaves an event in both and the next fold
-    /// skips it. `false` when the write failed or a file stays: the caller must not send, since
-    /// that event would go out again from the file.
-    fn absorb(&self, queue: &mut Queue) -> bool {
-        let files = self.fold(queue);
+    /// The spill files that are ours; a foreign one is skipped and kept, an unreadable one is an
+    /// error: it may hold work of any session.
+    fn spilled(&self) -> Result<Vec<(PathBuf, Queue)>, String> {
+        let mut ours = Vec::new();
+        for path in self.spills()? {
+            match self.load(&path) {
+                Loaded::Ours(queue) => ours.push((path, queue)),
+                Loaded::Foreign => {}
+                Loaded::Unreadable(message) => return Err(message),
+            }
+        }
+        Ok(ours)
+    }
+
+    /// The file and its spill files, for a locked section; `Err` when either cannot be used.
+    fn gather(&self) -> Result<(Queue, Vec<(PathBuf, Queue)>), String> {
+        let queue = match self.load(&self.path) {
+            Loaded::Ours(queue) => queue,
+            Loaded::Foreign => return Err(BOUND.to_owned()),
+            Loaded::Unreadable(message) => return Err(message),
+        };
+        Ok((queue, self.spilled()?))
+    }
+
+    /// Folds the spill files into the file, cuts the captures to 256 oldest first, writes it, and
+    /// only then removes the files, so a crash between the two leaves an event in both and the
+    /// next fold skips it. `Err` when anything cannot be read, written or removed: the caller
+    /// must not send, since a stuck event would go out again from its file.
+    fn absorb(&self) -> Result<Queue, String> {
+        let (mut queue, spills) = self.gather()?;
+        let files = fold(&mut queue, spills);
         if files.is_empty() {
-            return true;
+            return Ok(queue);
         }
-        let dropped = cap(queue);
-        if self.write(queue).is_err() {
-            return false;
-        }
+        let dropped = cap(&mut queue);
+        self.write(&queue)?;
         if dropped > 0 {
-            eprintln!("cairn hook: outbox full; dropped {dropped} oldest request(s)");
+            warn(&format!("outbox full; dropped {dropped} oldest request(s)"));
         }
-        self.remove_all(files)
+        self.remove_all(files)?;
+        Ok(queue)
     }
 
-    /// `outbox.<device><suffix>.json` beside this queue file.
-    fn device_file(&self, suffix: &str) -> Self {
-        Self {
-            path: self
-                .path
-                .with_file_name(format!("outbox.{}{suffix}.json", self.device)),
-            origin: self.origin.clone(),
-            device: self.device.clone(),
+    /// The events of this file and its spill files that can be read, and what cannot. A foreign
+    /// file is left alone and is no problem.
+    fn scan(&self) -> (Vec<Pending>, Vec<String>) {
+        let (mut events, mut problems) = (Vec::new(), Vec::new());
+        match self.load(&self.path) {
+            Loaded::Ours(queue) => events.extend(queue.events),
+            Loaded::Foreign => {}
+            Loaded::Unreadable(message) => problems.push(message),
         }
+        match self.spilled() {
+            Ok(spills) => events.extend(spills.into_iter().flat_map(|(_, queue)| queue.events)),
+            Err(message) => problems.push(message),
+        }
+        (events, problems)
     }
 
-    /// The files replay sends after this one: the file beside it, where a 0.1.20 binary queues
-    /// when this one holds a close, then the closes file (see `enqueue`).
-    fn after(&self) -> Vec<Self> {
-        let (beside, closes) = (self.device_file(""), self.device_file(".closes"));
-        if self.path == closes.path {
-            Vec::new()
-        } else if self.path == beside.path {
-            vec![closes]
-        } else {
-            vec![beside, closes]
-        }
+    /// Every event waiting in both files and their spill files, and what could not be read.
+    fn waiting(&self) -> (Vec<Pending>, Vec<String>) {
+        let (mut events, mut problems) = self.scan();
+        let (more, also) = self.closes_side().scan();
+        events.extend(more);
+        problems.extend(also);
+        (events, problems)
     }
 
-    /// Every event waiting: this queue file and its spill files, then the files after it.
-    fn waiting(&self) -> Option<Vec<Pending>> {
-        let mut events = self.queued()?;
-        for file in self.after() {
-            events.extend(file.queued().unwrap_or_default());
-        }
-        Some(events)
+    /// Whether an event matching `matches` waits. Unreadable work is unknown, and unknown counts
+    /// as waiting, with a warning that names the file.
+    fn any_waiting(&self, matches: impl Fn(&Pending) -> bool) -> bool {
+        let (events, problems) = self.waiting();
+        problems.iter().for_each(|message| warn(message));
+        !problems.is_empty() || events.iter().any(matches)
     }
 
     pub(super) fn pending_session(&self, session_id: &str) -> bool {
-        self.waiting().is_some_and(|events| {
-            events
-                .iter()
-                .any(|entry| entry.body["session_id"] == session_id)
-        })
+        self.any_waiting(|entry| entry.body["session_id"] == session_id)
     }
 
     pub(super) fn pending_close(&self, session_id: Option<&str>) -> bool {
-        self.waiting().is_some_and(|events| {
-            events.iter().any(|entry| {
-                entry.path.is_some() && session_id.is_none_or(|id| entry.body["session_id"] == id)
-            })
+        self.any_waiting(|entry| {
+            entry.path.is_some() && session_id.is_none_or(|id| entry.body["session_id"] == id)
         })
     }
 
@@ -475,8 +635,9 @@ impl Outbox {
 
     pub fn health(&self) -> Option<(usize, Option<HookError>)> {
         let _lock = self.lock(LOCK_WAIT).ok()?;
-        let waiting = self.waiting()?;
-        let depth = waiting
+        let depth = self
+            .waiting()
+            .0
             .iter()
             .map(|pending| &pending.event_id)
             .collect::<HashSet<_>>()
@@ -527,59 +688,46 @@ impl Outbox {
         }
     }
 
-    /// Best effort after a delivered capture: oldest first, at most 20 events, at most 2 s,
-    /// skipping the event just sent. Never an error. The lock covers the read and the final
-    /// write only; an event queued meanwhile stays, and one delivered twice is dropped by the
-    /// server (same event id). Chat captures wait for a caller that confirmed chat support.
-    pub fn replay(&self, config: &Config, agent: &str, chat_ok: bool) {
-        if !self.replay_file(config, agent, chat_ok) {
-            return;
-        }
-        for next in self.after() {
-            if !next.replay_file(config, agent, chat_ok) {
-                return;
-            }
-        }
+    /// Both files locked in order, the spill files folded in, and one prefix of the merged queue.
+    fn snapshot(&self, chat_ok: bool) -> Result<Vec<Pending>, String> {
+        let _locks = self.lock_both(Duration::ZERO)?;
+        let captures = self.absorb()?;
+        let closes = self.closes_side().absorb()?;
+        Ok(select(merge(captures.events, closes.events), chat_ok))
     }
 
-    /// `false` when a failed request or the budget stopped the replay, so the files after it wait.
-    fn replay_file(&self, config: &Config, agent: &str, chat_ok: bool) -> bool {
-        if !self.path.exists() && self.spills().is_empty() {
-            return true;
+    /// Best effort after a delivered capture: the merged queue oldest first, at most 20 events,
+    /// at most 2 s, skipping the event just sent. Never an error. A `.replay.lock` is held across
+    /// the whole replay; the file locks cover the snapshot and the final write only, never a
+    /// request, so an event queued meanwhile stays, and one delivered twice is dropped by the
+    /// server (same event id). If either file, a spill file or the locks cannot be used, nothing
+    /// is sent.
+    pub fn replay(&self, config: &Config, agent: &str, chat_ok: bool) {
+        let idle = |side: &Self| {
+            !side.path.exists() && side.spills().is_ok_and(|spills| spills.is_empty())
+        };
+        if idle(self) && idle(&self.closes_side()) {
+            return;
         }
         // A close must be acknowledged before a second process replays past it.
         let Ok(_replay) = self.lock_file(".replay.lock", Duration::ZERO, Duration::ZERO) else {
-            return true;
+            return;
         };
-        let batch: Vec<Pending> = {
-            let Ok(_lock) = self.lock(Duration::ZERO) else {
-                return true;
-            };
-            let Some(mut queue) = self.read() else {
-                return true;
-            };
-            if !self.absorb(&mut queue) {
-                return true;
+        let batch = match self.snapshot(chat_ok) {
+            Ok(batch) => batch,
+            Err(message) => {
+                if message != BUSY {
+                    warn(&message);
+                }
+                return;
             }
-            queue
-                .events
-                .into_iter()
-                .filter(|pending| {
-                    chat_ok
-                        || (pending.body["context"].get("chat").is_none()
-                            && pending.body.get("chat").is_none())
-                })
-                .take(REPLAY_LIMIT)
-                .collect()
         };
         let deadline = Instant::now() + REPLAY_BUDGET;
         let mut done = HashSet::new();
         let mut failed: Option<(String, String)> = None;
-        let mut stopped = false;
         for pending in batch {
             let left = budget::network(deadline.saturating_duration_since(Instant::now()));
             if left.is_zero() {
-                stopped = true;
                 break;
             }
             let client = Client::identified(config.clone(), left, agent, ClientKind::Hook);
@@ -603,12 +751,8 @@ impl Outbox {
                 Err(error) => {
                     self.failure(&error);
                     match error {
-                        Error::Status { status: 401, .. } => {
-                            stopped = true;
-                            break;
-                        }
+                        Error::Status { status: 401, .. } => break,
                         error if retryable(&error) => {
-                            stopped = true;
                             if !budget::network(Duration::from_millis(20)).is_zero() {
                                 failed = Some((
                                     pending.event_id,
@@ -625,32 +769,32 @@ impl Outbox {
             }
         }
         if done.is_empty() && failed.is_none() {
-            return !stopped;
+            return;
         }
-        let Ok(_lock) = self.lock(LOCK_WAIT) else {
-            return !stopped;
+        // Reread both files under their locks and apply only what was acknowledged, so an event
+        // another client queued during the requests is kept.
+        let Ok(_locks) = self.lock_both(LOCK_WAIT) else {
+            return;
         };
-        let Some(mut queue) = self.read() else {
-            return !stopped;
-        };
-        queue.events.retain_mut(|pending| {
-            if done.contains(&pending.event_id) {
-                return false;
-            }
-            match &failed {
-                Some((id, error)) if *id == pending.event_id => {
-                    pending.attempts += 1;
-                    pending.last_error = Some(error.clone());
-                    pending.attempts < MAX_ATTEMPTS
+        for side in [self.clone(), self.closes_side()] {
+            let Some(mut queue) = side.read() else {
+                continue;
+            };
+            queue.events.retain_mut(|pending| {
+                if done.contains(&pending.event_id) {
+                    return false;
                 }
-                _ => true,
-            }
-        });
-        if queue.events.iter().all(|pending| pending.path.is_none()) {
-            queue.version = CAPTURE_VERSION;
+                match &failed {
+                    Some((id, error)) if *id == pending.event_id => {
+                        pending.attempts += 1;
+                        pending.last_error = Some(error.clone());
+                        pending.attempts < MAX_ATTEMPTS
+                    }
+                    _ => true,
+                }
+            });
+            let _ = side.write(&queue);
         }
-        let _ = self.write(&queue);
-        !stopped
     }
 }
 
@@ -666,6 +810,7 @@ mod tests {
             path: dir.join("outbox.json"),
             origin: "http://127.0.0.1:1".to_owned(),
             device: "d".repeat(32),
+            closes: false,
         };
         let holder = outbox.lock(Duration::ZERO).unwrap();
         let release = std::thread::spawn(move || {
@@ -693,6 +838,7 @@ mod tests {
             path: dir.join("outbox.json"),
             origin: "http://127.0.0.1:1".to_owned(),
             device: "d".repeat(32),
+            closes: false,
         };
         (outbox, dir)
     }
@@ -722,12 +868,13 @@ mod tests {
         assert_eq!(result, Ok(0));
         assert!(started.elapsed() >= ENQUEUE_FLOOR);
         assert!(outbox.read().unwrap().events.is_empty());
-        assert_eq!(outbox.spills().len(), 1);
+        assert_eq!(outbox.spills().unwrap().len(), 1);
         assert!(outbox.pending_session("s1"));
         assert!(!outbox.pending_close(Some("s1")));
         outbox
+            .closes_side()
             .spill(pending("end_a", "s1", true))
-            .expect("a close spills too");
+            .expect("a close spills to the closes file's own spills");
         assert!(outbox.pending_close(Some("s1")));
         assert!(!outbox.pending_close(Some("s2")));
         let _ = fs::remove_dir_all(&dir);
@@ -735,7 +882,11 @@ mod tests {
 
     fn queue_file(path: &Path, device: &str, events: Vec<Pending>) {
         let queue = Queue {
-            version: CAPTURE_VERSION,
+            version: if events.iter().any(|e| e.path.is_some()) {
+                CLOSE_VERSION
+            } else {
+                CAPTURE_VERSION
+            },
             origin: "http://127.0.0.1:1".to_owned(),
             device: device.to_owned(),
             events,
@@ -764,7 +915,12 @@ mod tests {
                 .unwrap();
         }
         assert!(foreign.exists() && torn.exists(), "kept however many spill");
-        assert_eq!(outbox.spilled().len(), CAP + 5, "an overflow is allowed");
+        assert_eq!(
+            outbox.spills().unwrap().len(),
+            CAP + 7,
+            "an overflow is allowed"
+        );
+        assert!(outbox.spilled().is_err(), "the torn file is unknown work");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -780,9 +936,12 @@ mod tests {
                 .spill(pending(&format!("new_{i:03}"), "s", false))
                 .unwrap();
         }
-        assert_eq!(outbox.spilled().len(), CAP + 1, "no spill went missing");
-        let mut queue = outbox.read().unwrap();
-        assert!(outbox.absorb(&mut queue));
+        assert_eq!(
+            outbox.spilled().unwrap().len(),
+            CAP + 1,
+            "no spill went missing"
+        );
+        let queue = outbox.absorb().unwrap();
         let ids: Vec<&str> = queue.events.iter().map(|e| e.event_id.as_str()).collect();
         assert_eq!(ids.len(), CAP);
         assert_eq!(
@@ -791,7 +950,7 @@ mod tests {
         );
         assert_eq!(ids[CAP - 1], format!("new_{CAP:03}"));
         assert_eq!(outbox.read().unwrap().events.len(), CAP);
-        assert!(outbox.spills().is_empty());
+        assert!(outbox.spills().unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -826,7 +985,10 @@ mod tests {
             queue.events.iter().filter(|e| e.event_id == "hk_x").count(),
             1
         );
-        assert!(outbox.spills().is_empty(), "the fold is still cleaned up");
+        assert!(
+            outbox.spills().unwrap().is_empty(),
+            "the fold is still cleaned up"
+        );
         assert_eq!(again("hk_x"), 0, "a third time changes nothing");
         assert_eq!(again("hk_y"), 1, "a new event still drops the oldest");
         assert_eq!(outbox.read().unwrap().events[0].event_id, "old_001");
@@ -875,37 +1037,6 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_close_never_evicts_and_the_cap_drops_only_captures() {
-        let (outbox, dir) = outbox_in("close-cap");
-        let mut events = vec![at(1, pending("old_close", "gone", true))];
-        events
-            .extend((0..CAP as u64).map(|i| at(10 + i, pending(&format!("c_{i:03}"), "s", false))));
-        queue_file(&outbox.path, &outbox.device, events);
-        assert_eq!(
-            enqueue_one(&outbox, "end_s", "s", true),
-            0,
-            "a close drops nothing"
-        );
-        let queue = outbox.read().unwrap();
-        assert_eq!(queue.events.len(), CAP + 2);
-        assert_eq!(queue.events[1].event_id, "c_000", "no capture was dropped");
-        assert_eq!(queue.version, CLOSE_VERSION);
-        assert_eq!(enqueue_one(&outbox, "c_new", "s", false), 1);
-        let ids: Vec<String> = outbox
-            .read()
-            .unwrap()
-            .events
-            .into_iter()
-            .map(|e| e.event_id)
-            .collect();
-        assert_eq!(ids[0], "old_close", "the oldest event is a close and stays");
-        assert_eq!(ids[1], "c_001", "the oldest capture went");
-        assert_eq!(ids.last().map(String::as_str), Some("c_new"));
-        assert!(ids.contains(&"end_s".to_owned()));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn the_depth_counts_each_event_id_once() {
         let (outbox, dir) = outbox_in("depth");
         queue_file(
@@ -923,39 +1054,144 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn closes_file(outbox: &Outbox) -> Outbox {
+        let mut name = outbox.path.file_name().unwrap().to_os_string();
+        name.push(".closes.json");
+        Outbox {
+            path: outbox.path.with_file_name(name),
+            origin: outbox.origin.clone(),
+            device: outbox.device.clone(),
+            closes: true,
+        }
+    }
+
+    fn ids(outbox: &Outbox) -> Vec<String> {
+        outbox
+            .read()
+            .unwrap()
+            .events
+            .into_iter()
+            .map(|e| e.event_id)
+            .collect()
+    }
+
     #[test]
-    fn a_close_in_the_file_beside_the_outbox_goes_to_its_own_closes_file() {
-        // The file beside the outbox is where a 0.1.20 client queues: it must stay version 3.
-        let (main, dir) = outbox_in("closes");
-        let beside = main.device_file("");
-        enqueue_one(&beside, "cap_a", "s1", false);
-        enqueue_one(&beside, "cap_b", "s2", false);
-        enqueue_one(&beside, "end_1", "s1", true);
-        enqueue_one(&beside, "cap_c", "s1", false);
-        enqueue_one(&beside, "cap_d", "s2", false);
-        let ids = |outbox: &Outbox| -> Vec<String> {
-            outbox
-                .read()
-                .unwrap()
-                .events
-                .into_iter()
-                .map(|e| e.event_id)
-                .collect()
-        };
-        assert_eq!(ids(&beside), ["cap_a", "cap_b", "cap_d"]);
-        assert_eq!(beside.read().unwrap().version, CAPTURE_VERSION);
-        let closes = Outbox {
-            path: dir.join(format!("outbox.{}.closes.json", beside.device)),
-            origin: beside.origin.clone(),
-            device: beside.device.clone(),
-        };
-        assert_eq!(
-            ids(&closes),
-            ["end_1", "cap_c"],
-            "a later capture follows the close"
+    fn a_close_goes_to_its_own_file_and_the_capture_file_stays_version_3() {
+        let (outbox, dir) = outbox_in("own-file");
+        enqueue_one(&outbox, "cap_a", "s1", false);
+        enqueue_one(&outbox, "end_1", "s1", true);
+        enqueue_one(&outbox, "cap_b", "s1", false);
+        let captures = outbox.read().unwrap();
+        assert_eq!(captures.version, CAPTURE_VERSION);
+        assert_eq!(ids(&outbox), ["cap_a", "cap_b"]);
+        let closes = closes_file(&outbox).read().unwrap();
+        assert_eq!(closes.version, CLOSE_VERSION);
+        assert_eq!(closes.events.len(), 1);
+        let (a, e, b) = (
+            captures.events[0].queued_at,
+            closes.events[0].queued_at,
+            captures.events[1].queued_at,
         );
-        assert!(beside.pending_close(Some("s1")) && !beside.pending_close(Some("s2")));
-        assert_eq!(beside.health().unwrap().0, 5);
+        assert!(
+            a < e && e < b,
+            "a resumed capture is stamped after the close"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_first_close_binds_the_device_with_an_empty_version_3_capture_file() {
+        let (outbox, dir) = outbox_in("bind");
+        assert!(!outbox.path.exists());
+        enqueue_one(&outbox, "end_1", "s1", true);
+        let bound = outbox.read().unwrap();
+        assert!(outbox.path.exists(), "the capture file exists");
+        assert_eq!(bound.version, CAPTURE_VERSION);
+        assert!(bound.events.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closes_never_evict_and_the_cap_drops_only_captures() {
+        let (outbox, dir) = outbox_in("close-cap");
+        queue_file(
+            &closes_file(&outbox).path,
+            &outbox.device,
+            vec![at(1, pending("old_close", "gone", true))],
+        );
+        let captures: Vec<Pending> = (0..CAP as u64)
+            .map(|i| at(10 + i, pending(&format!("c_{i:03}"), "s", false)))
+            .collect();
+        queue_file(&outbox.path, &outbox.device, captures);
+        assert_eq!(enqueue_one(&outbox, "end_s", "s", true), 0);
+        assert_eq!(ids(&outbox).len(), CAP, "the capture file is untouched");
+        assert_eq!(ids(&closes_file(&outbox)), ["old_close", "end_s"]);
+        assert_eq!(enqueue_one(&outbox, "c_new", "s", false), 1);
+        assert_eq!(ids(&outbox)[0], "c_001", "the oldest capture went");
+        assert_eq!(ids(&closes_file(&outbox)).len(), 2, "no close went");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_retried_capture_keeps_its_place_and_attempts_and_evicts_nothing_when_full() {
+        let (outbox, dir) = outbox_in("retry");
+        let mut events: Vec<Pending> = (0..CAP as u64)
+            .map(|i| at(1000 + i, pending(&format!("c_{i:03}"), "s", false)))
+            .collect();
+        events[100].attempts = 3;
+        queue_file(&outbox.path, &outbox.device, events);
+        assert_eq!(enqueue_one(&outbox, "c_100", "s", false), 0);
+        let queue = outbox.read().unwrap();
+        assert_eq!(queue.events.len(), CAP);
+        assert_eq!(queue.events[0].event_id, "c_000", "nothing was evicted");
+        assert_eq!(queue.events[100].event_id, "c_100");
+        assert_eq!(queue.events[100].attempts, 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_capture_spill_fails_closed_and_the_new_event_is_kept_in_a_new_spill() {
+        let (outbox, dir) = outbox_in("torn");
+        let torn = dir.join(format!("outbox.json{SPILL}{:020}-2.json", 2));
+        fs::write(&torn, r#"{"version":3,"origin":"http://127.0.0.1:1","dev"#).unwrap();
+        assert!(
+            outbox.pending_session("nobody"),
+            "unknown work counts as pending"
+        );
+        assert!(outbox.pending_close(None));
+        assert_eq!(enqueue_one(&outbox, "cap_a", "s1", false), 0);
+        assert_eq!(
+            outbox.spills().unwrap().len(),
+            2,
+            "the torn file and a fresh spill"
+        );
+        assert!(outbox.read().unwrap().events.is_empty());
+        assert!(torn.exists(), "never deleted");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spills_written_in_a_tight_loop_never_overwrite_each_other() {
+        let (outbox, dir) = outbox_in("unique");
+        for i in 0..300 {
+            outbox
+                .spill(pending(&format!("hk_{i:03}"), "s", false))
+                .unwrap();
+        }
+        assert_eq!(outbox.spills().unwrap().len(), 300);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_first_close_creates_a_missing_outbox_directory_too() {
+        let (outbox, dir) = outbox_in("bind-dir");
+        let nested = Outbox {
+            path: dir.join("new").join("outbox.json"),
+            ..outbox
+        };
+        enqueue_one(&nested, "end_1", "s1", true);
+        assert!(nested.path.exists());
+        assert_eq!(ids(&nested.closes_side()), ["end_1"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }
