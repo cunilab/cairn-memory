@@ -54,6 +54,7 @@ async fn migrate_twice_is_a_no_op() {
             "0036_held_notes",
             "0037_save_provenance",
             "0038_held_corrections",
+            "0039_session_rule_recall",
         ]
     );
     let tables: i64 = sqlx::query_scalar(
@@ -1035,6 +1036,15 @@ async fn fixes_migration_additive() {
         .await
         .unwrap();
     assert_eq!(pins, 0, "existing memories start unpinned");
+    let awaits_brief: bool =
+        sqlx::query_scalar("SELECT rule_recall_after IS NULL FROM sessions WHERE session_id = 's'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert!(
+        awaits_brief,
+        "existing sessions get a baseline on their next brief"
+    );
 
     versions.push("0011_fixes".into());
     versions.push("0015_memory_detail".into());
@@ -1060,6 +1070,7 @@ async fn fixes_migration_additive() {
     versions.push("0036_held_notes".into());
     versions.push("0037_save_provenance".into());
     versions.push("0038_held_corrections".into());
+    versions.push("0039_session_rule_recall".into());
     versions.sort();
     let after_versions: Vec<String> =
         sqlx::query_scalar("SELECT version FROM schema_version ORDER BY version")

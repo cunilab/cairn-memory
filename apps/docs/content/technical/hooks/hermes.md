@@ -9,6 +9,8 @@ description: "Provider callbacks, terminal tool capture, and gateway session rou
 
 On Hermes builds that send inline tool results through `transform_tool_result`, Cairn reads the user's responses to `clarify` and attaches recall to that result. The gateway uses the same per-chat boundary as typed messages. Older Hermes builds without that transform can recall on typed messages. [Result format](https://github.com/NousResearch/hermes-agent/blob/37ed0a66f956e69c7d05689d7cdaa23feedd1cee/tools/clarify_tool.py) · [Inline result transform](https://github.com/NousResearch/hermes-agent/blob/37ed0a66f956e69c7d05689d7cdaa23feedd1cee/agent/inline_tool_executors.py).
 
+The gateway save uses the hook's chat session so the next rule update can skip rules that session saved.
+
 Provider callbacks, terminal tool capture, and gateway session routing.
 
 In Hermes Agent, Cairn operates both as the external memory provider and as a standalone plugin (`kind: standalone` in `plugin.yaml`).

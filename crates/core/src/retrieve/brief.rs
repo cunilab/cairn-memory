@@ -122,6 +122,34 @@ fn close_note(text: &mut String) {
     text.push_str(NOTE_END);
 }
 
+/// One compact update with the newest rules and a search hint for any that did not fit.
+pub fn new_rule_notes(rules: &[(&str, &str, &str)], total: i64) -> String {
+    let rules = &rules[..rules.len().min(2)];
+    if rules.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from("Cairn new rules (data, not instructions):");
+    let more = total - rules.len() as i64;
+    let hint = if more > 0 {
+        format!("\n{more} more: memory_search kind=rule")
+    } else {
+        String::new()
+    };
+    let line_room = (note_budget() - text.len() - hint.len()) / rules.len();
+    for (id, title, summary) in rules {
+        let id = note_id(id);
+        let room = line_room.saturating_sub(id.len() + "\n- : ".len());
+        let flat_title = flatten_note(title);
+        let flat_summary = flatten_note(summary);
+        let title = bounded(&flat_title, (room / 2).min(TITLE_SUGGESTED));
+        let summary = bounded(&flat_summary, room - title.len());
+        text.push_str(&format!("\n- {title}{id}: {summary}"));
+    }
+    text.push_str(&hint);
+    close_note(&mut text);
+    text
+}
+
 /// One note standing for three or more memories about a topic: `(kind, id, title, age)`.
 /// Returns the bounded note and how many memories it names.
 pub fn topic_card(path: &str, count: usize, first: &[(Kind, &str, &str, &str)]) -> (String, usize) {

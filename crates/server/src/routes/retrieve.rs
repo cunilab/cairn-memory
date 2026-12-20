@@ -451,6 +451,9 @@ pub async fn brief(
         BriefBudget::Legacy
     };
     let mut reply = json!({"max_bytes": budget.max_bytes()});
+    if session_id.is_some() {
+        reply["new_rules"] = json!(true);
+    }
     let client = super::instructions::client_info(&headers);
     let kind = client.as_ref().and_then(|info| info.kind);
     let hermes = kind == Some(ClientKind::Hook)
@@ -548,6 +551,39 @@ pub async fn brief(
         }
     }
     Ok(Json(reply))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewRules {
+    session_id: String,
+    context: WorkContext,
+}
+
+pub async fn new_rules(
+    State(state): State<AppState>,
+    Agent(account): Agent,
+    Json(body): Json<NewRules>,
+) -> ApiResult<Value> {
+    push_session_id(Some(&body.session_id))?;
+    validate_chat_session(&body.session_id, body.context.chat.as_ref())?;
+    let recall = async {
+        let mut work = body.context;
+        work.project_id = state
+            .store
+            .resolve_project(&account.person_id, &work)
+            .await?
+            .project_id;
+        state
+            .store
+            .new_rules(&account.person_id, &body.session_id, &work)
+            .await
+    };
+    let text = match tokio::time::timeout(recall_deadline(), recall).await {
+        Ok(result) => result?,
+        Err(_) => String::new(),
+    };
+    Ok(Json(json!({"text": text})))
 }
 
 /// Notes matching a file, its module or a touched symbol. Never counted as a fetch.

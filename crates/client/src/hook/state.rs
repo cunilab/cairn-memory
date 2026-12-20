@@ -51,6 +51,8 @@ pub struct SessionState {
     /// The first eligible event already delivered the brief. Old files used `grok_brief_shown`.
     #[serde(default, alias = "grok_brief_shown")]
     pub brief_delivered: bool,
+    #[serde(default)]
+    pub new_rules_supported: bool,
     /// Grok drops the compact event's output. The next tool result carries the brief once, so
     /// this flag survives that process's `SessionEnd`.
     #[serde(default)]

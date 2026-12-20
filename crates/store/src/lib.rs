@@ -184,6 +184,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0038_held_corrections",
         include_str!("../../../migrations/0038_held_corrections.sql"),
     ),
+    (
+        "0039_session_rule_recall",
+        include_str!("../../../migrations/0039_session_rule_recall.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on

@@ -7,6 +7,62 @@ use serde_json::json;
 const ORCA_WORKER_PROMPT: &str =
     "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.";
 
+#[test]
+fn open_session_gets_new_rules_once_on_its_next_context_hook() {
+    require_db();
+    let server = super::common::Server::start().expect("database");
+    let boot = web(&server.url, "none")
+        .post(
+            "/cairn-memory/auth/bootstrap",
+            &json!({
+                "email": "new-rules@example.test", "password": PASSWORD
+            }),
+        )
+        .unwrap();
+    let token = device_token(
+        &web(&server.url, boot["token"].as_str().unwrap()),
+        "new-rules",
+    );
+    let home = Agent::setup("new-rules", &server.url, &token);
+    let repo = checkout("new-rules-repo");
+    super::init_project(&home.home, &repo, &["init", "E2E Journey"]);
+    let hook = |session, event, payload| {
+        injected(&hook_at(
+            &home.home, &repo, "claude", event, session, payload,
+        ))
+    };
+    let prompt = |session| hook(session, "UserPromptSubmit", json!({"prompt": "ok"}));
+    prompt("writer");
+    prompt("reader");
+    let client = web(&server.url, &token);
+    for title in [
+        "first kumquat rule",
+        "second kumquat rule",
+        "third kumquat rule",
+        "latest kumquat rule",
+    ] {
+        client.post("/cairn-memory/remember", &json!({
+            "kind": "rule", "title": title, "summary": "Keep the portable citrus crate sealed.",
+            "reason": "It keeps fruit fresh.", "session_id": "writer",
+            "context": {"project_id": super::project_id(&repo)}
+        })).unwrap();
+    }
+    assert!(prompt("writer").is_empty());
+    let card = hook(
+        "reader",
+        "PostToolUse",
+        json!({
+            "tool_name": "Read",
+            "tool_input": {"file_path": repo.join("src/lib.rs")}
+        }),
+    );
+    assert!(card.contains("latest kumquat rule"), "{card}");
+    assert!(card.contains("Keep the portable"), "{card}");
+    assert!(card.contains("more: memory_search kind=rule"), "{card}");
+    assert!(card.len() <= 300, "{card}");
+    assert!(prompt("reader").is_empty());
+}
+
 /// Developer then worker. The next session brief keeps the developer's handoff.
 #[test]
 fn orca_worker_session_keeps_the_developer_handoff() {

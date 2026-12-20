@@ -378,13 +378,15 @@ class Chat:
         with self.lock:
             return self.sessions.get(key), chat
 
-    def post(self, tool_name, args, result, tool_call_id=None, status=None, error_message=None, **details):
+    def post(self, tool_name, args, result, tool_call_id=None, status=None, error_message=None,
+             inject_result=False, **details):
         if tool_name not in {"terminal", "clarify"}:
             return None
         state, chat = self.active(**details)
         if state is not None:
             return context(self.send("PostToolUse", state, chat, tool_name=tool_name, args=args, result=result,
-                                     tool_call_id=tool_call_id, status=status, error_message=error_message))
+                                     tool_call_id=tool_call_id, status=status, error_message=error_message,
+                                     inject_result=inject_result))
 
     def after_tool(self, tool_name, **details):
         # A terminal call goes through the transform, whose result reaches the model.
@@ -392,7 +394,7 @@ class Chat:
             self.post(tool_name, **details)
 
     def append_recall(self, tool_name, result, **details):
-        if text := self.post(tool_name, result=result, **details):
+        if text := self.post(tool_name, result=result, inject_result=True, **details):
             return attach(result, text)
 
     def tool(self, name, args, session_id):
@@ -582,12 +584,13 @@ def register(ctx):
                 and isinstance(result.get("message"), str) and result["message"].strip()):
             return {"action": "block", "message": result["message"]}
 
-    def post(tool_name, args, result, session_id=None, tool_call_id=None, status=None, error_message=None, **_):
+    def post(tool_name, args, result, session_id=None, tool_call_id=None, status=None,
+             error_message=None, inject_result=False, **_):
         # Cairn's own tools are read as the MCP tools they mirror (saves and lookups).
         name = "mcp_cairn_" + tool_name if tool_name in TOOL_NAMES else tool_name
         return context(forward("PostToolUse", session_id, ctx.session_cwd(), tool_name=name, args=args,
                                result=result, status=status, error_message=error_message,
-                               tool_call_id=tool_call_id))
+                               tool_call_id=tool_call_id, inject_result=inject_result))
 
     @foreground
     def after_tool(tool_name, **details):
@@ -599,7 +602,7 @@ def register(ctx):
 
     @foreground
     def append_recall(tool_name, result, **details):
-        if tool_name in {"terminal", "clarify"} and (text := post(tool_name, result=result, **details)):
+        if tool_name in {"terminal", "clarify"} and (text := post(tool_name, result=result, inject_result=True, **details)):
             return attach(result, text)
 
     @foreground

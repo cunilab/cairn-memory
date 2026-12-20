@@ -20,7 +20,7 @@ use cairn_core::process::entities;
 use cairn_core::process::entities::module_of;
 use cairn_core::retrieve::brief::{
     BriefBudget, PERSONAL_PIN_QUOTA, PROJECT_PIN_QUOTA, SessionBrief, card_age, l0_pin_fit,
-    session_brief, topic_card, topic_notes,
+    new_rule_notes, session_brief, topic_card, topic_notes,
 };
 use cairn_core::retrieve::command::{error_tail, first_error_line};
 use cairn_core::retrieve::filter::{Filter, matches};
@@ -1288,6 +1288,16 @@ impl Store {
         };
         let mut tx = self.pool.begin().await?;
         let shown = already_shown(&mut tx, person_id, session_id).await?.ids;
+        if let Some(session_id) = session_id {
+            sqlx::query(
+                "UPDATE sessions SET rule_recall_after = now()
+                 WHERE person_id = $1 AND session_id = $2 AND rule_recall_after IS NULL",
+            )
+            .bind(person_id)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
+        }
         let (mut excluded, previously_shown) = if compact {
             (Vec::new(), shown)
         } else {
@@ -1412,6 +1422,68 @@ impl Store {
         )
         .await?;
         Ok(brief)
+    }
+
+    pub async fn new_rules(
+        &self,
+        person_id: &str,
+        session_id: &str,
+        context: &WorkContext,
+    ) -> Result<String> {
+        let mut tx = self.pool.begin().await?;
+        let session = Some(session_id);
+        let shown = already_shown(&mut tx, person_id, session).await?;
+        let limit = SESSION_PUSH_LIMIT.saturating_sub(shown.recall_count).min(2);
+        if limit == 0 {
+            return Ok(String::new());
+        }
+        let rows: Vec<(String, String, String, i64, String)> = sqlx::query_as(&format!(
+            "SELECT m.memory_id, m.title, m.summary, count(*) OVER (), m.created_at::text
+               FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
+              WHERE {} AND {PUSH_TRUST} AND m.status = 'active' AND m.kind = 'rule'
+                AND (m.scope <> 'project' OR m.project_id = $3)
+                AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $3)
+                AND m.created_at > (SELECT rule_recall_after FROM sessions
+                  WHERE person_id = $1 AND session_id = $2
+                    AND context->'chat'->>'chat_id_hash' IS NOT DISTINCT FROM $5::text
+                    AND context->'chat'->>'thread_id_hash' IS NOT DISTINCT FROM $6::text)
+                AND m.memory_id <> ALL($4)
+                AND NOT EXISTS (SELECT 1 FROM memory_sessions ms WHERE ms.memory_id = m.memory_id
+                    AND ms.person_id = $1 AND ms.session_id = $2)
+                {}
+              ORDER BY m.created_at DESC, m.memory_id
+              LIMIT $7",
+            visible("m", "$1"), chat_visibility("m", 5)
+        ))
+        .bind(person_id)
+        .bind(session_id)
+        .bind(&context.project_id)
+        .bind(&shown.ids)
+        .bind(chat_key(context.chat.as_ref()))
+        .bind(context.chat.as_ref().and_then(|chat| chat.thread_id_hash.as_ref()).map(|hash| hash.as_str()))
+        .bind(limit as i64)
+        .fetch_all(&mut *tx)
+        .await?;
+        let Some((_, _, _, total, newest)) = rows.first() else {
+            return Ok(String::new());
+        };
+        let rules: Vec<_> = rows
+            .iter()
+            .map(|(id, title, summary, ..)| (id.as_str(), title.as_str(), summary.as_str()))
+            .collect();
+        let text = new_rule_notes(&rules, *total);
+        sqlx::query(
+            "UPDATE sessions SET rule_recall_after = $3::text::timestamptz
+             WHERE person_id = $1 AND session_id = $2",
+        )
+        .bind(person_id)
+        .bind(session_id)
+        .bind(newest)
+        .execute(&mut *tx)
+        .await?;
+        let ids: Vec<_> = rows.into_iter().map(|(id, ..)| id).collect();
+        finish_push(tx, person_id, session, "new-rules", &ids).await?;
+        Ok(text)
     }
 
     /// Pin quota usage and how many active/stale pins currently fit in L0 for the console.

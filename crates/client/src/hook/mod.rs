@@ -32,7 +32,7 @@ use cairn_core::retrieve::prompt::{bounded_query, should_recall};
 use event::{Capture, Payload};
 use serde_json::{Value, json};
 use state::{Locked, SessionState};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -357,6 +357,7 @@ fn session(options: &Options) -> Result<(), String> {
         top,
         context: OnceCell::new(),
         check: OnceCell::new(),
+        brief_fetched: Cell::new(false),
         payload,
         worker_preamble,
     };
@@ -391,6 +392,11 @@ fn session(options: &Options) -> Result<(), String> {
         return Ok(());
     }
     let text = hook.handle(first_prompt)?;
+    let update = hook.new_rules(text.is_some());
+    let text = match (text, update) {
+        (Some(text), Some(update)) => Some(format!("{text}\n{update}")),
+        (text, update) => text.or(update),
+    };
     if let Some(reply) = inject::output(hook.agent, hook.event, text.as_deref()) {
         println!("{reply}");
     }
@@ -566,11 +572,52 @@ struct Hook<'a> {
     context: OnceCell<WorkContext>,
     /// The brief reply's `check`: what the server wants looked up on the default branch.
     check: OnceCell<Value>,
+    brief_fetched: Cell<bool>,
     payload: Payload,
     worker_preamble: bool,
 }
 
 impl Hook<'_> {
+    fn new_rules(&self, has_context: bool) -> Option<String> {
+        let can_inject = match (self.agent, self.event) {
+            ("grok", "UserPromptSubmit") | ("antigravity", "PostToolUse") => false,
+            ("hermes", "PostToolUse") => self.payload.flag("inject_result"),
+            (_, "Stop") => has_context,
+            (_, "SessionStart") => self.payload.text("source") == Some("compact"),
+            (
+                _,
+                "UserPromptSubmit" | "PreInvocation" | "PreToolUse" | "PostToolUse"
+                | "PostToolUseFailure",
+            ) => true,
+            _ => false,
+        };
+        if !can_inject || self.brief_fetched.get() || self.server_is_down() {
+            return None;
+        }
+        let state = Locked::open(&self.state_dir(), &self.key).ok()?;
+        let supported = state.state.new_rules_supported;
+        drop(state);
+        if !supported {
+            return None;
+        }
+        let reply = Client::identified(
+            self.config.clone(),
+            deadline(RECALL_TIMEOUT),
+            self.agent,
+            ClientKind::Hook,
+        )
+        .post(
+            "/cairn-memory/session/new-rules",
+            &json!({
+                "session_id": self.session_id,
+                "context": self.work_context()
+            }),
+        )
+        .ok()?;
+        let text = reply["text"].as_str()?;
+        (!text.is_empty() && text.len() <= inject::TOPIC_MAX_BYTES).then(|| text.to_owned())
+    }
+
     /// The text to inject, if the event injects any.
     fn handle(&self, first_prompt: bool) -> Result<Option<String>, String> {
         if !matches!(self.event, "PreToolUse" | "PostToolUseFailure") {
@@ -816,6 +863,9 @@ impl Hook<'_> {
             if let Some(value) = arguments.get(*key) {
                 body.insert((*key).to_owned(), value.clone());
             }
+        }
+        if self.event == "ChatSave" {
+            body.insert("session_id".into(), json!(self.session_id));
         }
         let mut work = self.work_context();
         if let Some(project) = arguments.get("project") {
@@ -1069,7 +1119,11 @@ impl Hook<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        self.with_state(|s| s.projects = projects);
+        self.brief_fetched.set(!compact && first);
+        self.with_state(|s| {
+            s.projects = projects;
+            s.new_rules_supported = reply["new_rules"].as_bool().unwrap_or(false);
+        });
         let brief = reply
             .get("brief")
             .and_then(Value::as_str)

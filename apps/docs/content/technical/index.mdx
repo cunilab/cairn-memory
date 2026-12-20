@@ -43,6 +43,8 @@ flowchart LR
 
 ## Decisions and why
 
+- **Rule updates use the session brief as a starting point**. The server records the starting point on the session and advances it when it sends a rule update. The rule card shares the regular recall budget and records only the rules it displays. Rules saved by the same session and rules outside its scope are left out.
+
 - **Rules can match a command**. A command's exact tool and model names, references and command conditions can surface a rule before the action. Rules use the same visibility, trust and session limits as command warnings and appear at most once per session.
 
 - **Question answers use prompt recall**. On hosts that expose structured answers and accept returned context, the hook uses only the user's selection, notes and free text. It applies the same redaction, chat boundary and session budget as prompt recall.

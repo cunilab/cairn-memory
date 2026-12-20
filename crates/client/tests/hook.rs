@@ -1145,6 +1145,10 @@ fn hermes_chat_hook_forwards_project_and_chat_instruction() {
         server.to("remember")[0].body["context"]["project_id"],
         "E2E Tours"
     );
+    assert_eq!(
+        server.to("remember")[0].body["session_id"],
+        format!("hchat_{}", "b".repeat(32))
+    );
     invoke("ChatSearch", &Value::Null, json!({"query":"tour"}));
     assert_eq!(server.to("search").len(), 1);
 
