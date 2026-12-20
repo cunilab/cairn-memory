@@ -154,6 +154,18 @@ async fn stats_health_counts_memories_not_pushed() {
     }
     sql(&app, &format!("INSERT INTO push_usage (person_id, memory_id, pushed, muted) SELECT person_id, '{hidden}', 3, true FROM accounts WHERE email = 'carol@example.test'")).await;
 
+    for (viewer, own_mute, other_mute) in [
+        (&alice, muted_alice, muted_bob),
+        (&bob, muted_bob, muted_alice),
+    ] {
+        let view = app.get(&format!("memories/{own_mute}"), viewer).await;
+        assert_eq!(view["status"], "active");
+        assert_eq!(view["trust_level"], "normal");
+        assert_eq!(view["usage"]["muted"], true);
+        let view = app.get(&format!("memories/{other_mute}"), viewer).await;
+        assert_ne!(view["usage"]["muted"], true);
+    }
+
     let health = |stats: &Value| {
         let h = &stats["memory_health"];
         (

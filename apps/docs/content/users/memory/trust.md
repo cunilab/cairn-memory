@@ -7,7 +7,7 @@ description: "Read Cairn’s trust labels, correct outdated knowledge and forget
 
 # Trust and corrections
 
-The [trust label](../../glossary.md#trust-level) reflects a record’s status, rank, and feedback.
+The memory list and detail sheet show the lifecycle badge (such as **Active**, **Held**, or **Superseded**) beside the [trust label](../../glossary.md#trust-level) (**New**, **Normal**, **Proven**, or **Doubted**). Pin, stale, and mute markers are separate. **Muted** reflects your own automatic recall. A held note shows **Held** and **New** until it is accepted.
 
 ```mermaid
 stateDiagram-v2

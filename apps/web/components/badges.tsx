@@ -1,6 +1,7 @@
 import { CircleAlertIcon, CircleCheckIcon, ReplaceIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { MemoryView } from "@/lib/generated/MemoryView";
 import { cn } from "@/lib/utils";
 
 function label(value: string): string {
@@ -94,5 +95,18 @@ export function StatusBadge({ status, cause }: { status: string; cause?: string 
       </TooltipTrigger>
       <TooltipContent>{tip}</TooltipContent>
     </Tooltip>
+  );
+}
+
+export function MemoryState({ memory }: { memory: Pick<MemoryView, "status" | "trust_level" | "stale_cause" | "usage"> }) {
+  return (
+    <>
+      <StatusBadge status={memory.status} />
+      <span className="text-xs text-muted-foreground">
+        <span className="sr-only">Trust </span>{label(memory.trust_level)}
+      </span>
+      {memory.stale_cause ? <Badge variant="outline">Stale</Badge> : null}
+      {memory.usage.muted ? <Badge variant="outline">Muted</Badge> : null}
+    </>
   );
 }
