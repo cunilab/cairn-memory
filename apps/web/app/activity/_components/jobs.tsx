@@ -78,7 +78,14 @@ export function Jobs() {
       {
         accessorKey: "status",
         header: "Status",
-        cell: () => <Badge variant="destructive">Stopped retrying</Badge>,
+        cell: ({ row }) => (
+          <div className="grid justify-items-start gap-1">
+            <Badge variant="destructive">Stopped retrying</Badge>
+            <span className="text-xs tabular-nums text-muted-foreground sm:hidden">
+              {row.original.attempts} {row.original.attempts === 1 ? "attempt" : "attempts"}
+            </span>
+          </div>
+        ),
       },
       {
         accessorKey: "attempts",
@@ -91,9 +98,8 @@ export function Jobs() {
         header: "Last error",
         cell: ({ row }) => row.original.last_error ? (
           <details>
-            <summary className="cursor-pointer text-muted-foreground">Show error and attempts</summary>
+            <summary className="cursor-pointer text-muted-foreground">Show error</summary>
             <p className="mt-1 max-w-md text-sm break-words">{row.original.last_error}</p>
-            <p className="text-xs tabular-nums text-muted-foreground">{row.original.attempts} attempts</p>
           </details>
         ) : (
           <span className="text-muted-foreground">—</span>

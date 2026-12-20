@@ -26,6 +26,8 @@ The [glossary](../glossary.md#web-console) defines the records and tools you see
 
 Search matches the exact phrase in one field and highlights it. Pinned shows personal and project quotas (3 and 4). Every list uses the same numbered pager, with 25, 50, or 100 rows. Phones show `2 / 5`. Row links share one look. The list does not append with Load more.
 
+On Overview, **Tokens delivered** has its own date range. **Memory use · 30 days** stays on the last 30 days. **Durable memories never used** is a separate lifetime count.
+
 The Overview health card ends with one report line, `Not pushed automatically: N new (wait for a helpful vote), N muted (pushed 3 times, never used), N still live with a wrong vote.` It counts active memories you can see that are not stale, because automatic recall skips them. The line is a report: the console has no curation screen. A memory in two groups counts in each. An owner's own wrong vote withdraws the memory from this count immediately by marking it stale.
 
 - **New**: a [new](../glossary.md#new) memory (rank candidate). It leaves the group with a helpful vote, an exact repeat save with no weak-title hint, or a correction that supersedes it. A `memory_get` also promotes a note the system distilled.
@@ -35,6 +37,8 @@ The Overview health card ends with one report line, `Not pushed automatically: N
 The memories "where" label is the project name, Global, Personal, or `Personal · only in <project>`. The status filter lists Active, Stale (label), Superseded, and Held. An administrator also sees Forgotten. The default Memories list and its search box leave out a [held](../glossary.md#held) note. Choosing Held shows those notes. Every held note matches New in the trust filter. After acceptance, the trust filter uses the active note’s rank and usage. Open a note you own and select **Accept held note** to make it active. A proposed correction also updates the previous version if you still have access and it is still current. The memory sheet shows usage as "seen in search". The memory list and sheet show lifecycle and trust side by side, with separate pin, stale and mute markers. A held note stays out of Relationships and the overview counts. The session page still lists it, and that row shows a Held badge.
 
 The account audit shows names for visible subjects, with a button to copy the subject ID. If the subject is gone or inaccessible, the row shows its ID. On phones, the subject and acting device appear below the action.
+
+Background jobs show attempts beside the status on phones, including rows with no saved error text.
 
 Project Overview shows the five newest sessions with activity. The Sessions tab shows up to 50 from the last 30 days. Both hide brief-only sessions by default. Select **Show sessions with no activity** to include them. Their rows and session pages say **No activity**, and the summary says which sessions it counts. **Linked outputs** counts the distinct records saved or distilled by that person in that exact session and visible to you on the session page. A linked handoff counts once. Zero means there are no visible links. Older servers show **New records in this time window** instead. On phones the count appears with the branch, and the handoff column includes a separate reason when one is available.
 
