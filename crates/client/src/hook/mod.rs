@@ -381,6 +381,7 @@ fn session(options: &Options) -> Result<(), String> {
         brief_busy: Cell::new(false),
         replay_after: Cell::new(false),
         replayed: Cell::new(false),
+        replay_stopped: Cell::new(false),
         payload,
         worker_preamble,
     };
@@ -612,6 +613,8 @@ struct Hook<'a> {
     brief_busy: Cell<bool>,
     replay_after: Cell<bool>,
     replayed: Cell<bool>,
+    /// The replay this hook ran was stopped by a busy lock before it sent anything.
+    replay_stopped: Cell<bool>,
     payload: Payload,
     worker_preamble: bool,
 }
@@ -1942,12 +1945,21 @@ impl Hook<'_> {
             eprintln!("cairn hook: outbox full; dropped {dropped} oldest capture(s)");
         }
         eprintln!("cairn hook: capture queued for replay ({error})");
+        // A busy lock stopped this hook's only replay; the event just queued would wait for a
+        // later hook. One more try, if the budget still allows a call.
+        if self.replay_stopped.replace(false)
+            && !self.server_is_down()
+            && budget::fits(LATE_CALL_MIN)
+        {
+            outbox.replay(&self.config, self.agent, self.chat.is_some());
+        }
         Ok(())
     }
 
     fn replay_outbox(&self, outbox: &outbox::Outbox) {
         if !self.server_is_down() && !self.replayed.replace(true) {
-            outbox.replay(&self.config, self.agent, self.chat.is_some());
+            let stopped = outbox.replay(&self.config, self.agent, self.chat.is_some());
+            self.replay_stopped.set(stopped);
         }
     }
 

@@ -85,9 +85,10 @@ fn config_check(path: &Path) -> Check {
     check("ok", "config", path.display().to_string())
 }
 
-/// Local only: reads the outbox files beside the selected config, never their content or the server.
-/// An outbox file that cannot be read stops every replay and holds back every live capture (it is
-/// queued in a new spill file instead of sent), so the warning says so.
+/// Local only: reads the outbox files beside the selected config and probes its locks without
+/// waiting, never their content or the server, and creates or deletes nothing. An unreadable file,
+/// a held lock or a folded spill that cannot be removed stops every replay and holds back every
+/// live capture (it is queued in a new spill file instead of sent); each says so in its own words.
 fn outbox_check(config: &Config, config_path: &Path) -> Check {
     let dir = config_path.parent().unwrap_or(Path::new("."));
     let Some(blocked) = crate::hook::outbox_blocked(config, dir) else {
@@ -98,16 +99,9 @@ fn outbox_check(config: &Config, config_path: &Path) -> Check {
         );
     };
     if blocked.is_empty() {
-        return check("ok", "outbox", "no unreadable file");
+        return check("ok", "outbox", "nothing blocks the outbox");
     }
-    check(
-        "warn",
-        "outbox",
-        format!(
-            "{}. Nothing queued is sent, and live captures wait in new spill files instead of being sent, until the file is fixed or removed",
-            blocked.join("; ")
-        ),
-    )
+    check("warn", "outbox", blocked.join(". "))
 }
 
 fn server_checks(config: Config) -> Vec<Check> {

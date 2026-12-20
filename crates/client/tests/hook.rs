@@ -10455,7 +10455,7 @@ fn a_busy_closes_lock_stops_the_replay_and_frees_the_capture_lock() {
 
 #[cfg(unix)]
 #[test]
-fn an_unreadable_main_queue_keeps_the_device_on_main_so_a_close_waits_behind_its_capture() {
+fn an_unreadable_main_queue_fails_closed_so_a_close_waits_behind_its_capture() {
     use std::os::unix::fs::PermissionsExt;
     let server = fake();
     let env = Env::new("b14-unreadable-main", &server.url);
@@ -10483,17 +10483,26 @@ fn an_unreadable_main_queue_keeps_the_device_on_main_so_a_close_waits_behind_its
         "{}",
         stderr(&output)
     );
-    assert!(!alternative.exists(), "the device stayed on main");
-    assert_eq!(queued_ids(&closes_of(&outbox)).len(), 1, "the close waits");
+    assert!(!alternative.exists(), "no capture file was claimed either");
+    assert!(
+        !closes_of(&outbox).exists(),
+        "main's closes file is not used"
+    );
+    let dir = outbox.parent().unwrap();
+    assert_eq!(
+        ours_kept(dir).len(),
+        2,
+        "the changed-files capture and the close wait in holding spills"
+    );
     std::fs::set_permissions(&outbox, std::fs::Permissions::from_mode(0o600)).unwrap();
     let before = server.requests().len();
     for turn in 0..5 {
-        if kept_ids(&outbox).is_empty() {
+        if ours_kept(dir).is_empty() {
             break;
         }
         env.prompt("t", &format!("drain {turn}"));
     }
-    assert!(kept_ids(&outbox).is_empty(), "{:?}", kept_ids(&outbox));
+    assert!(ours_kept(dir).is_empty(), "{:?}", ours_kept(dir));
     let sent = sent_events(&server, before);
     let at = |id: &str| sent.iter().position(|sent| sent == id).unwrap();
     assert!(at("A") < at("close s1"), "{sent:?}");
@@ -10629,5 +10638,285 @@ fn a_blocked_outbox_holds_live_captures_and_doctor_says_so_without_the_content()
     assert!(line.contains("live captures"), "{line}");
     assert!(!line.contains("SENTINEL"), "{line}");
     std::fs::remove_file(&torn).unwrap();
+    assert!(doctor_outbox_line(&env).starts_with("ok"));
+}
+
+// ---- Batch 15: fixes for the batch 14 review ----
+
+/// Every event of this device that waits anywhere beside the outbox: the capture and closes files
+/// of either name and all their spill files. A queue of another device is not ours and not counted.
+fn ours_kept(dir: &Path) -> Vec<String> {
+    let mut ids = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("outbox") || !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(queue) =
+            serde_json::from_slice::<Value>(&std::fs::read(entry.path()).unwrap_or_default())
+        else {
+            continue;
+        };
+        if queue["device"] == device_of(TOKEN).as_str() {
+            ids.extend(
+                queue["events"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|e| e["event_id"].as_str().unwrap().to_owned()),
+            );
+        }
+    }
+    ids
+}
+
+/// The names in `dir` that start with `outbox`, sorted.
+fn outbox_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("outbox"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[cfg(unix)]
+fn main_unreadable_then_recovered(foreign: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let server = fake();
+    let env = Env::new(
+        if foreign {
+            "b15-hold-foreign"
+        } else {
+            "b15-hold-own"
+        },
+        &server.url,
+    );
+    let main = env.outbox();
+    let dir = main.parent().unwrap().to_owned();
+    env.edit("s1", "src/a.rs", "work");
+    if foreign {
+        let queue = json!({"version": 3, "origin": server.url, "device": "e".repeat(32),
+            "events": [queued_event("F", "other", 50, false)]});
+        std::fs::write(&main, queue.to_string()).unwrap();
+    } else {
+        write_queue(
+            &main,
+            &server.url,
+            3,
+            vec![queued_event("A", "s1", 50, false)],
+        );
+    }
+    let main_bytes = std::fs::read(&main).unwrap();
+    let known = outbox_names(&dir);
+    std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&main).is_ok() {
+        return; // root reads anything
+    }
+    // The owner of main is unknown: this device's first events must not enter its namespace.
+    let before = server.requests().len();
+    env.prompt("s1", "WHILE-UNREADABLE capture");
+    env.run("SessionEnd", &env.payload("s1", json!({})));
+    assert!(server.to("end").is_empty(), "the close was delivered");
+    assert_eq!(sent_events(&server, before), Vec::<String>::new());
+    for name in outbox_names(&dir) {
+        assert!(
+            known.contains(&name) || name.contains(&device_of(TOKEN)),
+            "{name} is named after a file whose owner is unknown: {:?}",
+            outbox_names(&dir)
+        );
+    }
+    assert_eq!(
+        ours_kept(&dir).len(),
+        3,
+        "the prompt capture, the changed-files capture and the close wait: {:?}",
+        outbox_names(&dir)
+    );
+    // Recovery: main is readable again; it is ours or another device's.
+    std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o600)).unwrap();
+    for turn in 0..6 {
+        if ours_kept(&dir).is_empty() {
+            break;
+        }
+        env.prompt("t", &format!("drain {turn}"));
+    }
+    assert!(ours_kept(&dir).is_empty(), "{:?}", outbox_names(&dir));
+    assert!(spill_names(&dir).is_empty(), "{:?}", outbox_names(&dir));
+    let sent = sent_events(&server, before);
+    let capture = server
+        .observed()
+        .iter()
+        .find(|body| {
+            body["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("WHILE-UNREADABLE"))
+        })
+        .map(|body| body["event_id"].as_str().unwrap().to_owned())
+        .expect("the capture made while main was unreadable was delivered");
+    let at = |id: &str| sent.iter().position(|sent| sent == id).unwrap();
+    assert!(at(&capture) < at("close s1"), "{sent:?}");
+    if foreign {
+        assert_eq!(std::fs::read(&main).unwrap(), main_bytes, "main untouched");
+        assert!(!sent.contains(&"F".to_owned()), "never sent: {sent:?}");
+    } else {
+        assert!(at("A") < at(&capture), "{sent:?}");
+    }
+}
+
+fn spill_names(dir: &Path) -> Vec<String> {
+    outbox_names(dir)
+        .into_iter()
+        .filter(|name| name.contains(".spill.") && name.ends_with(".json"))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_main_that_proves_ours_folds_this_devices_holding_spills() {
+    main_unreadable_then_recovered(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_main_that_proves_foreign_does_not_strand_this_devices_events() {
+    main_unreadable_then_recovered(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closes_lock_that_cannot_be_opened_keeps_the_close_behind_the_queue() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = fake();
+    let env = Env::new("b15-closes-lock", &server.url);
+    let outbox = env.outbox();
+    let dir = outbox.parent().unwrap().to_owned();
+    env.edit("s1", "src/a.rs", "work");
+    write_queue(
+        &outbox,
+        &server.url,
+        3,
+        vec![queued_event("S0", "other", 50, false)],
+    );
+    let lock = closes_of(&outbox).with_file_name("outbox.json.closes.json.lock");
+    std::fs::write(&lock, "").unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&lock).is_ok() {
+        return; // root writes anything
+    }
+    let output = env.run("SessionEnd", &env.payload("s1", json!({})));
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(
+        server.to("end").is_empty(),
+        "the close was posted past a queue it could not lock: {}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("outbox lock"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        ours_kept(&dir).len(),
+        3,
+        "S0, the changed-files capture and the close are kept"
+    );
+    for turn in 0..4 {
+        if ours_kept(&dir).is_empty() {
+            break;
+        }
+        env.prompt("t", &format!("drain {turn}"));
+    }
+    assert!(ours_kept(&dir).is_empty(), "{:?}", outbox_names(&dir));
+    assert_eq!(server.to("end").len(), 1);
+}
+
+#[test]
+fn a_replay_stopped_by_a_busy_lock_is_tried_again_after_the_hooks_own_event_is_queued() {
+    // The lock is held through the first replay and released while the capture waits for it:
+    // the event lands in the queue, and the hook still has budget to send it.
+    let server = fake();
+    let env = Env::new("b15-retry", &server.url);
+    let outbox = env.outbox();
+    write_outbox(&outbox, &server.url, TOKEN, &["hk_waiting".to_owned()]);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(outbox.with_file_name("outbox.json.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(1500));
+        drop(lock);
+    });
+    env.prompt("s1", "queued behind a busy lock");
+    release.join().unwrap();
+    assert_eq!(
+        server.observed().len(),
+        2,
+        "the waiting event and the new capture were both sent by this hook"
+    );
+    assert!(
+        ours_kept(outbox.parent().unwrap()).is_empty(),
+        "{:?}",
+        outbox_names(outbox.parent().unwrap())
+    );
+}
+
+#[test]
+fn doctor_reports_a_held_outbox_lock_as_busy_and_changes_nothing() {
+    let server = fake();
+    let env = Env::new("b15-doctor-busy", &server.url);
+    let dir = env.outbox().parent().unwrap().to_owned();
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(env.outbox().with_file_name("outbox.json.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let before = outbox_names(&dir);
+    let line = doctor_outbox_line(&env);
+    assert!(line.starts_with("warn"), "{line}");
+    assert!(line.contains("busy"), "{line}");
+    assert!(
+        !line.contains("unreadable") && !line.contains("remov"),
+        "a busy lock is not a file to fix or delete: {line}"
+    );
+    assert_eq!(
+        outbox_names(&dir),
+        before,
+        "doctor created or deleted a file"
+    );
+    drop(lock);
+    assert!(doctor_outbox_line(&env).starts_with("ok"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn doctor_warns_while_a_folded_spill_cannot_be_removed_and_clears_when_it_can() {
+    let server = fake();
+    let env = Env::new("b15-doctor-stuck", &server.url);
+    let outbox = env.outbox();
+    let spill = write_spill(
+        &outbox,
+        &server.url,
+        50,
+        7,
+        queued_event("X", "s2", 50, false),
+    );
+    let stuck = Immutable::new(&spill);
+    env.prompt("s1", "the spill file cannot be removed");
+    let line = doctor_outbox_line(&env);
+    assert!(line.starts_with("warn"), "{line}");
+    assert!(
+        line.contains(spill.file_name().unwrap().to_str().unwrap()),
+        "{line}"
+    );
+    assert!(!line.contains("\"X\"") && !line.contains("s2"), "{line}");
+    drop(stuck);
+    env.prompt("s1", "now it can");
     assert!(doctor_outbox_line(&env).starts_with("ok"));
 }

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -230,14 +230,19 @@ pub struct Outbox {
     origin: String,
     device: String,
     closes: bool,
+    /// Set when the main file cannot be read, so its owner is unknown: this is then the device
+    /// file's pair, used only for holding spills. Nothing is written into main or its names, and
+    /// nothing is sent, until main can be read again.
+    uncertain: Option<String>,
 }
 
 impl Outbox {
     /// `$CAIRN_OUTBOX` or `<config_dir>/outbox.json`; a readable queue bound to another origin or
     /// device is left alone and `outbox.<device>.json` beside it is used instead. `None` when that
-    /// one is foreign too. A file that cannot be read or is no queue is never a reason to switch:
-    /// it stays selected, so everything that reads it fails closed and warns, and the device keeps
-    /// one file pair.
+    /// one is foreign too. A main file that cannot be read or is no queue has an unknown owner: it
+    /// is neither claimed nor skipped for good. The device file's pair is returned with
+    /// `uncertain` set, so new work waits in holding spills named with this device's digest and
+    /// nothing is sent; whichever pair is selected once main reads again folds those spills.
     pub fn open(config: &Config, config_dir: &Path) -> Option<Self> {
         let digest = Sha256::digest(format!("cairn-outbox-v3\0{}", config.token));
         let device = format!("{digest:x}")[..32].to_owned();
@@ -246,15 +251,25 @@ impl Outbox {
             None => config_dir.join("outbox.json"),
         };
         let alternative = main.with_file_name(format!("outbox.{device}.json"));
-        [main, alternative]
-            .into_iter()
-            .map(|path| Self {
-                path,
-                origin: config.url.clone(),
-                device: device.clone(),
-                closes: false,
+        let at = |path| Self {
+            path,
+            origin: config.url.clone(),
+            device: device.clone(),
+            closes: false,
+            uncertain: None,
+        };
+        let (main, alternative) = (at(main), at(alternative));
+        let device_file = |uncertain| {
+            (!matches!(alternative.load(&alternative.path), Loaded::Foreign)).then(|| Self {
+                uncertain,
+                ..alternative.clone()
             })
-            .find(|outbox| !matches!(outbox.load(&outbox.path), Loaded::Foreign))
+        };
+        match main.load(&main.path) {
+            Loaded::Ours(_) => Some(main),
+            Loaded::Foreign => device_file(None),
+            Loaded::Unreadable(message) => device_file(Some(message)),
+        }
     }
 
     /// The closes file next to this capture file.
@@ -286,23 +301,46 @@ impl Outbox {
     }
 
     /// Removes every file; the error names each one that stays and the OS error but nothing
-    /// of the request. A file already gone is fine.
+    /// of the request. A file already gone is fine. What stays is also written to the marker
+    /// `cairn doctor` reads (basename and error category only), and a clean pass removes it.
     fn remove_all(&self, files: Vec<PathBuf>) -> Result<(), String> {
-        let stays: Vec<String> = files
+        let stays: Vec<(String, String, String)> = files
             .into_iter()
             .filter_map(|file| {
                 let error = fs::remove_file(&file).err()?;
                 (error.kind() != std::io::ErrorKind::NotFound).then(|| {
                     let name = file.file_name().unwrap_or_default().to_string_lossy();
-                    format!("cannot remove outbox file {name} ({error}); it blocks the replay until it is gone")
+                    (
+                        name.into_owned(),
+                        error.kind().to_string(),
+                        error.to_string(),
+                    )
                 })
             })
             .collect();
         if stays.is_empty() {
-            Ok(())
-        } else {
-            Err(stays.join("; "))
+            let _ = fs::remove_file(self.stuck_path());
+            return Ok(());
         }
+        let marker: Vec<(&String, &String)> =
+            stays.iter().map(|(name, kind, _)| (name, kind)).collect();
+        if let Ok(body) = serde_json::to_vec(&marker) {
+            let _ = write_private(&self.stuck_path(), &body);
+        }
+        Err(stays
+            .iter()
+            .map(|(name, _, error)| {
+                format!("cannot remove outbox file {name} ({error}); it blocks the replay until it is gone")
+            })
+            .collect::<Vec<_>>()
+            .join("; "))
+    }
+
+    /// `<file>.stuck`: the spill files that were folded in but could not be removed.
+    fn stuck_path(&self) -> PathBuf {
+        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
+        name.push(".stuck");
+        self.path.with_file_name(name)
     }
 
     /// The queue on disk; `None` when it is not ours or cannot be read.
@@ -470,15 +508,27 @@ impl Outbox {
             queued_at: 0,
         };
         let (target, other) = if path.is_some() {
-            self.bind()?;
             (self.closes_side(), self.clone())
         } else {
             (self.clone(), self.closes_side())
         };
+        if let Some(message) = &self.uncertain {
+            warn(message);
+            return target.spill(pending).map(|()| 0);
+        }
+        if path.is_some() {
+            self.bind()?;
+        }
+        // Any lock that cannot be taken, busy or not, sends the event to a spill file: it is
+        // written without the lock and folded by the next locked section.
         let _lock = match target.lock_file(".lock", LOCK_WAIT, ENQUEUE_FLOOR) {
             Ok(lock) => lock,
-            Err(busy) if busy == BUSY => return target.spill(pending).map(|()| 0),
-            Err(other) => return Err(other),
+            Err(message) => {
+                if message != BUSY {
+                    warn(&message);
+                }
+                return target.spill(pending).map(|()| 0);
+            }
         };
         let (mut queue, spills) = match target.gather() {
             Ok(gathered) => gathered,
@@ -529,12 +579,24 @@ impl Outbox {
             .map_err(|error| format!("cannot write outbox spill file: {error}"))
     }
 
-    /// The spill files of this file, oldest first. Names sort by queue time; a `.tmp` or `.new`
-    /// left by a crash does not end in `.json` and is never read. `Err` when the directory cannot
-    /// be listed; a missing directory has no spill files.
+    /// The spill files of this file, oldest first: those named after it, and those named after
+    /// this device's own file pair, which no other device can own. The second kind is where new
+    /// work waits while main is unreadable, so whichever pair is selected later folds it. Names
+    /// sort by queue time; a `.tmp` or `.new` left by a crash does not end in `.json` and is never
+    /// read. `Err` when the directory cannot be listed; a missing directory has no spill files.
     fn spills(&self) -> Result<Vec<PathBuf>, String> {
-        let mut prefix = self.path.file_name().unwrap_or_default().to_os_string();
-        prefix.push(SPILL);
+        let own = self.path.file_name().unwrap_or_default().to_os_string();
+        let mut holding = OsString::from(format!("outbox.{}.json", self.device));
+        if self.closes {
+            holding.push(CLOSES);
+        }
+        let prefixes: Vec<OsString> = [own, holding]
+            .into_iter()
+            .map(|mut name| {
+                name.push(SPILL);
+                name
+            })
+            .collect();
         let dir = self
             .path
             .parent()
@@ -550,7 +612,10 @@ impl Outbox {
         let mut found = Vec::new();
         for entry in entries {
             let path = entry.map_err(cannot)?.path();
-            if path.file_name().is_some_and(|name| is_spill(name, &prefix)) {
+            if path
+                .file_name()
+                .is_some_and(|name| prefixes.iter().any(|prefix| is_spill(name, prefix)))
+            {
                 found.push(path);
             }
         }
@@ -599,13 +664,12 @@ impl Outbox {
     fn absorb(&self) -> Result<Queue, String> {
         let (mut queue, spills) = self.gather()?;
         let files = fold(&mut queue, spills);
-        if files.is_empty() {
-            return Ok(queue);
-        }
-        let dropped = cap(&mut queue);
-        self.write(&queue)?;
-        if dropped > 0 {
-            warn(&format!("outbox full; dropped {dropped} oldest request(s)"));
+        if !files.is_empty() {
+            let dropped = cap(&mut queue);
+            self.write(&queue)?;
+            if dropped > 0 {
+                warn(&format!("outbox full; dropped {dropped} oldest request(s)"));
+            }
         }
         self.remove_all(files)?;
         Ok(queue)
@@ -637,7 +701,15 @@ impl Outbox {
         let (more, also) = self.closes_side().scan();
         events.extend(more);
         problems.extend(also);
+        // An unreadable main is unknown work.
+        problems.extend(self.uncertain.clone());
         (events, problems)
+    }
+
+    /// Provably nothing here: the file is absent (not merely unreadable) and no spill file exists.
+    fn absent(&self) -> bool {
+        matches!(fs::metadata(&self.path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+            && self.spills().is_ok_and(|spills| spills.is_empty())
     }
 
     /// Whether an event matching `matches` waits. Unreadable work is unknown, and unknown counts
@@ -648,9 +720,14 @@ impl Outbox {
         let locks = self
             .lock(Duration::ZERO)
             .and_then(|first| Ok((first, self.closes_side().lock(Duration::ZERO)?)));
-        // shortcut: a lock file that cannot even be opened (read-only folder) is read unlocked;
-        // nothing can fold there either. Upgrade if a fold can run without the lock file.
-        if matches!(&locks, Err(busy) if busy == BUSY) {
+        // A lock that cannot be taken, busy or not, may hide a fold in flight: that is pending.
+        // The one exception keeps live delivery in a read-only folder: nothing queued at all.
+        if let Err(message) = &locks
+            && (message == BUSY || !(self.absent() && self.closes_side().absent()))
+        {
+            if message != BUSY {
+                warn(message);
+            }
             return true;
         }
         let (events, problems) = self.waiting();
@@ -669,11 +746,53 @@ impl Outbox {
         })
     }
 
-    /// What blocks this outbox: the files that cannot be read, each with its basename and the error
-    /// category only. A blocked outbox sends nothing, and every live capture waits in a new spill
-    /// file until the file is fixed or removed. For `cairn doctor`.
+    /// What blocks this outbox, one sentence each, for `cairn doctor`. It reads and probes only:
+    /// no file is created, waited for or deleted, and nothing names request data.
+    /// - Files that cannot be read (basename and error category): nothing queued is sent and live
+    ///   captures wait in new spill files, until the file is fixed or removed.
+    /// - A lock held right now: replay and live captures wait for it, nothing to fix.
+    /// - A folded spill file that could not be removed: replay stops until it is gone.
     pub fn blocked(&self) -> Vec<String> {
-        self.waiting().1
+        let mut said = Vec::new();
+        let unreadable = self.waiting().1;
+        if !unreadable.is_empty() {
+            said.push(format!(
+                "{}. Nothing queued is sent, and live captures wait in new spill files instead of being sent, until the file is fixed or removed",
+                unreadable.join("; ")
+            ));
+        }
+        said.extend(self.busy_locks().into_iter().map(|name| {
+            format!("outbox lock {name} is busy: another process holds it, so nothing queued is sent while it does and live captures wait in new spill files; it clears when that process exits")
+        }));
+        for side in [self.clone(), self.closes_side()] {
+            let stuck = fs::read(side.stuck_path())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Vec<(String, String)>>(&bytes).ok());
+            if let Some(stuck) = stuck {
+                for (name, kind) in stuck {
+                    said.push(format!(
+                        "outbox file {name} was folded in but cannot be removed ({kind}); nothing queued is sent until it is gone"
+                    ));
+                }
+            }
+        }
+        said
+    }
+
+    /// The existing lock files another process holds right now. A shared try-lock on a read-only
+    /// open: never waits, never creates a file.
+    fn busy_locks(&self) -> Vec<String> {
+        let closes = self.closes_side();
+        [(self, ".lock"), (self, ".replay.lock"), (&closes, ".lock")]
+            .into_iter()
+            .filter_map(|(side, suffix)| {
+                let mut name = side.path.file_name().unwrap_or_default().to_os_string();
+                name.push(suffix);
+                let file = File::open(side.path.with_file_name(&name)).ok()?;
+                matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
+                    .then(|| name.to_string_lossy().into_owned())
+            })
+            .collect()
     }
 
     fn health_path(&self) -> PathBuf {
@@ -740,6 +859,9 @@ impl Outbox {
 
     /// Both files locked in order, the spill files folded in, and one prefix of the merged queue.
     fn snapshot(&self, chat_ok: bool) -> Result<Vec<Pending>, String> {
+        if let Some(message) = &self.uncertain {
+            return Err(message.clone());
+        }
         let _locks = self.lock_both(Duration::ZERO)?;
         let captures = self.absorb()?;
         let closes = self.closes_side().absorb()?;
@@ -751,17 +873,19 @@ impl Outbox {
     /// the whole replay; the file locks cover the snapshot and the final write only, never a
     /// request, so an event queued meanwhile stays, and one delivered twice is dropped by the
     /// server (same event id). If either file, a spill file or the locks cannot be used, nothing
-    /// is sent.
-    pub fn replay(&self, config: &Config, agent: &str, chat_ok: bool) {
+    /// is sent. `true` when a busy lock stopped it before it sent anything, so the caller may try
+    /// once more later in the same hook.
+    pub fn replay(&self, config: &Config, agent: &str, chat_ok: bool) -> bool {
         let idle = |side: &Self| {
             !side.path.exists() && side.spills().is_ok_and(|spills| spills.is_empty())
         };
         if idle(self) && idle(&self.closes_side()) {
-            return;
+            return false;
         }
         // A close must be acknowledged before a second process replays past it.
-        let Ok(_replay) = self.lock_file(".replay.lock", Duration::ZERO, Duration::ZERO) else {
-            return;
+        let _replay = match self.lock_file(".replay.lock", Duration::ZERO, Duration::ZERO) {
+            Ok(lock) => lock,
+            Err(message) => return message == BUSY,
         };
         let batch = match self.snapshot(chat_ok) {
             Ok(batch) => batch,
@@ -769,7 +893,7 @@ impl Outbox {
                 if message != BUSY {
                     warn(&message);
                 }
-                return;
+                return message == BUSY;
             }
         };
         let deadline = Instant::now() + REPLAY_BUDGET;
@@ -821,12 +945,12 @@ impl Outbox {
             }
         }
         if done.is_empty() && failed.is_none() {
-            return;
+            return false;
         }
         // Reread both files under their locks and apply only what was acknowledged, so an event
         // another client queued during the requests is kept.
         let Ok(_locks) = self.lock_both(LOCK_WAIT) else {
-            return;
+            return false;
         };
         for side in [self.clone(), self.closes_side()] {
             let Some(mut queue) = side.read() else {
@@ -847,6 +971,7 @@ impl Outbox {
             });
             let _ = side.write(&queue);
         }
+        false
     }
 }
 
@@ -863,6 +988,7 @@ mod tests {
             origin: "http://127.0.0.1:1".to_owned(),
             device: "d".repeat(32),
             closes: false,
+            uncertain: None,
         };
         let holder = outbox.lock(Duration::ZERO).unwrap();
         let release = std::thread::spawn(move || {
@@ -891,6 +1017,7 @@ mod tests {
             origin: "http://127.0.0.1:1".to_owned(),
             device: "d".repeat(32),
             closes: false,
+            uncertain: None,
         };
         (outbox, dir)
     }
@@ -1115,6 +1242,7 @@ mod tests {
             origin: outbox.origin.clone(),
             device: outbox.device.clone(),
             closes: true,
+            uncertain: None,
         }
     }
 
@@ -1373,7 +1501,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn an_unreadable_main_file_stays_selected_and_only_a_foreign_one_gives_way() {
+    fn an_unreadable_main_file_is_never_claimed_and_only_a_foreign_one_gives_way() {
         use std::os::unix::fs::PermissionsExt;
         let (outbox, dir) = outbox_in("open-main");
         let config = Config::new(&outbox.origin, "cdt_testtoken1234567890").unwrap();
@@ -1383,20 +1511,26 @@ mod tests {
         let origin = config.url.clone();
         queue_file(&main, &device, vec![at_stamp(1, "a")]);
         assert_eq!(mine(&dir), main, "readable and ours");
+        // An unknown owner is neither claimed nor skipped for good: the device file's pair, in
+        // holding mode, with the reason main cannot be used.
+        let holding = |dir: &Path| {
+            let outbox = Outbox::open(&config, dir).unwrap();
+            assert_eq!(outbox.path, dir.join(format!("outbox.{device}.json")));
+            outbox.uncertain.is_some()
+        };
         fs::write(&main, "not a queue").unwrap();
-        assert_eq!(
-            mine(&dir),
-            main,
-            "a file that is no queue is not a reason to switch"
-        );
+        assert!(holding(&dir), "a file that is no queue has no known owner");
         fs::write(&main, TORN).unwrap();
-        assert_eq!(mine(&dir), main);
+        assert!(holding(&dir));
         queue_file(&main, &device, vec![at_stamp(1, "a")]);
         fs::set_permissions(&main, fs::Permissions::from_mode(0o000)).unwrap();
         if fs::read(&main).is_ok() {
             return; // root reads anything
         }
-        assert_eq!(mine(&dir), main, "unreadable: fail closed on main");
+        assert!(
+            holding(&dir),
+            "unreadable: fail closed, write nothing to main"
+        );
         fs::set_permissions(&main, fs::Permissions::from_mode(0o600)).unwrap();
         let foreign = Queue {
             version: CAPTURE_VERSION,
@@ -1407,5 +1541,181 @@ mod tests {
         write_private(&main, &serde_json::to_vec(&foreign).unwrap()).unwrap();
         assert_eq!(mine(&dir), dir.join(format!("outbox.{device}.json")));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ---- Batch 15: fixes for the batch 14 review ----
+
+    #[cfg(unix)]
+    fn can_write_despite_permissions(path: &Path) -> bool {
+        // root ignores the permission bits these tests rely on
+        OpenOptions::new().write(true).open(path).is_ok()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unwritable_lock_makes_the_pending_check_say_pending() {
+        use std::os::unix::fs::PermissionsExt;
+        let (outbox, dir) = outbox_in("pending-unwritable");
+        queue_file(&outbox.path, &outbox.device, vec![at_stamp(1, "x")]);
+        let lock = dir.join("outbox.json.closes.json.lock");
+        fs::write(&lock, "").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o400)).unwrap();
+        if can_write_despite_permissions(&lock) {
+            return;
+        }
+        // The queue holds nothing of "other", but the second lock could not be taken, so a fold
+        // may be hiding something: not provably empty means pending.
+        let (session, close) = (outbox.pending_session("other"), outbox.pending_close(None));
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(session, "the closes lock cannot be opened");
+        assert!(close);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locks_that_cannot_be_opened_are_no_reason_to_wait_only_when_nothing_is_queued() {
+        use std::os::unix::fs::PermissionsExt;
+        let (outbox, dir) = outbox_in("pending-readonly");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        if can_write_despite_permissions(&dir.join("probe")) {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let empty = outbox.pending_session("s1");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        queue_file(&outbox.path, &outbox.device, vec![at_stamp(1, "x")]);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let queued = outbox.pending_session("s1");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!empty, "provably nothing queued: live delivery goes on");
+        assert!(queued, "a queue that exists is not provably empty");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn marker_files(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "stuck"))
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_cleanup_leaves_a_marker_with_the_basename_and_category_until_it_succeeds() {
+        let (outbox, dir) = outbox_in("stuck-marker");
+        let trap = dir.join("trap.json");
+        fs::create_dir(&trap).unwrap(); // remove_file cannot remove a directory
+        assert!(outbox.blocked().is_empty());
+        outbox.remove_all(vec![trap.clone()]).unwrap_err();
+        let said = outbox.blocked();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("trap.json"), "{said:?}");
+        let markers = marker_files(&dir);
+        assert_eq!(markers.len(), 1);
+        let text = fs::read_to_string(&markers[0]).unwrap();
+        assert!(text.contains("trap.json"), "{text}");
+        assert!(
+            !text.contains(dir.to_str().unwrap()),
+            "the basename only: {text}"
+        );
+        fs::remove_dir(&trap).unwrap();
+        outbox.remove_all(vec![trap]).unwrap();
+        assert!(outbox.blocked().is_empty(), "cleared on success");
+        assert!(marker_files(&dir).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_held_lock_is_reported_as_busy_without_creating_or_removing_anything() {
+        let (outbox, dir) = outbox_in("doctor-busy");
+        assert!(outbox.blocked().is_empty());
+        let holder = outbox.lock(Duration::ZERO).unwrap();
+        let before = names(&dir);
+        let said = outbox.blocked();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("busy"), "{said:?}");
+        assert!(
+            !said[0].contains("unreadable") && !said[0].contains("remove"),
+            "{said:?}"
+        );
+        assert_eq!(names(&dir), before, "no file was created or deleted");
+        drop(holder);
+        assert!(outbox.blocked().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_main_is_never_written_to_and_its_holding_spills_follow_either_recovery() {
+        use std::os::unix::fs::PermissionsExt;
+        for foreign in [false, true] {
+            let (outbox, dir) = outbox_in(if foreign { "hold-foreign" } else { "hold-own" });
+            let config = Config::new(&outbox.origin, "cdt_testtoken1234567890").unwrap();
+            let device = Outbox::open(&config, &dir).unwrap().device;
+            let main = dir.join("outbox.json");
+            queue_file(&main, &device, vec![at_stamp(1, "a")]);
+            fs::set_permissions(&main, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::read(&main).is_ok() {
+                return; // root reads anything
+            }
+            let mine = Outbox::open(&config, &dir).unwrap();
+            enqueue_one(&mine, "cap_b", "s1", false);
+            enqueue_one(&mine, "end_1", "s1", true);
+            for name in names(&dir) {
+                assert!(
+                    name == "outbox.json" || name.contains(&device),
+                    "{name} is in the namespace of a file whose owner is unknown"
+                );
+            }
+            assert!(mine.pending_session("s1") && mine.pending_close(None));
+            assert_eq!(mine.health().unwrap().0, 2, "the holding spills count");
+            assert_eq!(mine.blocked().len(), 1, "{:?}", mine.blocked());
+            // Recovery: main is readable again, ours or another device's.
+            fs::set_permissions(&main, fs::Permissions::from_mode(0o600)).unwrap();
+            if foreign {
+                let other = Queue {
+                    version: CAPTURE_VERSION,
+                    origin: outbox.origin.clone(),
+                    device: "e".repeat(32),
+                    events: Vec::new(),
+                };
+                write_private(&main, &serde_json::to_vec(&other).unwrap()).unwrap();
+            }
+            let selected = Outbox::open(&config, &dir).unwrap();
+            assert!(
+                selected.pending_session("s1"),
+                "the holding spills are seen"
+            );
+            let captures = selected.absorb().unwrap();
+            let closes = selected.closes_side().absorb().unwrap();
+            let mut ids: Vec<&str> = captures
+                .events
+                .iter()
+                .map(|e| e.event_id.as_str())
+                .collect();
+            ids.extend(closes.events.iter().map(|e| e.event_id.as_str()));
+            let want: &[&str] = if foreign {
+                &["cap_b", "end_1"]
+            } else {
+                &["a", "cap_b", "end_1"]
+            };
+            assert_eq!(ids, want, "foreign: {foreign}");
+            assert!(selected.spills().unwrap().is_empty());
+            assert!(selected.closes_side().spills().unwrap().is_empty());
+            assert!(selected.blocked().is_empty());
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
