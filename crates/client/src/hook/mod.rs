@@ -1093,7 +1093,12 @@ impl Hook<'_> {
         {
             return None;
         }
-        let fetch = self.brief(true, false);
+        // An earlier ask that was never delivered may have committed its cards on the server, and
+        // a plain brief leaves out the cards already shown. Compact repeats them.
+        let retry = self
+            .with_state(|state| std::mem::replace(&mut state.brief_requested, true))
+            .unwrap_or(false);
+        let fetch = self.brief(true, retry);
         // Marked only once the output is printed: a hook killed before that drops the output, and
         // the next event must ask again. The lock is kept until then.
         *self.brief_claim.borrow_mut() = Some(BriefClaim {
@@ -1182,7 +1187,7 @@ impl Hook<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        self.brief_fetched.set(!compact && first);
+        self.brief_fetched.set(first);
         self.with_state(|s| {
             s.projects = projects;
             s.new_rules_supported = reply["new_rules"].as_bool().unwrap_or(false);

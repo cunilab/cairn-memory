@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
-use std::sync::{Mutex, Once, mpsc};
+use std::sync::{Arc, Mutex, Once, mpsc};
 use std::thread;
+use std::time::Duration;
 
 /// Test servers' URLs: a hook that talks to one runs with a recall deadline a starved machine
 /// cannot miss. A hook that talks to a fake server keeps the product's deadlines, which the
@@ -21,6 +22,28 @@ static REAL_SERVERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 const PATIENT_MS: &str = "30000";
 
 pub const PASSWORD: &str = "correct horse battery staple";
+
+/// A route suffix and how long the server holds its answer back once the handler has finished, so
+/// the client sees a reply that the server has already committed arrive late.
+pub type Stall = Arc<Mutex<Option<(String, Duration)>>>;
+
+async fn stall_after(
+    axum::extract::State(stall): axum::extract::State<Stall>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let path = request.uri().path().to_owned();
+    let response = next.run(request).await;
+    let hold = stall
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|(suffix, hold)| path.ends_with(suffix.as_str()).then_some(*hold));
+    if let Some(hold) = hold {
+        tokio::time::sleep(hold).await;
+    }
+    response
+}
 
 /// A server on a random port over a fresh test schema. Dropping it stops the server and drops
 /// the schema.
@@ -35,6 +58,11 @@ pub struct Server {
 impl Server {
     /// `None` when no test database is configured (the test is skipped).
     pub fn start() -> Option<Self> {
+        Self::start_with(Stall::default())
+    }
+
+    /// Like `start`, with replies held back as `stall` says.
+    pub fn start_with(stall: Stall) -> Option<Self> {
         // Debug builds only: the server reads it per request. Set once, before any server runs.
         static PATIENT: Once = Once::new();
         PATIENT.call_once(|| unsafe {
@@ -49,7 +77,8 @@ impl Server {
                     sender.send(None).unwrap();
                     return;
                 };
-                let app = router(AppState::new(db.store.clone(), None));
+                let app = router(AppState::new(db.store.clone(), None))
+                    .layer(axum::middleware::from_fn_with_state(stall, stall_after));
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let up = (
                     listener.local_addr().unwrap(),

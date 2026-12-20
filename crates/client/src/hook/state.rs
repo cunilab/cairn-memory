@@ -53,6 +53,10 @@ pub struct SessionState {
     /// The first eligible event already delivered the brief. Old files used `grok_brief_shown`.
     #[serde(default, alias = "grok_brief_shown")]
     pub brief_delivered: bool,
+    /// A first brief was asked for. The server may have recorded its cards as shown even though
+    /// the session never saw them, so the next ask is compact: that path repeats shown cards.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub brief_requested: bool,
     #[serde(default)]
     pub new_rules_supported: bool,
     /// When this session last asked for new rules, in seconds: tool events ask once a minute.
