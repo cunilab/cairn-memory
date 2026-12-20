@@ -5344,7 +5344,8 @@ async fn command_recall_names_rules_without_matching_ordinary_commands() {
         "orca orchestration worker-start --agent codex --model gpt-6.3-astra",
         "orca orchestration worker-start --agent claude --model claude-opus-5-5",
     ] {
-        assert!(recall(cmd, None).await.is_empty(), "{cmd}");
+        let got = recall(cmd, None).await;
+        assert!(got.is_empty(), "{cmd}: {got}");
     }
     let text = recall(command, None).await;
     assert!(text.contains(&rule.id), "{text}");
