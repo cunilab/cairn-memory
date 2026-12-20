@@ -192,9 +192,14 @@ pub(crate) fn hooks_text(path: &Path, ctx: &Ctx, events: &[(&str, u32)]) -> R<St
                 json!({"type": "command", "command": ctx.hook_command(event), "timeout": timeout});
             let mut group = json!({"hooks": [handler]});
             if event == "PostToolUse" && ctx.agent != "grok" {
-                group["matcher"] = json!(
-                    "Bash|bash|Edit|edit|Write|write|MultiEdit|apply_patch|Read|read|mcp__cairn__memory_save|mcp__cairn__memory_search|mcp__cairn__memory_get|mcp__cairn__memory_feedback"
-                );
+                let answer = match ctx.agent {
+                    "claude" => "|AskUserQuestion",
+                    "codex" => "|request_user_input",
+                    _ => "",
+                };
+                group["matcher"] = json!(format!(
+                    "Bash|bash|Edit|edit|Write|write|MultiEdit|apply_patch|Read|read|mcp__cairn__memory_save|mcp__cairn__memory_search|mcp__cairn__memory_get|mcp__cairn__memory_feedback{answer}"
+                ));
             }
             if event == "PostToolUseFailure" {
                 group["matcher"] = json!("Bash");

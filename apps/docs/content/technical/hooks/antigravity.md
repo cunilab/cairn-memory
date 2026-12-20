@@ -7,6 +7,8 @@ description: "PreInvocation input, deferred context and the available lifecycle 
 
 # Antigravity CLI hooks
 
+Antigravity CLI offers `ask_question`. CLI v1.5.22 and later document a text result in `PostToolUse` and allow that text to be replaced. The hook reference does not describe the question tool's result format. Cairn uses typed-prompt recall through `PreInvocation` on Antigravity. [CLI question interaction](https://codelabs.developers.google.com/build-deploy-embed-agy-agents-cli) · [Hook result contract](https://antigravity.google/docs/hooks/#posttooluse).
+
 Lifecycle hook integration and deferred context injection for Google's Antigravity CLI.
 
 - **`SessionStart`**: SessionStart records the baseline. The first PreInvocation returns the brief in injectSteps.

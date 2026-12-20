@@ -198,6 +198,8 @@ export default {
               }
               const result = event.output || event.result || event.tool_response
               payload.tool_response = result?.isError ? result : (result?.structuredContent || result?.output || result)
+            } else if (name === "question") {
+              payload.tool_response = { answers: (event.result || event.output)?.metadata?.answers }
             } else {
               payload.tool_response = structuredResponse(event)
             }

@@ -10,6 +10,29 @@ use std::path::Path;
 
 pub(crate) const SAVE_TOOL: &str = "mcp__cairn__memory_save";
 
+pub(crate) fn has_question_hook(text: &str) -> bool {
+    jsonc::read(text).is_ok_and(|root| {
+        root.value["hooks"]["PostToolUse"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|group| {
+                let matcher = group["matcher"].as_str().unwrap_or_default();
+                (matches!(matcher, "" | "*" | ".*")
+                    || matcher.split('|').any(|name| name == "AskUserQuestion"))
+                    && group["hooks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|handler| {
+                            handler["command"]
+                                .as_str()
+                                .is_some_and(|command| command.contains(MANAGED_FLAG))
+                        })
+            })
+    })
+}
+
 pub(super) const EVENTS: [(&str, u32); 8] = [
     ("SessionStart", 10),
     ("UserPromptSubmit", 5),

@@ -379,7 +379,7 @@ class Chat:
             return self.sessions.get(key), chat
 
     def post(self, tool_name, args, result, tool_call_id=None, status=None, error_message=None, **details):
-        if tool_name != "terminal":
+        if tool_name not in {"terminal", "clarify"}:
             return None
         state, chat = self.active(**details)
         if state is not None:
@@ -388,7 +388,7 @@ class Chat:
 
     def after_tool(self, tool_name, **details):
         # A terminal call goes through the transform, whose result reaches the model.
-        if not self.transform:
+        if not self.transform and tool_name == "terminal":
             self.post(tool_name, **details)
 
     def append_recall(self, tool_name, result, **details):
@@ -599,7 +599,7 @@ def register(ctx):
 
     @foreground
     def append_recall(tool_name, result, **details):
-        if tool_name == "terminal" and (text := post(tool_name, result=result, **details)):
+        if tool_name in {"terminal", "clarify"} and (text := post(tool_name, result=result, **details)):
             return attach(result, text)
 
     @foreground

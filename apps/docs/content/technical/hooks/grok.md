@@ -7,6 +7,8 @@ description: "Grok Build delivers the brief and prompt suggestions with tool res
 
 # Grok Build hooks
 
+Grok's `ask_user_question` hook exposes formatted model text. The checked source combines question wording, labels, previews and notes without escaping them. Its optional ID-based format can omit notes on selected options. Cairn uses typed-prompt recall on Grok. [Question result formatter at 2bdd1d6](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-tools/src/implementations/grok_build/ask_user_question/format.rs).
+
 Event processing and deferred context delivery mechanisms for Grok Build CLI.
 
 - **`SessionStart`**: Captures initial workspace state. Because Grok discards advisory output on startup, the brief is deferred and delivered with the first `PostToolUse` tool result. Grok sends no compact `SessionStart`. A subagent's own session does not fire `SessionStart`.

@@ -308,6 +308,18 @@ fn agent_checks(home: &Path, config: &Path) -> Vec<Check> {
         if !managed_mcp && !managed_hook {
             continue;
         }
+        if *agent == "claude"
+            && managed_hook
+            && hook_text
+                .as_ref()
+                .is_ok_and(|text| !setup::claude::has_question_hook(text))
+        {
+            checks.push(check(
+                "warn",
+                "hooks",
+                "Claude Code is missing the Cairn question-answer hook. Run cairn setup claude and restart Claude Code.",
+            ));
+        }
         if *agent == "hermes"
             && let Some(warning) = setup::hermes::version_warning(home)
         {

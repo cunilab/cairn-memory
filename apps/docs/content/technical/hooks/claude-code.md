@@ -7,6 +7,8 @@ description: "Use the Claude Code hook response envelope or wire Cairn for one p
 
 # Capture Claude Code activity into Cairn
 
+The managed `PostToolUse` hook for `AskUserQuestion` recalls from selected labels, free-form responses and user notes. It reads the structured tool result and adds context alongside it. Run `cairn setup claude` or `cairn update` and restart to refresh older settings. `cairn doctor` reports a missing matcher. [Hook reference](https://code.claude.com/docs/en/hooks#posttooluse) · [Question output fields](https://code.claude.com/docs/en/agent-sdk/typescript#askuserquestion).
+
 Configure Claude Code hook events, response envelopes, and per-project hook settings.
 
 Download the sample [claude-code-hooks.json](../../../public/examples/claude-code-hooks.json) to configure project-level hooks.

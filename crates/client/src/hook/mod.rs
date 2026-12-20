@@ -610,15 +610,7 @@ impl Hook<'_> {
                 let mut recall = self
                     .payload
                     .prompt_text()
-                    .and_then(|text| self.prompt_recall(text));
-                let name = self
-                    .payload
-                    .prompt_text()
-                    .and_then(|text| self.name_card(text));
-                recall = match (recall, name) {
-                    (Some(recall), Some(name)) => Some(format!("{recall}\n{name}")),
-                    (recall, name) => recall.or(name),
-                };
+                    .and_then(|text| self.prompt_cards(text));
                 let mut pending = Vec::new();
                 pending.extend(save_warning);
                 pending.extend(brief);
@@ -655,6 +647,13 @@ impl Hook<'_> {
                 }
             }
             "PostToolUse" => {
+                if let Some(answer) = self
+                    .payload
+                    .tool()
+                    .and_then(|tool| tool.question_answer(self.agent))
+                {
+                    return Ok(self.prompt_cards(&answer));
+                }
                 let restored = self.restored_after_compact();
                 let brief = if restored.is_some() {
                     None
@@ -1462,6 +1461,13 @@ impl Hook<'_> {
             return Ok((!notes.is_empty()).then(|| notes.join("\n")));
         }
         self.capture(tool.command()).map(|()| None)
+    }
+
+    fn prompt_cards(&self, text: &str) -> Option<String> {
+        match (self.prompt_recall(text), self.name_card(text)) {
+            (Some(recall), Some(name)) => Some(format!("{recall}\n{name}")),
+            (recall, name) => recall.or(name),
+        }
     }
 
     fn prompt_recall(&self, text: &str) -> Option<String> {

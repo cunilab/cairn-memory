@@ -53,6 +53,11 @@ process.stdin.on("end", () => {
   let text = ""
   if (event === "SessionStart" && payload.source === "compact") text = "Restored after compaction.\\nTask: keep the latch.\\nFiles: src/latch.rs"
   else if (event === "UserPromptSubmit") text = prompts === 0 ? "BRIEF" : "recall"
+  else if (event === "PostToolUse" && payload.tool_name === "question" && payload.tool_response?.answers) {
+    appendFileSync(log, JSON.stringify({ event, response: payload.tool_response }) + "\\n")
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: "answer recall" } }))
+    return
+  }
   else if (event === "Stop" && payload.source !== "compact" && !seen.some((row) => row.nudged === payload.session_id)) {
     text = "You were corrected: save the latch rule."
     appendFileSync(log, JSON.stringify({ event, source: "", nudged: payload.session_id }) + "\\n")
@@ -102,6 +107,23 @@ process.stdin.on("end", () => {
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   }
 }
+
+test("only structured question answers reach the hook and recall goes to the next context", async () => {
+  const { hooks, log, cleanup } = await load()
+  try {
+    const answers = [["OpenCode DeepSeek Flash", "Free text"]]
+    await hooks["execute.after"]({
+      sessionID: "s1", tool: "question", status: "completed",
+      result: { metadata: { answers }, content: "Agent question and answers" },
+    })
+    const context = { sessionID: "s1", system: [] }
+    await hooks.context(context)
+    assert.deepEqual(calls(log)[0].response, { answers })
+    assert.deepEqual(context.system, [{ type: "text", text: "answer recall" }])
+  } finally {
+    cleanup()
+  }
+})
 
 test("a context callback before the first prompt only initializes", async () => {
   const { hooks, log, cleanup } = await load()

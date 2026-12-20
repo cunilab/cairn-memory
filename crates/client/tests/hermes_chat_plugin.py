@@ -173,6 +173,8 @@ class Hermes(unittest.TestCase):
         notes = {"UserPromptSubmit": "recall"}
         if event in notes:
             return types.SimpleNamespace(stdout=json.dumps({"hookSpecificOutput": {"additionalContext": notes[event]}}))
+        if event == "PostToolUse" and request["tool_name"] == "clarify":
+            return types.SimpleNamespace(stdout=json.dumps({"hookSpecificOutput": {"additionalContext": "answer note"}}))
         if event == "PostToolUse" and request["tool_name"] == "terminal":
             return types.SimpleNamespace(stdout=json.dumps({"hookSpecificOutput": {"additionalContext": "command note"}}))
         if event == "Tool":
@@ -730,6 +732,20 @@ class Gateway(Hermes):
         self.bound["HERMES_CRON_SESSION"] = "1"
         self.assertEqual(self.turn(provider), "")
         self.assertEqual(len(self.requests), before)
+
+    def test_clarify_recall_uses_the_bound_chat_and_attaches_once(self):
+        self.route()
+        self.turn(self.provider())
+        hooks = self.ctx.hooks
+        reply = {"responses": [{"question": "Agent question", "user_response": "User answer"}]}
+        call = dict(tool_name="clarify", args={}, result=json.dumps(reply),
+                    session_id="host-session", tool_call_id="answer-1")
+        before = len(self.requests)
+        hooks["post_tool_call"](**call)
+        attached = json.loads(hooks["transform_tool_result"](**call))
+        self.assertEqual(attached, {**reply, "cairn_recall": "answer note"})
+        self.assertEqual(self.events()[before:], ["PostToolUse"])
+        self.assertIn("chat_context", self.requests[-1][1])
 
     def test_d9_chat_1_reset_switches_room_and_drops_the_previous_scope(self):
         # D9-CHAT-1. Reset, then the other room: a new session and a different chat hash.

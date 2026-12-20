@@ -7,6 +7,10 @@ description: "Codex event mapping, hook results and command failure detection."
 
 # Codex hooks
 
+Codex CLI 0.179.0 sends successful `request_user_input` results through the function-tool hook. Cairn reads the selected labels and free text from the structured answer lists and returns context in `PostToolUse`. [Question handler](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/handlers/request_user_input.rs) · [Hook dispatch](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/registry.rs).
+
+The asynchronous question tool returns an acknowledgement at tool completion. That hook result carries no answer. [Async handler](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/handlers/request_user_input_async.rs).
+
 Lifecycle event integration, advisory context responses, and error detection in OpenAI Codex CLI.
 
 - **`SessionStart` & `UserPromptSubmit`**: SessionStart records the baseline. The first UserPromptSubmit returns the brief before prompt and name recall in additionalContext. A `SessionStart` whose source is `compact` returns the restored brief in `additionalContext`. OpenAI's hooks reference lists `compact` among the SessionStart sources (`startup`, `resume`, `clear`, `compact`, `fork`) and shows a matcher of `^compact$`. See [Hooks](https://developers.openai.com/codex/hooks).

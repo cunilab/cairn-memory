@@ -7,6 +7,8 @@ description: "OpenCode plugin events and deferred delivery in model context."
 
 # OpenCode V2 hooks
 
+OpenCode 2.4.1 includes structured answers in the `question` tool's result metadata. The plugin sends those values to Cairn during `execute.after` and adds the recalled context before the next model call. [Question tool](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/core/src/tool/plugin/question.ts) · [Plugin callback](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/plugin/src/promise/tool.ts).
+
 OpenCode V2 server plugin hooks, execution interception, and deferred context delivery.
 
 The native OpenCode V2 plugin integrates with server lifecycle hooks:

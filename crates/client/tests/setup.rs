@@ -995,7 +995,7 @@ fn claude_install_remove_keeps_others() {
     );
     assert_eq!(
         post[1]["matcher"],
-        "Bash|bash|Edit|edit|Write|write|MultiEdit|apply_patch|Read|read|mcp__cairn__memory_save|mcp__cairn__memory_search|mcp__cairn__memory_get|mcp__cairn__memory_feedback"
+        "Bash|bash|Edit|edit|Write|write|MultiEdit|apply_patch|Read|read|mcp__cairn__memory_save|mcp__cairn__memory_search|mcp__cairn__memory_get|mcp__cairn__memory_feedback|AskUserQuestion"
     );
     let mcp = &home.json(".claude/.claude.json")["mcpServers"];
     assert_eq!(mcp["cairn"]["command"], EXE);
@@ -1073,6 +1073,24 @@ fn doctor_repairs_only_the_old_claude_save_matcher() {
     let output = home.doctor().output().unwrap();
     assert!(!String::from_utf8_lossy(&output.stdout).contains("Claude Code save hook repaired"));
     assert_eq!(after, read(&home, path));
+}
+
+#[test]
+fn doctor_reports_the_missing_claude_question_hook_until_setup_updates_it() {
+    let home = Home::new("claude-doctor-question", false);
+    home.ok("claude", false);
+    let path = ".claude/settings.json";
+    let old = read(&home, path).replace("|AskUserQuestion", "");
+    home.write(path, &old);
+    let diagnostic = "missing the Cairn question-answer hook";
+    let warns = || {
+        let output = home.doctor().output().unwrap();
+        String::from_utf8_lossy(&output.stdout).contains(diagnostic)
+    };
+    assert!(warns());
+    assert_eq!(read(&home, path), old);
+    home.ok("claude", false);
+    assert!(!warns());
 }
 
 #[test]

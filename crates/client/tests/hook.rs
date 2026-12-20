@@ -6091,6 +6091,78 @@ fn antigravity_command_recall_allows_the_tool_and_delivers_failures_once() {
 }
 
 #[test]
+fn claude_question_answers_use_prompt_recall_without_sending_questions() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/prompt-recall") {
+            return (
+                200,
+                json!({"text": "DeepSeek rule", "budget_spent": true}).to_string(),
+            );
+        }
+        default_reply(request)
+    });
+    let env = Env::new("question-answer-recall", &server.url);
+    let secret = format!("ghp_{}", "a".repeat(40));
+    let question = "Which agent should I use? This is agent-written text.";
+    let reply = env.run(
+        "PostToolUse",
+        &env.payload("answer", json!({
+            "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": [{"question": question}]},
+            "tool_response": {
+                "questions": [{"question": question}],
+                "answers": {(question): "OpenCode DeepSeek V4.1 Flash 1214 Free max"},
+                "annotations": {(question): {"notes": format!("One small task {secret}"), "preview": "Agent preview"}}
+            }
+        })),
+    );
+    assert!(injected(&reply).is_some_and(|text| text.contains("DeepSeek rule")));
+    env.prompt("answer", "Please continue using OpenCode DeepSeek tomorrow");
+    let calls = server.to("prompt-recall");
+    assert_eq!(calls.len(), 1);
+    let prompt = calls[0].body["prompt"].as_str().unwrap();
+    assert!(prompt.contains("OpenCode DeepSeek V4.1 Flash 1214 Free max"));
+    assert!(prompt.contains("One small task"));
+    for unwanted in [question, "Agent preview", &secret] {
+        assert!(!prompt.contains(unwanted));
+    }
+}
+
+#[test]
+fn structured_question_results_share_prompt_recall() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/prompt-recall") {
+            return (200, json!({"text": "DeepSeek rule"}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("structured-question-recall", &server.url);
+    let answers = ["OpenCode DeepSeek Flash", "Use max effort"];
+    let question = "Agent-written question";
+    for (agent, tool, output) in [
+        ("codex", "request_user_input", json!({"answers": {"q1": {"answers": answers}}}).to_string().into()),
+        ("opencode", "question", json!({"answers": [answers]})),
+        ("hermes", "clarify", json!({"responses": [{"status": "answered", "question": question, "user_response": answers}]}).to_string().into()),
+    ] {
+        let config = env.config();
+        let mut cmd = command(&env.home);
+        cmd.args(["hook", "PostToolUse", "--agent", agent, "--config"]).arg(config);
+        let reply = with_stdin(&mut cmd, &env.payload(agent, json!({
+            "tool_name": tool,
+            "tool_input": {"questions": [question]},
+            "tool_response": output,
+            "result": output,
+        })).to_string());
+        assert!(injected(&reply).is_some_and(|text| text.contains("DeepSeek rule")), "{agent}: {reply:?}");
+    }
+    let calls = server.to("prompt-recall");
+    assert_eq!(calls.len(), 3);
+    for call in calls {
+        assert_eq!(call.body["prompt"], answers.join("\n"));
+    }
+}
+
+#[test]
 fn prompt_hook_skips_noise_and_spent_budget_and_fails_silently_on_timeout() {
     let (cancelled, cancellation) = mpsc::channel();
     let server = fake_serving(move |_, request, stream| {
