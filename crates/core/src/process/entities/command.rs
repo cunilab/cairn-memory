@@ -118,7 +118,13 @@ pub fn command_rule_cues(command: &str) -> (Vec<String>, Vec<String>) {
             {
                 names.push(name.to_lowercase());
             }
-            pairs.extend(terms.windows(2).map(|pair| pair.join(" ").to_lowercase()));
+            // Version numbers alone ("6 3") would match any rule that mentions that version.
+            pairs.extend(
+                terms
+                    .windows(2)
+                    .filter(|pair| !pair.iter().all(|t| t.chars().all(|c| c.is_ascii_digit())))
+                    .map(|pair| pair.join(" ").to_lowercase()),
+            );
         }
         previous = arg;
     }

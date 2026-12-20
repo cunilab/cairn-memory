@@ -5310,6 +5310,18 @@ async fn command_recall_names_rules_without_matching_ordinary_commands() {
         "summary": "Give OpenCode DeepSeek a single small task each session. Run tests and build afterwards.",
         "reason": "The worker stays focused."
     })), &work).await.unwrap();
+    store
+        .save(
+            &owner,
+            save_input(serde_json::json!({
+                "kind": "rule", "scope": "personal", "title": "Pin Unity to 6.3 LTS",
+                "summary": "Build the game with Unity 6.3 LTS and Node 5.5 builds stay separate.",
+                "reason": "The engine version matters."
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
     let command = "orca orchestration worker-start --from sender --spec 'one small task' --worktree current --agent opencode --model 'opencode/deepseek-v4.1-flash-free#max' --json";
     let recall = async |cmd: &str, failure| {
         store
@@ -5329,6 +5341,8 @@ async fn command_recall_names_rules_without_matching_ordinary_commands() {
         "ls",
         "npm run build",
         "orca orchestration worker-start --agent opencode --model 'opencode/another-model'",
+        "orca orchestration worker-start --agent codex --model gpt-6.3-astra",
+        "orca orchestration worker-start --agent claude --model claude-opus-5-5",
     ] {
         assert!(recall(cmd, None).await.is_empty(), "{cmd}");
     }
