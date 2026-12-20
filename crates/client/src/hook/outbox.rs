@@ -84,10 +84,17 @@ pub fn retryable(error: &Error) -> bool {
     }
 }
 
-/// Cuts the queue to `CAP`, oldest first; returns how many went.
+/// Cuts the captures to `CAP`, oldest first; returns how many went. A close is never dropped
+/// and does not count: it is tiny and there is one per session.
 fn cap(queue: &mut Queue) -> usize {
-    let dropped = queue.events.len().saturating_sub(CAP);
-    queue.events.drain(..dropped);
+    let captures = queue.events.iter().filter(|e| e.path.is_none()).count();
+    let dropped = captures.saturating_sub(CAP);
+    let mut left = dropped;
+    queue.events.retain(|e| {
+        let drop = left > 0 && e.path.is_none();
+        left -= usize::from(drop);
+        !drop
+    });
     dropped
 }
 
@@ -212,9 +219,9 @@ impl Outbox {
         write_private(&self.path, &body).map_err(|error| format!("cannot write outbox: {error}"))
     }
 
-    /// Appends one event. Replay sends this file before the one beside it, so the event goes to
-    /// the last of the two that already holds work of its session (a close never overtakes its
-    /// capture, a capture never overtakes a close, and an unrelated full queue loses nothing).
+    /// Appends one event to this queue. In the file beside the outbox, which a 0.1.20 client of
+    /// this device must keep reading as version 3, a close and every later event of its session
+    /// go to `outbox.<device>.closes.json` instead, which replay sends after that file.
     pub fn enqueue(
         &self,
         event_id: &str,
@@ -222,14 +229,19 @@ impl Outbox {
         error: &Error,
         path: Option<Close>,
     ) -> Result<usize, String> {
-        let beside = self.beside().filter(|beside| {
-            body["session_id"].as_str().is_some_and(|session| {
-                beside
-                    .queued()
-                    .is_some_and(|events| events.iter().any(|e| e.body["session_id"] == session))
-            })
-        });
-        beside
+        let closes = (self.path == self.device_file("").path)
+            .then(|| self.device_file(".closes"))
+            .filter(|closes| {
+                path.is_some()
+                    || body["session_id"].as_str().is_some_and(|session| {
+                        closes.queued().is_some_and(|events| {
+                            events
+                                .iter()
+                                .any(|e| e.path.is_some() && e.body["session_id"] == session)
+                        })
+                    })
+            });
+        closes
             .as_ref()
             .unwrap_or(self)
             .enqueue_here(event_id, body, error, path)
@@ -405,26 +417,36 @@ impl Outbox {
         self.remove_all(files)
     }
 
-    /// The file a 0.1.20 binary queues in when this one holds a close (`None` when this is it).
-    fn beside(&self) -> Option<Self> {
-        let path = self
-            .path
-            .with_file_name(format!("outbox.{}.json", self.device));
-        (path != self.path).then(|| Self {
-            path,
+    /// `outbox.<device><suffix>.json` beside this queue file.
+    fn device_file(&self, suffix: &str) -> Self {
+        Self {
+            path: self
+                .path
+                .with_file_name(format!("outbox.{}{suffix}.json", self.device)),
             origin: self.origin.clone(),
             device: self.device.clone(),
-        })
+        }
     }
 
-    /// Every event waiting in the three places: queue file, spill files, and the file beside it.
+    /// The files replay sends after this one: the file beside it, where a 0.1.20 binary queues
+    /// when this one holds a close, then the closes file (see `enqueue`).
+    fn after(&self) -> Vec<Self> {
+        let (beside, closes) = (self.device_file(""), self.device_file(".closes"));
+        if self.path == closes.path {
+            Vec::new()
+        } else if self.path == beside.path {
+            vec![closes]
+        } else {
+            vec![beside, closes]
+        }
+    }
+
+    /// Every event waiting: this queue file and its spill files, then the files after it.
     fn waiting(&self) -> Option<Vec<Pending>> {
         let mut events = self.queued()?;
-        events.extend(
-            self.beside()
-                .and_then(|beside| beside.queued())
-                .unwrap_or_default(),
-        );
+        for file in self.after() {
+            events.extend(file.queued().unwrap_or_default());
+        }
         Some(events)
     }
 
@@ -453,7 +475,12 @@ impl Outbox {
 
     pub fn health(&self) -> Option<(usize, Option<HookError>)> {
         let _lock = self.lock(LOCK_WAIT).ok()?;
-        let depth = self.waiting()?.len();
+        let waiting = self.waiting()?;
+        let depth = waiting
+            .iter()
+            .map(|pending| &pending.event_id)
+            .collect::<HashSet<_>>()
+            .len();
         let error = fs::read(self.health_path())
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -508,12 +535,14 @@ impl Outbox {
         if !self.replay_file(config, agent, chat_ok) {
             return;
         }
-        if let Some(beside) = self.beside() {
-            beside.replay_file(config, agent, chat_ok);
+        for next in self.after() {
+            if !next.replay_file(config, agent, chat_ok) {
+                return;
+            }
         }
     }
 
-    /// `false` when a failed request or the budget stopped the replay, so the file beside it waits.
+    /// `false` when a failed request or the budget stopped the replay, so the files after it wait.
     fn replay_file(&self, config: &Config, agent: &str, chat_ok: bool) -> bool {
         if !self.path.exists() && self.spills().is_empty() {
             return true;
@@ -831,6 +860,102 @@ mod tests {
         assert_eq!(queue.events[0].event_id, "main_001");
         assert_eq!(queue.events[CAP - 1].event_id, "hk_new");
         assert!(!spill.exists(), "folded in, then removed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn enqueue_one(outbox: &Outbox, id: &str, session: &str, close: bool) -> usize {
+        outbox
+            .enqueue(
+                id,
+                &serde_json::json!({"session_id": session}),
+                &Error::Request("x".into()),
+                close.then_some(Close::SessionEnd),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_queued_close_never_evicts_and_the_cap_drops_only_captures() {
+        let (outbox, dir) = outbox_in("close-cap");
+        let mut events = vec![at(1, pending("old_close", "gone", true))];
+        events
+            .extend((0..CAP as u64).map(|i| at(10 + i, pending(&format!("c_{i:03}"), "s", false))));
+        queue_file(&outbox.path, &outbox.device, events);
+        assert_eq!(
+            enqueue_one(&outbox, "end_s", "s", true),
+            0,
+            "a close drops nothing"
+        );
+        let queue = outbox.read().unwrap();
+        assert_eq!(queue.events.len(), CAP + 2);
+        assert_eq!(queue.events[1].event_id, "c_000", "no capture was dropped");
+        assert_eq!(queue.version, CLOSE_VERSION);
+        assert_eq!(enqueue_one(&outbox, "c_new", "s", false), 1);
+        let ids: Vec<String> = outbox
+            .read()
+            .unwrap()
+            .events
+            .into_iter()
+            .map(|e| e.event_id)
+            .collect();
+        assert_eq!(ids[0], "old_close", "the oldest event is a close and stays");
+        assert_eq!(ids[1], "c_001", "the oldest capture went");
+        assert_eq!(ids.last().map(String::as_str), Some("c_new"));
+        assert!(ids.contains(&"end_s".to_owned()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_depth_counts_each_event_id_once() {
+        let (outbox, dir) = outbox_in("depth");
+        queue_file(
+            &outbox.path,
+            &outbox.device,
+            vec![
+                at(1, pending("x", "s", false)),
+                at(2, pending("y", "s", false)),
+            ],
+        );
+        // A spill that could not be removed after its event was folded in.
+        let copy = dir.join(format!("outbox.json{SPILL}{:020}-1.json", 1));
+        queue_file(&copy, &outbox.device, vec![at(1, pending("x", "s", false))]);
+        assert_eq!(outbox.health().unwrap().0, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_close_in_the_file_beside_the_outbox_goes_to_its_own_closes_file() {
+        // The file beside the outbox is where a 0.1.20 client queues: it must stay version 3.
+        let (main, dir) = outbox_in("closes");
+        let beside = main.device_file("");
+        enqueue_one(&beside, "cap_a", "s1", false);
+        enqueue_one(&beside, "cap_b", "s2", false);
+        enqueue_one(&beside, "end_1", "s1", true);
+        enqueue_one(&beside, "cap_c", "s1", false);
+        enqueue_one(&beside, "cap_d", "s2", false);
+        let ids = |outbox: &Outbox| -> Vec<String> {
+            outbox
+                .read()
+                .unwrap()
+                .events
+                .into_iter()
+                .map(|e| e.event_id)
+                .collect()
+        };
+        assert_eq!(ids(&beside), ["cap_a", "cap_b", "cap_d"]);
+        assert_eq!(beside.read().unwrap().version, CAPTURE_VERSION);
+        let closes = Outbox {
+            path: dir.join(format!("outbox.{}.closes.json", beside.device)),
+            origin: beside.origin.clone(),
+            device: beside.device.clone(),
+        };
+        assert_eq!(
+            ids(&closes),
+            ["end_1", "cap_c"],
+            "a later capture follows the close"
+        );
+        assert!(beside.pending_close(Some("s1")) && !beside.pending_close(Some("s2")));
+        assert_eq!(beside.health().unwrap().0, 5);
         let _ = fs::remove_dir_all(&dir);
     }
 }

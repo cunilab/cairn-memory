@@ -9886,12 +9886,20 @@ fn a_close_waits_for_an_older_clients_capture_in_the_file_beside_the_outbox() {
         "{}",
         stderr(&output)
     );
-    assert_eq!(queued_ids(&outbox), ["K"], "main is untouched");
-    let waiting = queued_ids(&beside);
+    let waiting = queued_ids(&outbox);
     assert_eq!(
-        (waiting.len(), waiting[0].as_str()),
-        (2, "D"),
-        "the close waits behind D"
+        waiting.len(),
+        2,
+        "the close waits behind K in the queue file"
+    );
+    assert_eq!(waiting[0], "K");
+    // A 0.1.20 client reads only version 3: the file beside the outbox must stay readable to it.
+    let beside_queue: Value = serde_json::from_slice(&std::fs::read(&beside).unwrap()).unwrap();
+    assert_eq!(beside_queue["version"], 3);
+    assert_eq!(
+        queued_ids(&beside),
+        ["D"],
+        "the old client's file is untouched"
     );
 }
 
@@ -9911,10 +9919,10 @@ fn sent_order(server: &Fake) -> Vec<String> {
 }
 
 #[test]
-fn an_online_close_waits_beside_its_capture_and_evicts_nothing_from_a_full_queue() {
+fn a_close_that_waits_for_a_capture_beside_a_full_queue_evicts_nothing() {
     // Main holds 256 unrelated events; s1's older capture sits only in the file beside it. The
-    // close of s1 must queue behind that capture, so no main entry is dropped, and a full
-    // replay delivers the capture before the close.
+    // close of s1 waits in the queue file, and no unrelated entry is dropped (a queued close
+    // never evicts). Every event, the close included, is delivered.
     let server = fake();
     let env = Env::new("close-full-main", &server.url);
     let outbox = env.outbox();
@@ -9948,13 +9956,14 @@ fn an_online_close_waits_beside_its_capture_and_evicts_nothing_from_a_full_queue
     .unwrap();
     let output = env.run("SessionEnd", &env.payload("s1", json!({})));
     assert!(server.to("end").is_empty(), "{}", stderr(&output));
-    assert_eq!(queued_ids(&outbox), main_ids, "no main entry was dropped");
-    let waiting = queued_ids(&beside);
+    let waiting = queued_ids(&outbox);
+    assert_eq!(waiting.len(), main_ids.len() + 1, "{}", stderr(&output));
     assert_eq!(
-        (waiting.len(), waiting[0].as_str()),
-        (2, "D"),
-        "{waiting:?}"
+        waiting[..main_ids.len()],
+        main_ids[..],
+        "no entry was dropped"
     );
+    assert_eq!(queued_ids(&beside), ["D"]);
     for turn in 0..40 {
         if kept_ids(&outbox).is_empty() && queued_ids(&beside).is_empty() {
             break;
@@ -9967,52 +9976,70 @@ fn an_online_close_waits_beside_its_capture_and_evicts_nothing_from_a_full_queue
         let id = if id == "K" { "close other" } else { id };
         assert!(sent.iter().any(|sent| sent == id), "{id} was never sent");
     }
-    let position = |what: &str| sent.iter().position(|sent| sent == what).unwrap();
-    assert!(position("D") < position("close s1"), "{sent:?}");
+    for id in ["close s1", "D"] {
+        assert!(sent.iter().any(|sent| sent == id), "{id} was never sent");
+    }
 }
 
 #[test]
-fn a_resumed_capture_queues_behind_the_close_in_the_file_beside_the_outbox() {
-    // Device B's close of s1 sits in its fallback file; B then switched CAIRN_OUTBOX to another
-    // file in the same directory. While the replay lock of the fallback file is held, s1 resumes:
-    // its capture must wait behind the close in the fallback file, not in the empty main file.
-    let server = fake();
-    let env = Env::new("resume-beside", &server.url);
-    let origin = server.url.as_str();
-    let dir = env.outbox().parent().unwrap().to_owned();
-    let main = dir.join("outbox-b.json");
-    let beside = dir.join(format!("outbox.{}.json", device_of(TOKEN)));
+fn a_close_beside_a_foreign_main_queue_goes_to_its_own_file_and_keeps_its_order() {
+    // Main belongs to another device, so this client queues in the file beside it, the only
+    // file a 0.1.20 client of this device can read: it must stay version 3. The close waits in
+    // `outbox.<device>.closes.json`, which replay sends after the captures; a capture of the
+    // same session that comes later waits behind that close.
+    let healthy = Arc::new(AtomicBool::new(false));
+    let gate = healthy.clone();
+    let server = fake_with(move |_, request| {
+        if !gate.load(Ordering::Relaxed)
+            && (request.path.ends_with("/observe") || request.path.ends_with("/end"))
+        {
+            return (503, "{}".to_owned());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("close-foreign-main", &server.url);
+    let outbox = env.outbox();
     std::fs::write(
-        &beside,
-        json!({"version": 4, "origin": origin, "device": device_of(TOKEN), "events": [
-            queued_event("C", "s1", 100, true),
-        ]})
-        .to_string(),
+        &outbox,
+        json!({"version": 3, "origin": server.url, "device": "e".repeat(32), "events": []})
+            .to_string(),
     )
     .unwrap();
-    let held = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(dir.join(format!("outbox.{}.json.replay.lock", device_of(TOKEN))))
-        .unwrap();
-    held.lock().unwrap();
-    let envs = [("CAIRN_OUTBOX", main.to_str().unwrap())];
-    let call = edit_call("src/a.rs", "new", "one");
-    let output = env.run_with("PostToolUse", &env.payload("s1", call), &[], &envs);
-    assert!(
-        stderr(&output).contains("capture queued"),
-        "{}",
-        stderr(&output)
+    let beside = outbox.with_file_name(format!("outbox.{}.json", device_of(TOKEN)));
+    let closes = outbox.with_file_name(format!("outbox.{}.closes.json", device_of(TOKEN)));
+    let edit = |session: &str, id: &str| {
+        env.run(
+            "PostToolUse",
+            &env.payload(session, edit_call("src/a.rs", id, id)),
+        )
+    };
+    edit("s1", "first");
+    edit("s2", "other");
+    env.run("SessionEnd", &env.payload("s1", json!({})));
+    let version = |path: &Path| -> Value {
+        serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap()["version"].clone()
+    };
+    assert_eq!(version(&beside), 3, "a 0.1.20 client can still read it");
+    assert_eq!(queued_ids(&closes).len(), 1, "the close has its own file");
+    let captures = queued_ids(&beside).len();
+    edit("s1", "resumed");
+    assert_eq!(queued_ids(&beside).len(), captures, "beside gained nothing");
+    assert_eq!(
+        queued_ids(&closes).len(),
+        2,
+        "s1's later capture follows its close"
     );
-    assert!(server.observed().is_empty(), "nothing overtakes the close");
-    drop(held);
-    for turn in 0..3 {
-        let payload = env.payload("t", json!({"prompt": format!("drain {turn}")}));
-        env.run_with("UserPromptSubmit", &payload, &[], &envs);
+    assert_eq!(version(&beside), 3);
+    let refused = server.requests().len();
+    healthy.store(true, Ordering::Relaxed);
+    for turn in 0..10 {
+        if kept_ids(&beside).is_empty() && kept_ids(&closes).is_empty() {
+            break;
+        }
+        env.prompt("t", &format!("drain {turn}"));
     }
-    let order: Vec<&str> = server
-        .requests()
+    assert!(kept_ids(&beside).is_empty() && kept_ids(&closes).is_empty());
+    let delivered: Vec<&str> = server.requests()[refused..]
         .iter()
         .filter(|request| request.body["session_id"] == "s1")
         .filter(|request| request.path.ends_with("/observe") || request.path.ends_with("/end"))
@@ -10024,8 +10051,13 @@ fn a_resumed_capture_queues_behind_the_close_in_the_file_beside_the_outbox() {
             }
         })
         .collect();
-    assert!(order.len() > 1, "the capture was sent: {order:?}");
-    assert_eq!(order[0], "end", "the close goes first: {order:?}");
+    assert_eq!(delivered.last(), Some(&"observe"), "{delivered:?}");
+    let end = delivered.iter().position(|kind| *kind == "end").unwrap();
+    assert_eq!(
+        end,
+        delivered.len() - 2,
+        "the close, then only the resumed capture: {delivered:?}"
+    );
 }
 
 /// Immutable (macOS `uchg`) until dropped: nothing can remove the file.
@@ -10117,6 +10149,10 @@ fn a_blocked_spill_file_is_warned_about_and_counted_in_the_outbox_depth() {
     assert!(warning.contains("os error"), "{warning}");
     assert!(!warning.contains("SECRET-REQUEST-TEXT"), "{warning}");
     assert_eq!(server.observed()[0]["outbox_depth"], 1);
+    // The replay folded X into the file beside the outbox but could not remove the spill: the
+    // event is in two files now and still counts once.
+    env.prompt("s1", "a second unrelated capture");
+    assert_eq!(server.observed()[1]["outbox_depth"], 1);
 }
 
 #[test]
