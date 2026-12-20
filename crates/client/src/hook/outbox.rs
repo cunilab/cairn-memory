@@ -21,6 +21,9 @@ const MAX_ATTEMPTS: u32 = 10;
 const REPLAY_LIMIT: usize = 20;
 const REPLAY_BUDGET: Duration = Duration::from_secs(2);
 const LOCK_WAIT: Duration = Duration::from_secs(1);
+/// A capture that cannot be sent waits at least this long for the lock, past the hook budget: the
+/// host reserve covers it, and losing the capture is worse than a late exit.
+const ENQUEUE_FLOOR: Duration = Duration::from_millis(300);
 const BUSY: &str = "outbox is busy; the capture was not retained";
 
 #[derive(Serialize, Deserialize)]
@@ -127,10 +130,11 @@ impl Outbox {
 
     /// Waits up to `wait` for the lock; the holder only reads or writes one small file.
     fn lock(&self, wait: Duration) -> Result<File, String> {
-        self.lock_file(".lock", wait)
+        self.lock_file(".lock", wait, Duration::ZERO)
     }
 
-    fn lock_file(&self, suffix: &str, wait: Duration) -> Result<File, String> {
+    /// The wait is cut to the hook budget, but never below `floor`.
+    fn lock_file(&self, suffix: &str, wait: Duration, floor: Duration) -> Result<File, String> {
         let mut name = self.path.file_name().unwrap_or_default().to_os_string();
         name.push(suffix);
         let lock_path = self.path.with_file_name(name);
@@ -146,7 +150,7 @@ impl Outbox {
             .open(&lock_path)
             .map_err(|error| format!("cannot open outbox lock: {error}"))?;
         let started = Instant::now();
-        let wait = budget::local(wait);
+        let wait = budget::local(wait).max(floor);
         loop {
             match lock.try_lock() {
                 Ok(()) => return Ok(lock),
@@ -171,7 +175,7 @@ impl Outbox {
         error: &Error,
         path: Option<Close>,
     ) -> Result<usize, String> {
-        let _lock = self.lock(LOCK_WAIT)?;
+        let _lock = self.lock_file(".lock", LOCK_WAIT, ENQUEUE_FLOOR)?;
         let mut queue = self
             .read()
             .ok_or("outbox is bound to another server or device")?;
@@ -280,7 +284,7 @@ impl Outbox {
             return;
         }
         // A close must be acknowledged before a second process replays past it.
-        let Ok(_replay) = self.lock_file(".replay.lock", Duration::ZERO) else {
+        let Ok(_replay) = self.lock_file(".replay.lock", Duration::ZERO, Duration::ZERO) else {
             return;
         };
         let batch: Vec<Pending> = {
@@ -369,5 +373,37 @@ impl Outbox {
             queue.version = CAPTURE_VERSION;
         }
         let _ = self.write(&queue);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enqueue_waits_for_a_busy_lock_even_when_the_hook_budget_is_spent() {
+        let dir = std::env::temp_dir().join(format!("cairn-outbox-busy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let outbox = Outbox {
+            path: dir.join("outbox.json"),
+            origin: "http://127.0.0.1:1".to_owned(),
+            device: "d".repeat(32),
+        };
+        let holder = outbox.lock(Duration::ZERO).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(holder);
+        });
+        budget::shorten(Duration::ZERO);
+        let result = outbox.enqueue(
+            "hk_a",
+            &serde_json::json!({}),
+            &Error::Request("x".into()),
+            None,
+        );
+        release.join().unwrap();
+        assert_eq!(result, Ok(0));
+        assert_eq!(outbox.read().unwrap().events.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
