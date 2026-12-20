@@ -19,6 +19,13 @@ import {
   summaryLine,
 } from "../_lib/session-summary";
 
+function whyNothing(session: SessionReport): string | null {
+  if (session.no_activity || session.linked_outputs === null || hasSaves(session) || renderOutcomeStatus(session)) return null;
+  if (session.linked_outputs === undefined && hasHandoff(session)) return null;
+  const reasons = session.why_none?.filter((reason) => reason !== session.handoff_outcome);
+  return reasons?.length ? formatWhyNone(reasons) : null;
+}
+
 export function ProjectSessions({
   sessions,
   showNoActivity,
@@ -37,6 +44,8 @@ export function ProjectSessions({
   const withSaves = included.filter(hasSaves).length;
   const withHandoff = included.filter(hasHandoff).length;
   const rows = recent ? included.slice(0, 5) : included;
+  const linked = sessions.length === 0 || sessions.some((session) => session.linked_outputs !== undefined);
+  const countLabel = linked ? "Linked outputs" : "New records in this time window";
 
   const columns = useMemo<ColumnDef<SessionReport>[]>(
     () => [
@@ -70,13 +79,16 @@ export function ProjectSessions({
         id: "branch",
         header: "Branch",
         accessorFn: (s) => s.branch ?? "",
-        cell: ({ row }) => (
-          <div className="flex items-center gap-1.5">
-            <code className="font-mono text-xs break-words">
-              {row.original.branch ?? "—"}
+        cell: ({ row: { original: session } }) => (
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <code className="min-w-0 font-mono text-xs [overflow-wrap:anywhere]">
+              {session.branch ?? "—"}
             </code>
-            {row.original.automated ? (
-              <Badge variant="outline">auto</Badge>
+            {session.automated ? <Badge variant="outline">auto</Badge> : null}
+            {session.linked_outputs !== null ? (
+              <span className="text-xs text-muted-foreground tabular-nums md:hidden">
+                {countLabel} · {linked ? session.linked_outputs : session.agent_saves}
+              </span>
             ) : null}
           </div>
         ),
@@ -104,55 +116,48 @@ export function ProjectSessions({
       {
         id: "handoff",
         header: "Handoff",
-        cell: ({ row }) => {
-          if (row.original.no_activity) return <Badge variant="outline">No activity</Badge>;
-          const status = renderOutcomeStatus(row.original);
+        cell: ({ row: { original: session } }) => {
+          if (session.no_activity) return <Badge variant="outline">No activity</Badge>;
+          const status = renderOutcomeStatus(session);
           if (status) return <Badge variant="outline">{status}</Badge>;
-          const outcome = row.original.handoff_outcome;
-          if (!outcome || outcome === "none") {
-            return <span className="text-muted-foreground">—</span>;
-          }
+          const outcome = session.handoff_outcome;
+          const reason = whyNothing(session);
           return (
-            <Badge variant={outcome === "written" ? "brand" : "outline"}>
-              {outcome}
-            </Badge>
+            <div className="grid justify-items-start gap-1">
+              {outcome && outcome !== "none" ? (
+                <Badge variant={outcome === "written" ? "brand" : "outline"}>{outcome}</Badge>
+              ) : <span className="text-muted-foreground">—</span>}
+              {reason ? <span className="text-xs text-muted-foreground md:hidden">{reason}</span> : null}
+            </div>
           );
         },
       },
       {
-        accessorKey: "agent_saves",
-        header: "New records in this time window",
+        id: "output_count",
+        accessorFn: (session) => linked ? session.linked_outputs : session.agent_saves,
+        header: countLabel,
         meta: { className: "hidden md:table-cell" },
-        cell: ({ row }) => (
-          <span className="tabular-nums">{row.original.agent_saves}</span>
+        cell: ({ getValue }) => (
+          <span className="tabular-nums">{getValue<number | null>() ?? "—"}</span>
         ),
       },
       {
         id: "why_nothing",
         header: "Why nothing",
         meta: { className: "hidden md:table-cell" },
-        cell: ({ row }) => {
-          if (row.original.no_activity || hasSaves(row.original) || hasHandoff(row.original)) {
-            return <span className="text-muted-foreground">—</span>;
-          }
-          const status = renderOutcomeStatus(row.original);
-          if (status) return <Badge variant="outline">{status}</Badge>;
-          return (
-            <span className="text-xs text-muted-foreground">
-              {formatWhyNone(row.original.why_none)}
-            </span>
-          );
-        },
+        cell: ({ row }) => <span className="text-xs text-muted-foreground">{whyNothing(row.original) ?? "—"}</span>,
       },
     ],
-    [account?.person_id],
+    [account?.person_id, countLabel, linked],
   );
 
   return (
     <div className="flex flex-col gap-3">
       <div className="text-sm text-muted-foreground">
-        <p className="font-medium">{summaryLine(included.length, withHandoff, withSaves, showNoActivity)}</p>
-        <p>Counts are new records during each session&apos;s time window.</p>
+        <p className="font-medium">{summaryLine(included.length, withHandoff, withSaves, showNoActivity, linked)}</p>
+        <p>{linked
+          ? "Linked outputs counts records you can open from this session, including a linked handoff. Zero means there are no visible links."
+          : "Counts are new records during each session’s time window."}</p>
       </div>
       <label className="flex w-fit items-center gap-2 text-sm">
         <input type="checkbox" checked={showNoActivity} onChange={(event) => onShowNoActivityChange(event.target.checked)} />
@@ -162,7 +167,7 @@ export function ProjectSessions({
         label="project sessions"
         data={rows}
         columns={columns}
-        getRowId={(s) => s.session_id}
+        getRowId={(s) => `${s.person_id}/${s.session_id}`}
         initialFilter={recent ? "" : initialFilter}
         searchable={!recent}
         filterPlaceholder="Filter sessions"

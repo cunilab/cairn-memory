@@ -36,7 +36,7 @@ The memories "where" label is the project name, Global, Personal, or `Personal Â
 
 The account audit shows names for visible subjects, with a button to copy the subject ID. If the subject is gone or inaccessible, the row shows its ID. On phones, the subject and acting device appear below the action.
 
-Project Overview shows the five newest sessions with activity. The Sessions tab shows up to 50 from the last 30 days. Both hide brief-only sessions by default. Select **Show sessions with no activity** to include them. Their rows and session pages say **No activity**, and the summary says which sessions it counts. Session save counts track new records created during a session window.
+Project Overview shows the five newest sessions with activity. The Sessions tab shows up to 50 from the last 30 days. Both hide brief-only sessions by default. Select **Show sessions with no activity** to include them. Their rows and session pages say **No activity**, and the summary says which sessions it counts. **Linked outputs** counts the distinct records saved or distilled by that person in that exact session and visible to you on the session page. A linked handoff counts once. Zero means there are no visible links. Older servers show **New records in this time window** instead. On phones the count appears with the branch, and the handoff column includes a separate reason when one is available.
 
 Project owners edit the project session instruction on the project page. The hook supplies the full instruction with the session brief. Grok receives it with its first tool result. The marked block in an agent file is the pointer line.
 

@@ -22,6 +22,12 @@ test("only notes and agent saves count toward the summary", () => {
   assert.equal(hasSaves({ ...session, agent_saves: 1 }), true);
 });
 
+test("linked outputs determine the summary when the server supplies the count", () => {
+  assert.equal(hasSaves({ notes_written: 7, agent_saves: 4, linked_outputs: 0 }), false);
+  assert.equal(hasSaves({ notes_written: 0, agent_saves: 0, linked_outputs: 1 }), true);
+  assert.equal(hasSaves({ agent_saves: 2, linked_outputs: null }), false);
+  assert.match(summaryLine(5, 3, 2, false, true), /2 with linked outputs/);
+});
 test("hasHandoff is only a written handoff", () => {
   assert.equal(hasHandoff({ handoff_outcome: "written" }), true);
   assert.equal(hasHandoff({ handoff_outcome: "none" }), false);

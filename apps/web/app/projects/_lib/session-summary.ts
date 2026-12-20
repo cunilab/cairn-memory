@@ -1,12 +1,13 @@
 /** Summary line above the sessions table, with the current filter. */
-export function summaryLine(total: number, withHandoff: number, withSaves: number, showNoActivity: boolean): string {
+export function summaryLine(total: number, withHandoff: number, withSaves: number, showNoActivity: boolean, linked = false): string {
   const included = showNoActivity ? " (includes sessions with no activity)" : " with activity";
   const noun = total === 1 ? "session" : "sessions";
-  return `${total} ${noun}${included}, ${withHandoff} with a handoff, ${withSaves} with saves`;
+  return `${total} ${noun}${included}, ${withHandoff} with a handoff, ${withSaves} with ${linked ? "linked outputs" : "saves"}`;
 }
 
-/** Whether the session has saves (notes created during distill or saves during the session). */
-export function hasSaves(session: { notes_written?: number | null; agent_saves?: number }): boolean {
+/** A count from the current server takes precedence over the older time-window totals. */
+export function hasSaves(session: { notes_written?: number | null; agent_saves?: number; linked_outputs?: number | null }): boolean {
+  if (session.linked_outputs !== undefined) return (session.linked_outputs ?? 0) > 0;
   return (session.notes_written ?? 0) > 0 || (session.agent_saves ?? 0) > 0;
 }
 

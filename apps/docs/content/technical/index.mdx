@@ -43,6 +43,8 @@ flowchart LR
 
 ## Decisions and why
 
+- **Session output counts**. The Projects session list and detail use the same `memory_sessions` provenance and viewer rules. The optional `linked_outputs` counts unique saved or distilled rows, including visible held and superseded rows. The existing `agent_saves` field keeps its time-window meaning.
+
 - **Audit subjects**. The audit response may include the current subject name if the viewer can see that project, device or account. Memory titles use existing memory visibility. The event’s acting device has its own field.
 
 - **Worker saves**: Hook evidence attaches automation to the host's session ID. An atomic first-prompt claim keeps only an empty file so pasted text cannot change a later prompt's classification. Available pre-tool hooks reject direct shell saves from known workers. The Claude Code save hook blocks its own call when the local worker record or call link cannot be written.
