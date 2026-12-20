@@ -3561,7 +3561,81 @@ fn a_dead_server_costs_one_timeout_not_one_per_call() {
 
 /// A hook that ends within half a second of its host limit is one cold launch from being killed.
 fn leaves_margin(limit_seconds: u64, elapsed: Duration) -> bool {
-    elapsed <= Duration::from_secs(limit_seconds) - Duration::from_millis(500)
+    leaves_margin_ms(limit_seconds * 1000, elapsed)
+}
+
+fn leaves_margin_ms(limit_ms: u64, elapsed: Duration) -> bool {
+    elapsed <= Duration::from_millis(limit_ms) - Duration::from_millis(500)
+}
+
+#[cfg(unix)]
+#[test]
+fn shell_hooks_with_slow_git_and_a_slow_server_leave_a_margin_at_both_limits() {
+    // The shortest limits (2.5 s for OpenCode, 3 s for the others) are the only ones that also wait
+    // on Git; no host gives `PostToolUseFailure` 2.5 s. Every Git call
+    // takes 1.92 s and every request 0.91 s: more than either limit's budget can spend.
+    use std::os::unix::fs::PermissionsExt;
+    let server = fake_with(|_, request| {
+        thread::sleep(Duration::from_millis(910));
+        default_reply(request)
+    });
+    let env = Env::new("slow-shell-hooks", &server.url);
+    let bin = env.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let real = String::from_utf8(
+        std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    std::fs::write(
+        bin.join("git"),
+        format!(
+            "#!/bin/sh\n/bin/sleep 1.92\nexec '{}' \"$@\"\n",
+            real.trim()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let mut overruns = Vec::new();
+    for (agent, event, limit_ms) in [
+        ("claude", "PreToolUse", 3000),
+        ("claude", "PostToolUseFailure", 3000),
+        ("codex", "PreToolUse", 3000),
+        ("grok", "PreToolUse", 3000),
+        ("antigravity", "PreToolUse", 3000),
+        ("opencode", "PreToolUse", 2500),
+    ] {
+        let mut cmd = command(&env.home);
+        cmd.args(["hook", event, "--agent", agent, "--config"])
+            .arg(env.config())
+            .env("PATH", &path)
+            .current_dir(&env.repo);
+        let payload = env.payload(
+            &format!("slow-shell-{agent}-{event}"),
+            json!({
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test --workspace"},
+                "error": "Exit code 1\nError: stale test cache"
+            }),
+        );
+        let start = Instant::now();
+        let output = with_stdin(&mut cmd, &payload.to_string());
+        let elapsed = start.elapsed();
+        eprintln!("{agent} {event} with slow Git and server: {elapsed:?}");
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(
+            elapsed > Duration::from_millis(900),
+            "{agent} {event} never reached the slow Git: {elapsed:?}"
+        );
+        if !leaves_margin_ms(limit_ms, elapsed) {
+            overruns.push((agent, event, elapsed));
+        }
+    }
+    assert!(overruns.is_empty(), "{overruns:?}");
 }
 
 #[test]
