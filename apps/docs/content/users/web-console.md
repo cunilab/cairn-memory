@@ -36,7 +36,7 @@ The Overview health card ends with one report line, `Not pushed automatically: N
 
 The memories "where" label is the project name, Global, Personal, or `Personal · only in <project>`. The status filter lists Active, Stale (label), Superseded, and Held. An administrator also sees Forgotten. The default Memories list and its search box leave out a [held](../glossary.md#held) note. Choosing Held shows those notes. Every held note matches New in the trust filter. After acceptance, the trust filter uses the active note’s rank and usage. Open a note you own and select **Accept held note** to make it active. A proposed correction also updates the previous version if you still have access and it is still current. The memory sheet shows usage as "seen in search". The memory list and sheet show lifecycle and trust side by side, with separate pin, stale and mute markers. A held note stays out of Relationships and the overview counts. The session page still lists it, and that row shows a Held badge.
 
-The account audit shows names for visible subjects, with a button to copy the subject ID. If the subject is gone or inaccessible, the row shows its ID. On phones, the subject and acting device appear below the action.
+The account audit shows names for visible subjects, with a button to copy the subject ID. If the subject is gone or inaccessible, the row shows its ID. On phones, the Activity tabs wrap and the subject and acting device appear below the action.
 
 Background jobs show attempts beside the status on phones, including rows with no saved error text.
 

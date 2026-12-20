@@ -12,7 +12,7 @@ export function ActivityTabs() {
   const [tab, setTab] = useTabParam(TABS);
   return (
     <Tabs value={tab} onValueChange={(value) => setTab(value as (typeof TABS)[number])}>
-      <TabsList>
+      <TabsList className="max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto [&>[role=tab]]:h-7">
         <TabsTrigger value="timeline">System events</TabsTrigger>
         <TabsTrigger value="audit">Account audit</TabsTrigger>
         <TabsTrigger value="jobs">Background jobs</TabsTrigger>
