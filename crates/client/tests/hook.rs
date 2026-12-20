@@ -3557,6 +3557,11 @@ fn a_dead_server_costs_one_timeout_not_one_per_call() {
     assert_eq!(queued_ids(&env.outbox()).len(), 4);
 }
 
+/// A hook that ends within half a second of its host limit is one cold launch from being killed.
+fn leaves_margin(limit_seconds: u64, elapsed: Duration) -> bool {
+    elapsed <= Duration::from_secs(limit_seconds) - Duration::from_millis(500)
+}
+
 #[test]
 fn slow_session_end_fits_the_three_second_hosts_and_replays_the_close() {
     let mut overruns = Vec::new();
@@ -3595,7 +3600,7 @@ fn slow_session_end_fits_the_three_second_hosts_and_replays_the_close() {
         let elapsed = start.elapsed();
         eprintln!("{agent} SessionEnd after two slow requests: {elapsed:?}");
         assert!(reply.status.success());
-        if elapsed >= Duration::from_secs(3) {
+        if !leaves_margin(3, elapsed) {
             overruns.push((agent, elapsed));
             continue;
         }
@@ -3656,7 +3661,7 @@ fn slow_prompt_with_outbox_and_brief_fits_the_host_limit() {
         let elapsed = start.elapsed();
         eprintln!("{agent} {event} with slow observe, replay and brief: {elapsed:?}");
         assert!(output.status.success());
-        if elapsed >= Duration::from_secs(seconds) {
+        if !leaves_margin(seconds, elapsed) {
             overruns.push((agent, elapsed));
         }
     }
@@ -3711,7 +3716,7 @@ fn slow_stop_and_topic_fit_the_short_plugin_limits() {
         let elapsed = start.elapsed();
         eprintln!("{agent} {event} with slow requests: {elapsed:?}");
         assert!(output.status.success(), "{output:?}");
-        if elapsed >= Duration::from_secs(seconds) {
+        if !leaves_margin(seconds, elapsed) {
             overruns.push((agent, event, elapsed));
         }
     }
@@ -9453,4 +9458,42 @@ fn new_rule_polls_run_once_a_minute_on_tool_events_and_every_prompt_and_answer()
         })),
     );
     assert_eq!(polls(), 3, "every question answer polls");
+}
+
+#[test]
+fn a_killed_prompt_hook_does_not_use_up_the_session_brief() {
+    // The host kills the hook while it waits for prompt recall: its output is dropped, so the next
+    // prompt must ask for the brief again.
+    let slow = Arc::new(AtomicBool::new(true));
+    let gate = slow.clone();
+    let server = fake_with(move |_, request| {
+        if request.path.ends_with("/prompt-recall") && gate.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_secs(5));
+        }
+        default_reply(request)
+    });
+    let env = Env::new("killed-brief", &server.url);
+    let prompt = env.payload(
+        "s1",
+        json!({"prompt": "Please explain the queue saturation"}),
+    );
+    let mut cmd = command(&env.home);
+    cmd.current_dir(&env.repo)
+        .args(["hook", "UserPromptSubmit", "--agent", "claude", "--config"])
+        .arg(env.config())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    writeln!(child.stdin.take().unwrap(), "{prompt}").unwrap();
+    wait_until(|| !server.to("prompt-recall").is_empty());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    slow.store(false, Ordering::Relaxed);
+    let _ = std::fs::remove_file(env.home.join("cairn/server-down.json"));
+    let reply = env.prompt("s1", "Please explain the queue saturation");
+    assert!(
+        injected(&reply).is_some_and(|text| text.contains("BRIEF")),
+        "{reply:?}"
+    );
 }

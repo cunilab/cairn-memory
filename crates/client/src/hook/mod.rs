@@ -33,13 +33,16 @@ use cairn_core::retrieve::prompt::{bounded_query, should_recall};
 use event::{Capture, Payload};
 use serde_json::{Value, json};
 use state::{Locked, SessionState};
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const OBSERVE: &str = "/cairn-memory/observe";
 const SESSION_END: &str = "/cairn-memory/session/end";
 const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
+/// Optional calls after the essential ones (prompt recall, repo state, replay) start only with this
+/// much network time left: a shorter request is abandoned while the server still records it.
+const LATE_CALL_MIN: Duration = Duration::from_millis(300);
 /// Tool events ask for new rules at most this often per session; prompts and answers always ask.
 const NEW_RULES_EVERY: i64 = 60;
 
@@ -368,6 +371,7 @@ fn session(options: &Options) -> Result<(), String> {
         context: OnceCell::new(),
         check: OnceCell::new(),
         brief_fetched: Cell::new(false),
+        brief_claim: RefCell::default(),
         replay_after: Cell::new(false),
         replayed: Cell::new(false),
         payload,
@@ -412,6 +416,7 @@ fn session(options: &Options) -> Result<(), String> {
     if let Some(reply) = inject::output(hook.agent, hook.event, text.as_deref()) {
         println!("{reply}");
     }
+    hook.confirm_brief();
     hook.report_repo_state();
     if hook.event != "SessionEnd" {
         hook.replay_pending();
@@ -572,6 +577,12 @@ impl BriefFetch {
     }
 }
 
+struct BriefClaim {
+    _lock: state::BriefLock,
+    ok: bool,
+    fallback: bool,
+}
+
 struct Hook<'a> {
     event: &'a str,
     /// Sent in the user agent so the console knows the device's host.
@@ -588,6 +599,8 @@ struct Hook<'a> {
     /// The brief reply's `check`: what the server wants looked up on the default branch.
     check: OnceCell<Value>,
     brief_fetched: Cell<bool>,
+    /// A fetched brief waits here, with its lock, until its output is printed.
+    brief_claim: RefCell<Option<BriefClaim>>,
     replay_after: Cell<bool>,
     replayed: Cell<bool>,
     payload: Payload,
@@ -613,7 +626,7 @@ impl Hook<'_> {
         if !can_inject
             || self.brief_fetched.get()
             || self.server_is_down()
-            || !budget::fits(deadline(RECALL_TIMEOUT))
+            || !budget::fits(RECALL_TIMEOUT)
         {
             return None;
         }
@@ -1071,7 +1084,7 @@ impl Hook<'_> {
         if !eligible {
             return None;
         }
-        let Ok(_guard) = state::BriefLock::acquire(&self.state_dir(), &self.key) else {
+        let Ok(lock) = state::BriefLock::acquire(&self.state_dir(), &self.key) else {
             return None;
         };
         if self
@@ -1081,12 +1094,25 @@ impl Hook<'_> {
             return None;
         }
         let fetch = self.brief(true, false);
-        if fetch.ok {
+        // Marked only once the output is printed: a hook killed before that drops the output, and
+        // the next event must ask again. The lock is kept until then.
+        *self.brief_claim.borrow_mut() = Some(BriefClaim {
+            _lock: lock,
+            ok: fetch.ok,
+            fallback: fetch.fallback,
+        });
+        fetch.text
+    }
+
+    fn confirm_brief(&self) {
+        let Some(claim) = self.brief_claim.take() else {
+            return;
+        };
+        if claim.ok {
             self.with_state(|state| state.brief_delivered = true);
-        } else if fetch.fallback {
+        } else if claim.fallback {
             self.with_state(|state| state.brief_fallback_emitted = true);
         }
-        fetch.text
     }
 
     fn brief(&self, first: bool, compact: bool) -> BriefFetch {
@@ -1445,6 +1471,9 @@ impl Hook<'_> {
         let (Some(check), Some(top)) = (self.check.get(), self.top.as_deref()) else {
             return;
         };
+        if !budget::fits(LATE_CALL_MIN) {
+            return;
+        }
         let list = |key: &str, max: usize| -> Vec<String> {
             check[key]
                 .as_array()
@@ -1562,7 +1591,7 @@ impl Hook<'_> {
     }
 
     fn prompt_recall(&self, text: &str) -> Option<String> {
-        if !should_recall(text) || self.server_is_down() {
+        if !should_recall(text) || self.server_is_down() || !budget::fits(LATE_CALL_MIN) {
             return None;
         }
         let prompt = redact_sensitive_content(text);
@@ -1889,7 +1918,7 @@ impl Hook<'_> {
     }
 
     fn replay_pending(&self) {
-        if self.server_is_down() || self.replayed.get() {
+        if self.server_is_down() || self.replayed.get() || !budget::fits(LATE_CALL_MIN) {
             return;
         }
         if let Some(outbox) = outbox::Outbox::open(&self.config, &self.config_dir)

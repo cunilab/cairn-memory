@@ -120,7 +120,7 @@ The hook and server execute 19 ordered regex patterns replacing secrets with `[R
 
 ## Outbox
 
-A hook has one time limit for all of its requests and Git commands. Cairn leaves half a second for the host to start and finish the process and reserves part of the remaining time to write the outbox. A capture or session close it cannot send in time waits for a later hook. A close waits behind earlier captures for that session, and a resumed session sends the queued close before sending new captures. The server-down cooldown still skips network calls. Checkpoints retry after the next meaningful turn when the server cannot accept them.
+A hook has one time limit for all of its requests and Git commands. Cairn keeps a third of the limit, at most 1 second, for what its clock cannot see: the host starting the process (a cold first launch of a new binary costs about 0.3 to 0.55 s on macOS, before the budget starts) and finishing it. It also reserves part of the remaining time to write the outbox. Prompt recall, repo-state reporting and replay start only with 0.3 seconds of network time left, and the new-rule update only with its full second. A prompt hook marks the session brief delivered only after it prints the output, so a hook the host kills first leaves the brief for the next prompt. A capture or session close it cannot send in time waits for a later hook. A close waits behind earlier captures for that session, and a resumed session sends the queued close before sending new captures. The server-down cooldown still skips network calls. Checkpoints retry after the next meaningful turn when the server cannot accept them.
 
 Outboxes that have a pending session close use a newer format. Cairn 0.1.19 and 0.1.20 leave that file alone. A 0.1.21 hook can finish replaying it.
 
@@ -130,12 +130,12 @@ The numbers are seconds. Each entry lists the limit Cairn setup or the adapter g
 
 | Host | Session start | Prompt or invocation | Before tool | After tool | After tool failure | Stop | Before compaction | Session end |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code | 10 / 9.35 | 5 / 4.35 | 3 / 2.35 | 10 / 9.35 | 3 / 2.35 | 10 / 9.35 | 10 / 9.35 | 3 / 2.35 |
-| Codex | 10 / 9.35 | 5 / 4.35 | 3 / 2.35 | 10 / 9.35 | — | 10 / 9.35 | — | 3 / 2.35 |
-| Grok Build | 10 / 9.35 | 5 / 4.35 | 3 / 2.35 | 10 / 9.35 | — | 10 / 9.35 | 10 / 9.35 | 3 / 2.35 |
-| OpenCode | 4 / 3.35 | 4 / 3.35 | 2.5 / 1.85 | 4 / 3.35 | — | 4 / 3.35 | — | — |
-| Hermes | 6 / 5.35 | 6 / 5.35 | 2.5 / 1.85 | 7 / 6.35 | — | 6 / 5.35 | 6 / 5.35 | 6 / 5.35 |
-| Antigravity CLI | 10 / 9.35 | 5 / 4.35 | 3 / 2.35 | 10 / 9.35 | — | 10 / 9.35 | — | — |
+| Claude Code | 10 / 8.85 | 5 / 3.85 | 3 / 1.85 | 10 / 8.85 | 3 / 1.85 | 10 / 8.85 | 10 / 8.85 | 3 / 1.85 |
+| Codex | 10 / 8.85 | 5 / 3.85 | 3 / 1.85 | 10 / 8.85 | — | 10 / 8.85 | — | 3 / 1.85 |
+| Grok Build | 10 / 8.85 | 5 / 3.85 | 3 / 1.85 | 10 / 8.85 | — | 10 / 8.85 | 10 / 8.85 | 3 / 1.85 |
+| OpenCode | 4 / 2.85 | 4 / 2.85 | 2.5 / 1.5 | 4 / 2.85 | — | 4 / 2.85 | — | — |
+| Hermes | 6 / 4.85 | 6 / 4.85 | 2.5 / 1.5 | 7 / 5.85 | — | 6 / 4.85 | 6 / 4.85 | 6 / 4.85 |
+| Antigravity CLI | 10 / 8.85 | 5 / 3.85 | 3 / 1.85 | 10 / 8.85 | — | 10 / 8.85 | — | — |
 
 Hermes uses up to 2 seconds for instruction lookup and 65 seconds for its native memory tool subprocess. The lookup budget can be shorter when its caller has already spent part of the time. OpenCode runs the Stop and session-start subprocesses separately during compaction. Subagent Stop events, where forwarded, use the Stop budget.
 
