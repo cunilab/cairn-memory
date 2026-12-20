@@ -55,6 +55,9 @@ pub struct SessionState {
     pub brief_delivered: bool,
     #[serde(default)]
     pub new_rules_supported: bool,
+    /// When this session last asked for new rules, in seconds: tool events ask once a minute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_rules_asked_at: Option<i64>,
     /// Grok drops the compact event's output. The next tool result carries the brief once, so
     /// this flag survives that process's `SessionEnd`.
     #[serde(default)]

@@ -40,6 +40,8 @@ use std::time::{Duration, SystemTime};
 const OBSERVE: &str = "/cairn-memory/observe";
 const SESSION_END: &str = "/cairn-memory/session/end";
 const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
+/// Tool events ask for new rules at most this often per session; prompts and answers always ask.
+const NEW_RULES_EVERY: i64 = 60;
 
 /// `CAIRN_TEST_RECALL_TIMEOUT_MS` replaces a deadline in a debug build only, so a test on a
 /// starved machine is not run against the product's deadline. A release build ignores it.
@@ -606,15 +608,34 @@ impl Hook<'_> {
             ) => true,
             _ => false,
         };
-        if !can_inject || self.brief_fetched.get() || self.server_is_down() {
+        // A request the client gives up on can still commit: the server would mark the card shown
+        // and the session never sees it. Ask only when the whole timeout is left.
+        if !can_inject
+            || self.brief_fetched.get()
+            || self.server_is_down()
+            || !budget::fits(deadline(RECALL_TIMEOUT))
+        {
             return None;
         }
-        let state = Locked::open(&self.state_dir(), &self.key).ok()?;
-        let supported = state.state.new_rules_supported;
+        let always = matches!(self.event, "UserPromptSubmit" | "PreInvocation")
+            || self
+                .payload
+                .tool()
+                .is_some_and(|tool| tool.question_answer(self.agent).is_some());
+        let now = now_seconds();
+        let mut state = Locked::open(&self.state_dir(), &self.key).ok()?;
+        if !state.state.new_rules_supported
+            || (!always
+                && state
+                    .state
+                    .new_rules_asked_at
+                    .is_some_and(|at| now - at < NEW_RULES_EVERY))
+        {
+            return None;
+        }
+        state.state.new_rules_asked_at = Some(now);
+        state.save().ok()?;
         drop(state);
-        if !supported {
-            return None;
-        }
         let reply = Client::identified(
             self.config.clone(),
             deadline(RECALL_TIMEOUT),

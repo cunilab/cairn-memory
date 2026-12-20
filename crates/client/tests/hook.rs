@@ -9419,3 +9419,38 @@ fn an_in_flight_claude_end_preserves_liveness_refreshed_by_a_resume() {
             .all(|path| path.extension().is_some_and(|ext| ext == "lock"))
     );
 }
+
+#[test]
+fn new_rule_polls_run_once_a_minute_on_tool_events_and_every_prompt_and_answer() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            return (
+                200,
+                json!({"brief": "BRIEF", "new_rules": true}).to_string(),
+            );
+        }
+        default_reply(request)
+    });
+    let env = Env::new("new-rule-throttle", &server.url);
+    let polls = || server.to("new-rules").len();
+    env.prompt("s1", "Start the work on the queue");
+    assert_eq!(polls(), 0, "the brief just ran");
+    for i in 0..4 {
+        env.edit("s1", &format!("src/file{i}.rs"), "x");
+    }
+    assert_eq!(polls(), 1, "tool events share one poll a minute");
+    env.prompt("s1", "Now explain the queue saturation");
+    assert_eq!(polls(), 2, "every prompt polls");
+    env.edit("s1", "src/later.rs", "x");
+    assert_eq!(polls(), 2);
+    let question = "Which agent?";
+    env.run(
+        "PostToolUse",
+        &env.payload("s1", json!({
+            "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": [{"question": question}]},
+            "tool_response": {"questions": [{"question": question}], "answers": {(question): "OpenCode"}}
+        })),
+    );
+    assert_eq!(polls(), 3, "every question answer polls");
+}

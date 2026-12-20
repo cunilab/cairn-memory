@@ -49,3 +49,22 @@ pub(crate) fn network(timeout: Duration) -> Duration {
         )
     })
 }
+
+/// Whether a network call of the full `timeout` still fits before the write margin.
+pub(crate) fn fits(timeout: Duration) -> bool {
+    network(timeout) >= timeout
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_fits_only_when_its_whole_timeout_is_left() {
+        shorten(HOST_MARGIN + Duration::from_millis(800));
+        assert!(fits(Duration::from_millis(500)));
+        assert!(!fits(Duration::from_secs(1)));
+        shorten(Duration::ZERO);
+        assert!(!fits(Duration::from_millis(1)));
+    }
+}
