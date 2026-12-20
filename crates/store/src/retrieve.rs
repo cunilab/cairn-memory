@@ -1777,9 +1777,6 @@ impl Store {
               LIMIT $5",
             visible("m", "$1"), chat_visibility("m", 6),
         );
-        // The planner over-prices the OR above and starts JIT, which cost 45-120 ms of a 5-15 ms
-        // query on the large test database. JIT never pays off for a lookup this small.
-        sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
         let query = sqlx::query_as(&sql)
             .bind(person_id)
             .bind(project_id)

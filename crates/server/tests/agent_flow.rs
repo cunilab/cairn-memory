@@ -899,7 +899,7 @@ async fn advice_hints_stay_in_the_reply_and_do_not_hide_the_note() {
 /// `applies_when` adds no entity: a selector the note's own text and evidence never answer is never pushed.
 #[tokio::test]
 async fn an_applies_when_with_no_matching_entity_says_so_and_a_library_save_says_it_is_found_by_search()
-{
+ {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("trap").await;
     let device = app.device(&admin, "trap-laptop").await;

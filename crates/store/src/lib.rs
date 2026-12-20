@@ -271,6 +271,10 @@ impl Store {
                 let statement = search_path.clone();
                 Box::pin(async move {
                     conn.execute(statement.as_str()).await?;
+                    // Every query is a short lookup. On a large archive the planner over-prices
+                    // the visibility subplans and starts JIT, which cost 45-280 ms of a 5-150 ms
+                    // query (command recall, the session brief).
+                    conn.execute("SET jit = off").await?;
                     Ok(())
                 })
             })

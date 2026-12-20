@@ -5601,6 +5601,27 @@ async fn session_row(db: &TestDb, person: &str, id: &str) {
 }
 
 #[tokio::test]
+async fn every_connection_of_the_pool_runs_with_jit_off() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    // Cairn's queries are short lookups; the planner over-prices the visibility subplans on a
+    // large archive and starts JIT, which cost more than the query. Several connections, not one.
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let mut conn = db.store.pool().acquire().await.unwrap();
+        let jit: String = sqlx::query_scalar("SHOW jit")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(jit, "off");
+        held.push(conn);
+    }
+    drop(held);
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn new_rules_answers_without_the_person_lock_when_nothing_can_be_pending() {
     let Some(db) = TestDb::new().await else {
         return;
