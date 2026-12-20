@@ -5638,6 +5638,123 @@ async fn new_rules_answers_without_the_person_lock_when_nothing_can_be_pending()
 }
 
 #[tokio::test]
+async fn the_new_rules_probe_stays_false_for_rules_the_session_can_never_be_shown() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("probe-filters").await;
+    let other = db.person("probe-other").await;
+    let work = WorkContext::default();
+    session_row(&db, &owner, "s").await;
+    sqlx::query("UPDATE sessions SET rule_recall_after = now() - interval '1 hour' WHERE session_id = 's'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    // The person lock is held, so an answer that needs the full path waits behind it.
+    let mut holder = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':session_shown'), hashtext($1))")
+        .bind(&owner)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let ask = || async {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            store.new_rules(&owner, "s", &work),
+        )
+        .await
+    };
+    let idle = async |why: &str| {
+        let answer = ask().await.unwrap_or_else(|_| panic!("{why}: waited for the person lock"));
+        assert!(answer.unwrap().is_empty(), "{why}");
+    };
+    store.save(&other, rule("Other person's personal rule"), &work).await.unwrap();
+    idle("another person's personal rule").await;
+    let candidate = store.save(&owner, rule("Rule still a candidate"), &work).await.unwrap().id;
+    sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
+        .bind(&candidate)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    idle("a candidate").await;
+    let own = store.save(&owner, rule("Rule this session saved"), &work).await.unwrap().id;
+    sqlx::query("INSERT INTO memory_sessions (person_id, session_id, memory_id, role) VALUES ($1, 's', $2, 'saved')")
+        .bind(&owner)
+        .bind(&own)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    idle("the session's own save").await;
+    let seen = store.save(&owner, rule("Rule already shown"), &work).await.unwrap().id;
+    sqlx::query("INSERT INTO session_shown (person_id, session_id, memory_id, source) VALUES ($1, 's', $2, 'brief')")
+        .bind(&owner)
+        .bind(&seen)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    idle("an already shown rule").await;
+    // A candidate that is promoted can be shown, so the probe turns true again.
+    sqlx::query("UPDATE memories SET rank = 'normal' WHERE memory_id = $1")
+        .bind(&candidate)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(ask().await.is_err(), "a promoted rule must take the full path");
+    holder.rollback().await.unwrap();
+    let card = store.new_rules(&owner, "s", &work).await.unwrap();
+    assert!(card.contains(&candidate), "{card}");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn two_rule_saves_committing_out_of_order_around_a_poll_both_arrive_once() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("new-rules-order").await;
+    let work = WorkContext::default();
+    session_row(&db, &owner, "reader").await;
+    store
+        .brief(&owner, &work, Some("reader"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    // Save A starts first and commits last; save B starts later and commits before the poll.
+    let a = store.save(&owner, rule("Rule A commits last"), &work).await.unwrap().id;
+    let b = store.save(&owner, rule("Rule B commits first"), &work).await.unwrap().id;
+    sqlx::query("UPDATE memories SET created_at = now() - interval '3 seconds' WHERE memory_id = $1")
+        .bind(&a)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE memories SET created_at = now() - interval '2 seconds' WHERE memory_id = $1")
+        .bind(&b)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    // The poll that sees B only: A is not committed yet.
+    sqlx::query("UPDATE memories SET status = 'superseded' WHERE memory_id = $1")
+        .bind(&a)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let first = store.new_rules(&owner, "reader", &work).await.unwrap();
+    assert!(first.contains(&b) && !first.contains(&a), "{first}");
+    // A commits with its older created_at.
+    sqlx::query("UPDATE memories SET status = 'active' WHERE memory_id = $1")
+        .bind(&a)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let second = store.new_rules(&owner, "reader", &work).await.unwrap();
+    assert!(second.contains(&a) && !second.contains(&b), "{second}");
+    let third = store.new_rules(&owner, "reader", &work).await.unwrap();
+    assert!(third.is_empty(), "each rule arrives once: {third}");
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn a_rule_saved_just_before_the_brief_still_reaches_the_session() {
     let Some(db) = TestDb::new().await else {
         return;

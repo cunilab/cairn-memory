@@ -60,6 +60,10 @@ fn open_session_gets_new_rules_once_on_its_next_context_hook() {
     assert!(card.contains("Keep the portable"), "{card}");
     assert!(card.contains("more: memory_search kind=rule"), "{card}");
     assert!(card.len() <= 300, "{card}");
+    // The cursor stays 10 s behind the newest rule shown, so the two that did not fit arrive on
+    // the next poll, once each.
+    let rest = prompt("reader");
+    assert!(rest.contains("second kumquat rule"), "{rest}");
     assert!(prompt("reader").is_empty());
 }
 

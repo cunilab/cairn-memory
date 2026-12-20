@@ -1435,18 +1435,30 @@ impl Store {
         session_id: &str,
         context: &WorkContext,
     ) -> Result<String> {
-        // Nothing can be pending without a cursor, or without a newer rule: answer before the
-        // transaction and the per-person lock. `memories_active_rule_created_idx` serves this probe.
+        // Nothing can be pending without a cursor, or without a newer rule this session could be
+        // shown: answer before the transaction and the per-person lock. The filters are a superset
+        // of what the locked path shows, so a stale read at worst sends it to the locked path.
+        // `memories_active_rule_created_idx` serves the range.
         let pending: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM sessions s
                              WHERE s.person_id = $1 AND s.session_id = $2
                                AND s.rule_recall_after IS NOT NULL
                                AND EXISTS (SELECT 1 FROM memories m
                                             WHERE m.kind = 'rule' AND m.status = 'active'
-                                              AND m.created_at > s.rule_recall_after))",
+                                              AND m.created_at > s.rule_recall_after
+                                              AND m.rank <> 'candidate' AND m.stale_cause IS NULL
+                                              AND (m.scope = 'global' OR m.owner_id = $1
+                                                   OR (m.scope = 'project' AND m.project_id = $3))
+                                              AND NOT EXISTS (SELECT 1 FROM session_shown sh
+                                                               WHERE sh.person_id = $1 AND sh.session_id = $2
+                                                                 AND sh.memory_id = m.memory_id)
+                                              AND NOT EXISTS (SELECT 1 FROM memory_sessions ms
+                                                               WHERE ms.memory_id = m.memory_id
+                                                                 AND ms.person_id = $1 AND ms.session_id = $2)))",
         )
         .bind(person_id)
         .bind(session_id)
+        .bind(&context.project_id)
         .fetch_one(&self.pool)
         .await?;
         if !pending {
@@ -1495,7 +1507,9 @@ impl Store {
             .collect();
         let text = new_rule_notes(&rules, *total);
         sqlx::query(
-            "UPDATE sessions SET rule_recall_after = $3::text::timestamptz
+            // Ten seconds back, as the brief sets it: a save that began earlier can commit after
+            // this poll with an older `created_at`. The session ledger drops any repeat.
+            "UPDATE sessions SET rule_recall_after = $3::text::timestamptz - interval '10 seconds'
              WHERE person_id = $1 AND session_id = $2",
         )
         .bind(person_id)
