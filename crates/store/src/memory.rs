@@ -2186,7 +2186,7 @@ fn not_shown_reason(
         return Some(if new.kind == Kind::Rule {
             "a Library rule can arrive as a new-rule or command card once it leaves candidate rank; other Library entries are found by search".into()
         } else {
-            "a Library entry is found by search, never pushed".into()
+            "a Library entry is found by search".into()
         });
     }
     if !gates.is_empty() {
