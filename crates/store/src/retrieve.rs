@@ -1607,8 +1607,28 @@ impl Store {
         let fact_path = if phrase.is_some() { 9 } else { 7 };
         let fact_command = fact_path + 1;
         let fact_agent = fact_path + 2;
+        let pairs = fact_path + 3;
+        let names = fact_path + 4;
+        let all_shown = fact_path + 5;
+        let files = fact_path + 6;
+        let title = "trim(lower(regexp_replace(m.title, '[^[:alnum:]]+', ' ', 'g')))";
+        let summary = "trim(lower(regexp_replace(m.summary, '[^[:alnum:]]+', ' ', 'g')))";
         let applies = format!(
             "AND cairn_applies_when(m.applies_when, ${fact_path}, ${fact_command}, ${fact_agent})"
+        );
+        let rule_matches = format!(
+            "(m.kind = 'rule' AND m.memory_id <> ALL(${all_shown}) AND (
+                m.applies_when ? 'commands'
+                OR m.memory_id IN (SELECT memory_id FROM entities
+                    WHERE (kind = 'command' AND name = ANY($3))
+                       OR (kind = 'file' AND name = ANY(${files})))
+                OR EXISTS (SELECT 1 FROM unnest(${pairs}::text[]) cue
+                    WHERE strpos(' ' || {title} || ' ', ' ' || cue || ' ') > 0
+                       OR strpos(' ' || {summary} || ' ', ' ' || cue || ' ') > 0)
+                OR EXISTS (SELECT 1 FROM unnest(${names}::text[]) cue
+                    WHERE starts_with({title} || ' ', cue || ' ')
+                       OR strpos(' ' || {title} || ' ', ' with ' || cue || ' ') > 0
+                       OR strpos(' ' || {summary} || ' ', ' with ' || cue || ' ') > 0)))"
         );
         let sql = format!(
             "SELECT m.memory_id, m.kind, m.title, m.summary, EXTRACT(EPOCH FROM m.created_at)::bigint
@@ -1616,10 +1636,11 @@ impl Store {
               WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND {unmuted}
                 AND (m.scope <> 'project' OR m.project_id = $2)
                 AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $2)
-                AND m.kind IN ('gotcha', 'procedure') AND m.memory_id <> ALL($4)
-                AND {candidates} {} {error_match}
+                AND ((m.kind IN ('gotcha', 'procedure') AND m.memory_id <> ALL($4)
+                      AND {candidates} {error_match}) OR {rule_matches})
+                {}
                 {applies}
-              ORDER BY (m.kind = 'gotcha') DESC, coalesce(u.helpful, 0) DESC,
+              ORDER BY (m.kind = 'rule') DESC, (m.kind = 'gotcha') DESC, coalesce(u.helpful, 0) DESC,
                        m.updated_at DESC, m.memory_id
               LIMIT $5",
             visible("m", "$1"), chat_visibility("m", 6),
@@ -1638,10 +1659,15 @@ impl Store {
         };
         // A command event has no path fact. Never infer one from the command text.
         let fact_command = normalize_command_fact(facts.command.as_deref());
+        let (pairs, names) = entities::command_rule_cues(&command);
         let rows: Vec<(String, String, String, String, i64)> = query
             .bind(None::<&str>)
             .bind(fact_command.as_deref())
             .bind(facts.agent.as_deref())
+            .bind(pairs)
+            .bind(names)
+            .bind(shown.ids.into_iter().collect::<Vec<_>>())
+            .bind(entities::command_files(&command))
             .fetch_all(&mut *tx)
             .await?;
 

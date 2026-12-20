@@ -43,6 +43,8 @@ flowchart LR
 
 ## Decisions and why
 
+- **Rules can match a command**. A command's exact tool and model names, references and command conditions can surface a rule before the action. Rules use the same visibility, trust and session limits as command warnings and appear at most once per session.
+
 - **Question answers use prompt recall**. On hosts that expose structured answers and accept returned context, the hook uses only the user's selection, notes and free text. It applies the same redaction, chat boundary and session budget as prompt recall.
 
 - **Session output counts**. The Projects session list and detail use the same `memory_sessions` provenance and viewer rules. The optional `linked_outputs` counts unique saved or distilled rows, including visible held and superseded rows. The existing `agent_saves` field keeps its time-window meaning.

@@ -91,6 +91,47 @@ pub fn command_prefixes(command: &str) -> Vec<String> {
         .collect()
 }
 
+/// Two adjacent words distinguish a command or qualified model from a generic word such as "test".
+/// An explicit single-word tool, agent or model can also name a rule the way a prompt does.
+pub fn command_rule_cues(command: &str) -> (Vec<String>, Vec<String>) {
+    let Some(words) = argv(command) else {
+        return (Vec::new(), Vec::new());
+    };
+    let words = unwrap_command(&words);
+    let mut pairs = Vec::new();
+    let mut names = Vec::new();
+    let model = words
+        .iter()
+        .any(|arg| arg == "--model" || arg.starts_with("--model="));
+    let mut previous = "";
+    for arg in words {
+        let (flag, value) = arg.split_once('=').unwrap_or((previous, arg));
+        if flag == "--model" || flag == "--tool" || (flag == "--agent" && !model) {
+            if !value.chars().any(char::is_whitespace) {
+                let terms: Vec<_> = value
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|text| !text.is_empty())
+                    .collect();
+                if let [name] = terms.as_slice()
+                    && name.len() >= 3
+                {
+                    names.push(name.to_lowercase());
+                }
+                pairs.extend(terms.windows(2).map(|pair| pair.join(" ").to_lowercase()));
+            }
+        }
+        previous = arg;
+    }
+    if let [program, subcommand, ..] = words
+        && !subcommand.starts_with('-')
+        && subcommand.chars().all(|c| c.is_alphanumeric() || c == '-')
+    {
+        let program = program.rsplit('/').next().unwrap_or(program);
+        pairs.push(format!("{program} {}", subcommand.replace('-', " ")).to_lowercase());
+    }
+    (pairs, names)
+}
+
 /// Bare prose needs stronger evidence than a backticked command.
 pub(super) fn documented_command(line: &str, backticked: bool) -> Option<String> {
     let line = line.trim();

@@ -5286,6 +5286,65 @@ async fn a_stale_label_stays_searchable_and_out_of_push() {
 }
 
 #[tokio::test]
+async fn command_recall_names_rules_without_matching_ordinary_commands() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("named-command-rule").await;
+    let (first, _) = store
+        .init_project(&owner, "local:rule-p1", Some("Rule P1"))
+        .await
+        .unwrap();
+    let (second, _) = store
+        .init_project(&owner, "local:rule-p2", Some("Rule P2"))
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(first.project_id),
+        ..WorkContext::default()
+    };
+    let rule = store.save(&owner, save_input(serde_json::json!({
+        "kind": "rule", "scope": "personal",
+        "title": "OpenCode DeepSeek: one small task per session",
+        "summary": "Give OpenCode DeepSeek a single small task each session. Run tests and build afterwards.",
+        "reason": "The worker stays focused."
+    })), &work).await.unwrap();
+    let command = "orca orchestration worker-start --from sender --spec 'one small task' --worktree current --agent opencode --model 'opencode/deepseek-v4.1-flash-free#max' --json";
+    let recall = async |cmd: &str, failure| {
+        store
+            .command_recall(
+                &owner,
+                "rule-p2-session",
+                Some(&second.project_id),
+                cmd,
+                failure,
+            )
+            .await
+            .unwrap()
+    };
+    for cmd in [
+        "cargo test",
+        "git status",
+        "ls",
+        "npm run build",
+        "orca orchestration worker-start --agent opencode --model 'opencode/another-model'",
+    ] {
+        assert!(recall(cmd, None).await.is_empty(), "{cmd}");
+    }
+    let text = recall(command, None).await;
+    assert!(text.contains(&rule.id), "{text}");
+    assert!(text.len() <= 300, "{text}");
+    assert!(
+        recall(command, Some("Error: worker was not able to start"))
+            .await
+            .is_empty()
+    );
+    assert!(recall(command, None).await.is_empty());
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn documented_command_prefix_reaches_warnings_and_failures() {
     let Some(db) = TestDb::new().await else {
         return;
