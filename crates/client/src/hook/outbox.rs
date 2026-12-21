@@ -99,6 +99,22 @@ pub fn retryable(error: &Error) -> bool {
     }
 }
 
+/// What a hook may print or store about a failed call: the status, a fixed category and a local
+/// hint, never the server's own text, which can quote the request (capture content, a session
+/// id). Transport errors are local text already.
+pub(super) fn safe(error: &Error, config_path: Option<&Path>) -> String {
+    let Error::Status { status, .. } = error else {
+        return error.to_string();
+    };
+    match status {
+        401 => format!("HTTP 401 (unauthorized); {}", crate::auth_hint(config_path)),
+        403 => "HTTP 403 (forbidden); this device may not do this, see `cairn doctor`".to_owned(),
+        429 => "HTTP 429 (rate limited)".to_owned(),
+        400..=499 => format!("HTTP {status} (rejected)"),
+        _ => format!("HTTP {status} (server error)"),
+    }
+}
+
 /// Cuts the captures to `CAP`, oldest first; returns how many went. A close is never dropped
 /// and does not count: it is tiny and there is one per session.
 fn cap(queue: &mut Queue) -> usize {
@@ -147,27 +163,31 @@ enum Loaded {
 }
 
 /// Merges the spill files into `queue` by `queued_at` (a 0.1.20 entry counts as oldest),
-/// skipping an event the queue already holds, so a retry keeps its place and attempts. Returns
-/// the files merged; the caller removes them only after it has written `queue`.
+/// skipping an event the queue already holds, so a retry keeps its place and attempts. The
+/// spills are ordered by their events' stamps, not their names, which differ by prefix: of two
+/// copies of one event the earlier stamp is met first and kept. Returns the files merged; the
+/// caller removes them only after it has written `queue`.
 fn fold(queue: &mut Queue, spills: Vec<(PathBuf, Queue)>) -> Vec<PathBuf> {
-    let mut files = Vec::new();
+    let (mut files, mut loose) = (Vec::new(), Vec::new());
     for (file, spill) in spills {
         files.push(file);
-        for pending in spill.events {
-            if queue
-                .events
-                .iter()
-                .any(|queued| queued.event_id == pending.event_id)
-            {
-                continue;
-            }
-            let at = queue
-                .events
-                .iter()
-                .position(|queued| queued.queued_at > pending.queued_at)
-                .unwrap_or(queue.events.len());
-            queue.events.insert(at, pending);
+        loose.extend(spill.events);
+    }
+    loose.sort_by_key(|pending| pending.queued_at);
+    for pending in loose {
+        if queue
+            .events
+            .iter()
+            .any(|queued| queued.event_id == pending.event_id)
+        {
+            continue;
         }
+        let at = queue
+            .events
+            .iter()
+            .position(|queued| queued.queued_at > pending.queued_at)
+            .unwrap_or(queue.events.len());
+        queue.events.insert(at, pending);
     }
     files
 }
@@ -281,6 +301,24 @@ impl Outbox {
             closes: true,
             ..self.clone()
         }
+    }
+
+    /// This file under the device's holding name, `outbox.<device>.json` (plus `.closes.json`):
+    /// a name only this device can own, scanned by every file pair this device may select.
+    fn held(&self) -> Self {
+        let mut name = OsString::from(format!("outbox.{}.json", self.device));
+        if self.closes {
+            name.push(CLOSES);
+        }
+        Self {
+            path: self.path.with_file_name(name),
+            ..self.clone()
+        }
+    }
+
+    /// Whether this capture file exists and is ours: only then may spills carry its name.
+    fn bound(&self) -> bool {
+        fs::metadata(&self.path).is_ok() && matches!(self.load(&self.path), Loaded::Ours(_))
     }
 
     fn version(&self) -> u32 {
@@ -503,7 +541,7 @@ impl Outbox {
             event_id: event_id.to_owned(),
             body: body.clone(),
             attempts: 0,
-            last_error: Some(error.to_string().chars().take(200).collect()),
+            last_error: Some(safe(error, None)),
             path,
             queued_at: 0,
         };
@@ -516,8 +554,28 @@ impl Outbox {
             warn(message);
             return target.spill(pending).map(|()| 0);
         }
-        if path.is_some() {
-            self.bind()?;
+        // A spill carries the target's own name only while the capture file is bound to this
+        // device; otherwise the device's holding name, which no other device owns and every
+        // file pair of this device scans, so a later token change cannot strand it.
+        let spill = |pending: Pending| {
+            let file = if self.bound() {
+                target.clone()
+            } else {
+                target.held()
+            };
+            file.spill(pending).map(|()| 0)
+        };
+        if path.is_some() && !self.path.exists() {
+            // Bind under the capture lock, so no two first closes share a staging name.
+            match self.lock_file(".lock", LOCK_WAIT, ENQUEUE_FLOOR) {
+                Ok(_lock) => self.bind()?,
+                Err(message) => {
+                    if message != BUSY {
+                        warn(&message);
+                    }
+                    return spill(pending);
+                }
+            }
         }
         // Any lock that cannot be taken, busy or not, sends the event to a spill file: it is
         // written without the lock and folded by the next locked section.
@@ -527,7 +585,7 @@ impl Outbox {
                 if message != BUSY {
                     warn(&message);
                 }
-                return target.spill(pending).map(|()| 0);
+                return spill(pending);
             }
         };
         let (mut queue, spills) = match target.gather() {
@@ -535,7 +593,7 @@ impl Outbox {
             Err(message) if message == BOUND => return Err(message),
             Err(message) => {
                 warn(&message);
-                return target.spill(pending).map(|()| 0);
+                return spill(pending);
             }
         };
         let folded = fold(&mut queue, spills);
@@ -586,10 +644,12 @@ impl Outbox {
     /// read. `Err` when the directory cannot be listed; a missing directory has no spill files.
     fn spills(&self) -> Result<Vec<PathBuf>, String> {
         let own = self.path.file_name().unwrap_or_default().to_os_string();
-        let mut holding = OsString::from(format!("outbox.{}.json", self.device));
-        if self.closes {
-            holding.push(CLOSES);
-        }
+        let holding = self
+            .held()
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_os_string();
         let prefixes: Vec<OsString> = [own, holding]
             .into_iter()
             .map(|mut name| {
@@ -761,9 +821,7 @@ impl Outbox {
                 unreadable.join("; ")
             ));
         }
-        said.extend(self.busy_locks().into_iter().map(|name| {
-            format!("outbox lock {name} is busy: another process holds it, so nothing queued is sent while it does and live captures wait in new spill files; it clears when that process exits")
-        }));
+        said.extend(self.lock_problems());
         for side in [self.clone(), self.closes_side()] {
             let stuck = fs::read(side.stuck_path())
                 .ok()
@@ -779,18 +837,27 @@ impl Outbox {
         said
     }
 
-    /// The existing lock files another process holds right now. A shared try-lock on a read-only
-    /// open: never waits, never creates a file.
-    fn busy_locks(&self) -> Vec<String> {
+    /// The existing lock files that are held right now or cannot be opened the way their writer
+    /// opens them. Each is opened for writing, as `lock_file` does, and shared try-locked: never
+    /// waits, never creates a file. A lock that cannot be opened stops every writer and the
+    /// replay, which a read-only probe would not see.
+    fn lock_problems(&self) -> Vec<String> {
         let closes = self.closes_side();
         [(self, ".lock"), (self, ".replay.lock"), (&closes, ".lock")]
             .into_iter()
             .filter_map(|(side, suffix)| {
                 let mut name = side.path.file_name().unwrap_or_default().to_os_string();
                 name.push(suffix);
-                let file = File::open(side.path.with_file_name(&name)).ok()?;
-                matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
-                    .then(|| name.to_string_lossy().into_owned())
+                let name = name.to_string_lossy().into_owned();
+                match OpenOptions::new()
+                    .write(true)
+                    .open(side.path.with_file_name(&name))
+                {
+                    Ok(file) => matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
+                        .then(|| format!("outbox lock {name} is busy: another process holds it, so nothing queued is sent while it does and live captures wait in new spill files; it clears when that process exits")),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => Some(format!("outbox lock {name} is not writable ({}): nothing queued is sent and new work waits in spill files until its permissions allow writing, or it is removed while no cairn hook runs", error.kind())),
+                }
             })
             .collect()
     }
@@ -859,12 +926,30 @@ impl Outbox {
 
     /// Both files locked in order, the spill files folded in, and one prefix of the merged queue.
     fn snapshot(&self, chat_ok: bool) -> Result<Vec<Pending>, String> {
+        self.snapshot_with(chat_ok, || {})
+    }
+
+    /// `between` runs after both folds and before the capture spills are checked again: the
+    /// window in which a spill writer, which no lock excludes, can publish.
+    fn snapshot_with(&self, chat_ok: bool, between: impl FnOnce()) -> Result<Vec<Pending>, String> {
         if let Some(message) = &self.uncertain {
             return Err(message.clone());
         }
         let _locks = self.lock_both(Duration::ZERO)?;
         let captures = self.absorb()?;
         let closes = self.closes_side().absorb()?;
+        between();
+        // No lock excludes a spill writer. A capture that ran out of lock wait can publish after
+        // the capture fold, and its session can then end and publish a close spill that the
+        // close fold takes: a close without its earlier capture. A stable snapshot sees no new
+        // capture spill; if one is there (or unreadable), send nothing this time.
+        let (late, problems) = self.spill_scan()?;
+        if let Some(message) = problems.into_iter().next() {
+            return Err(message);
+        }
+        if !late.is_empty() {
+            return Err(BUSY.to_owned());
+        }
         Ok(select(merge(captures.events, closes.events), chat_ok))
     }
 
@@ -900,12 +985,13 @@ impl Outbox {
         let mut done = HashSet::new();
         let mut failed: Option<(String, String)> = None;
         for pending in batch {
+            // The health read can wait for a lock: the time left is taken after it.
+            let (depth, health) = self.health().unwrap_or_default();
             let left = budget::network(deadline.saturating_duration_since(Instant::now()));
             if left.is_zero() {
                 break;
             }
             let client = Client::identified(config.clone(), left, agent, ClientKind::Hook);
-            let (depth, health) = self.health().unwrap_or_default();
             let mut body = pending.body;
             let path = if pending.path.is_some() {
                 SESSION_END
@@ -930,10 +1016,7 @@ impl Outbox {
                         } => break,
                         error if retryable(&error) => {
                             if !budget::network(Duration::from_millis(20)).is_zero() {
-                                failed = Some((
-                                    pending.event_id,
-                                    error.to_string().chars().take(200).collect(),
-                                ));
+                                failed = Some((pending.event_id, safe(&error, None)));
                             }
                             break;
                         }
@@ -1717,5 +1800,280 @@ mod tests {
             assert!(selected.blocked().is_empty());
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    // ---- batch 16: the whole-module review ------------------------------------------------
+
+    fn close_event(outbox: &Outbox, id: &str, session: &str) -> Result<usize, String> {
+        outbox.enqueue(
+            id,
+            &serde_json::json!({"session_id": session}),
+            &Error::Request("x".into()),
+            Some(Close::SessionEnd),
+        )
+    }
+
+    #[test]
+    fn simultaneous_first_closes_are_all_kept() {
+        use std::sync::{Arc, Barrier};
+        for round in 0..30 {
+            let (outbox, dir) = outbox_in(&format!("bind-race-{round}"));
+            let gate = Arc::new(Barrier::new(6));
+            let runs: Vec<_> = (0..6)
+                .map(|i| {
+                    let (outbox, gate) = (outbox.clone(), gate.clone());
+                    std::thread::spawn(move || {
+                        gate.wait();
+                        close_event(&outbox, &format!("end_{i}"), &format!("s{i}"))
+                    })
+                })
+                .collect();
+            for run in runs {
+                run.join()
+                    .unwrap()
+                    .unwrap_or_else(|message| panic!("round {round}: a close was lost: {message}"));
+            }
+            let kept: HashSet<String> = outbox
+                .closes_side()
+                .scan()
+                .0
+                .into_iter()
+                .map(|event| event.event_id)
+                .collect();
+            assert_eq!(kept.len(), 6, "round {round}: {kept:?}");
+            assert_eq!(outbox.read().unwrap().version, CAPTURE_VERSION);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_capture_spill_published_during_the_snapshot_aborts_it() {
+        for torn in [false, true] {
+            let (outbox, dir) = outbox_in(if torn { "stable-torn" } else { "stable" });
+            queue_file(
+                &outbox.path,
+                &outbox.device,
+                vec![at(1, pending("cap_old", "s1", false))],
+            );
+            queue_file(
+                &closes_file(&outbox).path,
+                &outbox.device,
+                vec![at(3, pending("end_1", "s1", true))],
+            );
+            // A capture that ran out of lock wait publishes between the two folds.
+            let sent = outbox.snapshot_with(true, || {
+                if torn {
+                    let name = format!("outbox.json{SPILL}{:020}-9-9.json", u64::MAX - 1);
+                    fs::write(dir.join(name), r#"{"version":3,"origin":"http://12"#).unwrap();
+                } else {
+                    outbox.spill(pending("cap_late", "s1", false)).unwrap();
+                }
+            });
+            assert!(
+                sent.is_err(),
+                "torn {torn}: a snapshot that missed a capture must not send"
+            );
+            if !torn {
+                let all: Vec<String> = outbox
+                    .snapshot(true)
+                    .unwrap()
+                    .into_iter()
+                    .map(|event| event.event_id)
+                    .collect();
+                assert_eq!(
+                    all.len(),
+                    3,
+                    "the next snapshot is stable and has all: {all:?}"
+                );
+                assert!(
+                    all.iter().position(|id| id == "cap_late")
+                        < all.iter().position(|id| id == "end_1")
+                        || all.last().map(String::as_str) == Some("cap_late")
+                );
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_spill_with_no_main_binding_waits_under_the_device_name_so_a_token_swap_cannot_strand_it() {
+        let (probe, dir) = outbox_in("rotate");
+        let (a, b) = (
+            Config::new(&probe.origin, "cdt_testtoken1234567890").unwrap(),
+            Config::new(&probe.origin, "cdt_testtoken0987654321").unwrap(),
+        );
+        let mine = Outbox::open(&a, &dir).unwrap();
+        let holder = mine.lock(Duration::ZERO).unwrap();
+        enqueue_one(&mine, "cap_a", "s1", false);
+        drop(holder);
+        assert!(!mine.path.exists(), "main was never bound");
+        // Another token takes over the config and queues into the free main file.
+        let theirs = Outbox::open(&b, &dir).unwrap();
+        enqueue_one(&theirs, "cap_b", "t1", false);
+        assert!(theirs.pending_session("t1"));
+        // Back to the first token: main is foreign now, so the device file's pair is selected.
+        let back = Outbox::open(&a, &dir).unwrap();
+        assert_ne!(back.path, mine.path);
+        assert!(back.pending_session("s1"), "{:?}", names(&dir));
+        assert_eq!(ids_of(&back.absorb().unwrap()), ["cap_a"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn ids_of(queue: &Queue) -> Vec<String> {
+        queue.events.iter().map(|e| e.event_id.clone()).collect()
+    }
+
+    /// One canned reply per request, in order; each is `(status line and headers, body, then
+    /// hold the connection this long)`. Returns the base URL and how many requests it saw.
+    fn script(
+        replies: Vec<Box<dyn FnOnce() -> (String, Duration) + Send>>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = seen.clone();
+        std::thread::spawn(move || {
+            for reply in replies {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buffer = [0u8; 8192];
+                let _ = stream.read(&mut buffer);
+                count.fetch_add(1, Ordering::SeqCst);
+                let (text, hold) = reply();
+                let _ = stream.write_all(text.as_bytes());
+                std::thread::sleep(hold);
+            }
+        });
+        (url, seen)
+    }
+
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn a_denial_whose_body_cannot_be_read_charges_no_attempt_and_stays_queued() {
+        let (url, seen) = script(vec![Box::new(|| {
+            (
+                "HTTP/1.1 403 Forbidden\r\ncontent-length: 100\r\n\r\nabc".to_owned(),
+                Duration::ZERO,
+            )
+        })]);
+        let dir = std::env::temp_dir().join(format!("cairn-outbox-denied-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let config = Config::new(&url, "cdt_testtoken1234567890").unwrap();
+        let outbox = Outbox::open(&config, &dir).unwrap();
+        enqueue_one(&outbox, "cap_a", "s1", false);
+        outbox.replay(&config, "claude", false);
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+        let queue = outbox.read().unwrap();
+        assert_eq!(ids_of(&queue), ["cap_a"], "a denied row stays queued");
+        assert_eq!(queue.events[0].attempts, 0, "a denial charges no attempt");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_replay_time_is_recomputed_after_the_health_wait() {
+        let dir = std::env::temp_dir().join(format!("cairn-outbox-time-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let probe = Config::new("http://127.0.0.1:1", "cdt_testtoken1234567890").unwrap();
+        let hook_outbox = Outbox::open(&probe, &dir).unwrap();
+        // The first reply takes the capture lock before it answers, so the replay's own health
+        // reads wait; the second request must not be sent once the 2 s are spent waiting.
+        let holder = hook_outbox.clone();
+        let (url, seen) = script(vec![
+            Box::new(move || {
+                let lock = holder.lock(Duration::ZERO).unwrap();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(2600));
+                    drop(lock);
+                });
+                (
+                    "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_owned(),
+                    Duration::ZERO,
+                )
+            }),
+            Box::new(|| {
+                (
+                    "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_owned(),
+                    Duration::from_secs(2),
+                )
+            }),
+        ]);
+        let config = Config::new(&url, "cdt_testtoken1234567890").unwrap();
+        let outbox = Outbox::open(&config, &dir).unwrap();
+        enqueue_one(&outbox, "cap_a", "s1", false);
+        enqueue_one(&outbox, "cap_b", "s1", false);
+        let started = Instant::now();
+        outbox.replay(&config, "claude", false);
+        assert_eq!(
+            seen.load(Ordering::SeqCst),
+            1,
+            "the budget was spent in the health waits; no second request ({:?})",
+            started.elapsed()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_names_a_lock_it_cannot_open_for_writing_apart_from_a_busy_one() {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in [0o400, 0o000] {
+            let (outbox, dir) = outbox_in(&format!("doctor-mode-{mode:o}"));
+            drop(outbox.lock(Duration::ZERO).unwrap());
+            let lock = dir.join("outbox.json.lock");
+            fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+            if OpenOptions::new().write(true).open(&lock).is_ok() {
+                return; // root writes anything
+            }
+            let before = names(&dir);
+            let said = outbox.blocked();
+            assert_eq!(said.len(), 1, "mode {mode:o}: {said:?}");
+            assert!(said[0].contains("not writable"), "{said:?}");
+            assert!(!said[0].contains("busy"), "{said:?}");
+            assert_eq!(names(&dir), before, "nothing was created");
+            fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(outbox.blocked().is_empty());
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_duplicate_in_the_main_and_the_holding_spills_keeps_the_older_copy() {
+        let (outbox, dir) = outbox_in("spill-order");
+        // The holding name sorts before the main name, so a name-ordered fold met the later
+        // copy of X (stamp 30) first and dropped the earlier one (stamp 10) behind Y.
+        let holding = format!("outbox.{}.json{SPILL}{:020}-1.json", outbox.device, 30);
+        queue_file(
+            &dir.join(holding),
+            &outbox.device,
+            vec![at(30, pending("x", "s1", false))],
+        );
+        let main = format!("outbox.json{SPILL}{:020}-1.json", 10);
+        queue_file(
+            &dir.join(main),
+            &outbox.device,
+            vec![at(10, pending("x", "s1", false))],
+        );
+        queue_file(
+            &outbox.path,
+            &outbox.device,
+            vec![
+                Pending {
+                    attempts: 3,
+                    ..at(5, pending("w", "s1", false))
+                },
+                at(20, pending("y", "s1", false)),
+            ],
+        );
+        let queue = outbox.absorb().unwrap();
+        assert_eq!(ids_of(&queue), ["w", "x", "y"]);
+        assert_eq!(
+            queue.events[0].attempts, 3,
+            "an existing row keeps its attempts"
+        );
+        assert!(outbox.spills().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

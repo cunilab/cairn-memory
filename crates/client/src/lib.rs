@@ -165,6 +165,17 @@ impl Config {
     }
 }
 
+/// What to do about a 401: refresh the device credential, in the config file in use.
+pub(crate) fn auth_hint(config_path: Option<&Path>) -> String {
+    match config_path {
+        Some(path) => format!(
+            "check {} and refresh the device credential with `cairn setup <server-url>` (set CAIRN_CONFIG to that file)",
+            path.display()
+        ),
+        None => "refresh the device credential with `cairn setup <server-url>`".to_owned(),
+    }
+}
+
 /// Creates `dir` and any missing parents with mode 0700; an existing directory keeps its mode.
 pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = fs::DirBuilder::new();
@@ -382,12 +393,28 @@ impl Client {
                 "server redirected (HTTP {status}); redirects are not followed"
             )));
         }
-        let text = response
+        let text = match response
             .body_mut()
             .with_config()
             .limit(MAX_RESPONSE_BYTES)
             .read_to_string()
-            .map_err(|error| Error::Request(format!("cannot read response: {error}")))?;
+        {
+            Ok(text) => text,
+            // The status already says no; a body that fails to arrive does not turn a denial
+            // into a network failure that is retried and counted.
+            Err(_) if matches!(status, 401 | 403) => {
+                let message = "the reply to this denial could not be read".to_owned();
+                return Err(Error::Status {
+                    status,
+                    message: if status == 401 {
+                        format!("{message}; {}", auth_hint(self.config_path.as_deref()))
+                    } else {
+                        message
+                    },
+                });
+            }
+            Err(error) => return Err(Error::Request(format!("cannot read response: {error}"))),
+        };
         if (200..300).contains(&status) {
             return if text.trim().is_empty() {
                 Ok(Value::Null)
@@ -409,13 +436,7 @@ impl Client {
             let source = parsed.unwrap_or(text);
             let redacted = source.replace(&self.token, "[REDACTED]");
             let clipped: String = redacted.trim().chars().take(300).collect();
-            let hint = match &self.config_path {
-                Some(path) => format!(
-                    "check {} and refresh the device credential with `cairn setup <server-url>` (set CAIRN_CONFIG to that file)",
-                    path.display()
-                ),
-                None => "refresh the device credential with `cairn setup <server-url>`".to_owned(),
-            };
+            let hint = auth_hint(self.config_path.as_deref());
             if clipped.is_empty() {
                 hint
             } else {
@@ -799,6 +820,28 @@ mod tests {
                 .recv_timeout(Duration::from_millis(300))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_denial_with_an_unreadable_body_stays_a_denial() {
+        for status in [401, 403] {
+            let (url, _) = serve_once(format!(
+                "HTTP/1.1 {status} X\r\ncontent-length: 100\r\n\r\nabc"
+            ));
+            let client = Client::new(Config::new(&url, TOKEN).unwrap());
+            let error = client.get("/cairn-memory/auth/audit").unwrap_err();
+            assert!(
+                matches!(error, Error::Status { status: s, .. } if s == status),
+                "{status}: {error:?}"
+            );
+            assert!(!error.to_string().contains(TOKEN), "{error}");
+        }
+        // Another status keeps reporting the failed read.
+        let (url, _) = serve_once("HTTP/1.1 500 X\r\ncontent-length: 100\r\n\r\nabc".to_owned());
+        let error = Client::new(Config::new(&url, TOKEN).unwrap())
+            .get("/cairn-memory/auth/audit")
+            .unwrap_err();
+        assert!(matches!(error, Error::Request(_)), "{error:?}");
     }
 
     #[test]

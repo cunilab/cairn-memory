@@ -1033,11 +1033,16 @@ impl Hook<'_> {
             .ok()
     }
 
+    /// What a failed call may say on stderr or in a stored error: never the server's text.
+    fn safe(&self, error: &Error) -> String {
+        outbox::safe(error, self.config.path.as_deref())
+    }
+
     /// A short stderr line for a failed call; a 401 already names the config file.
     fn warn(&self, what: &str, error: &Error) {
         match error {
-            Error::Status { status: 401, .. } => eprintln!("cairn hook: {error}"),
-            _ => eprintln!("cairn hook: {what} ({error})"),
+            Error::Status { status: 401, .. } => eprintln!("cairn hook: {}", self.safe(error)),
+            _ => eprintln!("cairn hook: {what} ({})", self.safe(error)),
         }
     }
 
@@ -1933,8 +1938,8 @@ impl Hook<'_> {
         };
         if !outbox::retryable(&error) {
             return Err(match error {
-                Error::Status { status: 401, .. } => error.to_string(),
-                _ => format!("Cairn rejected the capture ({error})"),
+                Error::Status { status: 401, .. } => self.safe(&error),
+                _ => format!("Cairn rejected the capture ({})", self.safe(&error)),
             });
         }
         let outbox = outbox::Outbox::open(&self.config, &self.config_dir)
@@ -1944,7 +1949,10 @@ impl Hook<'_> {
         if dropped > 0 {
             eprintln!("cairn hook: outbox full; dropped {dropped} oldest capture(s)");
         }
-        eprintln!("cairn hook: capture queued for replay ({error})");
+        eprintln!(
+            "cairn hook: capture queued for replay ({})",
+            self.safe(&error)
+        );
         // A busy lock stopped this hook's only replay; the event just queued would wait for a
         // later hook. One more try, if the budget still allows a call.
         if self.replay_stopped.replace(false)
@@ -2080,7 +2088,10 @@ impl Hook<'_> {
                                     "cairn hook: outbox full; dropped {dropped} oldest request(s)"
                                 );
                             }
-                            eprintln!("cairn hook: session close queued for replay ({error})");
+                            eprintln!(
+                                "cairn hook: session close queued for replay ({})",
+                                self.safe(&error)
+                            );
                         }
                         Err(message) => {
                             eprintln!("cairn hook: session close was not retained ({message})")

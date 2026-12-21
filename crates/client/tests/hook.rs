@@ -9621,15 +9621,21 @@ fn kept_ids(outbox: &Path) -> Vec<String> {
     ids
 }
 
+/// The spill files of `outbox`: named after it, or, while it is not bound to this device, named
+/// with the device's holding name.
 fn spill_files(outbox: &Path) -> Vec<PathBuf> {
-    let prefix = format!("{}.spill.", outbox.file_name().unwrap().to_str().unwrap());
+    let own = outbox.file_name().unwrap().to_str().unwrap();
+    let prefixes = [
+        format!("{own}.spill."),
+        format!("outbox.{}.json.spill.", device_of(TOKEN)),
+    ];
     let mut files: Vec<PathBuf> = std::fs::read_dir(outbox.parent().unwrap())
         .unwrap()
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
             let name = path.file_name().unwrap().to_str().unwrap();
-            name.starts_with(&prefix) && name.ends_with(".json")
+            prefixes.iter().any(|prefix| name.starts_with(prefix)) && name.ends_with(".json")
         })
         .collect();
     files.sort();
@@ -10919,4 +10925,58 @@ fn doctor_warns_while_a_folded_spill_cannot_be_removed_and_clears_when_it_can() 
     drop(stuck);
     env.prompt("s1", "now it can");
     assert!(doctor_outbox_line(&env).starts_with("ok"));
+}
+
+fn read_tree(dir: &Path, into: &mut String) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            read_tree(&path, into);
+        } else if let Ok(text) = std::fs::read_to_string(&path) {
+            into.push_str(&text);
+        }
+    }
+}
+
+#[test]
+fn a_server_error_body_never_reaches_stderr_or_the_stored_error() {
+    // A server error can quote the request: capture text, a session id. The hook prints and
+    // stores only the status, a fixed category and a local hint.
+    const SENTINEL: &str = "ECHO_SENTINEL_7f3a91";
+    for status in [500u16, 400, 429] {
+        let server = fake_with(move |_, request| {
+            (
+                status,
+                json!({"error": format!("{SENTINEL} {}", request.body)}).to_string(),
+            )
+        });
+        let env = Env::new(&format!("b16-echo-{status}"), &server.url);
+        let mut seen = String::new();
+        for output in [
+            env.prompt("s1", "first"),
+            env.prompt("s1", "second"),
+            env.edit("s1", "a.txt", "changed"),
+            env.run("SessionEnd", &env.payload("s1", json!({}))),
+        ] {
+            seen.push_str(&stderr(&output));
+            seen.push_str(&String::from_utf8_lossy(&output.stdout));
+        }
+        let mut stored = String::new();
+        read_tree(&env.home, &mut stored);
+        assert!(
+            !seen.contains(SENTINEL),
+            "status {status} on stderr: {seen}"
+        );
+        assert!(
+            !stored.contains(SENTINEL),
+            "status {status} stored: {stored}"
+        );
+        assert!(
+            seen.contains(&format!("HTTP {status}")),
+            "the status is still shown: {seen}"
+        );
+        if status != 400 {
+            assert!(stored.contains("last_error"), "{stored}");
+        }
+    }
 }
