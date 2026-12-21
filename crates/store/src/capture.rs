@@ -325,7 +325,11 @@ impl Store {
              )
              UPDATE sessions s
                 SET ended_at = CASE WHEN $3 AND prev.ended_at IS NULL THEN now() ELSE s.ended_at END,
-                    nudge_asked = COALESCE($4, s.nudge_asked), nudge_saved = COALESCE($5, s.nudge_saved)
+                    nudge_asked = COALESCE($4, s.nudge_asked), nudge_saved = COALESCE($5, s.nudge_saved),
+                    run_nudge_asked = COALESCE($4, s.run_nudge_asked),
+                    run_nudge_saved = COALESCE($5, s.run_nudge_saved),
+                    close_provenance = CASE WHEN $3 AND prev.ended_at IS NULL THEN 'explicit'
+                                            ELSE s.close_provenance END
                FROM prev
               WHERE s.person_id = prev.person_id AND s.session_id = prev.session_id
              RETURNING prev.pending_since IS NOT NULL AS pending,
@@ -373,7 +377,7 @@ impl Store {
                     EXTRACT(EPOCH FROM expires_at)::bigint AS expires_at
                FROM observations
               WHERE person_id = $1 AND session_id = $2 AND expires_at > now()
-              ORDER BY observations.captured_at, event_id",
+              ORDER BY observation_order NULLS FIRST, observations.captured_at, event_id",
         )
         .bind(person_id)
         .bind(session_id)
@@ -746,7 +750,7 @@ impl Store {
         let mut report = SweepReport::default();
         let mut tx = self.pool.begin().await?;
         let idle = sqlx::query(&format!(
-            "UPDATE sessions s SET ended_at = now()
+            "UPDATE sessions s SET ended_at = now(), close_provenance = 'sweep'
               WHERE s.ended_at IS NULL
                 AND EXISTS (SELECT 1 FROM observations o
                              WHERE o.person_id = s.person_id AND o.session_id = s.session_id
@@ -901,6 +905,13 @@ async fn upsert_session<'e>(
                     ) THEN jsonb_build_object('capture_project_id', $3::text)
                     ELSE '{\"capture_project_id\":null}'::jsonb END,
                 ended_at = CASE WHEN $5 THEN NULL ELSE sessions.ended_at END,
+                run_generation = sessions.run_generation + ($5 AND sessions.ended_at IS NOT NULL)::int,
+                close_provenance = CASE WHEN $5 AND sessions.ended_at IS NOT NULL THEN NULL
+                                        ELSE sessions.close_provenance END,
+                run_nudge_asked = CASE WHEN $5 AND sessions.ended_at IS NOT NULL THEN NULL
+                                       ELSE sessions.run_nudge_asked END,
+                run_nudge_saved = CASE WHEN $5 AND sessions.ended_at IS NOT NULL THEN NULL
+                                       ELSE sessions.run_nudge_saved END,
                 pending_since = CASE WHEN $5 THEN COALESCE(sessions.pending_since, now()) ELSE sessions.pending_since END
             WHERE sessions.context->'chat'->>'chat_id_hash' IS NOT DISTINCT FROM $4::jsonb->'chat'->>'chat_id_hash'
               AND sessions.context->'chat'->>'thread_id_hash' IS NOT DISTINCT FROM $4::jsonb->'chat'->>'thread_id_hash'",

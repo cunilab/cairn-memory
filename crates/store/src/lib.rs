@@ -192,6 +192,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0040_active_rule_created_idx",
         include_str!("../../../migrations/0040_active_rule_created_idx.sql"),
     ),
+    (
+        "0041_session_runs",
+        include_str!("../../../migrations/0041_session_runs.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on

@@ -932,3 +932,43 @@ async fn hermes_chat_distill_keeps_the_tag_on_every_derived_memory() {
     );
     db.finish().await;
 }
+
+#[tokio::test]
+async fn observation_order_survives_wall_clock_rollback() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let person = db.person("ordered").await;
+    let pool = db.store.pool();
+    db.store
+        .capture(&person, observation("old", "s", "historical"))
+        .await
+        .unwrap();
+    // A historical observation has no order and sorts before new rows even if its clock ran ahead.
+    sqlx::query("UPDATE observations SET observation_order = NULL, captured_at = now() + interval '1 day' WHERE event_id = 'old'")
+        .execute(pool).await.unwrap();
+    db.store
+        .capture(&person, observation("first", "s", "first new event"))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE observations SET captured_at = now() - interval '1 day' WHERE event_id = 'first'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    db.store
+        .capture(&person, observation("second", "s", "next new event"))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE observations SET captured_at = now() - interval '2 days' WHERE event_id = 'second'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let ordered = db.store.session_observations(&person, "s").await.unwrap();
+    let ids: Vec<&str> = ordered.iter().map(|row| row.event_id.as_str()).collect();
+    assert_eq!(ids, ["old", "first", "second"]);
+    db.finish().await;
+}

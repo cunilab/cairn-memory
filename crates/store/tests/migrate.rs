@@ -56,6 +56,7 @@ async fn migrate_twice_is_a_no_op() {
             "0038_held_corrections",
             "0039_session_rule_recall",
             "0040_active_rule_created_idx",
+            "0041_session_runs",
         ]
     );
     let tables: i64 = sqlx::query_scalar(
@@ -1073,6 +1074,8 @@ async fn fixes_migration_additive() {
     versions.push("0038_held_corrections".into());
     versions.push("0039_session_rule_recall".into());
     versions.push("0040_active_rule_created_idx".into());
+    versions.push("0041_session_runs".into());
+
     versions.sort();
     let after_versions: Vec<String> =
         sqlx::query_scalar("SELECT version FROM schema_version ORDER BY version")
@@ -1596,4 +1599,89 @@ async fn migration_0035_retries_after_repairing_the_null_cause() {
     .unwrap();
     assert_eq!(receipts, 1);
     drop_schema(store, &schema).await;
+}
+
+#[tokio::test]
+async fn sequenced_lifecycle_migration_preserves_pre_upgrade_rows_and_legacy_inserts() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let schema = format!("{}_before", db.store.schema());
+    let old = Store::connect(db.url(), &schema).await.unwrap();
+    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+        .execute(old.pool())
+        .await
+        .unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let mut files: Vec<_> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .collect();
+    files.sort();
+    for file in files {
+        let version = file.file_stem().unwrap().to_str().unwrap();
+        if file.extension().is_some_and(|ext| ext == "sql") && version < "0041" {
+            sqlx::raw_sql(&std::fs::read_to_string(&file).unwrap())
+                .execute(old.pool())
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO schema_version (version) VALUES ($1)")
+                .bind(version)
+                .execute(old.pool())
+                .await
+                .unwrap();
+        }
+    }
+    sqlx::raw_sql(
+        "INSERT INTO accounts (person_id, email, password_hash, is_admin)
+         VALUES ('old', 'old@example.test', 'test', true);
+         INSERT INTO sessions (person_id, session_id, ended_at, nudge_asked, nudge_saved)
+         VALUES ('old', 'open', NULL, NULL, NULL), ('old', 'ended', '2026-01-01 UTC', true, false);
+         INSERT INTO observations (person_id, event_id, session_id, role, source, content, content_hash, expires_at)
+         VALUES ('old', 'historic', 'ended', 'user', 'prompt', 'before', 'historic-hash', now() + interval '1 day');
+         INSERT INTO jobs (job_id, kind, job_key) VALUES ('pre-upgrade-distill', 'distill', 'old:ended');",
+    ).execute(old.pool()).await.unwrap();
+    old.migrate().await.unwrap();
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT run_generation = 1 AND close_provenance IS NULL AND ended_at IS NULL FROM sessions WHERE session_id = 'open'"
+    ).fetch_one(old.pool()).await.unwrap());
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT run_generation = 1 AND coalesce(close_provenance, 'unknown') = 'unknown'
+                  AND ended_at = '2026-01-01 UTC' AND nudge_asked AND NOT nudge_saved
+           FROM sessions WHERE session_id = 'ended'"
+        )
+        .fetch_one(old.pool())
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM jobs WHERE job_id = 'pre-upgrade-distill'"
+        )
+        .fetch_one(old.pool())
+        .await
+        .unwrap(),
+        1
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT observation_order IS NULL FROM observations WHERE event_id = 'historic'"
+        )
+        .fetch_one(old.pool())
+        .await
+        .unwrap()
+    );
+    let assigned: i64 = sqlx::query_scalar(
+        "INSERT INTO observations (person_id, event_id, session_id, role, source, content, content_hash, expires_at)
+         VALUES ('old', 'legacy', 'open', 'user', 'prompt', 'after', 'legacy-hash', now() + interval '1 day')
+         RETURNING observation_order"
+    ).fetch_one(old.pool()).await.unwrap();
+    assert!(assigned > 0);
+    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(old.pool())
+        .await
+        .unwrap();
+    old.pool().close().await;
+    db.finish().await;
 }
