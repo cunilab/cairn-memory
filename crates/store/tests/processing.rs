@@ -3128,6 +3128,75 @@ async fn thin_handoff_repeat_does_not_supersede_rich_handoff() {
     db.finish().await;
 }
 
+/// A prompt-only session closed by the hook (`end_session`) distills to what the idle sweep
+/// would have made of it: the hook only makes the close timely.
+#[tokio::test]
+async fn prompt_only_close_distills_like_the_idle_sweep() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("p").await;
+    let (project, _) = store
+        .init_project(&person, "github.com/acme/prompt-only", None)
+        .await
+        .unwrap();
+    let pid = project.project_id;
+    for session in ["ended", "swept"] {
+        let prompt = capture(
+            &format!("e-{session}"),
+            session,
+            "prompt",
+            "hello can you help me explore this repository?",
+            None,
+            Some(&pid),
+            None,
+        );
+        store.capture(&person, prompt).await.unwrap();
+    }
+    store.end_session(&person, "ended").await.unwrap();
+    sqlx::query("UPDATE observations SET captured_at = now() - interval '2 hours' WHERE session_id = 'swept'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(store.sweep().await.unwrap().sessions_closed, 1);
+    let count = "SELECT count(*) FROM memories";
+    let before: i64 = sqlx::query_scalar(count)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    let mut outcomes = Vec::new();
+    for session in ["ended", "swept"] {
+        store.distill_session(&person, session).await.unwrap();
+        let row: String = sqlx::query_scalar(
+            "SELECT json_build_object('ended', ended_at IS NOT NULL, 'notes', notes_written, 'digest', digest_written,
+                    'handoff', handoff_outcome, 'why_none', why_none, 'files', files_changed)::text
+               FROM sessions WHERE person_id = $1 AND session_id = $2",
+        )
+        .bind(&person)
+        .bind(session)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        outcomes.push(row);
+    }
+    assert!(
+        outcomes[0].contains(r#""ended" : true"#),
+        "the close ended the session: {outcomes:?}"
+    );
+    assert_eq!(outcomes[0], outcomes[1]);
+    assert!(
+        outcomes[0].contains(r#""notes" : 0"#),
+        "no notes: {outcomes:?}"
+    );
+    let after: i64 = sqlx::query_scalar(count)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(after, before, "no new memories");
+    db.finish().await;
+}
+
 #[tokio::test]
 async fn distill_records_session_outcome() {
     let Some(db) = TestDb::new().await else {

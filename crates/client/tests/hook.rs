@@ -1709,14 +1709,16 @@ fn first_prompt_injects_brief_and_session_end_cleans_up() {
     assert_eq!(brief.body["recent_files"], json!([]));
     assert_eq!(brief.body["extended_brief"], true);
 
-    // No work: SessionEnd closes nothing on the server and retains only the conversation marker.
+    // A prompt but no work: SessionEnd closes the session without nudge fields (reminder stats
+    // count worked sessions only) and retains only the conversation marker.
     env.run("SessionEnd", &env.payload("s1", json!({})));
-    assert!(server.to("end").is_empty());
+    assert_eq!(server.to("end").len(), 1);
+    assert_eq!(server.to("end")[0].body, json!({"session_id": "s1"}));
 
     env.edit("s2", "src/a.rs", "fn a() {}");
     assert!(injected(&env.run("SessionEnd", &env.payload("s2", json!({})))).is_none());
-    assert_eq!(server.to("end").len(), 1);
-    assert_eq!(server.to("end")[0].body["session_id"], "s2");
+    assert_eq!(server.to("end").len(), 2);
+    assert_eq!(server.to("end")[1].body["session_id"], "s2");
     let states: Vec<_> = std::fs::read_dir(env.state_dir())
         .unwrap()
         .map(|entry| entry.unwrap().path())

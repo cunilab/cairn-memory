@@ -2018,6 +2018,7 @@ impl Hook<'_> {
             .ok()?;
         let worked = locked.state.worked;
         let used_recall = locked.state.command_error_recalled;
+        let prompted = locked.state.saw_prompt || locked.state.first_prompt.is_some();
         let nudged = locked.state.nudged && locked.state.pending_stop_nudge.is_none();
         let saved = locked.state.saved;
         let automated = locked.state.automated
@@ -2053,11 +2054,13 @@ impl Hook<'_> {
                 locked.delete();
             }
         }
-        if worked || used_recall || self.chat.is_some() {
+        // A prompt-only session closes too, so its close is timely rather than the server's idle
+        // sweep. Its body has no nudge fields: reminder stats count worked sessions only.
+        if worked || used_recall || prompted || self.chat.is_some() {
             let mut body = json!({"session_id": self.session_id});
             if let Some(chat) = &self.chat {
                 body["chat"] = json!(chat);
-            } else if !automated {
+            } else if !automated && (worked || used_recall) {
                 body["nudge_asked"] = json!(nudged);
                 body["nudge_saved"] = json!(saved);
             }
