@@ -722,7 +722,16 @@ impl Outbox {
     /// next fold skips it. `Err` when anything cannot be read, written or removed: the caller
     /// must not send, since a stuck event would go out again from its file.
     fn absorb(&self) -> Result<Queue, String> {
-        let (mut queue, spills) = self.gather()?;
+        let (queue, spills) = self.gather()?;
+        self.absorb_gathered(queue, spills)
+    }
+
+    /// `absorb` on a queue and spill list the caller already gathered under the lock.
+    fn absorb_gathered(
+        &self,
+        mut queue: Queue,
+        spills: Vec<(PathBuf, Queue)>,
+    ) -> Result<Queue, String> {
         let files = fold(&mut queue, spills);
         if !files.is_empty() {
             let dropped = cap(&mut queue);
@@ -926,12 +935,18 @@ impl Outbox {
 
     /// Both files locked in order, the spill files folded in, and one prefix of the merged queue.
     fn snapshot(&self, chat_ok: bool) -> Result<Vec<Pending>, String> {
-        self.snapshot_with(chat_ok, || {})
+        self.snapshot_with(chat_ok, || {}, || {})
     }
 
-    /// `between` runs after both folds and before the capture spills are checked again: the
-    /// window in which a spill writer, which no lock excludes, can publish.
-    fn snapshot_with(&self, chat_ok: bool, between: impl FnOnce()) -> Result<Vec<Pending>, String> {
+    /// `checked` runs after the close spills are listed and before they are folded; `between`
+    /// runs after both folds and before the capture spills are checked again. Each is a window in
+    /// which a spill writer, which no lock excludes, can publish.
+    fn snapshot_with(
+        &self,
+        chat_ok: bool,
+        checked: impl FnOnce(),
+        between: impl FnOnce(),
+    ) -> Result<Vec<Pending>, String> {
         if let Some(message) = &self.uncertain {
             return Err(message.clone());
         }
@@ -940,11 +955,14 @@ impl Outbox {
         let closes = self.closes_side();
         // Folding a close spill creates the closes file; the capture file must already be ours,
         // or a later token could claim main and strand that file. Same binding as `enqueue`,
-        // under the capture lock held here; an empty snapshot binds nothing.
-        if !self.path.exists() && !closes.spilled()?.is_empty() {
+        // under the capture lock held here; an empty snapshot binds nothing. The list checked here
+        // is the list folded: a close spill that arrives later waits for the next replay.
+        let (closes_queue, close_spills) = closes.gather()?;
+        if !self.path.exists() && !close_spills.is_empty() {
             self.bind()?;
         }
-        let closes = closes.absorb()?;
+        checked();
+        let closes = closes.absorb_gathered(closes_queue, close_spills)?;
         between();
         // No lock excludes a spill writer. A capture that ran out of lock wait can publish after
         // the capture fold, and its session can then end and publish a close spill that the
@@ -1868,14 +1886,18 @@ mod tests {
                 vec![at(3, pending("end_1", "s1", true))],
             );
             // A capture that ran out of lock wait publishes between the two folds.
-            let sent = outbox.snapshot_with(true, || {
-                if torn {
-                    let name = format!("outbox.json{SPILL}{:020}-9-9.json", u64::MAX - 1);
-                    fs::write(dir.join(name), r#"{"version":3,"origin":"http://12"#).unwrap();
-                } else {
-                    outbox.spill(pending("cap_late", "s1", false)).unwrap();
-                }
-            });
+            let sent = outbox.snapshot_with(
+                true,
+                || {},
+                || {
+                    if torn {
+                        let name = format!("outbox.json{SPILL}{:020}-9-9.json", u64::MAX - 1);
+                        fs::write(dir.join(name), r#"{"version":3,"origin":"http://12"#).unwrap();
+                    } else {
+                        outbox.spill(pending("cap_late", "s1", false)).unwrap();
+                    }
+                },
+            );
             assert!(
                 sent.is_err(),
                 "torn {torn}: a snapshot that missed a capture must not send"
@@ -1963,6 +1985,69 @@ mod tests {
         assert!(!idle.path.exists());
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&idle_dir);
+    }
+
+    #[test]
+    fn a_first_close_spill_that_arrives_after_the_check_waits_for_the_next_replay() {
+        for swap in [false, true] {
+            let (probe, dir) = outbox_in(if swap {
+                "late-close-swap"
+            } else {
+                "late-close"
+            });
+            let (a, b) = (
+                Config::new(&probe.origin, "cdt_testtoken1234567890").unwrap(),
+                Config::new(&probe.origin, "cdt_testtoken0987654321").unwrap(),
+            );
+            let mine = Outbox::open(&a, &dir).unwrap();
+            // The check sees no close spill. A's first close then runs out of lock wait and spills
+            // under the device name, after the check and before the fold.
+            let first = mine
+                .snapshot_with(
+                    true,
+                    || {
+                        close_event(&mine, "end_a", "s1").unwrap();
+                    },
+                    || {},
+                )
+                .unwrap();
+            assert!(
+                first.is_empty(),
+                "swap {swap}: folded an unchecked close: {:?}",
+                first.iter().map(|e| &e.event_id).collect::<Vec<_>>()
+            );
+            assert!(
+                !mine.path.exists() && !mine.closes_side().path.exists(),
+                "swap {swap}: nothing bound or written for a spill that was not checked: {:?}",
+                names(&dir)
+            );
+            let ids = |outbox: &Outbox| {
+                outbox
+                    .snapshot(true)
+                    .map(|batch| batch.into_iter().map(|e| e.event_id).collect::<Vec<_>>())
+            };
+            if swap {
+                // Another token claims main, then the first token comes back.
+                let theirs = Outbox::open(&b, &dir).unwrap();
+                enqueue_one(&theirs, "cap_b", "t1", false);
+                let back = Outbox::open(&a, &dir).unwrap();
+                assert_eq!(
+                    ids(&back),
+                    Ok(vec!["end_a".to_owned()]),
+                    "{:?}",
+                    names(&dir)
+                );
+                assert_eq!(ids(&theirs), Ok(vec!["cap_b".to_owned()]));
+            } else {
+                assert_eq!(
+                    ids(&mine),
+                    Ok(vec!["end_a".to_owned()]),
+                    "{:?}",
+                    names(&dir)
+                );
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     fn ids_of(queue: &Queue) -> Vec<String> {
