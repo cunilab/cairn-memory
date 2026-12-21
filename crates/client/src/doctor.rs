@@ -1,4 +1,4 @@
-//! `cairn doctor`: read-only health checks, one `ok|warn|fail  <check>  <detail>` line each.
+//! `cairn doctor`: local and server health checks, one `ok|warn|fail  <check>  <detail>` line each.
 
 use crate::{Client, Config, Error, claude_memory, project, selected_config_path, setup};
 use cairn_core::capture::redact_sensitive_content as redact;
@@ -43,11 +43,29 @@ pub fn run(home: &Path) -> Vec<Check> {
     };
     checks.push(config_check(&path));
     match Config::load() {
-        Ok(config) => checks.extend(server_checks(config)),
+        Ok(config) => {
+            checks.push(match crate::hook::state::probe_worker(&config) {
+                Ok(dir) => check("ok", "worker-state", redact(&dir.display().to_string())),
+                Err(error) => check("fail", "worker-state", redact(&error)),
+            });
+            checks.push(outbox_check(&config, &path));
+            checks.extend(server_checks(config));
+        }
         Err(error) => checks.push(check("fail", "server", error.to_string())),
     }
+    checks.push(match env::var_os("CAIRN_SESSION_ORIGIN") {
+        Some(mark) if mark == "automation" => {
+            check("ok", "automation", "worker launcher mark is set")
+        }
+        Some(_) => check("warn", "automation", "launcher mark must be automation"),
+        None => check(
+            "ok",
+            "automation",
+            "launcher mark is unset for this process",
+        ),
+    });
     checks.push(project_check());
-    checks.extend(agent_checks(home));
+    checks.extend(agent_checks(home, &path));
     checks
 }
 
@@ -65,6 +83,25 @@ fn config_check(path: &Path) -> Check {
     }
     let _ = meta;
     check("ok", "config", path.display().to_string())
+}
+
+/// Local only: reads the outbox files beside the selected config and probes its locks without
+/// waiting, never their content or the server, and creates or deletes nothing. An unreadable file,
+/// a held lock or a folded spill that cannot be removed stops every replay and holds back every
+/// live capture (it is queued in a new spill file instead of sent); each says so in its own words.
+fn outbox_check(config: &Config, config_path: &Path) -> Check {
+    let dir = config_path.parent().unwrap_or(Path::new("."));
+    let Some(blocked) = crate::hook::outbox_blocked(config, dir) else {
+        return check(
+            "warn",
+            "outbox",
+            "both outbox files belong to another server or device; a capture that cannot be sent is not kept",
+        );
+    };
+    if blocked.is_empty() {
+        return check("ok", "outbox", "nothing blocks the outbox");
+    }
+    check("warn", "outbox", blocked.join(". "))
 }
 
 fn server_checks(config: Config) -> Vec<Check> {
@@ -140,7 +177,7 @@ fn project_check() -> Check {
 }
 
 /// Check MCP and hooks for detected agents, and instruction drift for Cairn-managed installs.
-fn agent_checks(home: &Path) -> Vec<Check> {
+fn agent_checks(home: &Path, config: &Path) -> Vec<Check> {
     let dir = |var: &str, default: PathBuf| {
         env::var_os(var)
             .filter(|value| !value.is_empty())
@@ -263,9 +300,13 @@ fn agent_checks(home: &Path) -> Vec<Check> {
                     .as_ref()
                     .ok()
                     .filter(|_| *agent == "claude")
-                    .map(|_| setup::claude::repair_save_matcher(hook));
+                    .map(|_| setup::claude::repair_save_matcher(hook, home, config));
                 match repair {
-                    Some(Ok(true)) => check("ok", "hooks", "Claude Code save hook repaired"),
+                    Some(Ok(true)) => check(
+                        "ok",
+                        "hooks",
+                        "Claude Code save hook repaired. Restart Claude Code to load it.",
+                    ),
                     Some(Err(error)) => check(
                         "warn",
                         "hooks",
@@ -286,6 +327,18 @@ fn agent_checks(home: &Path) -> Vec<Check> {
         );
         if !managed_mcp && !managed_hook {
             continue;
+        }
+        if *agent == "claude"
+            && managed_hook
+            && hook_text
+                .as_ref()
+                .is_ok_and(|text| !setup::claude::has_question_hook(text))
+        {
+            checks.push(check(
+                "warn",
+                "hooks",
+                "Claude Code is missing the Cairn question-answer hook. Run cairn setup claude and restart Claude Code.",
+            ));
         }
         if *agent == "hermes"
             && let Some(warning) = setup::hermes::version_warning(home)

@@ -166,7 +166,7 @@ def run(repo, env, git_env, exe, config, sql, project, args):
             ledgers = {}
             for session in (hook_session, mcp_session):
                 shown = set(sql(f"SELECT memory_id FROM cairn.session_shown "
-                                f"WHERE session_id = '{session}' AND source = 'brief'").splitlines())
+                                f"WHERE session_id = '{session}' AND source IN ('brief', 'brief_mcp')").splitlines())
                 ledger_hits = {i for i in range(total) if ids[i] in shown}
                 assert ledger_hits == (hook_hits if session == hook_session else mcp_hits), (label, session)
                 ledgers["hook" if session == hook_session else "mcp"] = _score(ledger_hits, total, total - len(ledger_hits))

@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::Mutex as AsyncMutex;
 
 /// How often idle sessions and expired rows are swept.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -25,7 +26,7 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const RECONCILE_BATCH: i64 = 512;
 
 #[derive(Clone)]
-pub struct LocalEmbeddings(Arc<Mutex<TextEmbedding>>);
+pub struct LocalEmbeddings(Arc<AsyncMutex<Mutex<TextEmbedding>>>);
 
 impl LocalEmbeddings {
     /// Verifies every local artifact against the manifest before loading; no network loader.
@@ -61,7 +62,7 @@ impl LocalEmbeddings {
                 .with_intra_threads(1)
                 .with_auto_device(AutoDevicePolicy::PreferCPU),
         )?;
-        Ok(Self(Arc::new(Mutex::new(model))))
+        Ok(Self(Arc::new(AsyncMutex::new(Mutex::new(model)))))
     }
 
     /// One query vector. Waits for the model lock (an embedding job holds it for one batch), so a
@@ -73,12 +74,13 @@ impl LocalEmbeddings {
 
     /// One query vector per text, from one model call and one lock wait.
     pub async fn queries(&self, queries: &[&str]) -> Option<Vec<Vec<f32>>> {
-        let model = self.0.clone();
         let queries: Vec<String> = queries
             .iter()
             .map(|query| query.chars().take(8192).collect())
             .collect();
         let count = queries.len();
+        // Wait before spawning so a cancelled request leaves no blocking work behind.
+        let model = self.0.clone().lock_owned().await;
         match tokio::task::spawn_blocking(move || {
             let mut model = model.lock().ok()?;
             model.embed(queries, Some(count)).ok()
@@ -97,31 +99,14 @@ impl LocalEmbeddings {
     /// proceeds without merge or related hints. The wait is measured from the call, including time
     /// queued for a blocking thread; inference that already started may finish in the background.
     pub async fn query_within(&self, query: &str, wait: Duration) -> Option<Vec<f32>> {
-        let model = self.0.clone();
-        let query = query.chars().take(8192).collect::<String>();
-        let deadline = std::time::Instant::now() + wait;
-        let task = tokio::task::spawn_blocking(move || {
-            loop {
-                if std::time::Instant::now() >= deadline {
-                    return None;
-                }
-                match model.try_lock() {
-                    Ok(mut model) => return model.embed(vec![query], Some(1)).ok()?.pop(),
-                    Err(std::sync::TryLockError::WouldBlock) => {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(std::sync::TryLockError::Poisoned(_)) => return None,
-                }
-            }
-        });
-        match tokio::time::timeout(wait, task).await {
-            Ok(Ok(vector)) => vector,
-            _ => None,
-        }
+        tokio::time::timeout(wait, self.query(query))
+            .await
+            .ok()
+            .flatten()
     }
 
     async fn embed(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, String> {
-        let model = self.0.clone();
+        let model = self.0.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let mut model = model
                 .lock()
@@ -406,47 +391,4 @@ async fn consolidate(state: &AppState) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_database_error_never_reaches_the_timeline() {
-        let secret = StoreError::Database(sqlx::Error::Protocol(
-            "insert into memories (secret_column)".into(),
-        ));
-        assert_eq!(job_error(&secret), "database error");
-        assert_eq!(
-            job_error(&StoreError::NotFound("memory".into())),
-            StoreError::NotFound("memory".into()).to_string()
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_busy_model_returns_none_quickly() {
-        let Some(dir) = std::env::var_os("CAIRN_TEST_EMBEDDING_MODEL_DIR") else {
-            return;
-        };
-        let embeddings = LocalEmbeddings::load(Path::new(&dir)).expect("load embedding model");
-        let guard = embeddings.0.lock().unwrap();
-        let started = std::time::Instant::now();
-        let probe = embeddings.clone();
-        let missed = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .expect("runtime")
-                        .block_on(probe.query_within("x", Duration::from_millis(50)))
-                })
-                .join()
-                .unwrap()
-        });
-        assert!(missed.is_none());
-        assert!(started.elapsed() < Duration::from_secs(1));
-        drop(guard);
-        // The wait now covers inference too; a free model gets room even on a loaded machine.
-        let hit = embeddings.query_within("x", Duration::from_secs(5)).await;
-        assert!(hit.is_some());
-    }
-}
+mod tests;

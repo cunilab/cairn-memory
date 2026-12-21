@@ -15,30 +15,42 @@ use cairn_core::retrieve::filter::Filter;
 use cairn_core::retrieve::graph::{Graph, GraphFilter};
 use cairn_core::retrieve::pack::{BUDGET_DEFAULT, Cards};
 use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, sentences, should_recall};
-use cairn_store::retrieve::RecallFacts;
+use cairn_store::retrieve::{BriefFrom, RecallFacts};
 use cairn_store::usage::Lookup;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 const MAX_LIMIT: usize = 20;
 const RECALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(750);
+/// The hook gives up on its new-rules request after 1 s, and a connection on a remote server
+/// spends part of that before the request arrives. An answer that commits after the client left
+/// would mark a card shown that the session never saw, so this route stops well before.
+const NEW_RULES_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(400);
 
-/// `CAIRN_TEST_RECALL_TIMEOUT_MS` replaces the recall deadline in a debug build only, so a test
+/// `CAIRN_TEST_RECALL_TIMEOUT_MS` replaces a recall deadline in a debug build only, so a test
 /// on a starved machine is not run against the product's deadline. A release build ignores it.
 fn recall_deadline() -> std::time::Duration {
-    recall_deadline_from(
-        cfg!(debug_assertions)
-            .then(|| std::env::var("CAIRN_TEST_RECALL_TIMEOUT_MS").ok())
-            .flatten()
-            .as_deref(),
-    )
+    deadline_from(RECALL_TIMEOUT, test_override())
 }
 
-fn recall_deadline_from(test_override: Option<&str>) -> std::time::Duration {
+fn new_rules_deadline() -> std::time::Duration {
+    deadline_from(NEW_RULES_TIMEOUT, test_override())
+}
+
+fn test_override() -> Option<String> {
+    cfg!(debug_assertions)
+        .then(|| std::env::var("CAIRN_TEST_RECALL_TIMEOUT_MS").ok())
+        .flatten()
+}
+
+fn deadline_from(
+    default: std::time::Duration,
+    test_override: Option<String>,
+) -> std::time::Duration {
     test_override
         .and_then(|ms| ms.parse().ok())
         .filter(|_| cfg!(debug_assertions))
-        .map_or(RECALL_TIMEOUT, std::time::Duration::from_millis)
+        .map_or(default, std::time::Duration::from_millis)
 }
 const SENTENCE_EMBED_MAX_BYTES: usize = 240;
 /// Keeps the short inputs in a batch with less model padding on mixed-length prompts.
@@ -113,6 +125,9 @@ pub struct Brief {
     /// The host compacted the chat and is asking for the brief again.
     #[serde(default)]
     compact: bool,
+    /// A hook repeating a first brief that may not have reached its session (with `compact`).
+    #[serde(default)]
+    retry: bool,
 }
 
 #[derive(Deserialize)]
@@ -451,6 +466,9 @@ pub async fn brief(
         BriefBudget::Legacy
     };
     let mut reply = json!({"max_bytes": budget.max_bytes()});
+    if session_id.is_some() {
+        reply["new_rules"] = json!(true);
+    }
     let client = super::instructions::client_info(&headers);
     let kind = client.as_ref().and_then(|info| info.kind);
     let hermes = kind == Some(ClientKind::Hook)
@@ -501,12 +519,17 @@ pub async fn brief(
     }
     let brief = state
         .store
-        .brief_for(
+        .brief_from(
             &account.person_id,
             &brief_context,
             session_id,
             budget,
             body.compact,
+            match kind {
+                Some(ClientKind::Mcp) => BriefFrom::Mcp,
+                Some(ClientKind::Hook) if body.retry && body.compact => BriefFrom::HookRetry,
+                _ => BriefFrom::Hook,
+            },
         )
         .await?;
     let hit = !brief.text.is_empty();
@@ -548,6 +571,39 @@ pub async fn brief(
         }
     }
     Ok(Json(reply))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewRules {
+    session_id: String,
+    context: WorkContext,
+}
+
+pub async fn new_rules(
+    State(state): State<AppState>,
+    Agent(account): Agent,
+    Json(body): Json<NewRules>,
+) -> ApiResult<Value> {
+    push_session_id(Some(&body.session_id))?;
+    validate_chat_session(&body.session_id, body.context.chat.as_ref())?;
+    let recall = async {
+        let mut work = body.context;
+        work.project_id = state
+            .store
+            .resolve_project(&account.person_id, &work)
+            .await?
+            .project_id;
+        state
+            .store
+            .new_rules(&account.person_id, &body.session_id, &work)
+            .await
+    };
+    let text = match tokio::time::timeout(new_rules_deadline(), recall).await {
+        Ok(result) => result?,
+        Err(_) => String::new(),
+    };
+    Ok(Json(json!({"text": text})))
 }
 
 /// Notes matching a file, its module or a touched symbol. Never counted as a fetch.
@@ -694,7 +750,21 @@ pub async fn prompt_recall(
                 embedding.as_deref(),
                 &sentences,
                 hook_agent(&headers).as_deref(),
-                async |title, query| confirms_text(&state, title, query).await.unwrap_or(false),
+                async |titles| {
+                    let model = state.embeddings.as_ref()?;
+                    let texts: Vec<_> = titles.iter().map(|(title, _)| *title).collect();
+                    let embedded = model.queries(&texts).await?;
+                    Some(
+                        embedded
+                            .iter()
+                            .zip(titles)
+                            .map(|(title, (_, query))| {
+                                title.iter().zip(*query).map(|(a, b)| a * b).sum::<f32>()
+                                    >= PARAPHRASE_TITLE_COSINE_MIN
+                            })
+                            .collect(),
+                    )
+                },
             )
             .await
     };
@@ -734,7 +804,7 @@ mod deadline_tests {
 
     #[test]
     fn the_test_override_moves_the_recall_deadline_in_a_debug_build_only() {
-        let moved = recall_deadline_from(Some("30000"));
+        let moved = deadline_from(RECALL_TIMEOUT, Some("30000".into()));
         assert_eq!(
             moved,
             if cfg!(debug_assertions) {
@@ -743,7 +813,12 @@ mod deadline_tests {
                 RECALL_TIMEOUT
             }
         );
-        assert_eq!(recall_deadline_from(Some("soon")), RECALL_TIMEOUT);
-        assert_eq!(recall_deadline_from(None), RECALL_TIMEOUT);
+        assert_eq!(
+            deadline_from(RECALL_TIMEOUT, Some("soon".into())),
+            RECALL_TIMEOUT
+        );
+        assert_eq!(deadline_from(RECALL_TIMEOUT, None), RECALL_TIMEOUT);
+        // The client's new-rules timeout is 1 s: this route stops well before it.
+        assert!(NEW_RULES_TIMEOUT <= std::time::Duration::from_millis(500));
     }
 }

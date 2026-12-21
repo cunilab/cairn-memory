@@ -9,7 +9,7 @@ description: "Back up data, upgrade matching services and clients, then verify t
 
 Safely upgrade the Cairn server, console, and client devices across release versions without data loss.
 
-1. **Review release notes**: Read the [release notes](releases/index.md) for all intermediate versions, including [0.1.20](releases/0.1.20.md). Upgrading from the legacy 0.1.5 store requires a fresh database ([0.1.6 breaking changes](releases/0.1.6.md#breaking-changes)).
+1. **Review release notes**: Read the [release notes](releases/index.md) for all intermediate versions, including [0.1.21](releases/0.1.21.md). Upgrading from the legacy 0.1.5 store requires a fresh database ([0.1.6 breaking changes](releases/0.1.6.md#breaking-changes)).
 2. **Back up database**: Run a [PostgreSQL backup](../technical/backups.md) before updating. Migrations run automatically on server startup; there is no downgrade path.
 3. **Upgrade the server, then the web console**: Upgrade the server first so it can run migrations. Then upgrade `cairn-web` to the same release. Restart containers and verify health endpoints.
 4. **Update client devices** after the server and the web console: Preview updates with `cairn update --check`, then run `cairn update` on each machine.
@@ -24,6 +24,7 @@ Safely upgrade the Cairn server, console, and client devices across release vers
    - 0.1.18 runs no new migration. A 0.1.17 server and a 0.1.18 client accept each other's requests, and so do a 0.1.18 server and a 0.1.17 client. The hook state file from either version still loads in the other. Back up, then upgrade the server, then the web console, then the clients. The Grok restore, the Grok project card, the first-prompt correction rule, and the worker mark are in the 0.1.18 client. The failed-command card after a warning is in the 0.1.18 server. See [0.1.18](releases/0.1.18.md).
    - 0.1.19 runs no new migration. A 0.1.18 client and a 0.1.19 server accept each other's topic requests. The file topic order and the own-file mute exception are in the server. Back up, then upgrade the server, then the web console, then the clients. See [0.1.19](releases/0.1.19.md).
    - 0.1.20 runs no new migration. On its first start the server re-checks the agent notes that hints alone had hidden, once, and un-hides the ones whose title and summary pass (chat saves, Library entries, notes from a Hermes device, and project notes with no device or from a device that had a group chat, stay as they are); the log line is `re-checked hidden agent notes: checked N, promoted P, kept K`. A 0.1.19 client works with a 0.1.20 server, and a 0.1.20 client with a 0.1.19 server. Back up, then upgrade the server, then the web console, then the clients: the new Overview line reads three counts that only a 0.1.20 server sends. See [0.1.20](releases/0.1.20.md).
+   - 0.1.21 runs migrations 0039 and 0040. Both only add: a nullable column on `sessions` and an index on active rules. No row changes. A 0.1.20 client works with a 0.1.21 server, and a 0.1.21 client with a 0.1.20 server (it skips new-rule updates there). See [0.1.21](releases/0.1.21.md).
 5. **Verify with doctor**: Run `cairn doctor` on each machine. Confirm that project memories appear in the console and resolve in agent search queries.
 
 ```mermaid

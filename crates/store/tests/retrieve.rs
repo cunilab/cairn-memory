@@ -4720,14 +4720,18 @@ async fn brief_lists_the_active_status_first_and_topic_skips_status() {
         .await
         .unwrap()
         .text;
-    let status_line = format!(r#"{{"id":"{active}","title":"Current plan for the release"}}"#);
     let status_at = brief
-        .find(&status_line)
-        .unwrap_or_else(|| panic!("status one-liner missing: {brief}"));
+        .find(&active)
+        .unwrap_or_else(|| panic!("status card missing: {brief}"));
     let handoff_at = brief
         .find("status_brief_handoff")
         .unwrap_or_else(|| panic!("handoff missing: {brief}"));
-    assert!(handoff_at < status_at, "{brief}");
+    assert!(status_at < handoff_at, "{brief}");
+    assert!(brief.contains(r#""why":"current status""#), "{brief}");
+    assert!(
+        brief.contains("Current plan for the release is written down for this project."),
+        "{brief}"
+    );
     for (id, title) in [
         (&rules[0], "Ship from the main branch"),
         (&rules[1], "Name one release owner"),
@@ -4737,7 +4741,7 @@ async fn brief_lists_the_active_status_first_and_topic_skips_status() {
         let at = brief
             .find(&line)
             .unwrap_or_else(|| panic!("rule one-liner missing: {brief}"));
-        assert!(status_at < at, "{brief}");
+        assert!(handoff_at < at, "{brief}");
     }
     assert!(!brief.contains(&older), "{brief}");
     assert!(!brief.contains("Older plan for the release"), "{brief}");
@@ -5282,6 +5286,80 @@ async fn a_stale_label_stays_searchable_and_out_of_push() {
 }
 
 #[tokio::test]
+async fn command_recall_names_rules_without_matching_ordinary_commands() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("named-command-rule").await;
+    let (first, _) = store
+        .init_project(&owner, "local:rule-p1", Some("Rule P1"))
+        .await
+        .unwrap();
+    let (second, _) = store
+        .init_project(&owner, "local:rule-p2", Some("Rule P2"))
+        .await
+        .unwrap();
+    let work = WorkContext {
+        project_id: Some(first.project_id),
+        ..WorkContext::default()
+    };
+    let rule = store.save(&owner, save_input(serde_json::json!({
+        "kind": "rule", "scope": "personal",
+        "title": "OpenCode DeepSeek: one small task per session",
+        "summary": "Give OpenCode DeepSeek a single small task each session. Run tests and build afterwards.",
+        "reason": "The worker stays focused."
+    })), &work).await.unwrap();
+    store
+        .save(
+            &owner,
+            save_input(serde_json::json!({
+                "kind": "rule", "scope": "personal", "title": "Pin Unity to 6.3 LTS",
+                "summary": "Build the game with Unity 6.3 LTS and Node 5.5 builds stay separate.",
+                "reason": "The engine version matters."
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
+    let command = "orca orchestration worker-start --from sender --spec 'one small task' --worktree current --agent opencode --model 'opencode/deepseek-v4.1-flash-free#max' --json";
+    let recall = async |cmd: &str, failure| {
+        store
+            .command_recall(
+                &owner,
+                "rule-p2-session",
+                Some(&second.project_id),
+                cmd,
+                failure,
+            )
+            .await
+            .unwrap()
+    };
+    for cmd in [
+        "cargo test",
+        "git status",
+        "ls",
+        "npm run build",
+        "orca orchestration worker-start --agent opencode --model 'opencode/another-model'",
+        "orca orchestration worker-start --agent codex --model gpt-6.3-astra",
+        "orca orchestration worker-start --agent claude --model claude-opus-5-5",
+    ] {
+        let got = recall(cmd, None).await;
+        assert!(got.is_empty(), "{cmd}: {got}");
+    }
+    let text = recall(command, None).await;
+    assert!(text.contains(&rule.id), "{text}");
+    assert!(text.len() <= 300, "{text}");
+    assert!(
+        recall(command, Some("Error: worker was not able to start"))
+            .await
+            .is_empty()
+    );
+    assert!(recall(command, None).await.is_empty());
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn documented_command_prefix_reaches_warnings_and_failures() {
     let Some(db) = TestDb::new().await else {
         return;
@@ -5431,5 +5509,389 @@ async fn prompt_recall_puts_more_than_34_bytes_of_summary_on_one_card() {
         text.ends_with("(end of Cairn notes)") && text.len() <= 300,
         "{text}"
     );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn prompt_paraphrase_checks_a_second_candidate_after_a_title_mismatch() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let person = db.person("me").await;
+    let store = &db.store;
+    let context = WorkContext::default();
+    let mut ids = Vec::new();
+    for (title, cosine) in [
+        ("Granite weather vane", 0.70),
+        ("Approval queue policy", 0.64),
+    ] {
+        let id = store.save(&person, rule(title), &context).await.unwrap().id;
+        store
+            .upsert_embedding(
+                &id,
+                &current_embedding_hash(store, &id).await,
+                &tilted(cosine, 1),
+            )
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    let (text, _) = store
+        .prompt_recall_with_semantics(
+            &person,
+            "title-shortlist",
+            context,
+            "Worker session saves remain held pending review.",
+            Some(&tilted(1.0, 1)),
+            &[],
+            None,
+            async |titles| {
+                Some(
+                    titles
+                        .iter()
+                        .map(|(title, _)| *title == "Approval queue policy")
+                        .collect(),
+                )
+            },
+        )
+        .await
+        .unwrap();
+    assert!(text.contains(&ids[1]) && !text.contains(&ids[0]), "{text}");
+    sqlx::query("UPDATE memories SET status = 'superseded' WHERE memory_id = $1")
+        .bind(&ids[0])
+        .execute(store.pool())
+        .await
+        .unwrap();
+    for (session, cosine, has_title, expected) in [
+        ("missing-strong-title", 0.64, false, true),
+        ("missing-weak-title", 0.59, false, false),
+        ("actual-title-mismatch", 0.64, true, false),
+    ] {
+        sqlx::query("UPDATE memories SET embedding = $2::vector WHERE memory_id = $1")
+            .bind(&ids[1])
+            .bind(vector_literal(&tilted(cosine, 1)))
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let (text, _) = store
+            .prompt_recall_with_semantics(
+                &person,
+                session,
+                WorkContext::default(),
+                "Worker session saves remain held pending review.",
+                Some(&tilted(1.0, 1)),
+                &[],
+                None,
+                async |titles| has_title.then(|| vec![false; titles.len()]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(text.contains(&ids[1]), expected, "{session}: {text}");
+    }
+    db.finish().await;
+}
+
+async fn session_row(db: &TestDb, person: &str, id: &str) {
+    sqlx::query("INSERT INTO sessions (person_id, session_id) VALUES ($1, $2)")
+        .bind(person)
+        .bind(id)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn every_connection_of_the_pool_runs_with_jit_off() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    // Cairn's queries are short lookups; the planner over-prices the visibility subplans on a
+    // large archive and starts JIT, which cost more than the query. Several connections, not one.
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let mut conn = db.store.pool().acquire().await.unwrap();
+        let jit: String = sqlx::query_scalar("SHOW jit")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(jit, "off");
+        held.push(conn);
+    }
+    drop(held);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn new_rules_answers_without_the_person_lock_when_nothing_can_be_pending() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("new-rules-idle").await;
+    let work = WorkContext::default();
+    session_row(&db, &owner, "idle").await;
+    // Another request of this person holds the lock that serializes session pushes.
+    let mut holder = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':session_shown'), hashtext($1))")
+        .bind(&owner)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let ask = || async {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            store.new_rules(&owner, "idle", &work),
+        )
+        .await
+        .expect("new_rules waited for the person lock")
+        .unwrap()
+    };
+    // No brief, no cursor.
+    assert!(ask().await.is_empty());
+    // A cursor with no newer rule.
+    sqlx::query("UPDATE sessions SET rule_recall_after = now() WHERE session_id = 'idle'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(ask().await.is_empty());
+    holder.rollback().await.unwrap();
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn the_new_rules_probe_stays_false_for_rules_the_session_can_never_be_shown() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("probe-filters").await;
+    let other = db.person("probe-other").await;
+    let work = WorkContext::default();
+    session_row(&db, &owner, "s").await;
+    sqlx::query(
+        "UPDATE sessions SET rule_recall_after = now() - interval '1 hour' WHERE session_id = 's'",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    // The person lock is held, so an answer that needs the full path waits behind it.
+    let mut holder = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':session_shown'), hashtext($1))")
+        .bind(&owner)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let ask = || async {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            store.new_rules(&owner, "s", &work),
+        )
+        .await
+    };
+    let idle = async |why: &str| {
+        let answer = ask()
+            .await
+            .unwrap_or_else(|_| panic!("{why}: waited for the person lock"));
+        assert!(answer.unwrap().is_empty(), "{why}");
+    };
+    store
+        .save(&other, rule("Other person's personal rule"), &work)
+        .await
+        .unwrap();
+    idle("another person's personal rule").await;
+    let candidate = store
+        .save(&owner, rule("Rule still a candidate"), &work)
+        .await
+        .unwrap()
+        .id;
+    sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
+        .bind(&candidate)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    idle("a candidate").await;
+    let own = store
+        .save(&owner, rule("Rule this session saved"), &work)
+        .await
+        .unwrap()
+        .id;
+    sqlx::query("INSERT INTO memory_sessions (person_id, session_id, memory_id, role) VALUES ($1, 's', $2, 'saved')")
+        .bind(&owner)
+        .bind(&own)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    idle("the session's own save").await;
+    let seen = store
+        .save(&owner, rule("Rule already shown"), &work)
+        .await
+        .unwrap()
+        .id;
+    sqlx::query("INSERT INTO session_shown (person_id, session_id, memory_id, source) VALUES ($1, 's', $2, 'brief')")
+        .bind(&owner)
+        .bind(&seen)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    idle("an already shown rule").await;
+    // A candidate that is promoted can be shown, so the probe turns true again.
+    sqlx::query("UPDATE memories SET rank = 'normal' WHERE memory_id = $1")
+        .bind(&candidate)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(
+        ask().await.is_err(),
+        "a promoted rule must take the full path"
+    );
+    holder.rollback().await.unwrap();
+    let card = store.new_rules(&owner, "s", &work).await.unwrap();
+    assert!(card.contains(&candidate), "{card}");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn two_rule_saves_committing_out_of_order_around_a_poll_both_arrive_once() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("new-rules-order").await;
+    let work = WorkContext::default();
+    session_row(&db, &owner, "reader").await;
+    store
+        .brief(&owner, &work, Some("reader"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    // Save A starts first and commits last; save B starts later and commits before the poll.
+    let a = store
+        .save(&owner, rule("Rule A commits last"), &work)
+        .await
+        .unwrap()
+        .id;
+    let b = store
+        .save(&owner, rule("Rule B commits first"), &work)
+        .await
+        .unwrap()
+        .id;
+    sqlx::query(
+        "UPDATE memories SET created_at = now() - interval '3 seconds' WHERE memory_id = $1",
+    )
+    .bind(&a)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE memories SET created_at = now() - interval '2 seconds' WHERE memory_id = $1",
+    )
+    .bind(&b)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    // The poll that sees B only: A is not committed yet.
+    sqlx::query("UPDATE memories SET status = 'superseded' WHERE memory_id = $1")
+        .bind(&a)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let first = store.new_rules(&owner, "reader", &work).await.unwrap();
+    assert!(first.contains(&b) && !first.contains(&a), "{first}");
+    // A commits with its older created_at.
+    sqlx::query("UPDATE memories SET status = 'active' WHERE memory_id = $1")
+        .bind(&a)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let second = store.new_rules(&owner, "reader", &work).await.unwrap();
+    assert!(second.contains(&a) && !second.contains(&b), "{second}");
+    let third = store.new_rules(&owner, "reader", &work).await.unwrap();
+    assert!(third.is_empty(), "each rule arrives once: {third}");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_rule_saved_just_before_the_brief_still_reaches_the_session() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("new-rules-overlap").await;
+    let work = WorkContext::default();
+    session_row(&db, &owner, "reader").await;
+    store
+        .brief(&owner, &work, Some("reader"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    // The save began before the brief and committed after its query: its created_at is older.
+    let id = store
+        .save(&owner, rule("Kumquat crates stay sealed"), &work)
+        .await
+        .unwrap()
+        .id;
+    sqlx::query(
+        "UPDATE memories SET created_at = now() - interval '4 seconds' WHERE memory_id = $1",
+    )
+    .bind(&id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let card = store.new_rules(&owner, "reader", &work).await.unwrap();
+    assert!(card.contains(&id), "{card}");
+    // The ledger keeps it from coming back.
+    assert!(
+        store
+            .new_rules(&owner, "reader", &work)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn command_recall_finds_a_rule_by_a_cue_in_its_summary_or_punctuated_title() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let owner = db.person("rule-cue-text").await;
+    let work = WorkContext::default();
+    let summary_rule = store
+        .save(
+            &owner,
+            save_input(serde_json::json!({
+                "kind": "rule", "scope": "personal", "title": "Commit hygiene",
+                "summary": "Always run `git status` before you commit.",
+                "reason": "Stray files get committed."
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
+    let title_rule = store
+        .save(
+            &owner,
+            save_input(serde_json::json!({
+                "kind": "rule", "scope": "personal", "title": "Cargo-Nextest: run one suite",
+                "summary": "Never run the whole workspace in one go.",
+                "reason": "The machine runs out of disk."
+            })),
+            &work,
+        )
+        .await
+        .unwrap();
+    let recall = async |session: &str, cmd: &str| {
+        store
+            .command_recall(&owner, session, None, cmd, None)
+            .await
+            .unwrap()
+    };
+    assert!(recall("s1", "git status").await.contains(&summary_rule.id));
+    assert!(
+        recall("s2", "cargo nextest run")
+            .await
+            .contains(&title_rule.id)
+    );
+    assert!(recall("s3", "ls").await.is_empty());
     db.finish().await;
 }

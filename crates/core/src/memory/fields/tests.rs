@@ -56,3 +56,11 @@ fn decision_and_procedure_round_trip() {
     let parsed = Fields::parse(Kind::Procedure, Some(procedure.clone())).unwrap();
     assert_eq!(parsed.to_json(), procedure);
 }
+#[test]
+fn save_normalization_can_join_a_legacy_preference_field_without_changing_strict_parsing() {
+    let raw = Some(json!({"example": ["first", "second"]}));
+    assert!(Fields::parse(Kind::Preference, raw.clone()).is_err());
+    let mut normalized = raw;
+    Fields::normalize_save(Kind::Preference, &mut normalized);
+    assert_eq!(normalized, Some(json!({"example": "first; second"})));
+}

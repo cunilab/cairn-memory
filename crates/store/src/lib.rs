@@ -184,6 +184,14 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0038_held_corrections",
         include_str!("../../../migrations/0038_held_corrections.sql"),
     ),
+    (
+        "0039_session_rule_recall",
+        include_str!("../../../migrations/0039_session_rule_recall.sql"),
+    ),
+    (
+        "0040_active_rule_created_idx",
+        include_str!("../../../migrations/0040_active_rule_created_idx.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on
@@ -263,6 +271,10 @@ impl Store {
                 let statement = search_path.clone();
                 Box::pin(async move {
                     conn.execute(statement.as_str()).await?;
+                    // Every query is a short lookup. On a large archive the planner over-prices
+                    // the visibility subplans and starts JIT, which cost 45-280 ms of a 5-150 ms
+                    // query (command recall, the session brief).
+                    conn.execute("SET jit = off").await?;
                     Ok(())
                 })
             })

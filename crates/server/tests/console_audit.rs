@@ -339,6 +339,86 @@ async fn audit_records_listed_actions() {
 }
 
 #[tokio::test]
+async fn audit_resolves_the_authorized_subject_separately_from_the_acting_device() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("subject-admin").await;
+    let member = app.member(&admin, "subject-member").await;
+    let admin_id = me(&app, &admin).await;
+    let member_id = me(&app, &member).await;
+    let _acting = app.device(&member, "Acting device").await;
+    let _target = app.device(&member, "Subject device").await;
+    let devices = app.get("devices", &member).await;
+    let id_for = |name: &str| {
+        devices
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|device| device["name"] == name)
+            .unwrap()["device_id"]
+            .as_str()
+            .unwrap()
+    };
+    let actor = id_for("Acting device");
+    let target = id_for("Subject device");
+    let project_for = |token: String, name: &'static str| {
+        let app = &app;
+        async move {
+            let project = app
+                .post(
+                    "projects/init",
+                    json!({"repository": format!("example.test/{name}"), "name": name}),
+                    &token,
+                )
+                .await;
+            project["project_id"].as_str().unwrap().to_owned()
+        }
+    };
+    let visible_project = project_for(member.clone(), "E2E Visible project").await;
+    let hidden_project = project_for(admin.clone(), "E2E Hidden project").await;
+    for (subject, expected) in [
+        (target, Some("Subject device")),
+        (visible_project.as_str(), Some("E2E Visible project")),
+        (hidden_project.as_str(), None),
+        ("dev_deleted", None),
+        (admin_id.as_str(), None),
+        (member_id.as_str(), Some("subject-member@example.test")),
+    ] {
+        app.state
+            .store
+            .record_audit(
+                &member_id,
+                Some(actor),
+                "fixture_subject",
+                Some(subject),
+                json!({}),
+            )
+            .await
+            .unwrap();
+        let events = app.get("auth/audit?type=fixture_subject", &member).await;
+        let event = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["subject_id"] == subject)
+            .unwrap();
+        assert_eq!(event["subject_name"].as_str(), expected, "{event}");
+        assert_eq!(event["device_name"], "Acting device");
+    }
+    let events = app.get("auth/audit?type=account_registered", &admin).await;
+    let member_registered = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["subject_id"] == member_id)
+        .unwrap();
+    assert_eq!(
+        member_registered["subject_name"],
+        "subject-member@example.test"
+    );
+    app.finish().await;
+}
+
+#[tokio::test]
 async fn audit_resolves_titles_and_device_names() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;

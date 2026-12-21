@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use cairn_core::capture::WorkContext;
 use cairn_core::memory::validate::length_hints;
 use cairn_core::memory::{
-    Kind, Memory, Record, Relation, SaveInput, Scope, Status, TimelineItem, TrustLevel,
+    Fields, Kind, Memory, Record, Relation, SaveInput, Scope, Status, TimelineItem, TrustLevel,
 };
 use cairn_store::memory::{ListFilter, PinOrder, PinSlot, Saved, StatusFilter, Vote};
 use cairn_store::transfer::ImportReport;
@@ -43,11 +43,12 @@ impl Coaching {
     /// The store's coaching and similarity hints, plus size notes.
     fn from_saved(saved: &mut Saved, title: &str, summary: &str) -> Option<Self> {
         if saved.status == Status::Held {
-            let hints = if saved.deduplicated && !saved.hints.is_empty() {
+            let mut hints = if saved.deduplicated && !saved.hints.is_empty() {
                 std::mem::take(&mut saved.hints)
             } else {
                 vec!["Held because this save came from an automated worker session. A normal session can save it again exactly with the same reason, detail and links, or its owner can accept it in the console.".into()]
             };
+            hints[0].insert_str(0, "Stored for review. Cairn will leave it out of search and automatic recall until accepted. ");
             return Some(Self {
                 hints,
                 improve: None,
@@ -241,8 +242,7 @@ pub async fn remember(
     if body.get("items").is_some() {
         return save_items(&state, &caller, &context, session_id.as_deref(), body).await;
     }
-    let input: SaveInput =
-        serde_json::from_value(body).map_err(|e| ApiError::invalid(e.to_string()))?;
+    let input = parse_save(body).map_err(|e| ApiError::invalid(e.to_string()))?;
     let (title, summary) = (input.title.clone(), input.summary.clone());
     let embedding = save_vector(&state, &input, &context).await;
     let mut saved = state
@@ -311,7 +311,7 @@ async fn save_item(
     session_id: Option<&str>,
     item: &Value,
 ) -> ItemResult {
-    let input = match serde_json::from_value::<SaveInput>(item.clone()) {
+    let input = match parse_save(item.clone()) {
         Ok(input) => input,
         Err(error) => {
             return ItemResult {
@@ -362,6 +362,12 @@ async fn save_item(
             suggest: None,
         },
     }
+}
+
+fn parse_save(body: Value) -> Result<SaveInput, serde_json::Error> {
+    let mut input: SaveInput = serde_json::from_value(body)?;
+    Fields::normalize_save(input.kind, &mut input.fields);
+    Ok(input)
 }
 
 /// Newest update first. The next cursor, when there is one, is in the `x-next-cursor` header.

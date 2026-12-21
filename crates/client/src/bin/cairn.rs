@@ -234,6 +234,11 @@ fn setup(args: &[String]) -> Result<(), Error> {
             setup::configure(agent, false)?
         };
         println!("{done}");
+        if !gateway {
+            println!(
+                "Set CAIRN_SESSION_ORIGIN=automation in dedicated worker launchers. Run cairn doctor in the launcher environment to check it."
+            );
+        }
         if agent == "codex" {
             println!("Review and trust the installed hooks with /hooks in Codex before they run.");
         }

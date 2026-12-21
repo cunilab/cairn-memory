@@ -18,7 +18,7 @@ type Key = keyof Omit<AgentInstructions, "max_bytes">;
 const COPY: Record<Key, { title: string; help: string; preview: (text: string) => string; where: string }> = {
   session_instruction: {
     title: "Session instruction",
-    help: "The Cairn hook supplies the full instruction.",
+    help: "The Cairn hook supplies the full instruction with the session brief. Grok receives it with its first tool result.",
     preview: sampleStart,
     where: "Added after the brief",
   },
@@ -117,7 +117,7 @@ export function AgentInstructionsEditor({
       <p className="text-sm text-muted-foreground">
         {scope === "project"
           ? "These apply to agents working in this project. A field you leave empty uses the global text, then the built-in default."
-          : "Projects can override the session start line and Stop reminder. A field you leave empty uses the built-in default."}{" "}
+          : "Projects can override the session instruction and Stop reminder. A field you leave empty uses the built-in default."}{" "}
         {canEdit
           ? ""
           : scope === "project"

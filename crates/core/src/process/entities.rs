@@ -3,7 +3,7 @@ use crate::memory::{Entity, EntityKind};
 
 mod command;
 use command::documented_command;
-pub use command::{command_files, command_prefixes, command_signature};
+pub use command::{command_files, command_prefixes, command_rule_cues, command_signature};
 
 pub const ENTITY_CAP: usize = 32;
 

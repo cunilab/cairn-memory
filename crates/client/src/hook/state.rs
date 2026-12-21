@@ -3,7 +3,7 @@
 //! only while holding `<file>.lock` (apps/docs/content/technical/hooks/index.md).
 
 use crate::{Config, create_private_dir, write_private};
-use cairn_core::id::sha256_hex;
+use cairn_core::id::{new_id, sha256_hex};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -19,8 +19,10 @@ const STALE: Duration = Duration::from_secs(7 * 86_400);
 const LOCK_STALE: Duration = Duration::from_secs(86_400);
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// A Claude Code worker with no event for this long no longer counts as running: its session
-/// crashed. The clock only expires that file; it never orders one event against another.
+/// presumed ended. The wall clock gives an estimate of its age.
 const LIVE: Duration = Duration::from_secs(86_400);
+/// A first-prompt marker is one empty file per session; only a very old one is dropped.
+const PROMPT_MARKER: Duration = Duration::from_secs(30 * 86_400);
 
 /// Another project of the person, from the brief. `id` is empty for a server that sends none.
 /// Name recall is new in 0.1.20, so no released state file holds the older pair shape.
@@ -51,6 +53,15 @@ pub struct SessionState {
     /// The first eligible event already delivered the brief. Old files used `grok_brief_shown`.
     #[serde(default, alias = "grok_brief_shown")]
     pub brief_delivered: bool,
+    /// A first brief was asked for. The server may have recorded its cards as shown even though
+    /// the session never saw them, so the next ask is compact: that path repeats shown cards.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub brief_requested: bool,
+    #[serde(default)]
+    pub new_rules_supported: bool,
+    /// When this session last asked for new rules, in seconds: tool events ask once a minute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_rules_asked_at: Option<i64>,
     /// Grok drops the compact event's output. The next tool result carries the brief once, so
     /// this flag survives that process's `SessionEnd`.
     #[serde(default)]
@@ -207,6 +218,21 @@ fn private_open(path: &Path, options: &mut OpenOptions) -> std::io::Result<File>
     }
 }
 
+/// Probes the same directory as the worker facts using a fresh private file.
+pub(crate) fn probe_worker(config: &Config) -> Result<PathBuf, String> {
+    let dir = state_dir(config)
+        .ok_or("the selected config has no hook-state directory")?
+        .join("worker");
+    let path = dir.join(new_id(".doctor"));
+    let io = |error| format!("{}: {error}", dir.display());
+    let mut file =
+        private_open(&path, OpenOptions::new().write(true).create_new(true)).map_err(io)?;
+    let written = file.write_all(b"1").and_then(|()| file.sync_all());
+    drop(file);
+    written.and(fs::remove_file(&path)).map_err(io)?;
+    Ok(dir)
+}
+
 /// Creates an empty private file. `None` when it was there already: facts are only added.
 fn create_new(path: &Path) -> std::io::Result<Option<File>> {
     match private_open(path, OpenOptions::new().write(true).create_new(true)) {
@@ -230,6 +256,38 @@ fn worker_path(dir: &Path, agent: &str, session_id: &str, suffix: &str) -> PathB
     dir.join("worker").join(format!("{key}.{suffix}"))
 }
 
+/// Records the first prompt without retaining its text or depending on the device token.
+pub(crate) fn claim_first_prompt(config: &Config, agent: &str, id: &str) -> Result<bool, String> {
+    let Some(dir) = state_dir(config).filter(|_| valid_session_id(id)) else {
+        return Ok(false);
+    };
+    let path = worker_path(&dir, agent, id, "prompt");
+    match create_new(&path).map_err(|error| io_error(&path, "written", error))? {
+        Some(_) => Ok(!session_saw_prompt(config, agent, id)),
+        None => {
+            let meta = path
+                .symlink_metadata()
+                .map_err(|error| io_error(&path, "read", error))?;
+            if !meta.is_file() || meta.len() != 0 {
+                return Err(io_error(
+                    &path,
+                    "read",
+                    std::io::Error::other("invalid first-prompt record"),
+                ));
+            }
+            Ok(false)
+        }
+    }
+}
+
+pub(crate) fn session_saw_prompt(config: &Config, agent: &str, id: &str) -> bool {
+    let key = key(&config.url, &config.token, agent, id);
+    state_dir(config)
+        .and_then(|dir| fs::read(dir.join(format!("{key}.json"))).ok())
+        .and_then(|body| serde_json::from_slice::<SessionState>(&body).ok())
+        .is_some_and(|state| state.saw_prompt || state.first_prompt.is_some())
+}
+
 /// The running Claude Code workers of one server: `worker-live/<S>`, `S` the server. A file there,
 /// named like the worker's facts, has the session's last event as its modification time.
 fn live_folder(config: &Config, dir: &Path) -> PathBuf {
@@ -240,6 +298,17 @@ fn live_folder(config: &Config, dir: &Path) -> PathBuf {
 fn live_path(config: &Config, dir: &Path, session_id: &str) -> PathBuf {
     let key = &sha256_hex(&["worker", "claude", session_id])[..32];
     live_folder(config, dir).join(key)
+}
+
+/// Serializes liveness writes and ends across processes for this server.
+fn lock_live(config: &Config, dir: &Path) -> Result<File, String> {
+    let path = live_folder(config, dir).with_extension("lock");
+    lock_state(
+        &dir.join("worker-live"),
+        &path.file_name().unwrap_or_default().to_string_lossy(),
+        "Claude worker liveness",
+        LOCK_WAIT,
+    )
 }
 
 /// `claude-call/<C>`: the session that made a Claude Code tool call, `C` the tool-use id.
@@ -269,27 +338,46 @@ pub(crate) fn note_worker(
     let record = add("auto").and_then(|()| if ignored { add("ignored") } else { Ok(()) });
     if agent == "claude" {
         let path = live_path(config, &dir, session_id);
-        if let Err(error) = private_open(
-            &path,
-            OpenOptions::new().write(true).create(true).truncate(false),
-        )
-        .and_then(|file| file.set_modified(SystemTime::now()))
-        {
-            eprintln!("cairn hook: {}", io_error(&path, "written", error));
+        let touch = || {
+            let _lock = lock_live(config, &dir)?;
+            private_open(
+                &path,
+                OpenOptions::new().write(true).create(true).truncate(false),
+            )
+            .and_then(|file| file.set_modified(SystemTime::now()))
+            .map_err(|error| io_error(&path, "written", error))
+        };
+        if let Err(error) = touch() {
+            eprintln!("cairn hook: {error}");
         }
     }
     record
 }
 
-/// A Claude Code session ended: it no longer counts as running. Its facts stay.
-pub(crate) fn end_worker(config: &Config, agent: &str, session_id: &str) -> Result<(), String> {
+/// A Claude Code session ended. Keep any liveness written since that hook entered.
+pub(crate) fn end_worker(
+    config: &Config,
+    agent: &str,
+    session_id: &str,
+    entered: SystemTime,
+) -> Result<(), String> {
     let Some(dir) = state_dir(config).filter(|_| agent == "claude") else {
         return Ok(());
     };
     let path = live_path(config, &dir, session_id);
-    match fs::remove_file(&path) {
+    if fs::metadata(&path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(());
+    }
+    let _lock = lock_live(config, &dir)?;
+    match fs::metadata(&path).and_then(|meta| meta.modified()) {
+        Ok(modified) if modified <= entered => match fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(io_error(&path, "removed", error))
+            }
+            _ => Ok(()),
+        },
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(io_error(&path, "removed", error))
+            Err(io_error(&path, "read", error))
         }
         _ => Ok(()),
     }
@@ -447,7 +535,12 @@ pub(crate) fn session_automated(dir: &Path, key: &str) -> bool {
         .is_some_and(|state| state.automated)
 }
 
-fn lock_state(dir: &Path, filename: &str, description: &str) -> Result<File, String> {
+fn lock_state(
+    dir: &Path,
+    filename: &str,
+    description: &str,
+    wait: Duration,
+) -> Result<File, String> {
     create_private_dir(dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
     let path = dir.join(filename);
     let mut options = OpenOptions::new();
@@ -458,10 +551,11 @@ fn lock_state(dir: &Path, filename: &str, description: &str) -> Result<File, Str
         .open(&path)
         .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
     let started = std::time::Instant::now();
+    let wait = super::budget::local(wait);
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(lock),
-            Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
+            Err(TryLockError::WouldBlock) if started.elapsed() < wait => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(_) => return Err(format!("{description} is busy")),
@@ -476,9 +570,16 @@ pub struct BriefLock {
 }
 
 impl BriefLock {
-    /// Waits up to a second. The process exit drops the file, which releases the lock.
+    /// Does not wait: a busy lock means another hook of the session is delivering the brief, and
+    /// the next event asks again if that hook fails. The process exit drops the file, which
+    /// releases the lock.
     pub fn acquire(dir: &Path, key: &str) -> Result<Self, String> {
-        let lock = lock_state(dir, &format!("{key}.brief.lock"), "hook brief")?;
+        let lock = lock_state(
+            dir,
+            &format!("{key}.brief.lock"),
+            "hook brief",
+            Duration::ZERO,
+        )?;
         Ok(Self { _lock: lock })
     }
 }
@@ -497,7 +598,7 @@ impl Locked {
     /// `<key>.json.<milliseconds>.damaged`, and the session starts over empty so hook events keep
     /// working. The separate worker record still provides save evidence.
     pub fn open(dir: &Path, key: &str) -> Result<Self, String> {
-        let lock = lock_state(dir, &format!("{key}.lock"), "hook state")?;
+        let lock = lock_state(dir, &format!("{key}.lock"), "hook state", LOCK_WAIT)?;
         let path = dir.join(format!("{key}.json"));
         let state = match fs::read(&path) {
             Ok(body) => serde_json::from_slice(&body).or_else(|_| set_aside(dir, key, &path))?,
@@ -550,7 +651,7 @@ fn age(path: &Path) -> Option<Duration> {
 /// with it its lock; a lock whose state is gone only once it is a day old (a session that just
 /// started has a lock and no state yet, and an active old session keeps its lock because its
 /// state file is fresh). It also drops Claude Code call links after seven days and liveness files
-/// after a day. It never lists `worker/`: the facts there are not removed.
+/// after a day. In `worker/` it removes only `.prompt` markers older than 30 days; the other facts stay.
 pub fn sweep(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -581,6 +682,18 @@ pub fn sweep(dir: &Path) {
         .flatten()
     {
         forget_older(&server.path(), LIVE);
+    }
+    for marker in fs::read_dir(dir.join("worker"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = marker.path();
+        if path.extension().is_some_and(|ext| ext == "prompt")
+            && age(&path).is_some_and(|marker_age| marker_age > PROMPT_MARKER)
+        {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -802,8 +915,8 @@ mod tests {
             note_worker(&config, "codex", "s", false).unwrap();
         }
         note_worker(&config, "claude", "c", false).unwrap();
-        end_worker(&config, "codex", "s").unwrap();
-        end_worker(&config, "claude", "c").unwrap();
+        end_worker(&config, "codex", "s", SystemTime::now()).unwrap();
+        end_worker(&config, "claude", "c", SystemTime::now()).unwrap();
         for (agent, session) in [("codex", "s"), ("claude", "c")] {
             let found = worker(&config, agent, session).unwrap();
             assert!(found.automated && !found.ignored, "{agent}");
@@ -818,7 +931,7 @@ mod tests {
         let config = config_in(&dir, "t1");
         note_worker(&config, "claude", "s", true).unwrap();
         note_worker(&config, "claude", "s", false).unwrap();
-        end_worker(&config, "claude", "s").unwrap();
+        end_worker(&config, "claude", "s", SystemTime::now()).unwrap();
         // A rotation changes the credential, not the record.
         let rotated = config_in(&dir, "t2");
         assert_eq!(
@@ -874,7 +987,7 @@ mod tests {
         }
         note_worker(&config, "claude", "s", false).unwrap();
         assert!(claude_worker_live(&config).unwrap(), "an event touches it");
-        end_worker(&config, "claude", "s").unwrap();
+        end_worker(&config, "claude", "s", SystemTime::now()).unwrap();
         assert!(!claude_worker_live(&config).unwrap());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -885,7 +998,7 @@ mod tests {
         // makes it look running until the next end or a day.
         let dir = dir("late");
         let config = config_in(&dir, "t1");
-        end_worker(&config, "claude", "s").unwrap();
+        end_worker(&config, "claude", "s", SystemTime::now()).unwrap();
         note_worker(&config, "claude", "s", false).unwrap();
         assert!(claude_worker_live(&config).unwrap());
         let _ = fs::remove_dir_all(&dir);
@@ -970,6 +1083,51 @@ mod tests {
             Some("fresh")
         );
         assert_eq!(claude_call(&config, "toolu_old").unwrap(), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_drops_only_old_first_prompt_markers_from_worker_records() {
+        let dir = dir("sweep-prompt");
+        let config = config_in(&dir, "t1");
+        let state = state_of(&config);
+        for session in ["old", "fresh"] {
+            assert!(claim_first_prompt(&config, "claude", session).is_ok());
+            note_worker(&config, "claude", session, true).unwrap();
+        }
+        let worker = state.join("worker");
+        let (old_marker, fresh_marker) = (
+            worker_path(&state, "claude", "old", "prompt"),
+            worker_path(&state, "claude", "fresh", "prompt"),
+        );
+        for file in names(&worker) {
+            let path = worker.join(file);
+            let days = if path == old_marker {
+                31
+            } else if path == fresh_marker {
+                29
+            } else {
+                60
+            };
+            set_time(&path, days * 86_400, false);
+        }
+        sweep(&state);
+        let left = names(&worker);
+        assert!(
+            !worker_path(&state, "claude", "old", "prompt").exists(),
+            "{left:?}"
+        );
+        assert!(
+            worker_path(&state, "claude", "fresh", "prompt").exists(),
+            "{left:?}"
+        );
+        assert_eq!(
+            left.iter()
+                .filter(|name| !name.ends_with(".prompt"))
+                .count(),
+            4,
+            "other worker facts were swept: {left:?}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

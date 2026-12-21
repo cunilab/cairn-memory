@@ -5,7 +5,7 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { KindBadge, StatusBadge } from "@/components/badges";
+import { KindBadge, MemoryState, StatusBadge } from "@/components/badges";
 import { CopyButton } from "@/components/copy-button";
 import { PinSummaryBar } from "@/components/pin-summary";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
@@ -319,8 +319,6 @@ function Body({
       ) : null}
       <Section title="Details">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-          <dt className="text-muted-foreground">Trust</dt>
-          <dd>{memory.trust}</dd>
           <dt className="text-muted-foreground">Usage</dt>
           <dd className="tabular-nums">
             Fetched {memory.usage.fetched} · seen in search {memory.usage.seen} · helpful {memory.usage.helpful} · wrong {memory.usage.wrong} · detail opened {memory.usage.detail_opened}
@@ -526,7 +524,7 @@ export function MemorySheet() {
                 <>
                   <KindBadge kind={memory.kind} />
                   {memory.pinned_at != null ? <Badge variant="outline"><Pin aria-hidden="true" />Pinned</Badge> : null}
-                  <StatusBadge status={memory.status} cause={memory.stale_cause} />
+                  <MemoryState memory={memory} />
                   {(() => {
                     const label = memoryLabel({
                       id: memory.id,

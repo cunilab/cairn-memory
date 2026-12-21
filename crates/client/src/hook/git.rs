@@ -17,7 +17,7 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Set when one call timed out: the rest of this hook skips git instead of waiting again.
 static STUCK: AtomicBool = AtomicBool::new(false);
 
-fn git(cwd: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> Option<String> {
     git_raw(cwd, args).map(|text| text.trim().to_owned())
 }
 
@@ -35,7 +35,11 @@ fn git_run(cwd: &Path, args: &[&str], timeout: Duration) -> Option<(Option<i32>,
     if STUCK.load(Ordering::Relaxed) {
         return None;
     }
-    let deadline = Instant::now() + timeout;
+    let wait = super::budget::network(timeout);
+    if wait.is_zero() {
+        return None;
+    }
+    let deadline = Instant::now() + wait;
     let mut child = Command::new("git")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")

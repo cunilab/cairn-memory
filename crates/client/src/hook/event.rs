@@ -304,6 +304,41 @@ pub struct Tool<'a> {
 }
 
 impl Tool<'_> {
+    pub(super) fn question_answer(&self, agent: &str) -> Option<String> {
+        if !matches!(
+            (agent, self.name.as_str()),
+            ("claude", "AskUserQuestion")
+                | ("codex", "request_user_input")
+                | ("opencode", "question")
+                | ("hermes", "clarify")
+        ) {
+            return None;
+        }
+        let response = self.response.unwrap_or(&Value::Null);
+        let decoded = response
+            .as_str()
+            .and_then(|text| serde_json::from_str(text).ok());
+        let response = decoded.as_ref().unwrap_or(response);
+        let values = |key: &str| response[key].as_object().into_iter().flat_map(Map::values);
+        let array = |key: &str| response[key].as_array().into_iter().flatten();
+        let mut parts = Vec::new();
+        match agent {
+            "claude" => {
+                parts.extend(response["response"].as_str());
+                parts.extend(values("answers").filter_map(Value::as_str));
+                parts.extend(values("annotations").filter_map(|item| item["notes"].as_str()));
+            }
+            "codex" => {
+                parts.extend(values("answers").flat_map(|item| answer_text(&item["answers"])));
+            }
+            "opencode" => parts.extend(array("answers").flat_map(answer_text)),
+            "hermes" => parts
+                .extend(array("responses").flat_map(|item| answer_text(&item["user_response"]))),
+            _ => unreachable!(),
+        }
+        Some(parts.join("\n"))
+    }
+
     pub(super) fn input_text(&self, key: &str) -> Option<&str> {
         self.input?
             .get(key)?
@@ -639,6 +674,14 @@ impl Tool<'_> {
             })
             .map(|line| truncate(&redact_sensitive_content(line), ERROR_LINE_MAX_BYTES).to_owned())
     }
+}
+
+fn answer_text(value: &Value) -> impl Iterator<Item = &str> {
+    value
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(value), Vec::as_slice)
+        .iter()
+        .filter_map(Value::as_str)
 }
 
 #[cfg(test)]

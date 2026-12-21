@@ -14,6 +14,9 @@ use std::process::{Command, Stdio};
 const FILE: &str = ".cairn/project.json";
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    if crate::hook::budget::active() {
+        return crate::hook::git::git(dir, args).filter(|text| !text.is_empty());
+    }
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)

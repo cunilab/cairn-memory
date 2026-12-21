@@ -85,3 +85,27 @@ fn library_guard_rejects_a_path_with_a_line_and_accepts_a_version() {
     assert!(path.contains("repo file"), "{path}");
     assert!(library_guard("version 1.2:3 works", &[]).is_ok());
 }
+
+#[test]
+fn library_guard_requires_project_context_for_short_names() {
+    let names = ["main", "Ivy", "LongerName"].map(String::from);
+    for text in [
+        "The project main uses a preview build.",
+        "Check project: MAIN before release.",
+        "Check the repo 'main' after merging.",
+        "Check the repository \"main\" after merging.",
+        "Check the repository: ‘Ivy’ before release.",
+        "Check project `main` before release.",
+        "The target is LongerName.",
+    ] {
+        assert!(library_guard(text, &names).is_err(), "{text}");
+    }
+    for text in [
+        "Merge into main.",
+        "This repository uses mainstream defaults.",
+        "A subproject main workflow can be useful.",
+        "Discuss the project\nmain follows another sentence.",
+    ] {
+        assert!(library_guard(text, &names).is_ok(), "{text}");
+    }
+}

@@ -120,6 +120,15 @@ macro_rules! memory_columns {
 
 /// The columns of `memory_from_row`, for a caller that adds its own columns and joins.
 pub(crate) const MEMORY_COLUMNS: &str = memory_columns!("''");
+/// Matches `Memory::trust` before pagination and counting.
+pub(crate) const TRUST_SQL: &str = "CASE
+    WHEN m.status = 'held' THEN 'new'
+    WHEN (m.status = 'active' AND m.stale_cause IS NOT NULL) OR u.wrong > 0 THEN 'doubted'
+    WHEN m.rank = 'candidate' THEN 'new'
+    WHEN u.helpful >= 2 OR m.proof_count >= 3 THEN 'proven'
+    ELSE 'normal'
+END";
+
 pub(crate) const MEMORY_SELECT: &str = concat!(
     memory_columns!("''"),
     " FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id"
@@ -809,13 +818,6 @@ impl Store {
         let q = filter.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
         let matches = search_matches("websearch_to_tsquery('english', $10)");
         let status_sql = status_match_sql("$5");
-        // Match Memory::trust before LIMIT so the filter covers every page.
-        let trust = "CASE
-            WHEN (m.status = 'active' AND m.stale_cause IS NOT NULL) OR u.wrong > 0 THEN 'doubted'
-            WHEN m.rank = 'candidate' THEN 'new'
-            WHEN u.helpful >= 2 OR m.proof_count >= 3 THEN 'proven'
-            ELSE 'normal'
-        END";
         let rows = sqlx::query(&format!(
             "{MEMORY_SELECT}
              WHERE {scope} AND ($2::text IS NULL OR m.project_id = $2)
@@ -824,7 +826,7 @@ impl Store {
                AND ($6::text IS NULL OR (m.updated_at, m.memory_id) < ($6::timestamptz, $7::text))
                AND ($9::text IS NULL OR m.repo_branch = $9)
                AND ($10::text IS NULL OR {matches})
-               AND ($11::text IS NULL OR ({trust}) = $11)
+               AND ($11::text IS NULL OR ({TRUST_SQL}) = $11)
                AND (NOT $12 OR m.chat_id_hash IS NULL)
              ORDER BY m.updated_at DESC, m.memory_id DESC LIMIT $8"
         ))
@@ -1861,11 +1863,11 @@ async fn nearest_similar(
     }
     let vector = crate::embed::vector_text(vector);
     let threshold = f64::from(SIMILAR_AT);
-    let similar = match new.scope {
+    let similar: Vec<(String, String, String)> = match new.scope {
         Scope::Personal => {
             sqlx::query_as(
                 "WITH cohort AS MATERIALIZED (
-                    SELECT m.memory_id, m.title, m.embedding FROM memories m
+                    SELECT m.memory_id, m.title, m.summary, m.embedding FROM memories m
                      WHERE m.embedding IS NOT NULL AND m.status = 'active' AND m.stale_cause IS NULL
                        AND m.kind = $4 AND m.scope = 'personal' AND m.owner_id = $2
                        AND m.chat_id_hash IS NOT DISTINCT FROM $7
@@ -1873,10 +1875,10 @@ async fn nearest_similar(
                        AND (m.kind IN ('rule','preference') OR coalesce(m.project_id, '') = coalesce($3, ''))
                        AND NOT (m.identity_hash = $5 AND coalesce(m.project_id, '') = coalesce($3, ''))
                  )
-                 SELECT memory_id, title FROM cohort
+                 SELECT memory_id, title, summary FROM cohort
                   WHERE 1 - (embedding <=> $1::vector) >= $6
                   ORDER BY embedding <=> $1::vector, memory_id
-                  LIMIT 1",
+                  LIMIT $8",
             )
             .bind(&vector)
             .bind(person_id)
@@ -1885,7 +1887,8 @@ async fn nearest_similar(
             .bind(&new.identity_hash)
             .bind(threshold)
             .bind(new.chat_id_hash.as_ref().map(|hash| hash.as_str()))
-            .fetch_optional(&mut *tx)
+            .bind(cairn_core::process::consolidate::CANDIDATES as i64)
+            .fetch_all(&mut *tx)
             .await?
         }
         Scope::Project => {
@@ -1894,7 +1897,7 @@ async fn nearest_similar(
             };
             sqlx::query_as(
                 "WITH cohort AS MATERIALIZED (
-                    SELECT m.memory_id, m.title, m.embedding FROM memories m
+                    SELECT m.memory_id, m.title, m.summary, m.embedding FROM memories m
                      WHERE m.embedding IS NOT NULL AND m.status = 'active' AND m.stale_cause IS NULL
                        AND m.kind = $4 AND m.scope = 'project' AND m.project_id = $3
                        AND EXISTS (SELECT 1 FROM project_members pm
@@ -1902,10 +1905,10 @@ async fn nearest_similar(
                        AND NOT (m.owner_id = $2 AND m.identity_hash = $5
                                 AND coalesce(m.project_id, '') = coalesce($3, ''))
                  )
-                 SELECT memory_id, title FROM cohort
+                 SELECT memory_id, title, summary FROM cohort
                   WHERE 1 - (embedding <=> $1::vector) >= $6
                   ORDER BY embedding <=> $1::vector, memory_id
-                  LIMIT 1",
+                  LIMIT $7",
             )
             .bind(&vector)
             .bind(person_id)
@@ -1913,12 +1916,19 @@ async fn nearest_similar(
             .bind(new.kind.as_str())
             .bind(&new.identity_hash)
             .bind(threshold)
-            .fetch_optional(&mut *tx)
+            .bind(cairn_core::process::consolidate::CANDIDATES as i64)
+            .fetch_all(&mut *tx)
             .await?
         }
-        Scope::Global => None,
+        Scope::Global => Vec::new(),
     };
-    Ok(similar)
+    let claim = format!("{} {}", new.title, new.summary);
+    Ok(similar
+        .into_iter()
+        .find(|(_, title, summary)| {
+            cairn_core::process::consolidate::duplicate_claim(&claim, &format!("{title} {summary}"))
+        })
+        .map(|(id, title, _)| (id, title)))
 }
 
 /// Up to two active rules or decisions in this save's personal (not chat) or project cohort, closest first. Chat saves get none.
@@ -2173,7 +2183,11 @@ fn not_shown_reason(
         return Some("it came from a group chat and waits for a helpful vote".into());
     }
     if new.scope == Scope::Global {
-        return Some("a Library entry is found by search, never pushed".into());
+        return Some(if new.kind == Kind::Rule {
+            "a Library rule can arrive as a new-rule or command card once it leaves candidate rank; other Library entries are found by search".into()
+        } else {
+            "a Library entry is found by search".into()
+        });
     }
     if !gates.is_empty() {
         return Some(gates.join(" and "));

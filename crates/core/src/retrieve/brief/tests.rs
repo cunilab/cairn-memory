@@ -918,3 +918,47 @@ fn single_prompt_note_keeps_its_short_title_with_a_long_summary() {
     );
     assert_ids_whole(&text, &[ID_A], shown);
 }
+
+#[test]
+fn brief_puts_the_newest_active_status_with_its_summary_before_the_handoff() {
+    let mut old = memory("old-status", Kind::Status, Scope::Project);
+    old.updated_at = 1;
+    old.proof_count = PROVEN_SAVES;
+    let mut current = memory("current-status", Kind::Status, Scope::Project);
+    current.updated_at = 2;
+    current.summary = "Deployment is complete and acceptance tests are running.".into();
+    let mut handoff = memory("handoff", Kind::Handoff, Scope::Project);
+    handoff.summary = "Waiting for deployment.".repeat(25);
+    let mut superseded = memory("superseded-status", Kind::Status, Scope::Project);
+    superseded.updated_at = 3;
+    superseded.status = crate::memory::Status::Superseded;
+    for budget in [
+        BriefBudget::Legacy,
+        BriefBudget::Extended,
+        BriefBudget::RulesSpace,
+    ] {
+        let without = session_brief(&[], std::slice::from_ref(&handoff), 0, 20, budget);
+        let brief = session_brief(
+            &[],
+            &[
+                handoff.clone(),
+                old.clone(),
+                superseded.clone(),
+                current.clone(),
+            ],
+            0,
+            20,
+            budget,
+        );
+        let data = decode_brief(&brief.text);
+        let cards = data["L1 Essential"].as_array().unwrap();
+        let baseline = decode_brief(&without.text);
+        assert_eq!(cards[0]["id"], current.id);
+        assert_eq!(cards[0]["why"], "current status");
+        assert_eq!(cards[0]["summary"], current.summary);
+        assert_eq!(&cards[1..], baseline["L1 Essential"].as_array().unwrap());
+        assert_eq!(brief.memory_ids, ["current-status", "handoff"]);
+        assert!(brief.text.len() <= budget.max_bytes());
+        assert!(!without.text.contains("current status"));
+    }
+}

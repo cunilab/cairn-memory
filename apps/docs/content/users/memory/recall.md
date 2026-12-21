@@ -14,8 +14,8 @@ The [recall glossary](../../glossary.md#recall-and-context) defines the layers, 
 ## Start from the brief
 
 On the first prompt, Cairn injects the opening brief. Grok injects it with the first tool result. Startup only records the baseline.
-- **[L0 Identity](../../glossary.md#l0-identity)**: Personal and current-project pins.
-- **[L1 Essential](../../glossary.md#l1-essential)**: The checkout handoff, then one-line titles for the current status, rules, preferences, and re-learned memories.
+- **[Always](../../glossary.md#always)**: Personal and current-project pins.
+- **[Now](../../glossary.md#now)**: The latest eligible current status with its ID and summary, then the checkout handoff and one-line titles for preferences and re-learned memories.
 - See [Recall layers](layers.md) for size caps and ordering.
 
 ## Search explicitly

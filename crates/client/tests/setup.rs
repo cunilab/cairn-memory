@@ -995,7 +995,7 @@ fn claude_install_remove_keeps_others() {
     );
     assert_eq!(
         post[1]["matcher"],
-        "Bash|bash|Edit|edit|Write|write|MultiEdit|apply_patch|Read|read|mcp__cairn__memory_save|mcp__cairn__memory_search|mcp__cairn__memory_get|mcp__cairn__memory_feedback"
+        "Bash|bash|Edit|edit|Write|write|MultiEdit|apply_patch|Read|read|mcp__cairn__memory_save|mcp__cairn__memory_search|mcp__cairn__memory_get|mcp__cairn__memory_feedback|AskUserQuestion"
     );
     let mcp = &home.json(".claude/.claude.json")["mcpServers"];
     assert_eq!(mcp["cairn"]["command"], EXE);
@@ -1073,6 +1073,24 @@ fn doctor_repairs_only_the_old_claude_save_matcher() {
     let output = home.doctor().output().unwrap();
     assert!(!String::from_utf8_lossy(&output.stdout).contains("Claude Code save hook repaired"));
     assert_eq!(after, read(&home, path));
+}
+
+#[test]
+fn doctor_reports_the_missing_claude_question_hook_until_setup_updates_it() {
+    let home = Home::new("claude-doctor-question", false);
+    home.ok("claude", false);
+    let path = ".claude/settings.json";
+    let old = read(&home, path).replace("|AskUserQuestion", "");
+    home.write(path, &old);
+    let diagnostic = "missing the Cairn question-answer hook";
+    let warns = || {
+        let output = home.doctor().output().unwrap();
+        String::from_utf8_lossy(&output.stdout).contains(diagnostic)
+    };
+    assert!(warns());
+    assert_eq!(read(&home, path), old);
+    home.ok("claude", false);
+    assert!(!warns());
 }
 
 #[test]
@@ -1782,4 +1800,116 @@ fn hermes_gateway_setup_converts_managed_mcp_and_preserves_its_salt() {
     assert!(!plugin.join("__init__.py").exists());
     assert!(!plugin.join("plugin.yaml").exists());
     assert!(!home.dir.join(".hermes").exists());
+}
+
+#[test]
+fn doctor_probes_selected_worker_directory_without_touching_evidence() {
+    let home = Home::new("doctor-worker", false);
+    let config = home.write(
+        "profile/config.json",
+        r#"{"url":"http://127.0.0.1:1","token":"synthetic"}"#,
+    );
+    let worker = config.parent().unwrap().join("hook-state/worker");
+    let doctor = || {
+        let output = home.doctor().env("CAIRN_CONFIG", &config).output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let text = doctor();
+    assert!(
+        text.contains(&format!("ok    worker-state  {}", worker.display())),
+        "{text}"
+    );
+    assert_eq!(fs::read_dir(&worker).unwrap().count(), 0);
+    let evidence = worker.join("existing.auto");
+    fs::write(&evidence, "").unwrap();
+    let text = doctor();
+    assert!(text.contains("ok    worker-state"), "{text}");
+    assert_eq!(fs::read_dir(&worker).unwrap().count(), 1);
+    assert_eq!(fs::read(&evidence).unwrap(), b"");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o500)).unwrap();
+        let text = doctor();
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(text.contains("fail  worker-state"), "{text}");
+        assert!(text.contains("Permission denied"), "{text}");
+    }
+
+    fs::remove_file(&evidence).unwrap();
+    fs::remove_dir(&worker).unwrap();
+    fs::write(&worker, "occupied").unwrap();
+    let text = doctor();
+    assert!(
+        text.contains(&format!("fail  worker-state  {}", worker.display())),
+        "{text}"
+    );
+    assert!(text.contains("os error"), "{text}");
+    assert_eq!(fs::read_to_string(&worker).unwrap(), "occupied");
+}
+
+#[test]
+fn doctor_restores_a_missing_managed_claude_save_hook_and_advises_restart() {
+    let home = Home::new("doctor-claude-save-missing", false);
+    let mut setup = home.command("claude", false);
+    setup
+        .arg("--keep-native-memory")
+        .env_remove("CLAUDE_CONFIG_DIR");
+    assert!(with_stdin(&mut setup, SECRET).status.success());
+    let path = ".claude/settings.json";
+    let mut settings = home.json(path);
+    let previous = settings["hooks"]["PreToolUse"][0].clone();
+    let user = json!({"matcher": "Write", "hooks": [{"type": "command", "command": "user-hook"}]});
+    settings["hooks"]["PreToolUse"] = json!([user]);
+    let file = home.write(path, &settings.to_string());
+    let output = home.doctor().output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Claude Code save hook repaired"), "{text}");
+    assert!(text.contains("Restart Claude Code"), "{text}");
+    settings["hooks"]["PreToolUse"] = json!([user, previous]);
+    assert_eq!(home.json(path), settings);
+
+    settings["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("PreToolUse");
+    fs::write(file, settings.to_string()).unwrap();
+    let output = home.doctor().output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Claude Code save hook repaired"), "{text}");
+    assert_eq!(home.json(path)["hooks"]["PreToolUse"], json!([previous]));
+}
+
+#[test]
+fn setup_and_doctor_explain_how_to_check_a_dedicated_worker_launcher() {
+    let home = Home::new("worker-launch-mark", false);
+    let output = home.setup("claude", false);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("Set CAIRN_SESSION_ORIGIN=automation in dedicated worker launchers"),
+        "{text}"
+    );
+    let installed = home.snapshot(".");
+    for (mark, expected) in [
+        (None, "automation  launcher mark is unset"),
+        (
+            Some("automation"),
+            "automation  worker launcher mark is set",
+        ),
+        (
+            Some("misspelled-value"),
+            "automation  launcher mark must be automation",
+        ),
+    ] {
+        let mut doctor = home.doctor();
+        if let Some(mark) = mark {
+            doctor.env("CAIRN_SESSION_ORIGIN", mark);
+        }
+        let text = String::from_utf8(doctor.output().unwrap().stdout).unwrap();
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("misspelled-value"));
+    }
+    assert_eq!(home.snapshot("."), installed);
 }

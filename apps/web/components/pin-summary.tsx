@@ -51,7 +51,6 @@ export function PinSummaryBar({ projectId, memoryId, pinnedAt, compact = false, 
 
   if (!summary) return null;
 
-  const { fit, overflow } = pinFitText(summary);
   const inBrief = memoryId ? summary.shown_ids.includes(memoryId) : false;
   const omittedFromBrief = memoryId ? summary.omitted_ids.includes(memoryId) : false;
 
@@ -66,7 +65,7 @@ export function PinSummaryBar({ projectId, memoryId, pinnedAt, compact = false, 
     >
       <span className="inline-flex items-center gap-1 font-medium text-foreground">
         <Pin aria-hidden="true" className="size-3.5 text-muted-foreground" />
-        Pins
+        {pinFitText(summary)}
       </span>
       <Badge variant="outline" className="tabular-nums">
         {summary.personal_quota_used}/{summary.personal_quota_limit} personal
@@ -76,12 +75,10 @@ export function PinSummaryBar({ projectId, memoryId, pinnedAt, compact = false, 
           {summary.project_quota_used}/{summary.project_quota_limit} project
         </Badge>
       ) : null}
-      {fit ? <span className="tabular-nums">{fit}</span> : null}
-      {overflow ? <Badge variant="brand" className="tabular-nums">{overflow}</Badge> : null}
       {pinnedAt != null && omittedFromBrief ? (
-        <span className="text-foreground">Not shown in L0 brief</span>
+        <span className="text-foreground">This pin is omitted</span>
       ) : pinnedAt != null && inBrief ? (
-        <span>Shown in L0 brief</span>
+        <span>This pin is shown</span>
       ) : null}
     </div>
   );

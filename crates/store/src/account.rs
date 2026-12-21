@@ -271,10 +271,19 @@ impl Store {
         };
         let system: Vec<&str> = SYSTEM_ACTIONS.to_vec();
         let rows = sqlx::query(&format!(
-            "SELECT a.audit_id, a.device_id, a.action, a.subject_id, a.metadata, {} AS created_at, d.name AS device_name
+            "SELECT a.audit_id, a.device_id, a.action, a.subject_id, a.metadata,
+                    {} AS created_at, d.name AS device_name,
+                    COALESCE(sd.name, p.name, subject.email) AS subject_name
                FROM audit_events a
                LEFT JOIN devices d ON d.person_id = a.person_id
                                   AND d.device_id = COALESCE(a.device_id, a.metadata ->> 'device_id')
+               LEFT JOIN devices sd ON sd.device_id = a.subject_id AND sd.person_id = a.person_id
+               LEFT JOIN project_members pm ON pm.project_id = a.subject_id AND pm.person_id = a.person_id
+               LEFT JOIN projects p ON p.project_id = pm.project_id
+               LEFT JOIN accounts viewer ON viewer.person_id = a.person_id
+               LEFT JOIN accounts subject ON subject.person_id = a.subject_id
+                   AND subject.person_id <> '{system_owner}'
+                   AND (subject.person_id = viewer.person_id OR viewer.is_admin)
               WHERE a.person_id = $1
                 AND (cardinality($2::text[]) = 0 OR a.action = ANY($2))
                 AND ($3 = 'any' OR ($3 = 'system') = (a.action = ANY($4)))
@@ -285,6 +294,7 @@ impl Store {
             epoch!("a.created_at"),
             at = epoch!("a.created_at"),
             text = text_clause("$9", "$10"),
+            system_owner = crate::consolidate::SYSTEM_OWNER,
         ))
         .bind(person_id)
         .bind(&query.types)
@@ -305,6 +315,7 @@ impl Store {
                     audit_id: row.try_get("audit_id")?,
                     action: row.try_get("action")?,
                     subject_id: row.try_get("subject_id")?,
+                    subject_name: row.try_get("subject_name")?,
                     device_id: row.try_get("device_id")?,
                     device_name: row.try_get("device_name")?,
                     metadata: row.try_get("metadata")?,

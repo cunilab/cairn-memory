@@ -521,6 +521,48 @@ fn the_five_tools_work_through_the_cli_and_mcp() {
 }
 
 #[test]
+fn mcp_remember_accepts_lunas_empty_consequences_and_reports_invalid_batch_items() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = team(&server.url, "luna-shape");
+    let root = temp_dir("luna-shape-project");
+    assert!(
+        team.owner
+            .run_in(&root, &["init", "E2E Luna save shape"])
+            .status
+            .success()
+    );
+    let mut mcp = team.owner.mcp_in(&root);
+    let mut input = json!({
+        "kind": "decision",
+        "scope": "project",
+        "title": "Beacon register for codex-021-021-normal",
+        "summary": "Verify all color markers before counting the miniature harbor beacons.",
+        "reason": "Synthetic batch four mixed-version fixture.",
+        "fields": {
+            "context": "Synthetic batch four mixed-version fixture.",
+            "alternatives": [],
+            "consequences": []
+        }
+    });
+    let saved = mcp.ok("memory_save", input.clone());
+    let mut invalid = input.clone();
+    invalid["fields"]["consequences"] = json!(["text", 1]);
+    input["fields"]["consequences"] = json!("  \t");
+    let repeat = mcp.ok("memory_save", json!({"items": [input, invalid]}));
+    assert_eq!(repeat["results"][0]["id"], saved["id"]);
+    assert_eq!(repeat["results"][0]["status"], "duplicate");
+    assert_eq!(repeat["results"][1]["status"], "error");
+    assert!(
+        repeat["results"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("consequences must be text")
+    );
+}
+
+#[test]
 fn non_git_project_saves_attach_from_root_and_child_for_cli_and_mcp() {
     let Some(server) = Server::start() else {
         return;
@@ -650,7 +692,7 @@ fn doctor_reports_each_check_and_fails_when_the_server_is_unreachable() {
     let Some(server) = Server::start() else {
         return;
     };
-    let team = team(&server.url, "doctor");
+    let team = team(&server.url, "doctor-project");
     let (dir, _, _) = shared_project(&team, "doctor");
     let run = |agent: &Agent, dir: &std::path::Path| {
         command(&agent.home)
@@ -685,7 +727,10 @@ fn doctor_reports_each_check_and_fails_when_the_server_is_unreachable() {
             .success()
     );
     let text = String::from_utf8_lossy(&run(&team.owner, &bare).stdout).into_owned();
-    let line = text.lines().find(|l| l.contains("project")).unwrap_or("");
+    let line = text
+        .lines()
+        .find(|line| line.split_whitespace().nth(1) == Some("project"))
+        .unwrap_or("");
     assert!(line.starts_with("warn  project"), "{text}");
     assert!(line.contains("run cairn init"), "{text}");
 

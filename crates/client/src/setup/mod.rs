@@ -186,25 +186,20 @@ pub(crate) fn hooks_text(path: &Path, ctx: &Ctx, events: &[(&str, u32)]) -> R<St
                 .contains(MANAGED_FLAG)
     };
     let wanted = |event: &str| match (ctx.remove, events.iter().find(|e| e.0 == event)) {
+        (false, Some((_, timeout))) if event == "PreToolUse" => Some(pre_tool_hook(ctx, *timeout)),
         (false, Some((_, timeout))) => {
             let handler =
                 json!({"type": "command", "command": ctx.hook_command(event), "timeout": timeout});
             let mut group = json!({"hooks": [handler]});
             if event == "PostToolUse" && ctx.agent != "grok" {
-                group["matcher"] = json!(
-                    "Bash|bash|Edit|edit|Write|write|MultiEdit|apply_patch|Read|read|mcp__cairn__memory_save|mcp__cairn__memory_search|mcp__cairn__memory_get|mcp__cairn__memory_feedback"
-                );
-            }
-            if event == "PreToolUse" {
-                group["matcher"] = json!(match ctx.agent {
-                    "claude" if !ctx.keep_native_memory => format!(
-                        "Bash|{}|{}",
-                        crate::claude_memory::WRITE_TOOLS,
-                        claude::SAVE_TOOL
-                    ),
-                    "claude" => format!("Bash|{}", claude::SAVE_TOOL),
-                    _ => "Bash".to_owned(),
-                });
+                let answer = match ctx.agent {
+                    "claude" => "|AskUserQuestion",
+                    "codex" => "|request_user_input",
+                    _ => "",
+                };
+                group["matcher"] = json!(format!(
+                    "Bash|bash|Edit|edit|Write|write|MultiEdit|apply_patch|Read|read|mcp__cairn__memory_save|mcp__cairn__memory_search|mcp__cairn__memory_get|mcp__cairn__memory_feedback{answer}"
+                ));
             }
             if event == "PostToolUseFailure" {
                 group["matcher"] = json!("Bash");
@@ -214,6 +209,22 @@ pub(crate) fn hooks_text(path: &Path, ctx: &Ctx, events: &[(&str, u32)]) -> R<St
         _ => None,
     };
     edit_hooks(path, &ours, &wanted)
+}
+
+fn pre_tool_hook(ctx: &Ctx, timeout: u32) -> Value {
+    let matcher = match ctx.agent {
+        "claude" if !ctx.keep_native_memory => format!(
+            "Bash|{}|{}",
+            crate::claude_memory::WRITE_TOOLS,
+            claude::SAVE_TOOL
+        ),
+        "claude" => format!("Bash|{}", claude::SAVE_TOOL),
+        _ => "Bash".to_owned(),
+    };
+    json!({
+        "matcher": matcher,
+        "hooks": [{"type": "command", "command": ctx.hook_command("PreToolUse"), "timeout": timeout}]
+    })
 }
 
 /// Drops the handlers `ours` matches from every event and appends the `wanted` group, if any.

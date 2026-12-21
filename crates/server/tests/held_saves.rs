@@ -2,6 +2,18 @@ mod common;
 use common::App;
 use serde_json::{Value, json};
 
+fn assert_held_receipt(receipt: &Value) {
+    const PREFIX: &str =
+        "Stored for review. Cairn will leave it out of search and automatic recall until accepted.";
+    let first = receipt["hints"][0].as_str().unwrap_or_default();
+    assert!(first.starts_with(PREFIX), "{receipt}");
+    assert!(
+        first.contains("automated") && first.contains("console"),
+        "{receipt}"
+    );
+    assert!(first.contains("same reason, detail and links"), "{receipt}");
+}
+
 fn rule(title: &str) -> Value {
     json!({"kind": "rule", "title": title, "summary": format!("{title} is the rule here."), "reason": "the test needs a reason"})
 }
@@ -56,7 +68,9 @@ async fn explicit_worker_saves_wait_for_a_normal_save_or_console_acceptance() {
             .contains("automated worker session"),
         "{held}"
     );
+    assert_held_receipt(&held);
     let repeated = app.post("remember", note.clone(), &device).await;
+    assert_held_receipt(&repeated);
     assert_eq!(repeated["status"], "held");
     assert_eq!(repeated["id"], held["id"]);
 
@@ -85,6 +99,9 @@ async fn explicit_worker_saves_wait_for_a_normal_save_or_console_acceptance() {
         results.iter().all(|row| row["status"] == "held"),
         "{response}"
     );
+    for result in results {
+        assert_held_receipt(result);
+    }
     let id = results[0]["id"].as_str().unwrap();
     assert_eq!(
         app.get(&format!("memories/{target}"), &owner).await["status"],
@@ -117,6 +134,7 @@ async fn explicit_worker_saves_wait_for_a_normal_save_or_console_acceptance() {
     reason_only.as_object_mut().unwrap().remove("detail");
     let same_held = app.post("remember", reason_only.clone(), &device).await;
     assert_eq!(same_held["status"], "held");
+    assert_held_receipt(&same_held);
     assert_ne!(same_held["id"], same_target);
     assert_eq!(
         app.post("remember", same_text, &device).await["id"],
@@ -296,6 +314,7 @@ async fn a_normal_batch_leaves_different_worker_duplicates_held() {
         let result = &response["results"][0];
         assert_eq!(result["id"], held, "{changed}: {result}");
         assert_eq!(result["status"], "held", "{changed}: {result}");
+        assert_held_receipt(result);
         assert!(
             result["hints"]
                 .to_string()

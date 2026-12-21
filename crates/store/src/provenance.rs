@@ -38,6 +38,16 @@ pub struct SessionInspection {
     pub fixes: Vec<SessionOutput>,
 }
 
+/// The output rows and the Projects → Sessions count use the same provenance and visibility.
+pub(crate) fn session_outputs_from(owner: &str, session: &str, viewer: &str) -> String {
+    let visible = visible_with_archive("m", viewer, true);
+    format!(
+        "FROM memory_sessions ms
+         JOIN memories m ON m.memory_id = ms.memory_id
+         WHERE ms.person_id = {owner} AND ms.session_id = {session} AND {visible}"
+    )
+}
+
 /// Insert a link when the session row exists. A missing session or an existing memory is a no-op.
 pub(crate) async fn record_output(
     tx: &mut PgConnection,
@@ -69,16 +79,15 @@ impl Store {
         owner: &str,
         session_id: &str,
     ) -> Result<SessionInspection> {
-        let Some((session, project_id)) = self.visible_session(viewer, owner, session_id).await?
+        let Some((mut session, project_id)) =
+            self.visible_session(viewer, owner, session_id).await?
         else {
             return Err(StoreError::NotFound("session".into()));
         };
-        let output_visible = visible_with_archive("m", "$3", true);
+        let output_source = session_outputs_from("$1", "$2", "$3");
         let outputs = sqlx::query(&format!(
             "SELECT m.memory_id, m.title, m.kind, m.status, ms.role
-               FROM memory_sessions ms
-               JOIN memories m ON m.memory_id = ms.memory_id
-              WHERE ms.person_id = $1 AND ms.session_id = $2 AND {output_visible}
+                {output_source}
               ORDER BY ms.created_at, m.memory_id"
         ))
         .bind(owner)
@@ -98,6 +107,7 @@ impl Store {
                 })
             })
             .collect::<Result<_>>()?;
+        session.linked_outputs = Some(outputs.len() as i64);
         let ids: Vec<&str> = outputs.iter().map(|output| output.id.as_str()).collect();
         let fix_visible = visible("m", "$2");
         let fixes = sqlx::query(&format!(

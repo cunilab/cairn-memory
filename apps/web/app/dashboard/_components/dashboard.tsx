@@ -58,12 +58,15 @@ function Section({ title, description, children, className }: { title: string; d
   );
 }
 
-function UsageChart({ stats, days }: { stats: Stats; days: number }) {
+function UsageChart({ stats, days, onDaysChange }: { stats: Stats; days: number; onDaysChange: (days: number) => void }) {
   const usage = stats.usage_days;
   const data = usage.days.map((d) => ({ ...d, label: d.day.slice(5) }));
   const summary = valueSentence(usage, days);
   return (
-    <Section title="Tokens delivered per day" description={`Estimated: bytes ÷ 4. Your usage, last ${days} days.`}>
+    <Section title="Tokens delivered" description="Daily estimate in tokens (bytes ÷ 4).">
+      <div className="mb-3 w-40 max-w-full">
+        <FilterSelect label="Tokens delivered range" value={String(days)} onChange={(value) => onDaysChange(Number(value) || 30)} options={RANGE_OPTIONS} allLabel="Last 30 days" />
+      </div>
       {usage.lookups > 0 ? (
         <figure className="m-0">
           <div role="img" aria-label={summary}>
@@ -209,17 +212,7 @@ export function Dashboard() {
           ))}
         </section>
       ) : null}
-      {!firstRun ? (
-        <section aria-label="Recent usage" className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="text-sm font-medium">Recent usage</h2>
-            <div className="w-40">
-              <FilterSelect label="Range" value={String(days)} onChange={(value) => setDays(Number(value) || 30)} options={RANGE_OPTIONS} allLabel="Last 30 days" />
-            </div>
-          </div>
-          <UsageChart stats={stats} days={days} />
-        </section>
-      ) : null}
+      {!firstRun ? <UsageChart stats={stats} days={days} onDaysChange={setDays} /> : null}
       <div className="grid min-w-0 gap-4 lg:grid-cols-2">
         <Section title="Memory health">
           <div className="flex flex-col gap-3">
@@ -253,12 +246,10 @@ export function Dashboard() {
             </p>
           </div>
         </Section>
-        <Section title="Usage" description="Memories used and helpful votes are from the last 30 days. Counts memories, not requests.">
+        <Section title="Memory use · 30 days" description="Counts distinct memories.">
           <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm tabular-nums">
             <dt>Different memories used</dt><dd>{stats.usage.fetched_30d.toLocaleString()}</dd>
             <dt>Marked helpful</dt><dd>{stats.usage.helpful_30d.toLocaleString()}</dd>
-            <dt>Durable memories never used</dt>
-            <dd>{stats.usage.never_fetched.toLocaleString()}</dd>
           </dl>
           {stats.usage.top.length > 0 ? (
             <ul className="mt-3 flex flex-col gap-1 text-sm">
@@ -272,6 +263,9 @@ export function Dashboard() {
               ))}
             </ul>
           ) : null}
+        </Section>
+        <Section title="Durable memories never used" description="All time">
+          <p className="text-2xl font-semibold tabular-nums">{stats.usage.never_fetched.toLocaleString()}</p>
         </Section>
         <Section title="By kind" description="Memories by kind. Select one to list them.">
           {kinds.length === 0 ? (

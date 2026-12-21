@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Pin, BrainIcon, FilterIcon, SearchIcon, XIcon } from "lucide-react";
-import { KindBadge, StatusBadge } from "@/components/badges";
+import { KindBadge, MemoryState } from "@/components/badges";
 import { FilterSelect, type FilterOption } from "@/components/filter-select";
 import { PageNav } from "@/components/page-nav";
 import { RowLink } from "@/components/row-link";
@@ -426,7 +426,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
                         <KindBadge kind={memory.kind} />
                         <span>{whereLabel(memory)}</span>
                         {memory.context.branch ? <span className="font-mono">{memory.context.branch}</span> : null}
-                        <StatusBadge status={memory.status} cause={memory.stale_cause} />
+                        <MemoryState memory={memory} />
                         <Time value={view === "pinned" ? memory.pinned_at : memory.updated_at} />
                       </p>
                       {full && quota ? (

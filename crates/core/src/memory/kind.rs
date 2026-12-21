@@ -42,7 +42,7 @@ pub fn resolve_scope(
 }
 
 /// Why a text cannot be a Library (global) entry, if it names a memory or project id, a repo
-/// file path, or a distinctive project name or `org/repo` as a whole phrase (ASCII case ignored).
+/// file path, or a project name or `org/repo` as a whole phrase (ASCII case ignored).
 pub fn library_guard(text: &str, project_names: &[String]) -> Result<(), String> {
     if let Some(id) = text
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -64,22 +64,47 @@ pub fn library_guard(text: &str, project_names: &[String]) -> Result<(), String>
         return Err(format!("it names the repo file {}", path.name));
     }
     let lower = text.to_ascii_lowercase();
-    // shortcut: short single-word names ("main", "matrix") are too common to check; a
-    // distinctive name has several parts or 7+ characters. Upgrade if one-word names leak.
-    let distinctive =
-        |name: &&String| name.contains([' ', '-', '_', '.', '/']) || name.chars().count() >= 7;
-    for name in project_names.iter().filter(distinctive) {
+    for name in project_names.iter().filter(|name| !name.is_empty()) {
+        let distinctive = name.contains([' ', '-', '_', '.', '/']) || name.chars().count() >= 7;
         let needle = name.to_ascii_lowercase();
         let named = lower.match_indices(&needle).any(|(at, _)| {
-            let before = lower[..at].chars().next_back();
+            let prefix = &lower[..at];
+            let before = prefix.chars().next_back();
             let after = lower[at + needle.len()..].chars().next();
-            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+            !before.is_some_and(char::is_alphanumeric)
+                && !after.is_some_and(char::is_alphanumeric)
+                && (distinctive || qualified_short_name(prefix, before, after))
         });
         if named {
             return Err(format!("it names the project {name}"));
         }
     }
     Ok(())
+}
+
+fn qualified_short_name(prefix: &str, before: Option<char>, after: Option<char>) -> bool {
+    let line = prefix.rsplit(['\n', '\r']).next().unwrap_or_default();
+    let head = match before {
+        Some(open @ ('\'' | '"' | '`' | '‘' | '“')) => {
+            let close = match open {
+                '‘' => '’',
+                '“' => '”',
+                same => same,
+            };
+            if after != Some(close) {
+                return false;
+            }
+            line.strip_suffix(open).unwrap_or_default()
+        }
+        _ => line,
+    };
+    let head = head.trim_end();
+    let head = head.strip_suffix(':').unwrap_or(head).trim_end();
+    matches!(
+        head.rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+            .next(),
+        Some("project" | "repo" | "repository")
+    )
 }
 
 #[cfg(test)]

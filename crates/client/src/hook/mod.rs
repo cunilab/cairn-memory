@@ -1,12 +1,19 @@
 //! `cairn hook <Event> [--agent a] [--config p] [--cairn-managed]`: the capture and injection
 //! hook of every agent host (apps/docs/content/technical/hooks/index.md#events). The host's event arrives as JSON on stdin; stdout
-//! carries only an injection reply or a native memory write decision. A failure writes one
+//! carries only an injection reply or a tool decision. A failure writes one
 //! stderr line and still exits 0.
 
+pub(crate) mod budget;
 mod event;
 pub(crate) mod git;
 mod inject;
 mod outbox;
+
+/// The outbox files this device cannot read, for `cairn doctor`: `None` when both outbox files
+/// belong to another server or device.
+pub(crate) fn outbox_blocked(config: &crate::Config, config_dir: &Path) -> Option<Vec<String>> {
+    outbox::Outbox::open(config, config_dir).map(|outbox| outbox.blocked())
+}
 mod read_symbols;
 mod readonly;
 pub(crate) mod state;
@@ -32,12 +39,18 @@ use cairn_core::retrieve::prompt::{bounded_query, should_recall};
 use event::{Capture, Payload};
 use serde_json::{Value, json};
 use state::{Locked, SessionState};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const OBSERVE: &str = "/cairn-memory/observe";
+const SESSION_END: &str = "/cairn-memory/session/end";
 const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
+/// Optional calls after the essential ones (prompt recall, repo state, replay) start only with this
+/// much network time left: a shorter request is abandoned while the server still records it.
+const LATE_CALL_MIN: Duration = Duration::from_millis(300);
+/// Tool events ask for new rules at most this often per session; prompts and answers always ask.
+const NEW_RULES_EVERY: i64 = 60;
 
 /// `CAIRN_TEST_RECALL_TIMEOUT_MS` replaces a deadline in a debug build only, so a test on a
 /// starved machine is not run against the product's deadline. A release build ignores it.
@@ -139,6 +152,7 @@ pub fn env_automated() -> bool {
 /// Returns the exit code. `args` is everything after `hook`.
 pub fn run(args: &[String]) -> Result<i32, Error> {
     let options = Options::parse(args)?;
+    budget::start(&options.agent, &options.event);
     // Grok imports Claude's hooks. Its native Cairn hooks own capture when installed.
     if options.agent == "claude"
         && options.managed
@@ -163,22 +177,44 @@ fn guard_native_memory(payload: &Payload, tool: &event::Tool<'_>) {
     if let Some(path) = tool.input_text(key)
         && claude_memory::is_memory_path(Path::new(path), payload.cwd().map(Path::new))
     {
-        println!(
-            "{}",
-            json!({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Claude memory files are replaced by Cairn; save this with memory_save instead."
-            }})
+        deny_tool(
+            "claude",
+            "Claude memory files are replaced by Cairn; save this with memory_save instead.",
         );
     }
 }
 
+fn deny_tool(agent: &str, reason: &str) {
+    let reply = match agent {
+        "antigravity" | "grok" => json!({"decision": "deny", "reason": reason}),
+        "hermes" => json!({"action": "block", "message": reason}),
+        _ => json!({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason
+        }}),
+    };
+    println!("{reply}");
+}
+
+fn evidence_warning(error: &str) -> String {
+    format!(
+        "Cairn could not write its local save records ({}) and cannot safely link this save. Run cairn doctor, then retry.",
+        redact_sensitive_content(error)
+    )
+}
+
 fn session(options: &Options) -> Result<(), String> {
+    let end_entered = (options.event == "SessionEnd").then(SystemTime::now);
     let raw = std::io::read_to_string(std::io::stdin()).map_err(|_| "cannot read hook input")?;
     let mut payload = Payload::parse(&raw)?;
     if options.agent == "hermes" {
         payload.normalize_hermes();
+        if options.event == "Instruction"
+            && let Some(ms) = payload.value("hook_timeout_ms").and_then(Value::as_u64)
+        {
+            budget::shorten(Duration::from_millis(ms.min(2000)));
+        }
     }
     let chat = if options.agent == "hermes" {
         payload
@@ -192,18 +228,19 @@ fn session(options: &Options) -> Result<(), String> {
     let claude_save = options.event == "PreToolUse"
         && options.agent == "claude"
         && payload.text("tool_name") == Some(crate::setup::claude::SAVE_TOOL);
+    let mut direct_save = false;
     if options.event == "PreToolUse" && !claude_save {
-        // A running Hermes plugin from before the update may still call this and discard stdout.
-        if options.agent == "hermes" {
-            return Ok(());
-        }
         let Some(tool) = payload.tool() else {
             return Ok(());
         };
-        if tool.shell_command().is_none() {
+        let Some(command) = tool.shell_command() else {
             if options.agent == "claude" && !options.keep_native_memory {
                 guard_native_memory(&payload, &tool);
             }
+            return Ok(());
+        };
+        direct_save = is_cairn_save(command);
+        if options.agent == "hermes" && (!direct_save || chat.is_some()) {
             return Ok(());
         }
     } else if !claude_save {
@@ -236,10 +273,77 @@ fn session(options: &Options) -> Result<(), String> {
     let local = chat.is_none() && !gateway_instruction;
     let top = local.then(|| git::top_level(&cwd)).flatten();
     let ignored = local && git::ignored(&cwd, top.as_deref());
-    if (options.agent == "claude" && claude_save) || ignored {
-        note_session_automation(&config, &path, options, &payload, claude_save, ignored)?;
+    let agent = options.agent.as_str();
+    let session_id = payload.session_id();
+    let prompt = (local && matches!(options.event.as_str(), "UserPromptSubmit" | "PreInvocation"))
+        .then(|| payload.prompt_text())
+        .flatten();
+    let first_prompt = prompt.zip(session_id).is_some_and(|(_, id)| {
+        state::claim_first_prompt(&config, agent, id).unwrap_or_else(|error| {
+            eprintln!("cairn hook: {error}");
+            !state::session_saw_prompt(&config, agent, id)
+        })
+    });
+    let worker_preamble = first_prompt
+        && prompt.is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT));
+    if local && direct_save {
+        let worker = session_id.and_then(|id| state::worker(&config, agent, id).ok());
+        let known = worker.as_ref().is_some_and(|worker| worker.automated)
+            || session_id.is_some_and(|id| {
+                let dir = path.parent().unwrap_or(Path::new(".")).join("hook-state");
+                state::session_automated(&dir, &state::key(&config.url, &config.token, agent, id))
+            });
+        if state::env_automated()
+            || known
+            || (agent == "grok" && payload.text("subagentType").is_some())
+        {
+            if let Some(id) = session_id
+                && let Err(error) = state::note_worker(&config, agent, id, ignored)
+            {
+                eprintln!("cairn hook: {error}");
+            }
+            let reason = if ignored || worker.is_some_and(|worker| worker.ignored) {
+                crate::mcp::IGNORED_SAVE
+            } else {
+                "Use memory_save to save from this automated session."
+            };
+            deny_tool(agent, reason);
+            return Ok(());
+        }
+        if agent == "hermes" {
+            return Ok(());
+        }
+    }
+    if let Some(entered) = end_entered
+        && let Some(id) = session_id
+        && let Err(error) = state::end_worker(&config, agent, id, entered)
+    {
+        eprintln!("cairn hook: {error}");
     }
     if claude_save || ignored {
+        if end_entered.is_some() {
+            return Ok(());
+        }
+        if let Err(error) = note_session_automation(
+            &config,
+            &path,
+            options,
+            &payload,
+            claude_save,
+            ignored,
+            worker_preamble,
+        ) {
+            eprintln!("cairn hook: {error}");
+            if claude_save {
+                deny_tool(agent, &evidence_warning(&error));
+            } else if first_prompt
+                && agent == "claude"
+                && let Some(reply) =
+                    inject::output(agent, &options.event, Some(&evidence_warning(&error)))
+            {
+                println!("{reply}");
+            }
+        }
         return Ok(());
     }
     if options.event == "Instruction" {
@@ -272,7 +376,14 @@ fn session(options: &Options) -> Result<(), String> {
         top,
         context: OnceCell::new(),
         check: OnceCell::new(),
+        brief_fetched: Cell::new(false),
+        brief_claim: RefCell::default(),
+        brief_busy: Cell::new(false),
+        replay_after: Cell::new(false),
+        replayed: Cell::new(false),
+        replay_stopped: Cell::new(false),
         payload,
+        worker_preamble,
     };
     let chat_tool = matches!(hook.event, "ChatSearch" | "ChatSave" | "ChatSkill");
     // Fail closed: a server older than 0.1.10 ignores `context.chat` and would treat chat
@@ -304,11 +415,20 @@ fn session(options: &Options) -> Result<(), String> {
         println!("{reply}");
         return Ok(());
     }
-    let text = hook.handle()?;
+    let text = hook.handle(first_prompt)?;
+    let update = hook.new_rules(text.is_some());
+    let text = match (text, update) {
+        (Some(text), Some(update)) => Some(format!("{text}\n{update}")),
+        (text, update) => text.or(update),
+    };
     if let Some(reply) = inject::output(hook.agent, hook.event, text.as_deref()) {
         println!("{reply}");
     }
+    hook.confirm_brief();
     hook.report_repo_state();
+    if hook.event != "SessionEnd" {
+        hook.replay_pending();
+    }
     Ok(())
 }
 
@@ -355,27 +475,22 @@ fn note_session_automation(
     payload: &Payload,
     claude_save: bool,
     ignored: bool,
+    worker_preamble: bool,
 ) -> Result<(), String> {
     let Some(session_id) = payload.session_id() else {
         return Ok(());
     };
     let agent = options.agent.as_str();
-    if options.event == "SessionEnd" {
-        return state::end_worker(config, agent, session_id);
-    }
     let key = state::key(&config.url, &config.token, &options.agent, session_id);
     let state_dir = config_path
         .parent()
         .unwrap_or(Path::new("."))
         .join("hook-state");
     let automated = Hook::env_automated()
+        || worker_preamble
+        || (agent == "grok" && payload.text("subagentType").is_some())
         || state::session_automated(&state_dir, &key)
-        || state::worker(config, agent, session_id)?.automated
-        || (ignored
-            && options.event == "UserPromptSubmit"
-            && payload
-                .prompt_text()
-                .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT)));
+        || state::worker(config, agent, session_id)?.automated;
     let record = if automated {
         state::note_worker(config, agent, session_id, ignored)
     } else {
@@ -470,6 +585,12 @@ impl BriefFetch {
     }
 }
 
+struct BriefClaim {
+    _lock: state::BriefLock,
+    ok: bool,
+    fallback: bool,
+}
+
 struct Hook<'a> {
     event: &'a str,
     /// Sent in the user agent so the console knows the device's host.
@@ -485,25 +606,99 @@ struct Hook<'a> {
     context: OnceCell<WorkContext>,
     /// The brief reply's `check`: what the server wants looked up on the default branch.
     check: OnceCell<Value>,
+    brief_fetched: Cell<bool>,
+    /// A fetched brief waits here, with its lock, until its output is printed.
+    brief_claim: RefCell<Option<BriefClaim>>,
+    /// Another hook of the session holds the brief lock and has not delivered the brief yet.
+    brief_busy: Cell<bool>,
+    replay_after: Cell<bool>,
+    replayed: Cell<bool>,
+    /// The replay this hook ran was stopped by a busy lock before it sent anything.
+    replay_stopped: Cell<bool>,
     payload: Payload,
+    worker_preamble: bool,
 }
 
 impl Hook<'_> {
+    fn new_rules(&self, has_context: bool) -> Option<String> {
+        let can_inject = match (self.agent, self.event) {
+            ("grok", "UserPromptSubmit") | ("antigravity", "PostToolUse") => false,
+            ("hermes", "PostToolUse") => self.payload.flag("inject_result"),
+            (_, "Stop") => has_context,
+            (_, "SessionStart") => self.payload.text("source") == Some("compact"),
+            (
+                _,
+                "UserPromptSubmit" | "PreInvocation" | "PreToolUse" | "PostToolUse"
+                | "PostToolUseFailure",
+            ) => true,
+            _ => false,
+        };
+        // A request the client gives up on can still commit: the server would mark the card shown
+        // and the session never sees it. Ask only when the whole timeout is left.
+        if !can_inject
+            || self.brief_fetched.get()
+            || self.server_is_down()
+            || !budget::fits(RECALL_TIMEOUT)
+        {
+            return None;
+        }
+        let always = matches!(self.event, "UserPromptSubmit" | "PreInvocation")
+            || self
+                .payload
+                .tool()
+                .is_some_and(|tool| tool.question_answer(self.agent).is_some());
+        let now = now_seconds();
+        let mut state = Locked::open(&self.state_dir(), &self.key).ok()?;
+        if !state.state.new_rules_supported
+            || (!always
+                && state
+                    .state
+                    .new_rules_asked_at
+                    .is_some_and(|at| now - at < NEW_RULES_EVERY))
+        {
+            return None;
+        }
+        state.state.new_rules_asked_at = Some(now);
+        state.save().ok()?;
+        drop(state);
+        let reply = Client::identified(
+            self.config.clone(),
+            deadline(RECALL_TIMEOUT),
+            self.agent,
+            ClientKind::Hook,
+        )
+        .post(
+            "/cairn-memory/session/new-rules",
+            &json!({
+                "session_id": self.session_id,
+                "context": self.work_context()
+            }),
+        )
+        .ok()?;
+        let text = reply["text"].as_str()?;
+        (!text.is_empty() && text.len() <= inject::TOPIC_MAX_BYTES).then(|| text.to_owned())
+    }
+
     /// The text to inject, if the event injects any.
-    fn handle(&self) -> Result<Option<String>, String> {
+    fn handle(&self, first_prompt: bool) -> Result<Option<String>, String> {
         if !matches!(self.event, "PreToolUse" | "PostToolUseFailure") {
             self.note_automation();
         }
+        let mut save_warning = None;
         // Each event of an automated session is noted: a Claude Code worker stays running until
         // SessionEnd.
         if self.event != "SessionEnd"
-            && (Self::env_automated()
+            && (self.worker_preamble
+                || Self::env_automated()
                 || state::session_automated(&self.state_dir(), &self.key)
                 || self.shared_mark())
             && let Err(message) =
                 state::note_worker(&self.config, self.agent, &self.session_id, false)
         {
             eprintln!("cairn hook: {message}");
+            if first_prompt && self.agent == "claude" {
+                save_warning = Some(evidence_warning(&message));
+            }
         }
         match self.event {
             "PreToolUse" => Ok(self.command_recall(false)),
@@ -523,16 +718,9 @@ impl Hook<'_> {
                 let mut recall = self
                     .payload
                     .prompt_text()
-                    .and_then(|text| self.prompt_recall(text));
-                let name = self
-                    .payload
-                    .prompt_text()
-                    .and_then(|text| self.name_card(text));
-                recall = match (recall, name) {
-                    (Some(recall), Some(name)) => Some(format!("{recall}\n{name}")),
-                    (recall, name) => recall.or(name),
-                };
+                    .and_then(|text| self.prompt_cards(text));
                 let mut pending = Vec::new();
+                pending.extend(save_warning);
                 pending.extend(brief);
                 if self.agent == "grok" && recall.is_some() {
                     self.with_state(|s| s.pending_prompt_recall = recall.take());
@@ -567,6 +755,13 @@ impl Hook<'_> {
                 }
             }
             "PostToolUse" => {
+                if let Some(answer) = self
+                    .payload
+                    .tool()
+                    .and_then(|tool| tool.question_answer(self.agent))
+                {
+                    return Ok(self.prompt_cards(&answer));
+                }
                 let restored = self.restored_after_compact();
                 let brief = if restored.is_some() {
                     None
@@ -730,6 +925,9 @@ impl Hook<'_> {
                 body.insert((*key).to_owned(), value.clone());
             }
         }
+        if self.event == "ChatSave" {
+            body.insert("session_id".into(), json!(self.session_id));
+        }
         let mut work = self.work_context();
         if let Some(project) = arguments.get("project") {
             work.project_id = Some(
@@ -791,13 +989,14 @@ impl Hook<'_> {
                 "server did not answer; not asked again for {DOWN_SECONDS} s"
             )));
         }
-        let result = Client::identified(
-            self.config.clone(),
-            deadline(REQUEST_TIMEOUT),
-            self.agent,
-            ClientKind::Hook,
-        )
-        .post(path, body);
+        let cap = deadline(REQUEST_TIMEOUT);
+        let remaining = budget::network(cap);
+        if remaining.is_zero() {
+            return Err(Error::Request("hook time budget exhausted".to_owned()));
+        }
+        let result =
+            Client::identified(self.config.clone(), remaining, self.agent, ClientKind::Hook)
+                .post(path, body);
         if let Err(error) = &result
             && let Some(outbox) = outbox::Outbox::open(&self.config, &self.config_dir)
         {
@@ -805,7 +1004,7 @@ impl Hook<'_> {
         }
         match &result {
             // Only "no answer" (timeout, refused, unreachable); a 5xx answers quickly.
-            Err(Error::Request(_)) => {
+            Err(Error::Request(_)) if remaining == cap => {
                 let down =
                     json!({"origin": self.config.url, "until": now_seconds() + DOWN_SECONDS});
                 let _ = write_private(&self.down_file(), down.to_string().as_bytes());
@@ -834,11 +1033,16 @@ impl Hook<'_> {
             .ok()
     }
 
+    /// What a failed call may say on stderr or in a stored error: never the server's text.
+    fn safe(&self, error: &Error) -> String {
+        outbox::safe(error, self.config.path.as_deref())
+    }
+
     /// A short stderr line for a failed call; a 401 already names the config file.
     fn warn(&self, what: &str, error: &Error) {
         match error {
-            Error::Status { status: 401, .. } => eprintln!("cairn hook: {error}"),
-            _ => eprintln!("cairn hook: {what} ({error})"),
+            Error::Status { status: 401, .. } => eprintln!("cairn hook: {}", self.safe(error)),
+            _ => eprintln!("cairn hook: {what} ({})", self.safe(error)),
         }
     }
 
@@ -897,7 +1101,14 @@ impl Hook<'_> {
         if !eligible {
             return None;
         }
-        let Ok(_guard) = state::BriefLock::acquire(&self.state_dir(), &self.key) else {
+        let Ok(lock) = state::BriefLock::acquire(&self.state_dir(), &self.key) else {
+            // Another hook of the session is delivering the brief. Prompt recall must follow the
+            // brief's reservation on the server, so this hook leaves it out as well.
+            self.brief_busy.set(
+                !self
+                    .with_state(|state| state.brief_delivered)
+                    .unwrap_or(true),
+            );
             return None;
         };
         if self
@@ -906,13 +1117,36 @@ impl Hook<'_> {
         {
             return None;
         }
-        let fetch = self.brief(true, false);
-        if fetch.ok {
+        // An earlier ask that was never delivered may have committed its cards on the server, and
+        // a plain brief leaves out the cards already shown. Compact repeats them.
+        // If the mark cannot be kept, no request goes out: it could commit the cards with nothing
+        // to tell the next ask to repeat them. The next eligible event asks again.
+        let Some(retry) =
+            self.with_state(|state| std::mem::replace(&mut state.brief_requested, true))
+        else {
+            self.brief_busy.set(true);
+            return None;
+        };
+        let fetch = self.brief(true, retry);
+        // Marked only once the output is printed: a hook killed before that drops the output, and
+        // the next event must ask again. The lock is kept until then.
+        *self.brief_claim.borrow_mut() = Some(BriefClaim {
+            _lock: lock,
+            ok: fetch.ok,
+            fallback: fetch.fallback,
+        });
+        fetch.text
+    }
+
+    fn confirm_brief(&self) {
+        let Some(claim) = self.brief_claim.take() else {
+            return;
+        };
+        if claim.ok {
             self.with_state(|state| state.brief_delivered = true);
-        } else if fetch.fallback {
+        } else if claim.fallback {
             self.with_state(|state| state.brief_fallback_emitted = true);
         }
-        fetch.text
     }
 
     fn brief(&self, first: bool, compact: bool) -> BriefFetch {
@@ -927,6 +1161,10 @@ impl Hook<'_> {
         });
         if compact {
             body["compact"] = json!(true);
+            // The retry of a first brief; a server that predates the field ignores it.
+            if first {
+                body["retry"] = json!(true);
+            }
         }
         let reply = match self.post("/cairn-memory/session/brief", &body) {
             Ok(reply) => reply,
@@ -982,7 +1220,11 @@ impl Hook<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        self.with_state(|s| s.projects = projects);
+        self.brief_fetched.set(first);
+        self.with_state(|s| {
+            s.projects = projects;
+            s.new_rules_supported = reply["new_rules"].as_bool().unwrap_or(false);
+        });
         let brief = reply
             .get("brief")
             .and_then(Value::as_str)
@@ -1153,16 +1395,13 @@ impl Hook<'_> {
         if !Self::env_automated() && first_prompt.is_none() && !grok_child {
             return;
         }
-        let worker = first_prompt
-            .as_deref()
-            .is_some_and(|text| text.trim_start().starts_with(ORCA_WORKER_PROMPT));
         // The same bytes `note_correction` scans, so a resent first prompt still matches.
         let prompt_hash = first_prompt
             .as_ref()
             .and_then(|_| self.payload.prompt())
             .map(|capture| sha256_hex(&[&capture.content]));
         self.with_state(|state| {
-            if Self::env_automated() || grok_child {
+            if Self::env_automated() || grok_child || self.worker_preamble {
                 state.automated = true;
             }
             if let Some(hash) = prompt_hash
@@ -1170,14 +1409,14 @@ impl Hook<'_> {
             {
                 state.saw_prompt = true;
                 state.first_prompt = Some(hash);
-                state.automated |= worker;
             }
         });
     }
 
     /// Stored from the env, the first Orca worker prompt, or a Grok `subagentType` event.
     fn session_automated(&self) -> bool {
-        Self::env_automated()
+        self.worker_preamble
+            || Self::env_automated()
             || self.with_state(|state| state.automated).unwrap_or(false)
             || self.shared_mark()
     }
@@ -1270,6 +1509,9 @@ impl Hook<'_> {
         let (Some(check), Some(top)) = (self.check.get(), self.top.as_deref()) else {
             return;
         };
+        if !budget::fits(LATE_CALL_MIN) {
+            return;
+        }
         let list = |key: &str, max: usize| -> Vec<String> {
             check[key]
                 .as_array()
@@ -1379,8 +1621,19 @@ impl Hook<'_> {
         self.capture(tool.command()).map(|()| None)
     }
 
+    fn prompt_cards(&self, text: &str) -> Option<String> {
+        match (self.prompt_recall(text), self.name_card(text)) {
+            (Some(recall), Some(name)) => Some(format!("{recall}\n{name}")),
+            (recall, name) => recall.or(name),
+        }
+    }
+
     fn prompt_recall(&self, text: &str) -> Option<String> {
-        if !should_recall(text) || self.server_is_down() {
+        if !should_recall(text)
+            || self.brief_busy.get()
+            || self.server_is_down()
+            || !budget::fits(LATE_CALL_MIN)
+        {
             return None;
         }
         let prompt = redact_sensitive_content(text);
@@ -1651,40 +1904,82 @@ impl Hook<'_> {
             body["ok"] = json!(ok);
         }
         let outbox = outbox::Outbox::open(&self.config, &self.config_dir);
+        if let Some(outbox) = &outbox
+            && outbox.pending_close(Some(&self.session_id))
+        {
+            self.replay_outbox(outbox);
+        }
         let (depth, health) = outbox.as_ref().and_then(|o| o.health()).unwrap_or_default();
         body["outbox_depth"] = json!(depth);
         if let Some(error) = &health {
             body["hook_error_class"] = json!(error.class);
             body["hook_error_at"] = json!(error.at);
         }
-        let error = match self.post(OBSERVE, &body) {
+        let sent = if outbox
+            .as_ref()
+            .is_some_and(|o| o.pending_close(Some(&self.session_id)))
+        {
+            Err(Error::Request(
+                "earlier session close is still queued".to_owned(),
+            ))
+        } else {
+            self.post(OBSERVE, &body)
+        };
+        let error = match sent {
             Ok(_) => {
                 if let Some(outbox) = &outbox {
                     outbox.clear_error(&health);
                 }
                 remember();
-                if let Some(outbox) = outbox::Outbox::open(&self.config, &self.config_dir) {
-                    outbox.replay(&self.config, self.agent, &event_id, self.chat.is_some());
-                }
+                self.replay_after.set(true);
                 return Ok(());
             }
             Err(error) => error,
         };
         if !outbox::retryable(&error) {
             return Err(match error {
-                Error::Status { status: 401, .. } => error.to_string(),
-                _ => format!("Cairn rejected the capture ({error})"),
+                Error::Status { status: 401, .. } => self.safe(&error),
+                _ => format!("Cairn rejected the capture ({})", self.safe(&error)),
             });
         }
         let outbox = outbox::Outbox::open(&self.config, &self.config_dir)
             .ok_or("outbox is bound to another server or device; the capture was not retained")?;
-        let dropped = outbox.enqueue(&event_id, &body, &error)?;
+        let dropped = outbox.enqueue(&event_id, &body, &error, None)?;
         remember();
         if dropped > 0 {
             eprintln!("cairn hook: outbox full; dropped {dropped} oldest capture(s)");
         }
-        eprintln!("cairn hook: capture queued for replay ({error})");
+        eprintln!(
+            "cairn hook: capture queued for replay ({})",
+            self.safe(&error)
+        );
+        // A busy lock stopped this hook's only replay; the event just queued would wait for a
+        // later hook. One more try, if the budget still allows a call.
+        if self.replay_stopped.replace(false)
+            && !self.server_is_down()
+            && budget::fits(LATE_CALL_MIN)
+        {
+            outbox.replay(&self.config, self.agent, self.chat.is_some());
+        }
         Ok(())
+    }
+
+    fn replay_outbox(&self, outbox: &outbox::Outbox) {
+        if !self.server_is_down() && !self.replayed.replace(true) {
+            let stopped = outbox.replay(&self.config, self.agent, self.chat.is_some());
+            self.replay_stopped.set(stopped);
+        }
+    }
+
+    fn replay_pending(&self) {
+        if self.server_is_down() || self.replayed.get() || !budget::fits(LATE_CALL_MIN) {
+            return;
+        }
+        if let Some(outbox) = outbox::Outbox::open(&self.config, &self.config_dir)
+            && (self.replay_after.get() || outbox.pending_close(None))
+        {
+            self.replay_outbox(&outbox);
+        }
     }
 
     /// Keeps the session's work: on a stored result `dirty` clears unless more work arrived
@@ -1718,9 +2013,6 @@ impl Hook<'_> {
     }
 
     fn end(&self) -> Option<String> {
-        if let Err(message) = state::end_worker(&self.config, self.agent, &self.session_id) {
-            eprintln!("cairn hook: {message}");
-        }
         let locked = Locked::open(&self.state_dir(), &self.key)
             .map_err(|message| eprintln!("cairn hook: {message}"))
             .ok()?;
@@ -1769,11 +2061,48 @@ impl Hook<'_> {
                 body["nudge_asked"] = json!(nudged);
                 body["nudge_saved"] = json!(saved);
             }
-            if let Err(error) = self.post("/cairn-memory/session/end", &body) {
-                self.warn(
-                    "Cairn session close unavailable; idle distillation remains pending",
-                    &error,
-                );
+            let outbox = outbox::Outbox::open(&self.config, &self.config_dir);
+            let sent = if outbox
+                .as_ref()
+                .is_some_and(|outbox| outbox.pending_session(&self.session_id))
+            {
+                Err(Error::Request(
+                    "earlier session work is still queued".to_owned(),
+                ))
+            } else {
+                self.post(SESSION_END, &body)
+            };
+            if let Err(error) = sent {
+                if outbox::retryable(&error)
+                    && let Some(outbox) = outbox
+                {
+                    match outbox.enqueue(
+                        &new_id("end"),
+                        &body,
+                        &error,
+                        Some(outbox::Close::SessionEnd),
+                    ) {
+                        Ok(dropped) => {
+                            if dropped > 0 {
+                                eprintln!(
+                                    "cairn hook: outbox full; dropped {dropped} oldest request(s)"
+                                );
+                            }
+                            eprintln!(
+                                "cairn hook: session close queued for replay ({})",
+                                self.safe(&error)
+                            );
+                        }
+                        Err(message) => {
+                            eprintln!("cairn hook: session close was not retained ({message})")
+                        }
+                    }
+                } else {
+                    self.warn(
+                        "Cairn session close unavailable; idle distillation remains pending",
+                        &error,
+                    );
+                }
             }
         }
         None

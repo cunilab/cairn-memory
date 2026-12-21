@@ -20,7 +20,7 @@ use cairn_core::process::entities;
 use cairn_core::process::entities::module_of;
 use cairn_core::retrieve::brief::{
     BriefBudget, PERSONAL_PIN_QUOTA, PROJECT_PIN_QUOTA, SessionBrief, card_age, l0_pin_fit,
-    session_brief, topic_card, topic_notes,
+    new_rule_notes, session_brief, topic_card, topic_notes,
 };
 use cairn_core::retrieve::command::{error_tail, first_error_line};
 use cairn_core::retrieve::filter::{Filter, matches};
@@ -44,6 +44,7 @@ const PROMPT_RELEVANCE_MIN: f32 = 0.60;
 /// match. The coding gate includes a neighbouring job-scheduling question that passes this
 /// full-note threshold but fails the title check.
 const PARAPHRASE_COSINE_MIN: f32 = 0.41;
+const PARAPHRASE_TITLE_LIMIT: usize = 3;
 /// The proven and normal cases of Memory::trust, applied before any SQL limit.
 const PUSH_TRUST: &str =
     "m.stale_cause IS NULL AND m.rank <> 'candidate' AND coalesce(u.wrong, 0) = 0";
@@ -55,6 +56,22 @@ fn essential_order() -> String {
                   (m.proof_count >= {PROVEN_SAVES} OR coalesce(u.helpful, 0) >= {PROVEN_HELPFUL}) DESC,
                   m.updated_at DESC, m.memory_id"
     )
+}
+
+/// The ledger source of a brief the MCP server delivered at `initialize`.
+const BRIEF_MCP_SOURCE: &str = "brief_mcp";
+
+/// Who asks for a brief. The server reads MCP from the client kind of the request; only the
+/// retry is a flag from the hook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BriefFrom {
+    /// A hook. With `compact` it repeats every card the session was shown.
+    Hook,
+    /// The MCP server: its cards are recorded as `brief_mcp`.
+    Mcp,
+    /// A hook asking again for a first brief that may not have reached its session: a compact
+    /// brief that leaves out the cards MCP delivered.
+    HookRetry,
 }
 
 /// A candidate with the inputs of the relevance gate.
@@ -184,6 +201,9 @@ impl Narrow {
                   AND NOT EXISTS (SELECT 1 FROM session_shown s
                        WHERE s.person_id = {person} AND s.session_id = ${session}
                          AND s.memory_id = {alias}.memory_id){}
+                  AND ({alias}.kind <> 'rule' OR NOT EXISTS (SELECT 1 FROM memory_sessions ms
+                       WHERE ms.person_id = {person} AND ms.session_id = ${session}
+                         AND ms.memory_id = {alias}.memory_id AND ms.role = 'saved'))
                   AND cairn_applies_when({alias}.applies_when, ${fact_path}, ${fact_command}, ${fact_agent})",
                 unmuted(alias, person), self.chat_sql(alias, session + 1)
             );
@@ -1059,7 +1079,7 @@ impl Store {
             vector,
             sentences,
             agent,
-            async |_, _| false,
+            async |titles| Some(vec![false; titles.len()]),
         )
         .await
     }
@@ -1074,7 +1094,7 @@ impl Store {
         vector: Option<&[f32]>,
         sentences: &[Sentence],
         agent: Option<&str>,
-        verify_title: impl AsyncFnOnce(&str, &[f32]) -> bool,
+        verify_titles: impl AsyncFnOnce(&[(&str, &[f32])]) -> Option<Vec<bool>>,
     ) -> Result<(String, bool)> {
         let facts = RecallFacts {
             agent: agent.map(str::to_owned),
@@ -1096,7 +1116,7 @@ impl Store {
             .await?;
         let now = cairn_core::id::now_seconds();
         let mut ranked = Vec::new();
-        let mut paraphrase: Option<(f32, &Memory, &[f32])> = None;
+        let mut paraphrases = Vec::new();
         for (id, _) in &pool.fused {
             let Some(candidate) = pool.by_id.get(id) else {
                 continue;
@@ -1126,19 +1146,24 @@ impl Store {
                         (input, vector.as_deref())
                     },
                 );
-                std::iter::once((input, vector))
+                let mut best_paraphrase = None;
+                let relevance = std::iter::once((input, vector))
                     .chain(each)
                     .filter_map(|(input, vector)| {
                         if input.coverage == 0.0
                             && let (Some(cosine), Some(vector)) = (input.cosine, vector)
                             && cosine >= PARAPHRASE_COSINE_MIN
-                            && paraphrase.is_none_or(|(best, ..)| cosine > best)
+                            && best_paraphrase.is_none_or(|(best, _)| cosine > best)
                         {
-                            paraphrase = Some((cosine, memory, vector));
+                            best_paraphrase = Some((cosine, vector));
                         }
                         gate::keep(&input).then(|| gate::relevance(&input))
                     })
-                    .max_by(f32::total_cmp)
+                    .max_by(f32::total_cmp);
+                if let Some((cosine, vector)) = best_paraphrase {
+                    paraphrases.push((cosine, memory, vector));
+                }
+                relevance
             };
             if let Some(relevance) =
                 relevance.filter(|relevance| *relevance >= PROMPT_RELEVANCE_MIN)
@@ -1146,11 +1171,21 @@ impl Store {
                 ranked.push((relevance * (1.0 + adjust(memory, &context, now)), memory));
             }
         }
-        if ranked.is_empty()
-            && let Some((cosine, memory, vector)) = paraphrase
-            && verify_title(&memory.title, vector).await
-        {
-            ranked.push((cosine, memory));
+        if ranked.is_empty() && !paraphrases.is_empty() {
+            paraphrases.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
+            paraphrases.truncate(PARAPHRASE_TITLE_LIMIT);
+            let titles: Vec<_> = paraphrases
+                .iter()
+                .map(|(_, memory, vector)| (memory.title.as_str(), *vector))
+                .collect();
+            let index = match verify_titles(&titles).await {
+                Some(matches) => matches.into_iter().position(|matched| matched),
+                // Whole-note cosine must clear the push floor when the title is unavailable.
+                None => (paraphrases[0].0 >= PROMPT_RELEVANCE_MIN).then_some(0),
+            };
+            if let Some(&(cosine, memory, _)) = index.and_then(|i| paraphrases.get(i)) {
+                ranked.push((cosine, memory));
+            }
         }
         if ranked.is_empty() && context.chat.is_some() {
             return Ok((String::new(), false));
@@ -1259,6 +1294,26 @@ impl Store {
         budget: BriefBudget,
         compact: bool,
     ) -> Result<SessionBrief> {
+        self.brief_from(
+            person_id,
+            context,
+            session_id,
+            budget,
+            compact,
+            BriefFrom::Hook,
+        )
+        .await
+    }
+
+    pub async fn brief_from(
+        &self,
+        person_id: &str,
+        context: &WorkContext,
+        session_id: Option<&str>,
+        budget: BriefBudget,
+        compact: bool,
+        from: BriefFrom,
+    ) -> Result<SessionBrief> {
         let card = if compact {
             match session_id {
                 Some(id) => {
@@ -1272,8 +1327,34 @@ impl Store {
         };
         let mut tx = self.pool.begin().await?;
         let shown = already_shown(&mut tx, person_id, session_id).await?.ids;
+        if let Some(session_id) = session_id {
+            sqlx::query(
+                // Ten seconds back: a rule whose save began before this brief and committed after
+                // its query has an older `created_at`. The session ledger drops any repeat.
+                "UPDATE sessions SET rule_recall_after = now() - interval '10 seconds'
+                 WHERE person_id = $1 AND session_id = $2 AND rule_recall_after IS NULL",
+            )
+            .bind(person_id)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        // A retried first brief repeats what hooks reserved but never showed, not what MCP delivered.
+        let delivered_by_mcp: Vec<String> = match session_id {
+            Some(id) if from == BriefFrom::HookRetry => {
+                sqlx::query_scalar(
+                    "SELECT memory_id FROM session_shown
+                      WHERE person_id = $1 AND session_id = $2 AND source = 'brief_mcp'",
+                )
+                .bind(person_id)
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?
+            }
+            _ => Vec::new(),
+        };
         let (mut excluded, previously_shown) = if compact {
-            (Vec::new(), shown)
+            (delivered_by_mcp, shown)
         } else {
             (shown, Vec::new())
         };
@@ -1391,11 +1472,108 @@ impl Store {
             tx,
             person_id,
             session_id,
-            Lookup::Brief.as_str(),
+            if from == BriefFrom::Mcp {
+                BRIEF_MCP_SOURCE
+            } else {
+                Lookup::Brief.as_str()
+            },
             record_ids,
         )
         .await?;
         Ok(brief)
+    }
+
+    pub async fn new_rules(
+        &self,
+        person_id: &str,
+        session_id: &str,
+        context: &WorkContext,
+    ) -> Result<String> {
+        // Nothing can be pending without a cursor, or without a newer rule this session could be
+        // shown: answer before the transaction and the per-person lock. The filters are a superset
+        // of what the locked path shows, so a stale read at worst sends it to the locked path.
+        // `memories_active_rule_created_idx` serves the range.
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sessions s
+                             WHERE s.person_id = $1 AND s.session_id = $2
+                               AND s.rule_recall_after IS NOT NULL
+                               AND EXISTS (SELECT 1 FROM memories m
+                                            WHERE m.kind = 'rule' AND m.status = 'active'
+                                              AND m.created_at > s.rule_recall_after
+                                              AND m.rank <> 'candidate' AND m.stale_cause IS NULL
+                                              AND (m.scope = 'global' OR m.owner_id = $1
+                                                   OR (m.scope = 'project' AND m.project_id = $3))
+                                              AND NOT EXISTS (SELECT 1 FROM session_shown sh
+                                                               WHERE sh.person_id = $1 AND sh.session_id = $2
+                                                                 AND sh.memory_id = m.memory_id)
+                                              AND NOT EXISTS (SELECT 1 FROM memory_sessions ms
+                                                               WHERE ms.memory_id = m.memory_id
+                                                                 AND ms.person_id = $1 AND ms.session_id = $2)))",
+        )
+        .bind(person_id)
+        .bind(session_id)
+        .bind(&context.project_id)
+        .fetch_one(&self.pool)
+        .await?;
+        if !pending {
+            return Ok(String::new());
+        }
+        let mut tx = self.pool.begin().await?;
+        let session = Some(session_id);
+        let shown = already_shown(&mut tx, person_id, session).await?;
+        let limit = SESSION_PUSH_LIMIT.saturating_sub(shown.recall_count).min(2);
+        if limit == 0 {
+            return Ok(String::new());
+        }
+        let rows: Vec<(String, String, String, i64, String)> = sqlx::query_as(&format!(
+            "SELECT m.memory_id, m.title, m.summary, count(*) OVER (), m.created_at::text
+               FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
+              WHERE {} AND {PUSH_TRUST} AND m.status = 'active' AND m.kind = 'rule'
+                AND (m.scope <> 'project' OR m.project_id = $3)
+                AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $3)
+                AND m.created_at > (SELECT rule_recall_after FROM sessions
+                  WHERE person_id = $1 AND session_id = $2
+                    AND context->'chat'->>'chat_id_hash' IS NOT DISTINCT FROM $5::text
+                    AND context->'chat'->>'thread_id_hash' IS NOT DISTINCT FROM $6::text)
+                AND m.memory_id <> ALL($4)
+                AND NOT EXISTS (SELECT 1 FROM memory_sessions ms WHERE ms.memory_id = m.memory_id
+                    AND ms.person_id = $1 AND ms.session_id = $2)
+                {}
+              ORDER BY m.created_at DESC, m.memory_id
+              LIMIT $7",
+            visible("m", "$1"), chat_visibility("m", 5)
+        ))
+        .bind(person_id)
+        .bind(session_id)
+        .bind(&context.project_id)
+        .bind(&shown.ids)
+        .bind(chat_key(context.chat.as_ref()))
+        .bind(context.chat.as_ref().and_then(|chat| chat.thread_id_hash.as_ref()).map(|hash| hash.as_str()))
+        .bind(limit as i64)
+        .fetch_all(&mut *tx)
+        .await?;
+        let Some((_, _, _, total, newest)) = rows.first() else {
+            return Ok(String::new());
+        };
+        let rules: Vec<_> = rows
+            .iter()
+            .map(|(id, title, summary, ..)| (id.as_str(), title.as_str(), summary.as_str()))
+            .collect();
+        let text = new_rule_notes(&rules, *total);
+        sqlx::query(
+            // Ten seconds back, as the brief sets it: a save that began earlier can commit after
+            // this poll with an older `created_at`. The session ledger drops any repeat.
+            "UPDATE sessions SET rule_recall_after = $3::text::timestamptz - interval '10 seconds'
+             WHERE person_id = $1 AND session_id = $2",
+        )
+        .bind(person_id)
+        .bind(session_id)
+        .bind(newest)
+        .execute(&mut *tx)
+        .await?;
+        let ids: Vec<_> = rows.into_iter().map(|(id, ..)| id).collect();
+        finish_push(tx, person_id, session, "new-rules", &ids).await?;
+        Ok(text)
     }
 
     /// Pin quota usage and how many active/stale pins currently fit in L0 for the console.
@@ -1591,8 +1769,51 @@ impl Store {
         let fact_path = if phrase.is_some() { 9 } else { 7 };
         let fact_command = fact_path + 1;
         let fact_agent = fact_path + 2;
+        let pairs = fact_path + 3;
+        let names = fact_path + 4;
+        let all_shown = fact_path + 5;
+        let files = fact_path + 6;
+        let session_arg = fact_path + 7;
+        let title = "trim(lower(regexp_replace(m.title, '[^[:alnum:]]+', ' ', 'g')))";
+        let summary = "trim(lower(regexp_replace(m.summary, '[^[:alnum:]]+', ' ', 'g')))";
         let applies = format!(
             "AND cairn_applies_when(m.applies_when, ${fact_path}, ${fact_command}, ${fact_agent})"
+        );
+        let rule_matches = format!(
+            "(m.kind = 'rule' AND m.memory_id <> ALL(${all_shown}) AND (
+                m.applies_when ? 'commands'
+                OR m.memory_id IN (SELECT memory_id FROM entities
+                    WHERE (kind = 'command' AND name = ANY($3))
+                       OR (kind = 'file' AND name = ANY(${files})))
+                OR EXISTS (SELECT 1 FROM unnest(${pairs}::text[]) cue
+                    WHERE strpos(' ' || {title} || ' ', ' ' || cue || ' ') > 0
+                       OR strpos(' ' || {summary} || ' ', ' ' || cue || ' ') > 0)
+                OR EXISTS (SELECT 1 FROM unnest(${names}::text[]) cue
+                    WHERE starts_with({title} || ' ', cue || ' ')
+                       OR strpos(' ' || {title} || ' ', ' with ' || cue || ' ') > 0
+                       OR strpos(' ' || {summary} || ' ', ' with ' || cue || ' ') > 0))
+                AND NOT EXISTS (SELECT 1 FROM memory_sessions ms
+                    WHERE ms.person_id = $1 AND ms.session_id = ${session_arg}
+                      AND ms.memory_id = m.memory_id AND ms.role = 'saved'))"
+        );
+        // The OR below decides, but as it stands the planner reads every visible memory to test it.
+        // This top-level conjunct holds only a superset of what the OR can match, so the planner
+        // starts from the few entity hits and the rules whose text holds a cue word. On 100,000
+        // memories with 10,000 rules it takes the lookup from 75-105 ms to 15-25 ms.
+        let narrowed = format!(
+            "AND m.memory_id IN (
+                SELECT memory_id FROM entities
+                 WHERE (kind = 'command' AND name = ANY($3)) OR (kind = 'file' AND name = ANY(${files}))
+                UNION ALL
+                SELECT r.memory_id FROM memories r
+                 WHERE r.kind = 'rule' AND r.status = 'active'
+                   AND (r.applies_when ? 'commands'
+                        OR EXISTS (SELECT 1 FROM unnest(${pairs}::text[]) cue
+                            WHERE strpos(lower(r.title), split_part(cue, ' ', 1)) > 0
+                               OR strpos(lower(r.summary), split_part(cue, ' ', 1)) > 0)
+                        OR EXISTS (SELECT 1 FROM unnest(${names}::text[]) cue
+                            WHERE strpos(lower(r.title), cue) > 0
+                               OR strpos(lower(r.summary), cue) > 0)))"
         );
         let sql = format!(
             "SELECT m.memory_id, m.kind, m.title, m.summary, EXTRACT(EPOCH FROM m.created_at)::bigint
@@ -1600,10 +1821,12 @@ impl Store {
               WHERE {} AND m.status = 'active' AND {PUSH_TRUST} AND {unmuted}
                 AND (m.scope <> 'project' OR m.project_id = $2)
                 AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $2)
-                AND m.kind IN ('gotcha', 'procedure') AND m.memory_id <> ALL($4)
-                AND {candidates} {} {error_match}
+                AND ((m.kind IN ('gotcha', 'procedure') AND m.memory_id <> ALL($4)
+                      AND {candidates} {error_match}) OR {rule_matches})
+                {}
+                {narrowed}
                 {applies}
-              ORDER BY (m.kind = 'gotcha') DESC, coalesce(u.helpful, 0) DESC,
+              ORDER BY (m.kind = 'rule') DESC, (m.kind = 'gotcha') DESC, coalesce(u.helpful, 0) DESC,
                        m.updated_at DESC, m.memory_id
               LIMIT $5",
             visible("m", "$1"), chat_visibility("m", 6),
@@ -1622,10 +1845,16 @@ impl Store {
         };
         // A command event has no path fact. Never infer one from the command text.
         let fact_command = normalize_command_fact(facts.command.as_deref());
+        let (pairs, names) = entities::command_rule_cues(&command);
         let rows: Vec<(String, String, String, String, i64)> = query
             .bind(None::<&str>)
             .bind(fact_command.as_deref())
             .bind(facts.agent.as_deref())
+            .bind(pairs)
+            .bind(names)
+            .bind(shown.ids.into_iter().collect::<Vec<_>>())
+            .bind(entities::command_files(&command))
+            .bind(session_id)
             .fetch_all(&mut *tx)
             .await?;
 

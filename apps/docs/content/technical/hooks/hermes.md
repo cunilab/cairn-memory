@@ -7,6 +7,10 @@ description: "Provider callbacks, terminal tool capture, and gateway session rou
 
 # Hermes Agent and gateway hooks
 
+On Hermes builds that send inline tool results through `transform_tool_result`, Cairn reads the user's responses to `clarify` and attaches recall to that result. The gateway uses the same per-chat boundary as typed messages. Older Hermes builds without that transform can recall on typed messages. [Result format](https://github.com/NousResearch/hermes-agent/blob/37ed0a66f956e69c7d05689d7cdaa23feedd1cee/tools/clarify_tool.py) · [Inline result transform](https://github.com/NousResearch/hermes-agent/blob/37ed0a66f956e69c7d05689d7cdaa23feedd1cee/agent/inline_tool_executors.py).
+
+The gateway save uses the hook's chat session so the next rule update can skip rules that session saved.
+
 Provider callbacks, terminal tool capture, and gateway session routing.
 
 In Hermes Agent, Cairn operates both as the external memory provider and as a standalone plugin (`kind: standalone` in `plugin.yaml`).
@@ -26,6 +30,7 @@ In Hermes Agent, Cairn operates both as the external memory provider and as a st
 | `get_tool_schemas`, `handle_tool_call` | Provides native memory and skill tools (`memory_search`, `memory_save`, etc.). |
 
 Plugin hooks manage tool capture:
+- The coding provider's `pre_tool_call` blocks direct terminal saves from recorded or marked workers when Hermes supplies the calling session ID and directory. Cairn requires at least Hermes v2026.4.23 for the blocking response and checks for session-aware plugin context. Gateway chat keeps its own tool hooks.
 - `post_tool_call` captures file edits and Cairn tool calls. A non-Cairn tool result can add name recall.
 - `transform_tool_result` captures terminal commands and attaches command gotchas and error recall to the result the model sees. Hermes fires it before `post_tool_call` for a single tool call and after it for a parallel batch, so the terminal capture lives in this one hook. A host without it captures terminal commands in `post_tool_call`, with no recall.
 

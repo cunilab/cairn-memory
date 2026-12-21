@@ -155,13 +155,16 @@ pub struct SessionReport {
     pub captures: i64,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub agent_saves: i64,
+    /// Visible outputs for this viewer. A private session may have no count.
+    #[cfg_attr(feature = "ts", ts(optional, type = "number | null"))]
+    pub linked_outputs: Option<i64>,
 }
 
 const NO_SESSION_ACTIVITY: &str = "NOT (
     s.context ? 'capture_project_id' OR s.pending_since IS NOT NULL OR s.distilled_at IS NOT NULL
     OR EXISTS (SELECT 1 FROM observations o WHERE o.person_id = s.person_id AND o.session_id = s.session_id)
     OR EXISTS (SELECT 1 FROM memory_sessions ms WHERE ms.person_id = s.person_id AND ms.session_id = s.session_id)
-    OR EXISTS (SELECT 1 FROM session_shown ss WHERE ss.person_id = s.person_id AND ss.session_id = s.session_id AND ss.source <> 'brief')
+    OR EXISTS (SELECT 1 FROM session_shown ss WHERE ss.person_id = s.person_id AND ss.session_id = s.session_id AND ss.source NOT IN ('brief', 'brief_mcp'))
     OR EXISTS (SELECT 1 FROM session_skill_shown ss WHERE ss.person_id = s.person_id AND ss.session_id = s.session_id)
 )";
 
@@ -192,7 +195,10 @@ const SESSION_COLUMNS: &str = "s.person_id,
             s.started_at
         )) AS agent_saves";
 
-fn session_report(row: &sqlx::postgres::PgRow) -> Result<SessionReport> {
+fn session_report(
+    row: &sqlx::postgres::PgRow,
+    linked_outputs: Option<i64>,
+) -> Result<SessionReport> {
     Ok(SessionReport {
         person_id: row.try_get("person_id")?,
         session_id: row.try_get("session_id")?,
@@ -210,6 +216,7 @@ fn session_report(row: &sqlx::postgres::PgRow) -> Result<SessionReport> {
         files_changed: row.try_get("files_changed")?,
         captures: row.try_get("captures")?,
         agent_saves: row.try_get("agent_saves")?,
+        linked_outputs,
     })
 }
 
@@ -780,8 +787,13 @@ impl Store {
         include_no_activity: bool,
     ) -> Result<Vec<SessionReport>> {
         self.require_member(person_id, project_id).await?;
+        let output_source =
+            crate::provenance::session_outputs_from("s.person_id", "s.session_id", "$4");
         let rows = sqlx::query(&format!(
-            "SELECT {SESSION_COLUMNS}, s.project_id, ({NO_SESSION_ACTIVITY}) AS no_activity
+            "SELECT {SESSION_COLUMNS}, ({NO_SESSION_ACTIVITY}) AS no_activity,
+                    CASE WHEN s.person_id = $4 OR NOT (s.context ? 'chat')
+                         THEN (SELECT count(DISTINCT m.memory_id) {output_source})
+                    END AS linked_outputs
                FROM sessions s
               WHERE s.project_id = $1
                 AND s.started_at >= now() - make_interval(days => $2)
@@ -792,9 +804,12 @@ impl Store {
         .bind(project_id)
         .bind(days)
         .bind(include_no_activity)
+        .bind(person_id)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(session_report).collect()
+        rows.iter()
+            .map(|row| session_report(row, row.try_get("linked_outputs")?))
+            .collect()
     }
 
     /// The session when the viewer may see it. Chat sessions stay with their owner.
@@ -825,7 +840,7 @@ impl Store {
         .bind(viewer)
         .fetch_optional(&self.pool)
         .await?;
-        row.map(|row| Ok((session_report(&row)?, row.try_get("project_id")?)))
+        row.map(|row| Ok((session_report(&row, None)?, row.try_get("project_id")?)))
             .transpose()
     }
 

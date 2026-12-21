@@ -2,13 +2,36 @@
 
 use super::{
     Ctx, KEEP_NATIVE_MEMORY, MANAGED_FLAG, Plan, R, edit_json, hooks_text, instruction_file, jsonc,
-    mcp_text, read, write_private,
+    mcp_text, pre_tool_hook, read, write_private,
 };
 use crate::claude_memory;
 use serde_json::{Value, json};
 use std::path::Path;
 
 pub(crate) const SAVE_TOOL: &str = "mcp__cairn__memory_save";
+
+pub(crate) fn has_question_hook(text: &str) -> bool {
+    jsonc::read(text).is_ok_and(|root| {
+        root.value["hooks"]["PostToolUse"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|group| {
+                let matcher = group["matcher"].as_str().unwrap_or_default();
+                (matches!(matcher, "" | "*" | ".*")
+                    || matcher.split('|').any(|name| name == "AskUserQuestion"))
+                    && group["hooks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|handler| {
+                            handler["command"]
+                                .as_str()
+                                .is_some_and(|command| command.contains(MANAGED_FLAG))
+                        })
+            })
+    })
+}
 
 pub(super) const EVENTS: [(&str, u32); 8] = [
     ("SessionStart", 10),
@@ -63,16 +86,32 @@ pub(crate) fn keeps_native_memory(settings: &Path) -> bool {
 }
 
 /// Repairs older managed installs without rewriting other hook settings or MCP registrations.
-pub(crate) fn repair_save_matcher(settings: &Path) -> R<bool> {
+pub(crate) fn repair_save_matcher(settings: &Path, home: &Path, config: &Path) -> R<bool> {
+    let restore = |text: &str, path: &[&str]| {
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let ctx = Ctx {
+            agent: "claude",
+            remove: false,
+            exe: &exe.to_string_lossy(),
+            config,
+            home: home.to_path_buf(),
+            keep_native_memory: keeps_native_memory(settings),
+            gateway: false,
+        };
+        let timeout = EVENTS
+            .iter()
+            .find(|(event, _)| *event == "PreToolUse")
+            .unwrap()
+            .1;
+        jsonc::push(text, path, &pre_tool_hook(&ctx, timeout))
+    };
     let mut changed = false;
     let after = edit_json(settings, |text, root| {
         let path = ["hooks", "PreToolUse"];
-        let Some(groups) = root
+        let groups = root
             .get("hooks")
             .and_then(|hooks| hooks["PreToolUse"].as_array())
-        else {
-            return Ok(text.to_owned());
-        };
+            .map_or(&[][..], Vec::as_slice);
         let managed = |handler: &&Value| {
             handler["command"]
                 .as_str()
@@ -96,10 +135,10 @@ pub(crate) fn repair_save_matcher(settings: &Path) -> R<bool> {
             }
             older = Some((index, matcher, ours, handlers.len()));
         }
-        let Some((index, matcher, ours, count)) = older else {
-            return Ok(text.to_owned());
-        };
         changed = true;
+        let Some((index, matcher, ours, count)) = older else {
+            return restore(text, &path);
+        };
         if ours.len() == count {
             jsonc::put(
                 text,

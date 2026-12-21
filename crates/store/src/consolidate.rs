@@ -3,7 +3,9 @@ use crate::memory::{MEMORY_SELECT_WITH_DETAIL, SaveSource, memory_from_row, visi
 use crate::{Result, Store};
 use cairn_core::capture::WorkContext;
 use cairn_core::memory::{Memory, Relation, SaveInput, Scope};
-use cairn_core::process::consolidate::{Band, CANDIDATES, SUPERSEDE_AT, Side, band, guard};
+use cairn_core::process::consolidate::{
+    Band, CANDIDATES, SUPERSEDE_AT, Side, band, duplicate_claim, guard, opposite_polarity,
+};
 use cairn_core::process::{NewMemory, Origin};
 use sqlx::{PgConnection, Row};
 
@@ -195,6 +197,11 @@ impl Store {
             return Ok(out);
         }
         let vector: String = subject.try_get("embedding")?;
+        let claim = format!(
+            "{} {}",
+            subject.try_get::<&str, _>("title")?,
+            subject.try_get::<&str, _>("summary")?
+        );
         // The cohort is materialised before the distance sort, so no hnsw scan can cut the
         // window to other people's nearest vectors first.
         let neighbours = sqlx::query(
@@ -224,7 +231,16 @@ impl Store {
         for row in neighbours {
             let neighbour: String = row.try_get("memory_id")?;
             let cosine = row.try_get::<f64, _>("cosine")? as f32;
-            if band(cosine).is_none() {
+            if band(cosine).is_none()
+                || opposite_polarity(
+                    &claim,
+                    &format!(
+                        "{} {}",
+                        row.try_get::<&str, _>("title")?,
+                        row.try_get::<&str, _>("summary")?
+                    ),
+                )
+            {
                 continue;
             }
             if declared_contradiction(&mut tx, memory_id, &neighbour).await? {
@@ -294,35 +310,25 @@ impl Store {
                 .await?;
         // The same shape as the retrieval vector channel (a materialised CTE ordered by a bound
         // vector, with iterative scan on) so the filters never run over the index's first hits only.
-        let twin_id: Option<String> = sqlx::query_scalar(&format!(
+        let twins = sqlx::query(&format!(
             "WITH c AS MATERIALIZED (
                  SELECT m.memory_id, m.embedding <=> $1::vector AS dist
                    FROM memories m
                   WHERE m.embedding IS NOT NULL AND m.scope = 'project' AND m.project_id <> $2
                     AND m.kind = $3 AND m.status = 'active' AND m.stale_cause IS NULL AND m.origin = 'agent' AND m.rank <> 'candidate' AND {active}
                   ORDER BY m.embedding <=> $1::vector LIMIT 5)
-             SELECT memory_id FROM c WHERE 1 - dist >= $4 ORDER BY dist, memory_id LIMIT 1"
+             {MEMORY_SELECT_WITH_DETAIL} JOIN c ON c.memory_id = m.memory_id
+              WHERE 1 - c.dist >= $4 ORDER BY c.dist, m.memory_id"
         ))
         .bind(&vector)
         .bind(&project)
         .bind(source.kind.as_str())
         .bind(f64::from(PROMOTE_AT))
-        .fetch_optional(&mut *lock)
+        .fetch_all(&mut *lock)
         .await?;
-        let Some(twin_id) = twin_id else {
+        if twins.is_empty() {
             return Ok(None);
-        };
-        // Only a memory with a twin takes the lock, and only against promotions of its own kind.
-        lock_promotion(&mut lock, source.kind.as_str()).await?;
-        crate::project::lock_memory_projects(&mut lock, &[memory_id, &twin_id]).await?;
-        let twin = memory_from_row(
-            &sqlx::query(&format!(
-                "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id = $1"
-            ))
-            .bind(&twin_id)
-            .fetch_one(&mut *lock)
-            .await?,
-        )?;
+        }
         let rows: Vec<(String, String)> = sqlx::query_as("SELECT name, repository FROM projects")
             .fetch_all(&mut *lock)
             .await?;
@@ -333,18 +339,35 @@ impl Store {
                 names.push(rest.to_owned());
             }
         }
-        let published = newer(&source, &twin);
-        let text = format!(
-            "{}\n{}\n{}\n{}\n{}",
-            published.title,
-            published.summary,
-            published.reason,
-            published.detail,
-            published.fields.text()
-        );
-        if cairn_core::memory::kind::library_guard(&text, &names).is_err() {
-            return Ok(None);
+        let claim = format!("{} {}", source.title, source.summary);
+        let mut chosen = None;
+        for row in twins {
+            let twin = memory_from_row(&row)?;
+            if !duplicate_claim(&claim, &format!("{} {}", twin.title, twin.summary))
+                || declared_contradiction(&mut lock, &source.id, &twin.id).await?
+            {
+                continue;
+            }
+            let published = newer(&source, &twin);
+            let text = format!(
+                "{}\n{}\n{}\n{}\n{}",
+                published.title,
+                published.summary,
+                published.reason,
+                published.detail,
+                published.fields.text()
+            );
+            if cairn_core::memory::kind::library_guard(&text, &names).is_ok() {
+                chosen = Some(twin);
+                break;
+            }
         }
+        let Some(twin) = chosen else {
+            return Ok(None);
+        };
+        // Only a memory with an eligible twin takes the lock for promotions of its own kind.
+        lock_promotion(&mut lock, source.kind.as_str()).await?;
+        crate::project::lock_memory_projects(&mut lock, &[memory_id, &twin.id]).await?;
         // An existing copy (live or withdrawn) is reused: first the one already linked to either
         // source (it may not be embedded yet), then the nearest embedded one.
         let existing: Option<String> = sqlx::query_scalar(

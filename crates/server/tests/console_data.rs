@@ -1207,3 +1207,109 @@ async fn saves_keep_request_provenance_on_a_shared_device() {
     }
     app.finish().await;
 }
+
+#[tokio::test]
+async fn held_trust_filters_agree_with_display_before_pagination_and_after_acceptance() {
+    let Some(app) = App::new().await else { return };
+    let owner = app.admin("held-trust").await;
+    let device = app.device(&owner, "held-trust-device").await;
+    let project = app
+        .project(&device, "https://example.test/e2e/held-trust")
+        .await;
+    let base = format!("console/memories?project_id={project}&page_size=25");
+    let cursor_base = format!("memories?project_id={project}&limit=1");
+    let mut held_ids = Vec::new();
+    for index in 0..26 {
+        let mut note = rule(&format!("Inspect quasar relay fuse {index}"));
+        note["hold"] = json!(true);
+        note["scope"] = json!("project");
+        note["context"] = json!({"project_id": project});
+        let receipt = app.post("remember", note, &device).await;
+        assert_eq!(receipt["status"], "held", "{receipt}");
+        held_ids.push(receipt["id"].as_str().unwrap().to_owned());
+    }
+    let normal = &held_ids[0];
+    let candidate = held_ids.last().unwrap();
+    sqlx::query("UPDATE memories SET rank = 'candidate' WHERE memory_id = $1")
+        .bind(candidate)
+        .execute(app.db.store.pool())
+        .await
+        .unwrap();
+    let rank: String = sqlx::query_scalar("SELECT rank FROM memories WHERE memory_id = $1")
+        .bind(normal)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(rank, "normal");
+
+    let new = format!("{base}&status=held&trust=new");
+    let held_normal = format!("{base}&status=held&trust=normal");
+    let first = app.get(&new, &owner).await;
+    assert_eq!(first["total"], 26, "{first}");
+    assert_eq!(first["items"].as_array().unwrap().len(), 25);
+    assert_eq!(first["items"][0]["id"], candidate.as_str());
+    assert!(
+        first["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["trust_level"] == "new")
+    );
+    let last = app.get(&format!("{new}&page=2"), &owner).await;
+    assert_eq!(last["total"], 26);
+    assert_eq!(last["page"], 2);
+    assert_eq!(ids(&last["items"]), [normal.as_str()]);
+    assert_eq!(app.get(&held_normal, &owner).await["total"], 0);
+
+    let cursor_new = format!("{cursor_base}&status=held&trust=new");
+    let (status, headers, bytes) = app
+        .send_raw("GET", &cursor_new, Value::Null, Some(&owner), &[])
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        ids(&serde_json::from_slice(&bytes).unwrap()),
+        [candidate.as_str()]
+    );
+    let cursor = headers["x-next-cursor"].to_str().unwrap();
+    let encoded = cursor
+        .replace('+', "%2B")
+        .replace('|', "%7C")
+        .replace(' ', "%20");
+    assert_eq!(
+        ids(&app
+            .get(&format!("{cursor_new}&cursor={encoded}"), &owner)
+            .await),
+        [held_ids[24].as_str()]
+    );
+    assert!(
+        ids(&app
+            .get(&format!("{cursor_base}&status=held&trust=normal"), &owner)
+            .await)
+        .is_empty()
+    );
+
+    for id in [normal, candidate] {
+        app.post(&format!("memories/{id}/accept"), json!({}), &owner)
+            .await;
+    }
+    assert_eq!(app.get(&new, &owner).await["total"], 24);
+    assert_eq!(app.get(&held_normal, &owner).await["total"], 0);
+    for (trust, id) in [("normal", normal), ("new", candidate)] {
+        let active = app
+            .get(&format!("{base}&status=active&trust={trust}"), &owner)
+            .await;
+        assert_eq!(active["total"], 1);
+        assert_eq!(ids(&active["items"]), [id.as_str()]);
+        assert_eq!(active["items"][0]["trust_level"], trust);
+        assert_eq!(
+            ids(&app
+                .get(
+                    &format!("{cursor_base}&status=active&trust={trust}"),
+                    &owner
+                )
+                .await),
+            [id.as_str()]
+        );
+    }
+    app.finish().await;
+}

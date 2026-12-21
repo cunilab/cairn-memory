@@ -3,24 +3,15 @@ import assert from "node:assert/strict";
 import { pinFitText } from "./pin-summary.ts";
 
 describe("pinFitText", () => {
-  it("hides fit summary when no active pins exist", () => {
-    assert.deepEqual(pinFitText({ shown: 0, total: 0, not_shown: 0 }), {
-      fit: null,
-      overflow: null,
-    });
+  it("names the Always counts when no pins are shown", () => {
+    assert.equal(pinFitText({ shown: 0, not_shown: 0 }), "Always · 0 shown, 0 omitted");
   });
 
   it("reports how many pins fit without overflow when all fit", () => {
-    assert.deepEqual(pinFitText({ shown: 4, total: 4, not_shown: 0 }), {
-      fit: "4 of 4 pins fit in the brief",
-      overflow: null,
-    });
+    assert.equal(pinFitText({ shown: 4, not_shown: 0 }), "Always · 4 shown, 0 omitted");
   });
 
-  it("reports overflow count when pins exceed L0 room", () => {
-    assert.deepEqual(pinFitText({ shown: 4, total: 7, not_shown: 3 }), {
-      fit: "4 of 7 pins fit in the brief",
-      overflow: "3 more pinned not shown",
-    });
+  it("reports omitted pins when they exceed capacity", () => {
+    assert.equal(pinFitText({ shown: 4, not_shown: 3 }), "Always · 4 shown, 3 omitted");
   });
 });

@@ -121,7 +121,11 @@ fn find_root_walks_up_without_git() {
     let _ = fs::remove_dir_all(&root);
     let nested = root.join("src/deep");
     fs::create_dir_all(&nested).unwrap();
-    assert_eq!(find_root(&nested), None, "no project file");
+    assert_eq!(
+        find_root(&nested),
+        find_root(&root),
+        "no project file inside the test root"
+    );
     fs::create_dir_all(root.join(".cairn")).unwrap();
     fs::write(
         root.join(FILE),

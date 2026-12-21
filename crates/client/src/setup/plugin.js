@@ -64,10 +64,17 @@ function runHook(payload) {
     const timer = setTimeout(() => { child.kill(); resolve("") }, payload.hook_event_name === "PreToolUse" ? 2500 : 4000)
     child.stdout.on("data", (chunk) => { out += chunk })
     child.on("error", () => { clearTimeout(timer); resolve("") })
-    child.on("close", () => {
+    child.on("close", (code) => {
       clearTimeout(timer)
+      if (code !== 0) return resolve("")
       try {
         const parsed = JSON.parse(out)
+        const decision = parsed?.hookSpecificOutput
+        if (payload.hook_event_name === "PreToolUse" && decision?.hookEventName === "PreToolUse"
+            && decision.permissionDecision === "deny" && typeof decision.permissionDecisionReason === "string"
+            && decision.permissionDecisionReason.trim()) {
+          return resolve({ deny: decision.permissionDecisionReason })
+        }
         const text = parsed?.decision === "block" && payload.hook_event_name === "Stop"
           ? parsed.reason
           : parsed?.hookSpecificOutput?.additionalContext
@@ -172,12 +179,13 @@ export default {
     }
     if (ctx.tool && typeof ctx.tool.hook === "function") {
       const toolHook = (hookEvent) => async (event) => {
+        let denial
         try {
           const name = event && (event.tool || event.name || "")
           if (hookEvent === "PreToolUse" && !["bash", "shell"].includes(name.toLowerCase())) return
           const sessionID = event && (event.sessionID || event.sessionId)
           const directory = await directoryFor(ctx, sessionID)
-          if (!directory || ignored(directory)) return
+          if (!directory || (hookEvent === "PostToolUse" && ignored(directory))) return
           const input = structuredInput(event && (event.input || event.args || event.tool_input))
           const payload = { hook_event_name: hookEvent, session_id: sessionID, cwd: directory, tool_name: name, tool_input: input }
           if (hookEvent === "PostToolUse") {
@@ -190,12 +198,17 @@ export default {
               }
               const result = event.output || event.result || event.tool_response
               payload.tool_response = result?.isError ? result : (result?.structuredContent || result?.output || result)
+            } else if (name === "question") {
+              payload.tool_response = { answers: (event.result || event.output)?.metadata?.answers }
             } else {
               payload.tool_response = structuredResponse(event)
             }
           }
-          queue(sessionID, await runHook(payload))
+          const result = await runHook(payload)
+          if (typeof result === "string") queue(sessionID, result)
+          else denial = result.deny
         } catch (error) {}
+        if (denial) throw new Error(denial)
       }
       try { await ctx.tool.hook("execute.before", toolHook("PreToolUse")) } catch (error) {}
       try { await ctx.tool.hook("execute.after", toolHook("PostToolUse")) } catch (error) {}

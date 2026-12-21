@@ -44,6 +44,157 @@ fn statuses(body: &Value) -> Vec<&str> {
 }
 
 #[tokio::test]
+async fn remember_accepts_lunas_empty_consequences_and_deduplicates_with_absent_fields() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("luna-shape").await;
+    let device = app.device(&admin, "writer").await;
+    let repo = "example.test/e2e/codex-021-021-normal";
+    let project = app.project(&device, repo).await;
+    // Captured synthetic Luna save from batch 4, with the fixture project's ID.
+    let mut body = json!({
+        "kind": "decision",
+        "scope": "project",
+        "title": "Beacon register for codex-021-021-normal",
+        "summary": "Verify all color markers before counting the miniature harbor beacons.",
+        "reason": "Synthetic batch four mixed-version fixture.",
+        "fields": {
+            "context": "Synthetic batch four mixed-version fixture.",
+            "alternatives": [],
+            "consequences": []
+        },
+        "context": {"branch": "main", "project_id": project, "repository": repo, "worktree": "wt-e1ce8bba6a3fb1ef"},
+        "session_id": "01a28c09-2387-7273-9892-9713923fc5b0"
+    });
+    let saved = app.post("remember", body.clone(), &device).await;
+    assert_eq!(saved["deduplicated"], false);
+    body["fields"] = json!({"context": "Synthetic batch four mixed-version fixture."});
+    let repeat = app.post("remember", body.clone(), &device).await;
+    assert_eq!(repeat["id"], saved["id"]);
+    assert_eq!(repeat["deduplicated"], true);
+    let stored = app
+        .post(
+            "get",
+            json!({"ids": [saved["id"]], "detail": true}),
+            &device,
+        )
+        .await;
+    assert_eq!(stored["memories"][0]["fields"], body["fields"]);
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn remember_normalizes_optional_fields_before_validation_and_identity() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("save-shape").await;
+    let device = app.device(&admin, "writer").await;
+    let project = app.project(&device, "example.test/e2e/save-shape").await;
+    let context = json!({"project_id": project});
+    for (kind, raw, canonical) in [
+        (
+            "decision",
+            json!({"context": ["first", "second"], "consequences": ["third", "fourth"], "alternatives": " \t"}),
+            json!({"context": "first; second", "consequences": "third; fourth"}),
+        ),
+        (
+            "rule",
+            json!({"exceptions": ["first", "second"]}),
+            json!({"exceptions": "first; second"}),
+        ),
+        (
+            "gotcha",
+            json!({"symptom": ["first", "second"], "cause": ["third"], "fix": ["fourth", "fifth"]}),
+            json!({"symptom": "first; second", "cause": "third", "fix": "fourth; fifth"}),
+        ),
+        (
+            "procedure",
+            json!({"steps": "", "when": ["first", "second"]}),
+            json!({"when": "first; second"}),
+        ),
+        (
+            "fact",
+            json!({"source": ["first", "second"]}),
+            json!({"source": "first; second"}),
+        ),
+    ] {
+        let mut item = note(
+            kind,
+            &format!("Fixture for {kind} fields"),
+            "This example covers the text fields of an explicit save.",
+        );
+        item["scope"] = json!("project");
+        item["fields"] = raw;
+        let batch = app
+            .post(
+                "remember",
+                json!({"items": [item], "context": context}),
+                &device,
+            )
+            .await;
+        assert_eq!(statuses(&batch), ["saved"], "{batch}");
+        let stored = app
+            .post(
+                "get",
+                json!({"ids": [batch["results"][0]["id"]], "detail": true}),
+                &device,
+            )
+            .await;
+        assert_eq!(stored["memories"][0]["fields"], canonical);
+        item["fields"] = canonical;
+        let repeat = app
+            .post(
+                "remember",
+                json!({"items": [item], "context": context}),
+                &device,
+            )
+            .await;
+        assert_eq!(statuses(&repeat), ["duplicate"], "{repeat}");
+        assert_eq!(repeat["results"][0]["id"], batch["results"][0]["id"]);
+    }
+
+    let mut invalid = note(
+        "decision",
+        "Invalid shape fixture",
+        "This example exercises the boundary of field tolerance.",
+    );
+    invalid["context"] = context;
+    for (fields, message) in [
+        (
+            json!({"consequences": ["text", 1]}),
+            "consequences must be text",
+        ),
+        (
+            json!({"consequences": ["text", ["nested"]]}),
+            "consequences must be text",
+        ),
+        (json!({"consequences": null}), "consequences must be text"),
+        (
+            json!({"alternatives": "text"}),
+            "alternatives must be a list of texts",
+        ),
+        (
+            json!({"unknown": []}),
+            "\"unknown\" is not a decision field",
+        ),
+        (
+            json!({"consequences": ["x".repeat(499), "x".repeat(500)]}),
+            "fields.consequences is 1001 characters, limit 1000: cut 1",
+        ),
+        (
+            json!({"context": ["🪨".repeat(600)], "consequences": ["🪨".repeat(600)]}),
+            "fields must be at most 4096 bytes",
+        ),
+    ] {
+        invalid["fields"] = fields;
+        let (status, body) = app
+            .send("POST", "remember", invalid.clone(), Some(&device))
+            .await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body["error"].as_str().unwrap().contains(message), "{body}");
+    }
+    app.finish().await;
+}
+
+#[tokio::test]
 async fn batch_get_includes_detail_and_counts_each_accessible_id_once() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("batch-get").await;
@@ -747,8 +898,8 @@ async fn advice_hints_stay_in_the_reply_and_do_not_hide_the_note() {
 
 /// `applies_when` adds no entity: a selector the note's own text and evidence never answer is never pushed.
 #[tokio::test]
-async fn an_applies_when_with_no_matching_entity_says_so_and_a_library_save_says_it_is_not_pushed()
-{
+async fn an_applies_when_with_no_matching_entity_says_so_and_a_library_save_says_it_is_found_by_search()
+ {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("trap").await;
     let device = app.device(&admin, "trap-laptop").await;
@@ -813,9 +964,27 @@ async fn an_applies_when_with_no_matching_entity_says_so_and_a_library_save_says
         .await;
     assert_eq!(
         library["hints"].as_array().unwrap().last().unwrap(),
-        "Not shown automatically: a Library entry is found by search, never pushed."
+        "Not shown automatically: a Library entry is found by search."
     );
     assert_eq!(rank_of(&app, &library).await, "candidate");
+
+    let rule = app
+        .post(
+            "remember",
+            json!({
+                "kind": "rule",
+                "scope": "global",
+                "title": "Cap every retry loop",
+                "summary": "Cap retries and add a backoff before calling a service again.",
+                "reason": "A loop without a cap took down a service.",
+            }),
+            &device,
+        )
+        .await;
+    assert_eq!(
+        rule["hints"].as_array().unwrap().last().unwrap(),
+        "Not shown automatically: a Library rule can arrive as a new-rule or command card once it leaves candidate rank; other Library entries are found by search."
+    );
     app.finish().await;
 }
 
@@ -854,7 +1023,7 @@ async fn a_repeated_save_says_when_the_note_is_not_shown_automatically() {
     assert_eq!(again["deduplicated"], true, "{again}");
     assert_eq!(
         last_hint(&again),
-        "Not shown automatically: a Library entry is found by search, never pushed."
+        "Not shown automatically: a Library entry is found by search."
     );
 
     // A group chat save in the project.
