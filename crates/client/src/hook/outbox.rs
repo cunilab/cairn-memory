@@ -76,12 +76,14 @@ fn now_nanos() -> u64 {
         .ok()
         .and_then(|elapsed| u64::try_from(elapsed.as_nanos()).ok())
         .unwrap_or(0);
-    let mut next = wall;
-    let _ = LAST.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
-        next = wall.max(last + 1);
-        Some(next)
-    });
-    next
+    let mut last = LAST.load(Ordering::SeqCst);
+    loop {
+        let next = wall.max(last + 1);
+        match LAST.compare_exchange_weak(last, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return next,
+            Err(seen) => last = seen,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
