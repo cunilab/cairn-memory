@@ -72,6 +72,8 @@ pub enum BriefFrom {
     /// A hook asking again for a first brief that may not have reached its session: a compact
     /// brief that leaves out the cards MCP delivered.
     HookRetry,
+    OrderedHook,
+    OrderedHookRetry,
 }
 
 /// A candidate with the inputs of the relevance gate.
@@ -1327,7 +1329,9 @@ impl Store {
         };
         let mut tx = self.pool.begin().await?;
         let shown = already_shown(&mut tx, person_id, session_id).await?.ids;
-        if let Some(session_id) = session_id {
+        if !matches!(from, BriefFrom::OrderedHook | BriefFrom::OrderedHookRetry)
+            && let Some(session_id) = session_id
+        {
             sqlx::query(
                 // Ten seconds back: a rule whose save began before this brief and committed after
                 // its query has an older `created_at`. The session ledger drops any repeat.
@@ -1341,7 +1345,7 @@ impl Store {
         }
         // A retried first brief repeats what hooks reserved but never showed, not what MCP delivered.
         let delivered_by_mcp: Vec<String> = match session_id {
-            Some(id) if from == BriefFrom::HookRetry => {
+            Some(id) if matches!(from, BriefFrom::HookRetry | BriefFrom::OrderedHookRetry) => {
                 sqlx::query_scalar(
                     "SELECT memory_id FROM session_shown
                       WHERE person_id = $1 AND session_id = $2 AND source = 'brief_mcp'",

@@ -7,6 +7,7 @@ mod console;
 mod device;
 mod fixes;
 mod health;
+mod hook_events;
 mod instructions;
 mod memory;
 mod project;
@@ -123,6 +124,32 @@ pub fn router() -> Router<AppState> {
         )
         // capture
         .route("/cairn-memory/observe", post(capture::observe))
+        .route(
+            "/cairn-memory/hook-events",
+            post(hook_events::apply).layer(DefaultBodyLimit::max(hook_events::MAX_BYTES)),
+        )
+        .route("/cairn-memory/hook-events/ack", post(hook_events::ack))
+        .route(
+            "/cairn-memory/hook-events/reconcile-legacy",
+            post(hook_events::reconcile),
+        )
+        .route(
+            "/cairn-memory/hook-writer/discover",
+            post(hook_events::discover),
+        )
+        .route(
+            "/cairn-memory/hook-writer/enroll",
+            post(hook_events::enroll),
+        )
+        .route("/cairn-memory/hook-writer/claim", post(hook_events::claim))
+        .route(
+            "/cairn-memory/hook-writer/rebind",
+            post(hook_events::rebind),
+        )
+        .route(
+            "/cairn-memory/hook-writer/recover-installation",
+            post(hook_events::recover_installation),
+        )
         .route("/cairn-memory/session/lookup", post(capture::lookup))
         .route("/cairn-memory/session/end", post(capture::end))
         .route(

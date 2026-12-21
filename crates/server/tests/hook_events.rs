@@ -1,0 +1,683 @@
+mod common;
+
+use common::App;
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+const PROOF: &str = "test-installation-proof-01-test-installation-proof-01";
+
+fn input(session: &str, event: &str, content: &str) -> Value {
+    json!({"session_id": session, "event_id": event, "kind": "prompt", "content": content})
+}
+
+fn entry(sequence: i64, transport: &str, kind: &str, body: Value) -> Value {
+    json!({
+        "sequence": sequence, "transport_id": transport,
+        "entry": {"version": 1, "kind": kind, "body": body}
+    })
+}
+
+fn capture(sequence: i64, session: &str, event: &str) -> Value {
+    entry(sequence, event, "capture", input(session, event, event))
+}
+
+async fn claim(app: &App, token: &str, session: &str) -> Value {
+    app.post(
+        "hook-writer/claim",
+        json!({"session_id": session, "installation_proof": PROOF}),
+        token,
+    )
+    .await["writer_epoch"]
+        .clone()
+}
+
+async fn apply(app: &App, token: &str, session: &str, epoch: &Value, entries: Vec<Value>) -> Value {
+    app.post(
+        "hook-events",
+        json!({
+            "session_id": session, "writer_epoch": epoch, "installation_proof": PROOF,
+            "entries": entries
+        }),
+        token,
+    )
+    .await
+}
+
+async fn writer(app: &App, token: &str, session: &str) -> Value {
+    app.post(
+        "hook-writer/enroll",
+        json!({"installation_proof": PROOF}),
+        token,
+    )
+    .await;
+    claim(app, token, session).await
+}
+
+#[tokio::test]
+async fn framing_gaps_conflicts_and_independent_prefixes() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let a = writer(&app, &device, "a").await;
+    let b = claim(&app, &device, "b").await;
+
+    let bad_frame = app
+        .send(
+            "POST",
+            "hook-events",
+            json!({
+                "session_id": "a", "writer_epoch": a, "installation_proof": PROOF,
+                "entries": [capture(1, "a", "a1"), capture(3, "a", "a3")]
+            }),
+            Some(&device),
+        )
+        .await;
+    assert_eq!(bad_frame.0, 400, "{bad_frame:?}");
+    let gap = apply(&app, &device, "a", &a, vec![capture(2, "a", "a2")]).await;
+    assert_eq!(gap["committed_through"], 0);
+    assert_eq!(gap["blocked"]["reason"], "sequence_gap");
+
+    let invalid = apply(
+        &app,
+        &device,
+        "a",
+        &a,
+        vec![
+            capture(1, "a", "a1"),
+            capture(2, "b", "wrong-session"),
+            capture(3, "a", "a3"),
+        ],
+    )
+    .await;
+    assert_eq!(invalid["committed_through"], 1);
+    assert_eq!(invalid["blocked"]["sequence"], 2);
+    assert_eq!(invalid["blocked"]["reason"], "invalid_entry");
+    assert_eq!(
+        apply(&app, &device, "b", &b, vec![capture(1, "b", "b1")]).await["committed_through"],
+        1
+    );
+    let again = apply(
+        &app,
+        &device,
+        "a",
+        &a,
+        vec![capture(1, "a", "a1"), capture(2, "a", "a2")],
+    )
+    .await;
+    assert_eq!(again["committed_through"], 2);
+    assert_eq!(again["outcomes"][0], invalid["outcomes"][0]);
+    let pool = app.db.store.pool();
+    let mut occupied = Vec::new();
+    for _ in 1..pool.options().get_max_connections() {
+        occupied.push(pool.acquire().await.unwrap());
+    }
+    let mut duplicate = capture(3, "a", "business-copy");
+    duplicate["entry"]["body"]["content"] = json!("a1");
+    let one_connection = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        apply(&app, &device, "a", &a, vec![duplicate]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(one_connection["outcomes"][0]["result"], "duplicate");
+    drop(occupied);
+
+    assert_eq!(
+        apply(&app, &device, "a", &a, vec![capture(1, "a", "different")]).await["blocked"]["reason"],
+        "identity_conflict"
+    );
+    let mut reused = capture(4, "a", "a4");
+    reused["transport_id"] = json!("a1");
+    assert_eq!(
+        apply(&app, &device, "a", &a, vec![reused]).await["blocked"]["reason"],
+        "identity_conflict"
+    );
+
+    let ack = app
+        .post(
+            "hook-events/ack",
+            json!({
+                "session_id": "a", "writer_epoch": a, "installation_proof": PROOF, "through": 2
+            }),
+            &device,
+        )
+        .await;
+    assert_eq!(ack["compacted_through"], 2);
+    let exact = apply(&app, &device, "a", &a, vec![capture(1, "a", "a1")]).await;
+    assert_eq!(exact["outcomes"][0]["result"], "captured");
+    assert_eq!(exact["outcomes"][0]["generation"], 1);
+    assert_eq!(exact["committed_through"], 3);
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn close_for_swept_run_does_not_close_a_resumed_run() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let epoch = writer(&app, &device, "s").await;
+    let pool = app.db.store.pool();
+    apply(&app, &device, "s", &epoch, vec![capture(1, "s", "first")]).await;
+    sqlx::query("UPDATE observations SET captured_at = now() - interval '47 hours'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(app.db.store.sweep().await.unwrap().sessions_closed, 1);
+    let swept: String = sqlx::query_scalar("SELECT ended_at::text FROM sessions")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let close = |sequence, transport| {
+        entry(
+            sequence,
+            transport,
+            "close",
+            json!({
+                "session_id": "s", "generation": 1, "close_id": "close-one", "nudge_asked": true
+            }),
+        )
+    };
+    let ended = apply(&app, &device, "s", &epoch, vec![close(2, "close-first")]).await;
+    assert_eq!(ended["outcomes"][0]["result"], "closed");
+    assert_eq!(
+        sqlx::query_as::<_, (String, bool)>("SELECT ended_at::text, nudge_asked FROM sessions")
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        (swept, true)
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM jobs WHERE kind = 'distill'")
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        1
+    );
+    let reopened = apply(&app, &device, "s", &epoch, vec![capture(3, "s", "resumed")]).await;
+    assert_eq!(reopened["outcomes"][0]["generation"], 2);
+    let repeat = apply(
+        &app,
+        &device,
+        "s",
+        &epoch,
+        vec![
+            close(2, "close-first"),
+            capture(3, "s", "resumed"),
+            close(4, "close-again"),
+        ],
+    )
+    .await;
+    assert_eq!(repeat["committed_through"], 4);
+    assert_eq!(repeat["outcomes"][2]["result"], "no_op");
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT ended_at IS NULL FROM sessions")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    );
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn scope_and_legacy_fences_apply_before_retry() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let alternate = app.device(&web, "alternate").await;
+    let stranger = app.member(&web, "stranger").await;
+    let stranger = app.device(&stranger, "stranger").await;
+    let session = "hchat_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let chat = json!({
+        "platform": "matrix", "kind": "group", "chat_id_hash": "a".repeat(64), "thread_id_hash": "b".repeat(64)
+    });
+    app.post(
+        "hook-writer/enroll",
+        json!({"installation_proof": PROOF}),
+        &device,
+    )
+    .await;
+    let epoch = app
+        .post(
+            "hook-writer/claim",
+            json!({
+                "session_id": session, "installation_proof": PROOF, "context": {"chat": chat}
+            }),
+            &device,
+        )
+        .await["writer_epoch"]
+        .clone();
+    let mut event = capture(1, session, "chat");
+    event["entry"]["body"]["context"]["chat"] = chat;
+    let accepted = apply(&app, &device, session, &epoch, vec![event.clone()]).await;
+    assert_eq!(accepted["committed_through"], 1, "{accepted}");
+    for key in ["chat_id_hash", "thread_id_hash"] {
+        let mut wrong = event.clone();
+        wrong["entry"]["body"]["context"]["chat"][key] = json!("c".repeat(64));
+        let result = apply(&app, &device, session, &epoch, vec![wrong]).await;
+        assert_eq!(result["blocked"]["reason"], "scope_denied", "{result}");
+        assert_eq!(result["outcomes"], json!([]));
+    }
+    assert_eq!(app.send("POST", "hook-events", json!({
+        "session_id": session, "writer_epoch": epoch, "installation_proof": PROOF, "entries": [event]
+    }), Some(&stranger)).await.0, 401);
+    for token in [&web, &alternate] {
+        let end = app.send("POST", "session/end", json!({
+            "session_id": session, "chat": {"platform": "matrix", "kind": "group", "chat_id_hash": "a".repeat(64), "thread_id_hash": "b".repeat(64)}
+        }), Some(token)).await;
+        assert_eq!(
+            (end.0, &end.1["code"]),
+            (401, &json!("ordered_writer_required"))
+        );
+    }
+    let fenced = app
+        .send(
+            "POST",
+            "observe",
+            input("independent", "old", "old"),
+            Some(&device),
+        )
+        .await;
+    assert_eq!(
+        (fenced.0, &fenced.1["code"]),
+        (401, &json!("ordered_writer_required"))
+    );
+    app.post("observe", input("independent", "old", "old"), &alternate)
+        .await;
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn legacy_reconciliation_does_not_touch_or_recreate_the_observation() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let token = app.device(&web, "writer").await;
+    let body = input("s", "legacy", "original");
+    app.post("observe", body.clone(), &token).await;
+    app.post("session/end", json!({"session_id": "s"}), &token)
+        .await;
+    let epoch = writer(&app, &token, "s").await;
+    let request = |capture: Value| {
+        json!({
+            "session_id": "s", "writer_epoch": epoch, "installation_proof": PROOF, "capture": capture
+        })
+    };
+    let reconciled = app
+        .post(
+            "hook-events/reconcile-legacy",
+            request(body.clone()),
+            &token,
+        )
+        .await;
+    assert_eq!(reconciled["result"], "duplicate");
+    let ends_before: String =
+        sqlx::query_scalar("SELECT ended_at::text FROM sessions WHERE session_id = 's'")
+            .fetch_one(app.db.store.pool())
+            .await
+            .unwrap();
+    let contender_owner = app.member(&web, "project-owner").await;
+    let contender_device = app.device(&contender_owner, "project-owner").await;
+    let wanted = app
+        .project(&contender_device, "github.com/example/losing-project")
+        .await;
+    let contender = input("s", "loser", "same business event");
+    let normalized = cairn_core::capture::normalize_observation(
+        &serde_json::from_value(contender.clone()).unwrap(),
+    )
+    .unwrap();
+    let mut contender = entry(1, "loser", "capture", contender);
+    contender["entry"]["body"]["context"] = json!({"project_id": wanted, "branch": "loser"});
+    let pool = app.db.store.pool();
+    sqlx::raw_sql(
+        "CREATE FUNCTION pause_losing_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF NEW.event_id = 'loser' THEN PERFORM pg_advisory_xact_lock(41220009); END IF;
+           RETURN NEW;
+         END;
+         $$;
+         CREATE TRIGGER pause_losing_insert BEFORE INSERT ON observations
+           FOR EACH ROW EXECUTE FUNCTION pause_losing_insert();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut race = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(41220009)")
+        .execute(&mut *race)
+        .await
+        .unwrap();
+    let inject = async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let paused: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = 41220009 AND NOT granted)",
+                ).fetch_one(pool).await.unwrap();
+                if paused { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        sqlx::query(
+            "INSERT INTO observations (person_id,event_id,session_id,role,source,kind,content,content_hash,expires_at)
+             SELECT person_id,'winner','s','user','prompt','prompt',$1,$2,now()+interval '1 day'
+               FROM sessions WHERE session_id = 's'",
+        ).bind(&normalized.content).bind(&normalized.content_hash).execute(&mut *race).await.unwrap();
+        race.commit().await.unwrap();
+    };
+    let (applied, ()) = tokio::join!(apply(&app, &token, "s", &epoch, vec![contender]), inject);
+    assert_eq!(applied["outcomes"][0]["result"], "duplicate", "{applied}");
+    assert_eq!(sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+        "SELECT ended_at::text, project_id, context->>'branch' FROM sessions WHERE session_id = 's'",
+    ).fetch_one(pool).await.unwrap(), (ends_before, None, None));
+    let member: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_members m JOIN devices d USING (person_id) WHERE d.name = 'writer' AND m.project_id = $1)")
+        .bind(wanted).fetch_one(pool).await.unwrap();
+    assert!(!member);
+
+    let pool = app.db.store.pool();
+    let mut cleanup = pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM observations WHERE event_id IN ('legacy', 'winner')")
+        .execute(&mut *cleanup)
+        .await
+        .unwrap();
+    let reconcile = app.post("hook-events/reconcile-legacy", request(body), &token);
+    let (_, result) = tokio::join!(cleanup.commit(), reconcile);
+    assert_eq!(result["result"], "unknown");
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT ended_at IS NOT NULL FROM sessions")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM observations")
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        0
+    );
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn ordered_brief_cursor_survives_a_delayed_reply_in_both_orders() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let token = app.device(&web, "writer").await;
+    let pool = app.db.store.pool();
+    for (session, brief_first) in [("brief-first", true), ("capture-first", false)] {
+        let epoch = writer(&app, &token, session).await;
+        let mut event = capture(1, session, session);
+        event["entry"]["body"]["callback_chain"] = json!("chain");
+        if !brief_first {
+            apply(&app, &token, session, &epoch, vec![event.clone()]).await;
+        }
+        let (committed, observed) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        let delayed = async {
+            let reply = app.post("session/brief", json!({
+                "session_id": session, "ordered": {"installation_proof": PROOF, "callback_chain": "chain"},
+                "recent_files": ["src/queue.rs", "token=abc123"], "context": {"branch": "main"}
+            }), &token).await;
+            committed.send(()).unwrap();
+            released.await.unwrap();
+            reply
+        };
+        let work = async {
+            observed.await.unwrap();
+            let row: Option<bool> = sqlx::query_scalar(
+                "SELECT rule_recall_after IS NOT NULL FROM sessions WHERE session_id = $1",
+            )
+            .bind(session)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+            if brief_first {
+                assert_eq!(
+                    row, None,
+                    "the brief must leave session creation to capture"
+                );
+                apply(&app, &token, session, &epoch, vec![event]).await;
+            } else {
+                assert_eq!(row, Some(true));
+            }
+            let (overlap, files): (f64, Value) = sqlx::query_as(
+                "SELECT extract(epoch FROM clock_timestamp() - rule_recall_after)::float8, context->'recent_files' FROM sessions WHERE session_id = $1"
+            ).bind(session).fetch_one(pool).await.unwrap();
+            assert!((10.0..15.0).contains(&overlap), "{overlap}");
+            assert_eq!(files[0], "src/queue.rs");
+            assert!(!files[1].as_str().unwrap().contains("abc123"));
+            let title = format!("A later eligible rule for {session}");
+            app.save(&token, json!({"kind": "rule", "title": title, "summary": "Use the later rule for this example", "reason": "Verifies first brief cursor"})).await;
+            let poll = app
+                .post(
+                    "session/new-rules",
+                    json!({"session_id": session, "context": {}}),
+                    &token,
+                )
+                .await;
+            assert!(poll["text"].as_str().unwrap().contains(&title), "{poll}");
+            release.send(()).unwrap();
+        };
+        let (reply, ()) = tokio::join!(delayed, work);
+        assert!(reply["run_observation"].is_object());
+    }
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn brief_only_stage_expires_only_in_sweep() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let token = app.device(&web, "writer").await;
+    let pool = app.db.store.pool();
+    for branch in ["main", "next"] {
+        app.post("session/brief", json!({
+            "session_id": "brief-only", "ordered": {"installation_proof": PROOF, "callback_chain": "chain"},
+            "context": {"branch": branch}, "recent_files": ["src/only.rs"]
+        }), &token).await;
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM sessions WHERE session_id = 'brief-only'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT context->>'branch' FROM hook_brief_stages WHERE session_id = 'brief-only'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        "next"
+    );
+    sqlx::query("UPDATE hook_brief_stages SET expires_at = now() - interval '1 minute' WHERE session_id = 'brief-only'")
+        .execute(pool).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM hook_brief_stages WHERE session_id = 'brief-only'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        1
+    );
+    app.db.store.sweep().await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM hook_brief_stages WHERE session_id = 'brief-only'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        0
+    );
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn concurrent_rebind_preserves_receipts_and_fences_the_old_writer() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let old = app.device(&web, "old").await;
+    let new = app.device(&web, "new").await;
+    let old_epoch = writer(&app, &old, "handoff").await;
+    let target = app
+        .post(
+            "hook-writer/enroll",
+            json!({"installation_proof": PROOF}),
+            &new,
+        )
+        .await;
+    let pool = app.db.store.pool();
+    let old_id: String = sqlx::query_scalar("SELECT device_id FROM devices WHERE name = 'old'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let first = apply(
+        &app,
+        &old,
+        "handoff",
+        &old_epoch,
+        vec![capture(1, "handoff", "first")],
+    )
+    .await;
+    let mut checked_out = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM devices WHERE device_id = $1 FOR UPDATE")
+        .bind(&old_id)
+        .execute(&mut *checked_out)
+        .await
+        .unwrap();
+    let transfer = json!({
+        "source_device_id": old_id, "destination_device_id": target["device_id"],
+        "destination_installation_epoch": target["installation_epoch"], "sessions": [{
+            "session_id": "handoff", "writer_epoch": old_epoch, "committed_through": 1
+        }]
+    });
+    let attempt = app.send(
+        "POST",
+        "hook-events",
+        json!({
+            "session_id": "handoff", "writer_epoch": old_epoch, "installation_proof": PROOF,
+            "entries": [capture(2, "handoff", "racing")]
+        }),
+        Some(&old),
+    );
+    let rebind = app.send("POST", "hook-writer/rebind", transfer, Some(&web));
+    let ((event_status, event), (rebind_status, moved), _) =
+        tokio::join!(attempt, rebind, checked_out.commit());
+    if rebind_status == 200 {
+        let epoch = &moved["streams"][0]["writer_epoch"];
+        assert_eq!(event_status, 401, "{event}");
+        let after = apply(
+            &app,
+            &new,
+            "handoff",
+            epoch,
+            vec![
+                capture(1, "handoff", "first"),
+                capture(2, "handoff", "second"),
+            ],
+        )
+        .await;
+        assert_eq!(after["outcomes"][0], first["outcomes"][0]);
+        assert_eq!(after["committed_through"], 2);
+    } else {
+        assert_eq!(rebind_status, 409, "{moved}");
+        assert_eq!(event_status, 200, "{event}");
+        assert_eq!(event["committed_through"], 2);
+    }
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn exact_close_receipts_survive_an_authorized_project_change() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let old_project = app.project(&device, "github.com/example/old").await;
+    let new_project = app.project(&device, "github.com/example/new").await;
+    let epoch = writer(&app, &device, "moved").await;
+    let mut first = capture(1, "moved", "before-move");
+    first["entry"]["body"]["context"]["project_id"] = json!(old_project);
+    let close = |sequence, transport| {
+        entry(
+            sequence,
+            transport,
+            "close",
+            json!({
+                "session_id": "moved", "generation": 1, "close_id": "close-before-move", "project_id": old_project
+            }),
+        )
+    };
+    let mut resumed = capture(3, "moved", "after-move");
+    resumed["entry"]["body"]["context"]["project_id"] = json!(new_project);
+    let original = apply(
+        &app,
+        &device,
+        "moved",
+        &epoch,
+        vec![first, close(2, "first-close"), resumed],
+    )
+    .await;
+    assert_eq!(original["committed_through"], 3, "{original}");
+    let retry = apply(
+        &app,
+        &device,
+        "moved",
+        &epoch,
+        vec![close(2, "first-close")],
+    )
+    .await;
+    assert_eq!(
+        retry["outcomes"],
+        json!([original["outcomes"][1]]),
+        "{retry}"
+    );
+    let repeated = apply(
+        &app,
+        &device,
+        "moved",
+        &epoch,
+        vec![close(4, "repeated-close")],
+    )
+    .await;
+    assert_eq!(repeated["outcomes"][0]["result"], "no_op", "{repeated}");
+    let wrong_scope = entry(
+        5,
+        "wrong-project",
+        "close",
+        json!({
+            "session_id": "moved", "generation": 2, "close_id": "old-scope-close", "project_id": old_project
+        }),
+    );
+    assert_eq!(
+        apply(&app, &device, "moved", &epoch, vec![wrong_scope]).await["blocked"]["reason"],
+        "scope_denied"
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT ended_at IS NULL FROM sessions WHERE session_id = 'moved'"
+        )
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap()
+    );
+    sqlx::query("DELETE FROM project_members WHERE project_id = $1")
+        .bind(&old_project)
+        .execute(app.db.store.pool())
+        .await
+        .unwrap();
+    let denied = apply(
+        &app,
+        &device,
+        "moved",
+        &epoch,
+        vec![close(2, "first-close")],
+    )
+    .await;
+    assert_eq!(denied["blocked"]["reason"], "scope_denied");
+    assert_eq!(denied["outcomes"], json!([]));
+    app.finish().await;
+}

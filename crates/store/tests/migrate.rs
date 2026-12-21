@@ -57,6 +57,7 @@ async fn migrate_twice_is_a_no_op() {
             "0039_session_rule_recall",
             "0040_active_rule_created_idx",
             "0041_session_runs",
+            "0042_hook_streams",
         ]
     );
     let tables: i64 = sqlx::query_scalar(
@@ -65,7 +66,7 @@ async fn migrate_twice_is_a_no_op() {
     .fetch_one(db.store.pool())
     .await
     .unwrap();
-    assert_eq!(tables, 29);
+    assert_eq!(tables, 32);
     // Everything lives in the test schema, nothing leaks into public.
     let public: i64 = sqlx::query_scalar("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('memories','accounts','jobs','session_shown','push_usage','skills','skill_versions','session_skill_shown')")
         .fetch_one(db.store.pool())
@@ -1075,6 +1076,7 @@ async fn fixes_migration_additive() {
     versions.push("0039_session_rule_recall".into());
     versions.push("0040_active_rule_created_idx".into());
     versions.push("0041_session_runs".into());
+    versions.push("0042_hook_streams".into());
 
     versions.sort();
     let after_versions: Vec<String> =

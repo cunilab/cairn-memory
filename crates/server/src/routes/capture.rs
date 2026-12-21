@@ -1,8 +1,9 @@
 use crate::AppState;
-use crate::auth::{Agent, Device, DeviceCaller};
+use crate::auth::{Agent, Caller, Device, DeviceCaller, token};
 use crate::error::ApiError;
 use axum::Json;
 use axum::extract::State;
+use axum::http::HeaderMap;
 use cairn_core::capture::{ChatContext, ObservationInput};
 use cairn_store::repo::RepoState;
 use serde::Deserialize;
@@ -21,6 +22,7 @@ pub struct SessionRef {
 pub async fn observe(
     state: State<AppState>,
     device: DeviceCaller,
+    headers: HeaderMap,
     Json(mut body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let object = body
@@ -41,41 +43,17 @@ pub async fn observe(
     {
         return Err(ApiError::invalid("invalid hook error class"));
     }
-    if let Some(depth) = depth {
-        state
-            .store
-            .record_hook_health(
-                &device.account.person_id,
-                &device.device_id,
-                class.as_deref(),
-                at,
-                depth,
-            )
-            .await?;
-    }
-    let input = serde_json::from_value(body)
+    let input: ObservationInput = serde_json::from_value(body)
         .map_err(|error| ApiError::invalid(format!("invalid capture: {error}")))?;
-    capture(state, device, input).await
-}
-
-/// `project_attachment.status` is `attached` when the capture names a project the person belongs
-/// to, `attached_by_repository` when the repository matches exactly one membership, else
-/// `personal`. The hook and the CLI print a warning for a broken file.
-async fn capture(
-    State(state): State<AppState>,
-    DeviceCaller { account, device_id }: DeviceCaller,
-    input: ObservationInput,
-) -> Result<Json<Value>, ApiError> {
-    let context = input.context.clone();
-    super::retrieve::validate_chat_session(&input.session_id, context.chat.as_ref())?;
-    let result = state
+    super::retrieve::validate_chat_session(&input.session_id, input.context.chat.as_ref())?;
+    let caller = super::hook_events::writer(&device, &headers)?;
+    let (result, resolution) = state
         .store
-        .capture_from(&account.person_id, input, Some(&device_id))
-        .await?;
-    // After capture, a committed project id has joined. The status uses that membership.
-    let resolution = state
-        .store
-        .resolve_project(&account.person_id, &context)
+        .capture_legacy(
+            caller,
+            input,
+            depth.map(|depth| (depth, class.as_deref(), at)),
+        )
         .await?;
     let status = if resolution.by_repository {
         "attached_by_repository"
@@ -95,14 +73,22 @@ async fn capture(
 /// Closes the session and queues its distill. `queued: false` means nothing was captured.
 pub async fn end(
     State(state): State<AppState>,
-    Agent(account): Agent,
+    Caller {
+        account, device_id, ..
+    }: Caller,
+    headers: HeaderMap,
     Json(body): Json<SessionRef>,
 ) -> Result<Json<Value>, ApiError> {
     super::retrieve::validate_chat_session(&body.session_id, body.chat.as_ref())?;
+    let device = device_id
+        .as_deref()
+        .map(|id| token(&headers).map(|token| (id, token)))
+        .transpose()?;
     let queued = state
         .store
-        .end_session_with_nudge(
+        .end_legacy(
             &account.person_id,
+            device,
             &body.session_id,
             body.nudge_asked,
             body.nudge_saved,

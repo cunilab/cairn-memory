@@ -181,6 +181,28 @@ A local disk [outbox](../../glossary.md#outbox) queues transient failures of cap
 - **Known limit, diagnostics**: `cairn doctor` and the hook's warnings word every busy lock as holding live captures back. A lock held only by a replay (`.replay.lock`) stops other replays, not live captures, and an unreadable closes file beside a healthy capture file holds back less than the wording says: a deferred event goes to its own target or a spill file according to that target.
 - **Known limit, switched outbox**: A resumed capture can overtake a queued close of its session after `CAIRN_OUTBOX` is switched to another file.
 
+
+### Ordered hook protocol
+
+The server supports device-authenticated ordered capture and close. Before enabling it, quiesce the old senders and retire their verified legacy queues. An authenticated legacy capture or close receives HTTP 401 with `ordered_writer_required` if the caller's device is enrolled or the session already has an ordered writer. This status preserves queued work in released clients. Independent legacy writers continue using `observe` and `session/end`.
+
+The following paths are POST requests under `/cairn-memory/`.
+
+| Path | Request and effect |
+| --- | --- |
+| `hook-writer/discover` | Returns the authenticated device, installation epoch and protocol limits. An optional `session_id` and `context` check the authorized session claim. |
+| `hook-writer/enroll` | Binds a private `installation_proof` to the authenticated device. Store the proof outside the transferable spool. |
+| `hook-writer/claim` | Takes `session_id`, `context` and `installation_proof`. Returns the writer epoch and prefix for that session. |
+| `hook-writer/recover-installation` | A signed-in account owner replaces the proof for their `device_id` after quiescing it. The server fences its previous installation and writer epochs. |
+| `hook-writer/rebind` | A signed-in account owner supplies the source and destination device IDs, destination installation epoch and each session's expected writer epoch and committed prefix after a verified handoff. The operation changes all supplied writers in one transaction. |
+| `hook-events` | Takes `session_id`, `writer_epoch`, `installation_proof` and at most 20 `entries` in 2 MiB. Each entry carries a positive consecutive `sequence`, unique `transport_id` and frozen `entry` with `version`, `kind` and `body`. |
+| `hook-events/ack` | Takes the session and writer binding, present project or chat scope, and the acknowledged sequence `through`. Send after the local outcome is durable. |
+| `hook-events/reconcile-legacy` | Checks a legacy `capture` body under the current session and writer binding. Returns `duplicate` only while matching retained evidence exists. An `unknown` result leaves the attempt unresolved. |
+
+Version 1 uses the existing observation body for `capture`, with an optional `callback_chain` for a staged brief. A `close` names the session, `close_id`, project or chat scope, and the run generation. A scoped no-session observation can support a close with no effect. The response reports `committed_through`, `outcomes` and any first `blocked` sequence. Earlier entries can commit before a blocked entry, and its suffix waits. Retries retain the exact frozen entry. A blocked reply gives no prefix when it has no entry with verified scope. A compacted receipt still identifies the sequence, result and generation where applicable. If the session moved projects, an exact retry checks membership in the current and recorded project scopes. A repeated close preserves a later run, and a late explicit close of a known swept run can fill missing nudge fields without disturbing the sweep time or job.
+
+Device clients opt in to a scoped run observation on a session brief, prompt recall or command recall by supplying `ordered` with `installation_proof` and `callback_chain`. For an ordered brief before the first capture, the server stages the earliest brief time, redacted recent files and work context for that device, callback chain and scope. The first matching ordered capture consumes the stage and initializes the rule cursor with the usual ten-second overlap. A new client's brief-only session appears in session lists after its first capture. Unconsumed stages expire through the raw observation retention job. A legacy brief records its session row when served.
+
 ## Setup
 
 See [Agent setup guide](../../users/agents/index.md#setup) for configuration and token registration.
