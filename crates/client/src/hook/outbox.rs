@@ -937,7 +937,14 @@ impl Outbox {
         }
         let _locks = self.lock_both(Duration::ZERO)?;
         let captures = self.absorb()?;
-        let closes = self.closes_side().absorb()?;
+        let closes = self.closes_side();
+        // Folding a close spill creates the closes file; the capture file must already be ours,
+        // or a later token could claim main and strand that file. Same binding as `enqueue`,
+        // under the capture lock held here; an empty snapshot binds nothing.
+        if !self.path.exists() && !closes.spilled()?.is_empty() {
+            self.bind()?;
+        }
+        let closes = closes.absorb()?;
         between();
         // No lock excludes a spill writer. A capture that ran out of lock wait can publish after
         // the capture fold, and its session can then end and publish a close spill that the
@@ -1917,6 +1924,45 @@ mod tests {
         assert!(back.pending_session("s1"), "{:?}", names(&dir));
         assert_eq!(ids_of(&back.absorb().unwrap()), ["cap_a"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_first_close_folded_before_any_capture_file_binds_main_so_a_token_swap_cannot_strand_it() {
+        let (probe, dir) = outbox_in("fold-bind");
+        let (a, b) = (
+            Config::new(&probe.origin, "cdt_testtoken1234567890").unwrap(),
+            Config::new(&probe.origin, "cdt_testtoken0987654321").unwrap(),
+        );
+        let mine = Outbox::open(&a, &dir).unwrap();
+        // A's first offline close spills under the device name while another hook holds the lock.
+        let holder = mine.lock(Duration::ZERO).unwrap();
+        close_event(&mine, "end_a", "s1").unwrap();
+        drop(holder);
+        assert!(!mine.path.exists(), "main was never bound");
+        // A's replay folds the close, then is killed before it sends anything.
+        mine.snapshot(true).unwrap();
+        // Another token queues a capture, then the first token comes back.
+        let theirs = Outbox::open(&b, &dir).unwrap();
+        enqueue_one(&theirs, "cap_b", "t1", false);
+        let back = Outbox::open(&a, &dir).unwrap();
+        let ids = |outbox: &Outbox| {
+            outbox
+                .snapshot(true)
+                .map(|batch| batch.into_iter().map(|e| e.event_id).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            ids(&back),
+            Ok(vec!["end_a".to_owned()]),
+            "{:?}",
+            names(&dir)
+        );
+        assert_eq!(ids(&theirs), Ok(vec!["cap_b".to_owned()]));
+        // An empty snapshot binds nothing.
+        let (idle, idle_dir) = outbox_in("fold-bind-idle");
+        idle.snapshot(true).unwrap();
+        assert!(!idle.path.exists());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&idle_dir);
     }
 
     fn ids_of(queue: &Queue) -> Vec<String> {
