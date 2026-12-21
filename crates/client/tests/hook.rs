@@ -9495,6 +9495,102 @@ fn an_in_flight_claude_end_preserves_liveness_refreshed_by_a_resume() {
 }
 
 #[test]
+fn prompt_and_answer_recall_overlap_the_new_rule_poll() {
+    for event in ["UserPromptSubmit", "PostToolUse"] {
+        let arrived = Arc::new((Mutex::new(0), Condvar::new()));
+        let gate = arrived.clone();
+        let server = fake_with(move |_, request| {
+            if request.path.ends_with("/brief") {
+                return (
+                    200,
+                    json!({"brief": "BRIEF", "new_rules": true}).to_string(),
+                );
+            }
+            let card = match request.path.rsplit('/').next() {
+                Some("prompt-recall") => "RECALL",
+                Some("new-rules") => "RULES",
+                _ => return default_reply(request),
+            };
+            let (count, ready) = &*gate;
+            let mut count = count.lock().unwrap();
+            *count += 1;
+            ready.notify_all();
+            let (_count, timed) = ready
+                .wait_timeout_while(count, Duration::from_millis(800), |count| *count < 2)
+                .unwrap();
+            let text = if timed.timed_out() {
+                "REQUESTS DID NOT OVERLAP"
+            } else {
+                card
+            };
+            (200, json!({"text": text}).to_string())
+        });
+        let env = Env::new("parallel-rule-poll", &server.url);
+        env.prompt("s1", "Hi");
+        let text = "Please explain why the queue is saturated";
+        let payload = if event == "UserPromptSubmit" {
+            json!({"prompt": text})
+        } else {
+            json!({
+                "tool_name": "AskUserQuestion",
+                "tool_response": {"answers": {"What should we do?": text}},
+            })
+        };
+        let output = env.run(event, &env.payload("s1", payload));
+        assert_eq!(
+            injected(&output).as_deref(),
+            Some("RECALL\nRULES"),
+            "{event}"
+        );
+    }
+}
+
+#[test]
+fn prompt_and_rule_cards_survive_a_timeout_or_error_in_the_other_request() {
+    for (failed, card) in [("new-rules", "RECALL"), ("prompt-recall", "RULES")] {
+        for stall in [false, true] {
+            let (cancelled, receiver) = mpsc::channel();
+            let server =
+                fake_serving(
+                    move |_, request, stream| match request.path.rsplit('/').next() {
+                        Some("brief") => (
+                            200,
+                            json!({"brief": "BRIEF", "new_rules": true}).to_string(),
+                        ),
+                        Some(route) if route == failed && stall => {
+                            withhold_reply(stream, &cancelled)
+                        }
+                        Some(route) if route == failed => (503, "{}".into()),
+                        Some("new-rules" | "prompt-recall") => {
+                            (200, json!({"text": card}).to_string())
+                        }
+                        _ => default_reply(request),
+                    },
+                );
+            let env = Env::new("failed-parallel-rule-poll", &server.url);
+            env.prompt("s1", "Hi");
+            let output = env.run_with(
+                "UserPromptSubmit",
+                &env.payload(
+                    "s1",
+                    json!({"prompt": "Please explain why the queue is saturated"}),
+                ),
+                &[],
+                &[("CAIRN_TEST_RECALL_TIMEOUT_MS", "3000")],
+            );
+            assert_eq!(
+                injected(&output).as_deref(),
+                Some(card),
+                "{failed} stall={stall}"
+            );
+            if stall {
+                assert_cancelled(receiver);
+            }
+        }
+    }
+}
+
+#[test]
 fn new_rule_polls_run_once_a_minute_on_tool_events_and_every_prompt_and_answer() {
     let server = fake_with(|_, request| {
         if request.path.ends_with("/brief") {

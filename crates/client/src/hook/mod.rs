@@ -416,11 +416,6 @@ fn session(options: &Options) -> Result<(), String> {
         return Ok(());
     }
     let text = hook.handle(first_prompt)?;
-    let update = hook.new_rules(text.is_some());
-    let text = match (text, update) {
-        (Some(text), Some(update)) => Some(format!("{text}\n{update}")),
-        (text, update) => text.or(update),
-    };
     if let Some(reply) = inject::output(hook.agent, hook.event, text.as_deref()) {
         println!("{reply}");
     }
@@ -430,6 +425,13 @@ fn session(options: &Options) -> Result<(), String> {
         hook.replay_pending();
     }
     Ok(())
+}
+
+fn join_cards(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first}\n{second}")),
+        (first, second) => first.or(second),
+    }
 }
 
 /// Fetch only the configured instruction for a new Hermes system prompt.
@@ -661,19 +663,17 @@ impl Hook<'_> {
         state.state.new_rules_asked_at = Some(now);
         state.save().ok()?;
         drop(state);
+        let body = json!({"session_id": self.session_id, "context": self.work_context()});
+        if !budget::fits(RECALL_TIMEOUT) {
+            return None;
+        }
         let reply = Client::identified(
             self.config.clone(),
             deadline(RECALL_TIMEOUT),
             self.agent,
             ClientKind::Hook,
         )
-        .post(
-            "/cairn-memory/session/new-rules",
-            &json!({
-                "session_id": self.session_id,
-                "context": self.work_context()
-            }),
-        )
+        .post("/cairn-memory/session/new-rules", &body)
         .ok()?;
         let text = reply["text"].as_str()?;
         (!text.is_empty() && text.len() <= inject::TOPIC_MAX_BYTES).then(|| text.to_owned())
@@ -700,10 +700,10 @@ impl Hook<'_> {
                 save_warning = Some(evidence_warning(&message));
             }
         }
-        match self.event {
-            "PreToolUse" => Ok(self.command_recall(false)),
-            "PostToolUseFailure" => Ok(self.command_recall(true)),
-            "SessionStart" => Ok(self.start()),
+        let text = match self.event {
+            "PreToolUse" => self.command_recall(false),
+            "PostToolUseFailure" => self.command_recall(true),
+            "SessionStart" => self.start(),
             "UserPromptSubmit" | "PreInvocation" => {
                 let prompt = self.payload.prompt();
                 if let Some(capture) = &prompt {
@@ -715,10 +715,8 @@ impl Hook<'_> {
                 let capture_result = self.capture(prompt);
                 // The brief lock is not the session lock, and it covers only this fetch.
                 let brief = self.claimed_brief();
-                let mut recall = self
-                    .payload
-                    .prompt_text()
-                    .and_then(|text| self.prompt_cards(text));
+                let (mut recall, mut rules) =
+                    self.prompt_cards(self.payload.prompt_text(), capture_result.is_ok());
                 let mut pending = Vec::new();
                 pending.extend(save_warning);
                 pending.extend(brief);
@@ -744,15 +742,15 @@ impl Hook<'_> {
                 if self.agent == "hermes" {
                     pending.extend(self.with_state(|s| s.pending_stop_nudge.take()).flatten());
                 }
-                if pending.is_empty() {
-                    capture_result?;
-                    Ok(None)
-                } else {
-                    if let Err(error) = capture_result {
-                        eprintln!("cairn hook: {error}");
+                if let Err(error) = capture_result {
+                    if pending.is_empty() {
+                        return Err(error);
                     }
-                    Ok(Some(pending.join("\n")))
+                    eprintln!("cairn hook: {error}");
+                    rules = self.new_rules(true);
                 }
+                pending.extend(rules);
+                return Ok((!pending.is_empty()).then(|| pending.join("\n")));
             }
             "PostToolUse" => {
                 if let Some(answer) = self
@@ -760,7 +758,8 @@ impl Hook<'_> {
                     .tool()
                     .and_then(|tool| tool.question_answer(self.agent))
                 {
-                    return Ok(self.prompt_cards(&answer));
+                    let (recall, rules) = self.prompt_cards(Some(&answer), true);
+                    return Ok(join_cards(recall, rules));
                 }
                 let restored = self.restored_after_compact();
                 let brief = if restored.is_some() {
@@ -809,7 +808,7 @@ impl Hook<'_> {
                 .into_iter()
                 .flatten()
                 .collect();
-                Ok((!text.is_empty()).then(|| text.join("\n")))
+                (!text.is_empty()).then(|| text.join("\n"))
             }
             "Stop" | "SubagentStop" => {
                 if self.agent == "antigravity" && self.payload.flag("fullyIdle") {
@@ -829,7 +828,7 @@ impl Hook<'_> {
                 }
                 // SubagentStop captures like Stop and never asks.
                 if self.event == "SubagentStop" {
-                    Ok(None)
+                    None
                 } else if self.agent == "hermes" {
                     // Hermes discards Stop output: the next prompt's recall carries the ask instead.
                     if let Some(text) = self.stop_nudge() {
@@ -839,9 +838,9 @@ impl Hook<'_> {
                         );
                         self.with_state(|s| s.pending_stop_nudge = Some(text));
                     }
-                    Ok(None)
+                    None
                 } else {
-                    Ok(self.stop_nudge())
+                    self.stop_nudge()
                 }
             }
             "PreCompact" => {
@@ -857,11 +856,13 @@ impl Hook<'_> {
                     self.capture_changed_files();
                     self.checkpoint(generation);
                 }
-                Ok(None)
+                None
             }
-            "SessionEnd" => Ok(self.end()),
-            _ => Ok(None),
-        }
+            "SessionEnd" => self.end(),
+            _ => None,
+        };
+        let rules = self.new_rules(text.is_some());
+        Ok(join_cards(text, rules))
     }
 
     fn chat_tool(&self) -> Result<Value, Error> {
@@ -1621,14 +1622,54 @@ impl Hook<'_> {
         self.capture(tool.command()).map(|()| None)
     }
 
-    fn prompt_cards(&self, text: &str) -> Option<String> {
-        match (self.prompt_recall(text), self.name_card(text)) {
-            (Some(recall), Some(name)) => Some(format!("{recall}\n{name}")),
-            (recall, name) => recall.or(name),
-        }
+    fn prompt_cards(
+        &self,
+        text: Option<&str>,
+        poll_rules: bool,
+    ) -> (Option<String>, Option<String>) {
+        let body = text.and_then(|text| self.prompt_recall_body(text));
+        let rules = || poll_rules.then(|| self.new_rules(false)).flatten();
+        let (reply, rules) = if let Some(body) = body {
+            let client = Client::identified(
+                self.config.clone(),
+                deadline(RECALL_TIMEOUT),
+                self.agent,
+                ClientKind::Hook,
+            );
+            let recall = || {
+                client
+                    .post("/cairn-memory/session/prompt-recall", &body)
+                    .ok()
+            };
+            if poll_rules && !self.brief_fetched.get() && budget::fits(RECALL_TIMEOUT) {
+                // Only the request runs off-thread. State changes stay on the hook thread.
+                std::thread::scope(|scope| match budget::spawn(scope, recall) {
+                    Ok(worker) => {
+                        let rules = rules();
+                        (worker.join().ok().flatten(), rules)
+                    }
+                    Err(_) => (recall(), rules()),
+                })
+            } else {
+                (recall(), rules())
+            }
+        } else {
+            (None, rules())
+        };
+        let recalled = reply.and_then(|reply| {
+            if reply["budget_spent"] == true {
+                self.with_state(|state| state.prompt_budget_spent = true);
+            }
+            let text = reply["text"].as_str()?;
+            (!text.is_empty() && text.len() <= inject::TOPIC_MAX_BYTES).then(|| text.to_owned())
+        });
+        (
+            join_cards(recalled, text.and_then(|text| self.name_card(text))),
+            rules,
+        )
     }
 
-    fn prompt_recall(&self, text: &str) -> Option<String> {
+    fn prompt_recall_body(&self, text: &str) -> Option<Value> {
         if !should_recall(text)
             || self.brief_busy.get()
             || self.server_is_down()
@@ -1662,20 +1703,7 @@ impl Hook<'_> {
             chat: context.chat.take(),
             ..WorkContext::default()
         };
-        let body = json!({"prompt": prompt, "session_id": self.session_id, "context": context});
-        let reply = Client::identified(
-            self.config.clone(),
-            deadline(RECALL_TIMEOUT),
-            self.agent,
-            ClientKind::Hook,
-        )
-        .post("/cairn-memory/session/prompt-recall", &body)
-        .ok()?;
-        if reply["budget_spent"] == true {
-            self.with_state(|s| s.prompt_budget_spent = true);
-        }
-        let text = reply["text"].as_str()?;
-        (!text.is_empty() && text.len() <= inject::TOPIC_MAX_BYTES).then(|| text.to_owned())
+        Some(json!({"prompt": prompt, "session_id": self.session_id, "context": context}))
     }
 
     /// This lookup has a short independent deadline and never queues observations or logs.

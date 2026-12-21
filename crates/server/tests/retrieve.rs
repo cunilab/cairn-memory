@@ -3003,6 +3003,14 @@ async fn new_rules_stops_waiting_well_before_the_clients_one_second() {
         .execute(&mut *holder)
         .await
         .unwrap();
+    let cursor = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT rule_recall_after::text FROM sessions WHERE person_id = $1 AND session_id = 's1'",
+        )
+        .bind(&person)
+        .fetch_one(app.db.store.pool())
+    };
+    let before = cursor().await.unwrap();
     let started = std::time::Instant::now();
     let reply = app.post("session/new-rules", body.clone(), &device).await;
     let waited = started.elapsed();
@@ -3014,6 +3022,7 @@ async fn new_rules_stops_waiting_well_before_the_clients_one_second() {
     );
     holder.rollback().await.unwrap();
     // The abandoned request committed nothing: the card is still due.
+    assert_eq!(cursor().await.unwrap(), before);
     let reply = app.post("session/new-rules", body, &device).await;
     assert!(reply["text"].as_str().unwrap().contains(&id), "{reply}");
     app.finish().await;

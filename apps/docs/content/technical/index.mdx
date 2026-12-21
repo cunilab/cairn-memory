@@ -47,7 +47,7 @@ flowchart LR
 
 - **A session already knows the rules it saved**. Prompt and command recall use the saved-in-session link to keep those rules out of that session's automatic recall.
 
-- **Rule updates use the session brief as a starting point**. The server records the starting point on the session and advances it when it sends a rule update. The rule card shares the regular recall budget and records only the rules it displays. Rules saved by the same session and rules outside its scope are left out.
+- **Rule updates use the session brief as a starting point**. The server records the starting point on the session and advances it when it commits a rule update. The rule card shares the regular recall budget and records only the rules it displays. Rules saved by the same session and rules outside its scope are left out. The hook overlaps the poll with prompt recall to save a round trip of wait time. The server's existing session ledger decides which request can use the remaining slots.
 
 - **Rules can match a command**. A command's exact tool and model names, references and command conditions can surface a rule before the action. Rules use the same visibility, trust and session limits as command warnings and appear at most once per session.
 

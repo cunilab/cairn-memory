@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::thread::{Builder, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 thread_local! {
@@ -59,6 +60,18 @@ pub(crate) fn network(timeout: Duration) -> Duration {
 /// Whether a network call of the full `timeout` still fits before the write margin.
 pub(crate) fn fits(timeout: Duration) -> bool {
     network(timeout) >= timeout
+}
+
+/// Give a parallel request the hook's existing cutoff, including time already spent.
+pub(super) fn spawn<'scope, T: Send + 'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    run: impl FnOnce() -> T + Send + 'scope,
+) -> std::io::Result<ScopedJoinHandle<'scope, T>> {
+    let finish = FINISH.get();
+    Builder::new().spawn_scoped(scope, move || {
+        FINISH.set(finish);
+        run()
+    })
 }
 
 #[cfg(test)]
