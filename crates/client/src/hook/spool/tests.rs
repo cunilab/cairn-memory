@@ -247,6 +247,24 @@ fn doctor_counts_every_unticketed_capture_and_warns_past_the_cap() {
 }
 
 #[test]
+fn delivered_bytes_do_not_warn_about_a_backlog() {
+    let spool = test_spool();
+    spool.warned.set(true);
+    admit_captures(&spool, "past", 100);
+    let journal = spool.journal("past");
+    let mut state = journal.checkpoint().unwrap();
+    state.offset = fs::metadata(journal.log(&state.incarnation))
+        .unwrap()
+        .len();
+    journal.save(&state).unwrap();
+    assert!(state.offset > (MAX_WAITING as u64 + 1) * 81);
+    spool.warned.set(false);
+    admit_captures(&spool, "now", 1);
+    assert!(!spool.warned.get(), "nothing but one capture is waiting");
+    fs::remove_dir_all(spool.dir.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn doctor_reports_unreadable_journal_evidence_and_an_incomplete_count() {
     let spool = test_spool();
     admit_captures(&spool, "readable", 2);

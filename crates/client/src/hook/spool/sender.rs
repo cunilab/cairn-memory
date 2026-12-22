@@ -245,6 +245,7 @@ fn scan(spool: &Spool, client: &Client, route: &Route) -> io::Result<()> {
             };
             record_hold(&journal, reason);
         }
+        journal.unmark_if_read();
     }
     Ok(())
 }

@@ -507,8 +507,67 @@ impl Journal {
             journal.sync_all()?;
             drop(journal);
             drop(pin_guard);
+            self.mark_unread();
             return Ok(());
         }
+    }
+
+    /// This journal's entry in the list of journals that may hold unread frames. The hook's backlog
+    /// check reads that list, so sessions long finished cost it nothing.
+    fn unread_mark(&self) -> Option<PathBuf> {
+        let root = self.dir.parent()?;
+        let name = format!(
+            "{}.{}",
+            root.file_name()?.to_str()?,
+            self.dir.file_name()?.to_str()?
+        );
+        Some(root.parent()?.join("unread").join(name))
+    }
+
+    /// The list only feeds the warning, so a mark that cannot be written is not an error.
+    fn mark_unread(&self) {
+        if let Some(mark) = self.unread_mark()
+            && !mark.exists()
+            && let Some(list) = mark.parent()
+            && super::create_tree(list).is_ok()
+        {
+            let _ = private_options().write(true).create(true).open(mark);
+        }
+    }
+
+    /// Takes a journal with nothing left to read off the list. Writers append before they mark, so
+    /// looking again after the removal cannot lose one.
+    pub fn unmark_if_read(&self) {
+        let unread = || {
+            self.checkpoint()
+                .and_then(|state| self.has_pending(&state))
+                .unwrap_or(true)
+        };
+        if let Some(mark) = self.unread_mark()
+            && mark.exists()
+            && !unread()
+            && fs::remove_file(mark).is_ok()
+            && unread()
+        {
+            self.mark_unread();
+        }
+    }
+
+    /// The bytes this journal holds past its checkpoint: more than its waiting frames where no
+    /// checkpoint says how far it was read, never fewer.
+    pub fn unread_bytes(dir: &Path) -> io::Result<u64> {
+        let read = super::optional::<Checkpoint>(&dir.join("checkpoint"))
+            .ok()
+            .flatten()
+            .map_or(0, |state| state.offset);
+        let mut bytes = 0_u64;
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.path().extension().is_some_and(|end| end == "journal") {
+                bytes = bytes.saturating_add(entry.metadata()?.len());
+            }
+        }
+        Ok(bytes.saturating_sub(read))
     }
 
     pub fn read_from(&self, checkpoint: &Checkpoint) -> io::Result<Vec<u8>> {

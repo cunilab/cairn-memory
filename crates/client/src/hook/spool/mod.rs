@@ -333,28 +333,23 @@ impl Spool {
     }
 
     fn frame_byte_upper_bound(&self, cutoff: Instant) -> io::Result<u64> {
+        let marks = match fs::read_dir(self.dir.join("unread")) {
+            Ok(marks) => marks,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error),
+        };
         let mut bytes = 0_u64;
-        for root in [self.sessions(), self.dir.join("imported")] {
-            let sessions = match fs::read_dir(root) {
-                Ok(sessions) => sessions,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            };
-            for session in sessions {
-                if Instant::now() >= cutoff {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                for entry in fs::read_dir(session?.path())? {
-                    let entry = entry?;
-                    if entry
-                        .path()
-                        .extension()
-                        .is_some_and(|extension| extension == "journal")
-                    {
-                        bytes = bytes.saturating_add(entry.metadata()?.len());
-                    }
-                }
+        for mark in marks {
+            if Instant::now() >= cutoff {
+                return Err(io::ErrorKind::TimedOut.into());
             }
+            let name = mark?.file_name();
+            let (root, session) = name
+                .to_str()
+                .and_then(|name| name.split_once('.'))
+                .ok_or_else(journal::invalid)?;
+            let dir = self.dir.join(root).join(session);
+            bytes = bytes.saturating_add(Journal::unread_bytes(&dir)?);
         }
         Ok(bytes)
     }

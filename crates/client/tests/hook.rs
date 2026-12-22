@@ -3591,6 +3591,25 @@ fn a_current_cairn_process_does_not_block_the_cutover_but_an_unproven_one_does()
     );
 }
 
+/// The backlog check reads only journals that may hold something, so finished sessions must leave
+/// its list.
+#[test]
+fn a_delivered_session_leaves_the_list_the_backlog_check_reads() {
+    let server = fake();
+    let env = Env::new("unread-list", &server.url);
+    env.prompt("s1", "delivered at once");
+    env.prompt("s2", "delivered too");
+    env.drain();
+    env.drain();
+    assert_eq!(server.observed().len(), 2);
+    let listed: Vec<_> = std::fs::read_dir(spool_of(&env).join("unread"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert!(listed.is_empty(), "{listed:?}");
+}
+
 /// Ported from the retired queue tests, with the approved design for confirmed older servers: a
 /// capture whose legacy attempt failed is never resent blindly. It stays in the private spool,
 /// `cairn doctor` names the hold without the capture, and an independent session still delivers.
