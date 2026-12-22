@@ -302,10 +302,10 @@ fn hold(journal: &Journal, state: &mut Checkpoint, reason: &str, backoff: bool) 
     journal.save(state)
 }
 
-fn matched_owner(previous: &Owner, current: &Owner, fingerprint_matches: bool) -> bool {
+fn matched_owner(previous: &Owner, current: &Owner) -> bool {
     previous.person == current.person
-        && (previous.device.is_some() && previous.device == current.device
-            || fingerprint_matches && previous.device.is_none())
+        && previous.device.is_some()
+        && previous.device == current.device
 }
 
 fn admission_allowed(
@@ -322,16 +322,15 @@ fn admission_allowed(
         return Ok(false);
     }
     if admission.fingerprint == spool.fingerprint {
-        return Ok(state.owner.as_ref().is_none_or(|old| {
-            matched_owner(
-                old,
-                &route.owner,
-                state.fingerprint.as_ref() == Some(&spool.fingerprint),
-            )
-        }));
+        // The old route never learns a device. What this credential admitted then needs only the
+        // same person; work waiting from an earlier one still has to prove its owner below.
+        return Ok(state
+            .owner
+            .as_ref()
+            .is_none_or(|old| old.device.is_none() || matched_owner(old, &route.owner)));
     }
     let previous: Option<Route> = optional(&spool.dir.join("owners").join(&admission.fingerprint))?;
-    Ok(previous.is_some_and(|previous| matched_owner(&previous.owner, &route.owner, false)))
+    Ok(previous.is_some_and(|previous| matched_owner(&previous.owner, &route.owner)))
 }
 
 fn context(admission: &Admission) -> Value {
@@ -598,7 +597,7 @@ fn drain(
         let admission = match &frame.record {
             Record::Admission(admission) => admission,
             Record::Transfer(boundary) => {
-                if !matched_owner(&boundary.owner, &route.owner, false) {
+                if !matched_owner(&boundary.owner, &route.owner) {
                     return hold(journal, &mut state, "transfer owner is unresolved", false);
                 }
                 state.fingerprint = Some(boundary.to.clone());

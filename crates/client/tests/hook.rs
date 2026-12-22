@@ -3732,6 +3732,28 @@ fn finished_sessions_do_not_delay_a_new_one() {
     assert_eq!(server.observed().len(), 41);
 }
 
+/// The old route learns no device, so a rotated token used to hold the rest of the session, even
+/// after the server upgrade.
+#[test]
+fn a_session_keeps_sending_after_its_token_is_rotated_on_an_old_server() {
+    let server = fake();
+    let env = Env::new("rotated-old", &server.url);
+    env.prompt("s1", "before the rotation");
+    Config::new(&server.url, "cd_test_rotated")
+        .unwrap()
+        .save(&env.config())
+        .unwrap();
+    env.drain();
+    env.prompt("s1", "after the rotation");
+    env.drain();
+    let sent: Vec<Value> = server
+        .observed()
+        .iter()
+        .map(|body| body["content"].clone())
+        .collect();
+    assert_eq!(sent, ["before the rotation", "after the rotation"]);
+}
+
 /// Ported from the retired queue tests, with the approved design for confirmed older servers: a
 /// capture whose legacy attempt failed is never resent blindly. It stays in the private spool,
 /// `cairn doctor` names the hold without the capture, and an independent session still delivers.
