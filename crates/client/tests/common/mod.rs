@@ -45,11 +45,90 @@ async fn stall_after(
     response
 }
 
+/// A fault the server injects on one route: it answers `status` instead of the handler's reply,
+/// before the handler runs or, with `after_commit`, once its effects are committed (a lost
+/// reply). It applies to requests whose `entries` list is at least `min_entries` long, `times`
+/// times in all.
+pub struct Rule {
+    pub suffix: &'static str,
+    pub status: u16,
+    pub after_commit: bool,
+    pub min_entries: usize,
+    /// Only requests whose body contains this text.
+    pub needle: Option<&'static str>,
+    pub times: usize,
+}
+
+/// Every request the server saw, as `(path, status the client received)`, and the faults to
+/// inject. Deterministic: a fault fires on the matching request, never on a timer.
+#[derive(Default)]
+pub struct Tap {
+    pub log: Mutex<Vec<(String, u16, usize)>>,
+    pub rules: Mutex<Vec<Rule>>,
+}
+
+async fn tap_requests(
+    axum::extract::State(tap): axum::extract::State<Arc<Tap>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .unwrap_or_default();
+    let entries = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|body| body["entries"].as_array().map(Vec::len))
+        .unwrap_or(0);
+    let path = parts.uri.path().to_owned();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let fault = {
+        let mut rules = tap.rules.lock().unwrap();
+        rules
+            .iter_mut()
+            .find(|rule| {
+                path.ends_with(rule.suffix)
+                    && rule.times > 0
+                    && entries >= rule.min_entries
+                    && rule.needle.is_none_or(|needle| text.contains(needle))
+            })
+            .map(|rule| {
+                rule.times -= 1;
+                (rule.status, rule.after_commit)
+            })
+    };
+    let request = axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes));
+    let response = match fault {
+        Some((status, false)) => {
+            tap.log.lock().unwrap().push((path, status, entries));
+            return axum::response::Response::builder()
+                .status(status)
+                .body(axum::body::Body::from(r#"{"error":"injected"}"#))
+                .unwrap();
+        }
+        Some((status, true)) => {
+            let _ = next.run(request).await;
+            tap.log.lock().unwrap().push((path, status, entries));
+            return axum::response::Response::builder()
+                .status(status)
+                .body(axum::body::Body::from(r#"{"error":"injected"}"#))
+                .unwrap();
+        }
+        None => next.run(request).await,
+    };
+    tap.log
+        .lock()
+        .unwrap()
+        .push((path, response.status().as_u16(), entries));
+    response
+}
+
 /// A server on a random port over a fresh test schema. Dropping it stops the server and drops
 /// the schema.
 pub struct Server {
     pub url: String,
     pub store: Store,
+    pub tap: Arc<Tap>,
     handle: tokio::runtime::Handle,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -70,6 +149,8 @@ impl Server {
         });
         let (sender, receiver) = mpsc::channel();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let tap = Arc::new(Tap::default());
+        let served = tap.clone();
         let thread = thread::spawn(move || {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             runtime.block_on(async {
@@ -78,7 +159,8 @@ impl Server {
                     return;
                 };
                 let app = router(AppState::new(db.store.clone(), None))
-                    .layer(axum::middleware::from_fn_with_state(stall, stall_after));
+                    .layer(axum::middleware::from_fn_with_state(stall, stall_after))
+                    .layer(axum::middleware::from_fn_with_state(served, tap_requests));
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let up = (
                     listener.local_addr().unwrap(),
@@ -97,12 +179,9 @@ impl Server {
         });
         match receiver.recv().unwrap() {
             Some((addr, store, handle)) => Some(Self {
-                url: {
-                    let url = format!("http://{addr}");
-                    REAL_SERVERS.lock().unwrap().push(url.clone());
-                    url
-                },
+                url: register_real(format!("http://{addr}")),
                 store,
+                tap,
                 handle,
                 stop: Some(stop),
                 thread: Some(thread),
@@ -112,6 +191,23 @@ impl Server {
                 None
             }
         }
+    }
+
+    /// How many requests ended with `path`, and how many entries each carried.
+    pub fn seen(&self, suffix: &str) -> Vec<(u16, usize)> {
+        self.tap
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, ..)| path.ends_with(suffix))
+            .map(|(_, status, entries)| (*status, *entries))
+            .collect()
+    }
+
+    /// Injects `rule` on the next matching requests.
+    pub fn inject(&self, rule: Rule) {
+        self.tap.rules.lock().unwrap().push(rule);
     }
 
     /// How many times agents fetched `memory_id`, read as its owner.
@@ -183,6 +279,35 @@ pub fn command(config_home: &Path) -> Command {
     command
 }
 
+/// A fixture backed by the real server: its hooks are followed by a drain pass.
+pub fn register_real(url: String) -> String {
+    REAL_SERVERS.lock().unwrap().push(url.clone());
+    url
+}
+
+pub fn is_real_fixture(home: &Path) -> bool {
+    let config = std::fs::read_to_string(home.join("cairn/config.json")).unwrap_or_default();
+    REAL_SERVERS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|url| config.contains(url))
+}
+
+/// Marks a fixture that talks to a fake server: its hooks are followed by a drain pass, too.
+pub fn drain_after_hooks(home: &Path) {
+    std::fs::write(home.join(".drain-after-hook"), "").unwrap();
+}
+
+pub fn drain_outbox(home: &Path) {
+    let output = command(home).args(["outbox", "drain"]).output().unwrap();
+    assert!(
+        output.status.success(),
+        "outbox drain: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// No inherited `CAIRN_*` variable of the developer (their URL, token, config or outbox), and
 /// `HOME`, `XDG_CONFIG_HOME` and the other config roots inside `config_home`, which must be
 /// under the temporary directory. A test that would reach a path outside it fails here, before
@@ -211,24 +336,23 @@ pub fn isolate(command: &mut Command, config_home: &Path) {
         .env("USERPROFILE", config_home)
         .env("APPDATA", config_home)
         .env("XDG_CONFIG_HOME", config_home)
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("LOCALAPPDATA", config_home.join("state"))
+        .env("CAIRN_TEST_OUTBOX_MANUAL", "1")
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("CODEX_HOME")
         .env_remove("GROK_HOME")
         .env_remove("HERMES_HOME")
         .env_remove("HERMES_DATA_DIR_SUFFIX")
         .env("CAIRN_NO_UPDATE_CHECK", "1");
-    let config = std::fs::read_to_string(config_home.join("cairn/config.json")).unwrap_or_default();
-    if REAL_SERVERS
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|url| config.contains(url))
-    {
+    if is_real_fixture(config_home) {
         command.env("CAIRN_TEST_RECALL_TIMEOUT_MS", PATIENT_MS);
     }
 }
 
-/// Runs `command` with `input` as its whole stdin.
+/// Runs `command` with `input` as its whole stdin. A hook of a real-server fixture is followed by
+/// one drain pass, the way the detached drainer that every hook starts follows it in production;
+/// a hook that injects a fault, or sets `CAIRN_TEST_NO_DRAIN`, is left alone.
 pub fn with_stdin(command: &mut Command, input: &str) -> Output {
     let mut child = command
         .stdin(Stdio::piped())
@@ -238,7 +362,22 @@ pub fn with_stdin(command: &mut Command, input: &str) -> Output {
         .unwrap();
     // A command that rejects its arguments exits without reading stdin: ignore the broken pipe.
     let _ = writeln!(child.stdin.take().unwrap(), "{input}");
-    child.wait_with_output().unwrap()
+    let output = child.wait_with_output().unwrap();
+    let env = |name: &str| {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value)
+    };
+    if command.get_args().next().is_some_and(|arg| arg == "hook")
+        && env("CAIRN_TEST_OUTBOX_FAULT").is_none()
+        && env("CAIRN_TEST_NO_DRAIN").is_none()
+        && let Some(home) = env("HOME").map(PathBuf::from)
+        && (is_real_fixture(&home) || home.join(".drain-after-hook").exists())
+    {
+        drain_outbox(&home);
+    }
+    output
 }
 
 /// A git checkout named `repo` under a fresh directory (the repository name is `local:repo`,
@@ -460,4 +599,26 @@ pub fn shared_project(team: &Team, label: &str) -> (PathBuf, PathBuf, String) {
         .unwrap()
         .to_owned();
     (owner_dir, member_dir, id)
+}
+
+/// Lets the next drain retry `session` now: the checkpoint's backoff is a wall-clock time, and a
+/// test does not sleep.
+pub fn expire_backoff(home: &Path, session: &str) {
+    let name = cairn_core::id::sha256_hex(&[session]);
+    for origin in std::fs::read_dir(home.join("state/cairn/spool"))
+        .unwrap()
+        .flatten()
+    {
+        let path = origin
+            .path()
+            .join("sessions")
+            .join(&name)
+            .join("checkpoint");
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let mut state: Value = serde_json::from_str(&text).unwrap();
+            state["retry_at"] = json!(0);
+            state["retry_count"] = json!(0);
+            std::fs::write(&path, state.to_string()).unwrap();
+        }
+    }
 }

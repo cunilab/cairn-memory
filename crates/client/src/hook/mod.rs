@@ -8,11 +8,14 @@ mod event;
 pub(crate) mod git;
 mod inject;
 mod outbox;
+pub(crate) mod spool;
 
-/// The outbox files this device cannot read, for `cairn doctor`: `None` when both outbox files
-/// belong to another server or device.
-pub(crate) fn outbox_blocked(config: &crate::Config, config_dir: &Path) -> Option<Vec<String>> {
-    outbox::Outbox::open(config, config_dir).map(|outbox| outbox.blocked())
+pub fn drain_outbox(scheduled: bool) -> Result<(), crate::Error> {
+    if scheduled {
+        spool::run_scheduled()
+    } else {
+        spool::run()
+    }
 }
 mod read_symbols;
 mod readonly;
@@ -367,6 +370,11 @@ fn session(options: &Options) -> Result<(), String> {
     let hook = Hook {
         event: &options.event,
         agent: &options.agent,
+        chain: sha256_hex(&[agent, &session_id]),
+        spool: spool::Spool::open(&config)
+            .ok()
+            .map(|spool| spool.for_agent(&options.agent)),
+        chat_support: OnceCell::new(),
         config,
         config_dir,
         chat,
@@ -379,22 +387,17 @@ fn session(options: &Options) -> Result<(), String> {
         brief_fetched: Cell::new(false),
         brief_claim: RefCell::default(),
         brief_busy: Cell::new(false),
-        replay_after: Cell::new(false),
-        replayed: Cell::new(false),
-        replay_stopped: Cell::new(false),
         payload,
         worker_preamble,
     };
     let chat_tool = matches!(hook.event, "ChatSearch" | "ChatSave" | "ChatSkill");
     // Fail closed: a server older than 0.1.10 ignores `context.chat` and would treat chat
     // content as ordinary personal memory, so chat memory stays off until support is confirmed.
-    if hook.chat.is_some() && !hook.chat_scope_supported() {
-        if chat_tool {
-            println!(
-                "{}",
-                json!({"error": "Cairn chat memory is off: this server does not keep chats separate."})
-            );
-        }
+    if chat_tool && hook.chat.is_some() && !hook.chat_scope_supported() {
+        println!(
+            "{}",
+            json!({"error": "Cairn chat memory is off: this server does not keep chats separate."})
+        );
         return Ok(());
     }
     if chat_tool {
@@ -421,8 +424,10 @@ fn session(options: &Options) -> Result<(), String> {
     }
     hook.confirm_brief();
     hook.report_repo_state();
-    if hook.event != "SessionEnd" {
-        hook.replay_pending();
+    if let Some(spool) = &hook.spool {
+        let _ = spool.record_paths();
+        spool.drain_hook(hook.agent, &hook.session_id);
+        spool.kick();
     }
     Ok(())
 }
@@ -613,10 +618,9 @@ struct Hook<'a> {
     brief_claim: RefCell<Option<BriefClaim>>,
     /// Another hook of the session holds the brief lock and has not delivered the brief yet.
     brief_busy: Cell<bool>,
-    replay_after: Cell<bool>,
-    replayed: Cell<bool>,
-    /// The replay this hook ran was stopped by a busy lock before it sent anything.
-    replay_stopped: Cell<bool>,
+    chain: String,
+    spool: Option<spool::Spool>,
+    chat_support: OnceCell<bool>,
     payload: Payload,
     worker_preamble: bool,
 }
@@ -639,6 +643,7 @@ impl Hook<'_> {
         // and the session never sees it. Ask only when the whole timeout is left.
         if !can_inject
             || self.brief_fetched.get()
+            || !self.chat_scope_supported()
             || self.server_is_down()
             || !budget::fits(RECALL_TIMEOUT)
         {
@@ -706,13 +711,14 @@ impl Hook<'_> {
             "SessionStart" => self.start(),
             "UserPromptSubmit" | "PreInvocation" => {
                 let prompt = self.payload.prompt();
-                if let Some(capture) = &prompt {
-                    if has_typed_line(&capture.content) {
+                let content = prompt.as_ref().map(|capture| capture.content.clone());
+                let capture_result = self.capture(prompt);
+                if let Some(content) = content {
+                    if has_typed_line(&content) {
                         self.with_state(|s| s.worked_signal = true);
                     }
-                    self.note_correction(&capture.content);
+                    self.note_correction(&content);
                 }
-                let capture_result = self.capture(prompt);
                 // The brief lock is not the session lock, and it covers only this fetch.
                 let brief = self.claimed_brief();
                 let (mut recall, mut rules) =
@@ -761,13 +767,13 @@ impl Hook<'_> {
                     let (recall, rules) = self.prompt_cards(Some(&answer), true);
                     return Ok(join_cards(recall, rules));
                 }
+                let topic = self.tool()?;
                 let restored = self.restored_after_compact();
                 let brief = if restored.is_some() {
                     None
                 } else {
                     self.claimed_brief()
                 };
-                let topic = self.tool()?;
                 let named_prompt = (self.agent == "grok")
                     .then(|| {
                         self.with_state(|state| state.pending_name_prompt.take())
@@ -946,17 +952,20 @@ impl Hook<'_> {
 
     /// Asked on every chat hook call, so a server rollback turns chat memory off at once.
     fn chat_scope_supported(&self) -> bool {
-        !self.server_is_down()
-            && Client::identified(
-                self.config.clone(),
-                deadline(RECALL_TIMEOUT),
-                self.agent,
-                ClientKind::Hook,
-            )
-            .get("/cairn-memory/health")
-            .ok()
-            .and_then(|health| health["version"].as_str().and_then(update::parse_version))
-            .is_some_and(|version| version >= CHAT_SCOPE_SERVER)
+        self.chat.is_none()
+            || *self.chat_support.get_or_init(|| {
+                !self.server_is_down()
+                    && Client::identified(
+                        self.config.clone(),
+                        deadline(RECALL_TIMEOUT),
+                        self.agent,
+                        ClientKind::Hook,
+                    )
+                    .get("/cairn-memory/health")
+                    .ok()
+                    .and_then(|health| health["version"].as_str().and_then(update::parse_version))
+                    .is_some_and(|version| version >= CHAT_SCOPE_SERVER)
+            })
     }
 
     fn work_context(&self) -> WorkContext {
@@ -985,6 +994,11 @@ impl Hook<'_> {
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Value, Error> {
+        if !self.chat_scope_supported() {
+            return Err(Error::Request(
+                "server chat scope is unavailable".to_owned(),
+            ));
+        }
         if self.server_is_down() {
             return Err(Error::Request(format!(
                 "server did not answer; not asked again for {DOWN_SECONDS} s"
@@ -998,10 +1012,8 @@ impl Hook<'_> {
         let result =
             Client::identified(self.config.clone(), remaining, self.agent, ClientKind::Hook)
                 .post(path, body);
-        if let Err(error) = &result
-            && let Some(outbox) = outbox::Outbox::open(&self.config, &self.config_dir)
-        {
-            outbox.failure(error);
+        if let (Some(spool), Err(error)) = (&self.spool, &result) {
+            spool.failure(error);
         }
         match &result {
             // Only "no answer" (timeout, refused, unreachable); a 5xx answers quickly.
@@ -1016,6 +1028,43 @@ impl Hook<'_> {
             Err(_) => {}
         }
         result
+    }
+
+    fn ordered_request(&self, body: &mut Value) -> Option<String> {
+        let spool = self.spool.as_ref()?;
+        let intent = spool.ordered_intent(&self.chain)?;
+        let probe = spool
+            .admit(
+                &self.session_id,
+                &self.chain,
+                spool::Kind::Probe,
+                Value::Null,
+            )
+            .ok()?;
+        body["ordered"] = intent;
+        Some(probe)
+    }
+
+    fn remember_run(&self, probe: Option<&str>, reply: &Value) {
+        if let Some(spool) = &self.spool
+            && let Some(probe) = probe
+            && let Some(observation) = reply.get("run_observation")
+            && !observation.is_null()
+        {
+            let context = self.work_context();
+            let body = json!({"context": redact_work_context(&context), "observation": observation, "probe": probe});
+            if spool
+                .admit(
+                    &self.session_id,
+                    &self.chain,
+                    spool::Kind::Observation,
+                    body,
+                )
+                .is_err()
+            {
+                eprintln!("cairn hook: could not persist the scoped run observation");
+            }
+        }
     }
 
     fn state_dir(&self) -> PathBuf {
@@ -1167,6 +1216,7 @@ impl Hook<'_> {
                 body["retry"] = json!(true);
             }
         }
+        let probe = self.ordered_request(&mut body);
         let reply = match self.post("/cairn-memory/session/brief", &body) {
             Ok(reply) => reply,
             Err(error) => {
@@ -1178,7 +1228,9 @@ impl Hook<'_> {
                     return BriefFetch::failed(None);
                 }
                 let fallback = if self.chat.is_some() {
-                    Some(DEFAULT_CHAT_INSTRUCTION.to_owned())
+                    // Chat memory stays fully off while the server cannot keep chats apart.
+                    self.chat_scope_supported()
+                        .then(|| DEFAULT_CHAT_INSTRUCTION.to_owned())
                 } else {
                     self.config
                         .nudge()
@@ -1195,6 +1247,7 @@ impl Hook<'_> {
                 return BriefFetch::failed(fallback);
             }
         };
+        self.remember_run(probe.as_deref(), &reply);
         let mut limit =
             if reply["max_bytes"].as_u64() == Some(inject::BRIEF_WITH_RULES_MAX_BYTES as u64) {
                 inject::BRIEF_WITH_RULES_MAX_BYTES
@@ -1401,7 +1454,8 @@ impl Hook<'_> {
             .as_ref()
             .and_then(|_| self.payload.prompt())
             .map(|capture| sha256_hex(&[&capture.content]));
-        self.with_state(|state| {
+        if let Ok(mut locked) = Locked::try_open(&self.state_dir(), &self.key) {
+            let state = &mut locked.state;
             if Self::env_automated() || grok_child || self.worker_preamble {
                 state.automated = true;
             }
@@ -1411,14 +1465,15 @@ impl Hook<'_> {
                 state.saw_prompt = true;
                 state.first_prompt = Some(hash);
             }
-        });
+            let _ = locked.save();
+        }
     }
 
     /// Stored from the env, the first Orca worker prompt, or a Grok `subagentType` event.
     fn session_automated(&self) -> bool {
         self.worker_preamble
             || Self::env_automated()
-            || self.with_state(|state| state.automated).unwrap_or(false)
+            || state::session_automated(&self.state_dir(), &self.key)
             || self.shared_mark()
     }
 
@@ -1629,7 +1684,8 @@ impl Hook<'_> {
     ) -> (Option<String>, Option<String>) {
         let body = text.and_then(|text| self.prompt_recall_body(text));
         let rules = || poll_rules.then(|| self.new_rules(false)).flatten();
-        let (reply, rules) = if let Some(body) = body {
+        let (reply, rules) = if let Some(mut body) = body {
+            let probe = self.ordered_request(&mut body);
             let client = Client::identified(
                 self.config.clone(),
                 deadline(RECALL_TIMEOUT),
@@ -1641,18 +1697,26 @@ impl Hook<'_> {
                     .post("/cairn-memory/session/prompt-recall", &body)
                     .ok()
             };
-            if poll_rules && !self.brief_fetched.get() && budget::fits(RECALL_TIMEOUT) {
-                // Only the request runs off-thread. State changes stay on the hook thread.
-                std::thread::scope(|scope| match budget::spawn(scope, recall) {
-                    Ok(worker) => {
-                        let rules = rules();
-                        (worker.join().ok().flatten(), rules)
-                    }
-                    Err(_) => (recall(), rules()),
-                })
-            } else {
-                (recall(), rules())
+            let (reply, rules) =
+                if poll_rules && !self.brief_fetched.get() && budget::fits(RECALL_TIMEOUT) {
+                    // Only the request runs off-thread. State changes stay on the hook thread.
+                    std::thread::scope(|scope| match budget::spawn(scope, recall) {
+                        Ok(worker) => {
+                            let rules = rules();
+                            (worker.join().ok().flatten(), rules)
+                        }
+                        Err(_) => {
+                            let rules = rules();
+                            (recall(), rules)
+                        }
+                    })
+                } else {
+                    (recall(), rules())
+                };
+            if let Some(reply) = &reply {
+                self.remember_run(probe.as_deref(), reply);
             }
+            (reply, rules)
         } else {
             (None, rules())
         };
@@ -1672,6 +1736,7 @@ impl Hook<'_> {
     fn prompt_recall_body(&self, text: &str) -> Option<Value> {
         if !should_recall(text)
             || self.brief_busy.get()
+            || !self.chat_scope_supported()
             || self.server_is_down()
             || !budget::fits(LATE_CALL_MIN)
         {
@@ -1735,7 +1800,11 @@ impl Hook<'_> {
         } else {
             normalize_command(&redacted)
         };
-        if command.is_empty() || command.len() > COMMAND_RECALL_MAX_BYTES || self.server_is_down() {
+        if command.is_empty()
+            || command.len() > COMMAND_RECALL_MAX_BYTES
+            || !self.chat_scope_supported()
+            || self.server_is_down()
+        {
             return None;
         }
         let project_id = if self.chat.is_some() {
@@ -1755,6 +1824,7 @@ impl Hook<'_> {
         if let Some(chat) = &self.chat {
             body["chat"] = json!(chat);
         }
+        let probe = self.ordered_request(&mut body);
         let reply = Client::identified(
             self.config.clone(),
             deadline(RECALL_TIMEOUT),
@@ -1763,6 +1833,7 @@ impl Hook<'_> {
         )
         .post("/cairn-memory/session/command-recall", &body)
         .ok()?;
+        self.remember_run(probe.as_deref(), &reply);
         let text = reply["text"].as_str()?;
         if failed && !text.is_empty() {
             self.with_state(|s| s.command_error_recalled = true);
@@ -1849,10 +1920,7 @@ impl Hook<'_> {
         Some(text)
     }
 
-    /// Sends one typed capture unless this session already sent the same content. A transient
-    /// failure queues the same body for replay; a rejection is reported and dropped. The repeat
-    /// check remembers a capture only once it is sent or queued, so one that never left is sent
-    /// again after the cause (a bad token, a busy outbox) is fixed.
+    /// Admits one typed capture before delivery. The repeat check records only durable admissions.
     fn capture(&self, capture: Option<Capture>) -> Result<(), String> {
         self.capture_outside(capture, 0)
     }
@@ -1908,9 +1976,13 @@ impl Hook<'_> {
         } else {
             (capture.event_id(&self.session_id), capture.content_hash())
         };
-        if self.with_state(|s| s.capture_hashes.contains(&hash)) == Some(true) {
+        if Locked::try_open(&self.state_dir(), &self.key)
+            .ok()
+            .is_some_and(|locked| locked.state.capture_hashes.contains(&hash))
+        {
             return Ok(());
         }
+        // Waits for the state lock like every other write: a lost mark readmits the repeat.
         let remember = || {
             self.with_state(|s| s.remember_capture(&hash));
         };
@@ -1931,83 +2003,18 @@ impl Hook<'_> {
         if let Some(ok) = capture.ok {
             body["ok"] = json!(ok);
         }
-        let outbox = outbox::Outbox::open(&self.config, &self.config_dir);
-        if let Some(outbox) = &outbox
-            && outbox.pending_close(Some(&self.session_id))
-        {
-            self.replay_outbox(outbox);
-        }
-        let (depth, health) = outbox.as_ref().and_then(|o| o.health()).unwrap_or_default();
-        body["outbox_depth"] = json!(depth);
-        if let Some(error) = &health {
-            body["hook_error_class"] = json!(error.class);
-            body["hook_error_at"] = json!(error.at);
-        }
-        let sent = if outbox
+        let spool = self
+            .spool
             .as_ref()
-            .is_some_and(|o| o.pending_close(Some(&self.session_id)))
-        {
-            Err(Error::Request(
-                "earlier session close is still queued".to_owned(),
-            ))
-        } else {
-            self.post(OBSERVE, &body)
-        };
-        let error = match sent {
-            Ok(_) => {
-                if let Some(outbox) = &outbox {
-                    outbox.clear_error(&health);
-                }
-                remember();
-                self.replay_after.set(true);
-                return Ok(());
-            }
-            Err(error) => error,
-        };
-        if !outbox::retryable(&error) {
-            return Err(match error {
-                Error::Status { status: 401, .. } => self.safe(&error),
-                _ => format!("Cairn rejected the capture ({})", self.safe(&error)),
-            });
+            .ok_or("private capture storage is unavailable")?;
+        spool
+            .admit(&self.session_id, &self.chain, spool::Kind::Capture, body)
+            .map_err(|error| format!("capture persistence incomplete ({})", error.kind()))?;
+        if cfg!(debug_assertions) && std::env::var_os("CAIRN_TEST_OUTBOX_FAULT").is_some() {
+            spool.try_publish(&self.session_id);
         }
-        let outbox = outbox::Outbox::open(&self.config, &self.config_dir)
-            .ok_or("outbox is bound to another server or device; the capture was not retained")?;
-        let dropped = outbox.enqueue(&event_id, &body, &error, None)?;
         remember();
-        if dropped > 0 {
-            eprintln!("cairn hook: outbox full; dropped {dropped} oldest capture(s)");
-        }
-        eprintln!(
-            "cairn hook: capture queued for replay ({})",
-            self.safe(&error)
-        );
-        // A busy lock stopped this hook's only replay; the event just queued would wait for a
-        // later hook. One more try, if the budget still allows a call.
-        if self.replay_stopped.replace(false)
-            && !self.server_is_down()
-            && budget::fits(LATE_CALL_MIN)
-        {
-            outbox.replay(&self.config, self.agent, self.chat.is_some());
-        }
         Ok(())
-    }
-
-    fn replay_outbox(&self, outbox: &outbox::Outbox) {
-        if !self.server_is_down() && !self.replayed.replace(true) {
-            let stopped = outbox.replay(&self.config, self.agent, self.chat.is_some());
-            self.replay_stopped.set(stopped);
-        }
-    }
-
-    fn replay_pending(&self) {
-        if self.server_is_down() || self.replayed.get() || !budget::fits(LATE_CALL_MIN) {
-            return;
-        }
-        if let Some(outbox) = outbox::Outbox::open(&self.config, &self.config_dir)
-            && (self.replay_after.get() || outbox.pending_close(None))
-        {
-            self.replay_outbox(&outbox);
-        }
     }
 
     /// Keeps the session's work: on a stored result `dirty` clears unless more work arrived
@@ -2016,6 +2023,21 @@ impl Hook<'_> {
         let mut body = json!({"session_id": self.session_id});
         if let Some(chat) = &self.chat {
             body["chat"] = json!(chat);
+        }
+        if let Some(spool) = &self.spool
+            && spool.has_pending(&self.session_id)
+        {
+            if spool
+                .admit(&self.session_id, &self.chain, spool::Kind::Checkpoint, body)
+                .is_ok()
+            {
+                self.with_state(|state| {
+                    if state.generation == generation {
+                        state.dirty = false;
+                    }
+                });
+            }
+            return;
         }
         match self.post("/cairn-memory/session/checkpoint", &body) {
             Ok(reply)
@@ -2041,24 +2063,61 @@ impl Hook<'_> {
     }
 
     fn end(&self) -> Option<String> {
-        let locked = Locked::open(&self.state_dir(), &self.key)
-            .map_err(|message| eprintln!("cairn hook: {message}"))
-            .ok()?;
-        let worked = locked.state.worked;
-        let used_recall = locked.state.command_error_recalled;
-        let prompted = locked.state.saw_prompt || locked.state.first_prompt.is_some();
-        let nudged = locked.state.nudged && locked.state.pending_stop_nudge.is_none();
-        let saved = locked.state.saved;
-        let automated = locked.state.automated
+        let snapshot = Locked::try_open(&self.state_dir(), &self.key)
+            .ok()
+            .map(|locked| locked.state);
+        let maybe_missing = snapshot.is_none();
+        let snapshot = snapshot.as_ref();
+        let worked = snapshot.is_some_and(|state| state.worked);
+        let used_recall = snapshot.is_some_and(|state| state.command_error_recalled);
+        let prompted =
+            snapshot.is_some_and(|state| state.saw_prompt || state.first_prompt.is_some());
+        let nudged =
+            snapshot.is_some_and(|state| state.nudged && state.pending_stop_nudge.is_none());
+        let saved = snapshot.is_some_and(|state| state.saved);
+        let automated = snapshot.is_some_and(|state| state.automated)
             || Self::env_automated()
             || self.payload.text("agent_id").is_some()
             || self.payload.text("agent_type").is_some()
             || self.payload.text("subagentType").is_some();
-        drop(locked);
         if worked {
             self.capture_changed_files();
         }
-        if let Ok(mut locked) = Locked::open(&self.state_dir(), &self.key) {
+        let journal_exists = self
+            .spool
+            .as_ref()
+            .is_some_and(|spool| spool.has_chain(&self.session_id));
+        if worked
+            || used_recall
+            || prompted
+            || self.chat.is_some()
+            || journal_exists
+            || maybe_missing
+        {
+            let context = self.work_context();
+            let mut body = json!({"session_id": self.session_id, "project_id": context.project_id,
+                "_context": redact_work_context(&context)});
+            if let Some(chat) = &self.chat {
+                body["chat"] = json!(chat);
+            } else if !automated && (worked || used_recall) {
+                body["nudge_asked"] = json!(nudged);
+                body["nudge_saved"] = json!(saved);
+            }
+            let admitted = self
+                .spool
+                .as_ref()
+                .ok_or("private close storage is unavailable")
+                .and_then(|spool| {
+                    spool
+                        .admit(&self.session_id, &self.chain, spool::Kind::Close, body)
+                        .map_err(|_| "close persistence incomplete")
+                });
+            if let Err(message) = admitted {
+                eprintln!("cairn hook: {message}");
+                return None;
+            }
+        }
+        if let Ok(mut locked) = Locked::try_open(&self.state_dir(), &self.key) {
             // Hermes ends the session at every CLI exit: a held Stop ask waits for `--resume`.
             // Grok's headless `/compact` exits here too; the next tool result still needs the flag.
             // A resumed session keeps its prompt and worker markers. `sweep` drops them.
@@ -2080,60 +2139,6 @@ impl Hook<'_> {
                 }
             } else {
                 locked.delete();
-            }
-        }
-        // A prompt-only session closes too, so its close is timely rather than the server's idle
-        // sweep. Its body has no nudge fields: reminder stats count worked sessions only.
-        if worked || used_recall || prompted || self.chat.is_some() {
-            let mut body = json!({"session_id": self.session_id});
-            if let Some(chat) = &self.chat {
-                body["chat"] = json!(chat);
-            } else if !automated && (worked || used_recall) {
-                body["nudge_asked"] = json!(nudged);
-                body["nudge_saved"] = json!(saved);
-            }
-            let outbox = outbox::Outbox::open(&self.config, &self.config_dir);
-            let sent = if outbox
-                .as_ref()
-                .is_some_and(|outbox| outbox.pending_session(&self.session_id))
-            {
-                Err(Error::Request(
-                    "earlier session work is still queued".to_owned(),
-                ))
-            } else {
-                self.post(SESSION_END, &body)
-            };
-            if let Err(error) = sent {
-                if outbox::retryable(&error)
-                    && let Some(outbox) = outbox
-                {
-                    match outbox.enqueue(
-                        &new_id("end"),
-                        &body,
-                        &error,
-                        Some(outbox::Close::SessionEnd),
-                    ) {
-                        Ok(dropped) => {
-                            if dropped > 0 {
-                                eprintln!(
-                                    "cairn hook: outbox full; dropped {dropped} oldest request(s)"
-                                );
-                            }
-                            eprintln!(
-                                "cairn hook: session close queued for replay ({})",
-                                self.safe(&error)
-                            );
-                        }
-                        Err(message) => {
-                            eprintln!("cairn hook: session close was not retained ({message})")
-                        }
-                    }
-                } else {
-                    self.warn(
-                        "Cairn session close unavailable; idle distillation remains pending",
-                        &error,
-                    );
-                }
             }
         }
         None

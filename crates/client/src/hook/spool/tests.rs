@@ -1,0 +1,322 @@
+use super::*;
+
+#[test]
+fn durable_state_replacement_preserves_all_bytes() {
+    let path = std::env::temp_dir().join(new_id("outbox-test"));
+    create_tree(&path).unwrap();
+    let value = json!({"body": "a\u{001e}b\u{001f}c"});
+    replace(&path.join("state"), &value).unwrap();
+    assert_eq!(read::<Value>(&path.join("state")).unwrap(), value);
+    fs::remove_dir_all(path).unwrap();
+}
+
+fn test_journal() -> Journal {
+    let root = std::env::temp_dir().join(new_id("journal-test"));
+    create_tree(&root).unwrap();
+    Journal::new(&root, "test-session")
+}
+
+fn capture(id: &str) -> Record {
+    Record::Admission(Admission {
+        id: id.to_owned(),
+        fingerprint: "test-device".to_owned(),
+        chain: "test-chain".to_owned(),
+        at: 1,
+        kind: Kind::Capture,
+        body: json!({"content":"test body"}),
+        imported: false,
+        agent: None,
+    })
+}
+
+#[test]
+fn an_open_writer_pin_prevents_idle_retirement_and_final_tail_is_rescanned() {
+    let journal = test_journal();
+    journal.append(&capture("settled")).unwrap();
+    let mut state = journal.checkpoint().unwrap();
+    let first = state.incarnation.clone();
+    let journal_path = journal.dir.join(format!("{first}.journal"));
+    state.offset = fs::metadata(&journal_path).unwrap().len();
+    journal.save(&state).unwrap();
+
+    let pin_path = journal
+        .dir
+        .join(format!("{first}.writers"))
+        .join("live-test-pin");
+    let pin = journal::lock(&pin_path).unwrap().unwrap();
+    // The reclaimer's candidate scan has finished while this producer still owns a pin.
+    journal.retire(&mut state).unwrap();
+    assert_eq!(state.incarnation, first);
+    assert!(journal_path.exists());
+    journal.append(&capture("fresh-tail")).unwrap();
+    fs::remove_file(pin_path).unwrap();
+    drop(pin);
+    journal.retire(&mut state).unwrap();
+    assert_eq!(state.incarnation, first);
+    let mut seen = Vec::new();
+    journal
+        .scan(&state, |frame| {
+            if let Record::Admission(admission) = &frame.record {
+                seen.push(admission.id.clone());
+            }
+        })
+        .unwrap();
+    assert_eq!(seen, ["fresh-tail"]);
+    journal.append(&capture("successor")).unwrap();
+    let mut pending = Vec::new();
+    journal
+        .scan(&state, |frame| {
+            if let Record::Admission(admission) = &frame.record {
+                pending.push(admission.id.clone());
+            }
+        })
+        .unwrap();
+    assert_eq!(pending, ["fresh-tail", "successor"]);
+
+    state.offset = fs::metadata(&journal_path).unwrap().len();
+    journal.save(&state).unwrap();
+    journal.retire(&mut state).unwrap();
+    assert_ne!(state.incarnation, first);
+    assert!(!journal_path.exists());
+    assert_eq!(journal.checkpoint().unwrap().incarnation, state.incarnation);
+    fs::remove_dir_all(journal.dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_lost_reference_is_rebuilt_and_a_different_candidate_holds() {
+    let journal = test_journal();
+    journal.append(&capture("candidate")).unwrap();
+    let mut state = journal.checkpoint().unwrap();
+    let journal::Next::Record(frame) = journal.next_head(&state, u64::MAX).unwrap() else {
+        panic!("expected a complete frame");
+    };
+    let Record::Admission(admission) = &frame.record else {
+        panic!("expected admission");
+    };
+    journal
+        .publish(
+            &mut state,
+            &frame,
+            admission,
+            "test-device".to_owned(),
+            None,
+        )
+        .unwrap();
+    let mut restored = state.pending[0].clone();
+    journal.forget_ticket(restored.number).unwrap();
+    journal.sync_ticket(&restored).unwrap();
+    assert_eq!(
+        journal
+            .ticket_on_disk(restored.number)
+            .unwrap()
+            .unwrap()
+            .admission,
+        "candidate"
+    );
+    state.pending.clear();
+    journal.save(&state).unwrap();
+    restored.admission = "different".to_owned();
+    journal.sync_ticket(&restored).unwrap();
+    assert_eq!(
+        journal
+            .publish(
+                &mut state,
+                &frame,
+                admission,
+                "test-device".to_owned(),
+                None
+            )
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    fs::remove_dir_all(journal.dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_committed_ticket_can_only_recover_at_its_verified_position() {
+    let journal = test_journal();
+    journal.append(&capture("committed")).unwrap();
+    let mut state = journal.checkpoint().unwrap();
+    let journal::Next::Record(frame) = journal.next_head(&state, u64::MAX).unwrap() else {
+        panic!("expected a complete frame");
+    };
+    let Record::Admission(admission) = &frame.record else {
+        panic!("expected admission");
+    };
+    journal
+        .publish(
+            &mut state,
+            &frame,
+            admission,
+            "test-device".to_owned(),
+            None,
+        )
+        .unwrap();
+    let path = journal.dir.join(format!("{}.journal", state.incarnation));
+    let original = fs::read(&path).unwrap();
+    let mut damaged = original.clone();
+    let body_end = frame.position.end as usize - 2;
+    damaged[body_end] ^= 0x18;
+    fs::write(&path, &damaged).unwrap();
+    assert_eq!(
+        journal.next_head(&state, u64::MAX).err().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(journal.checkpoint().unwrap().offset, state.offset);
+    fs::write(&path, original).unwrap();
+    let journal::Next::Record(restored) = journal.next_head(&state, u64::MAX).unwrap() else {
+        panic!("expected the original frame");
+    };
+    assert_eq!(
+        restored.position,
+        journal.checkpoint().unwrap().pending[0].position
+    );
+    fs::remove_dir_all(journal.dir.parent().unwrap()).unwrap();
+}
+
+fn test_spool() -> Spool {
+    let root = std::env::temp_dir().join(new_id("spool-test"));
+    create_tree(&root).unwrap();
+    Spool {
+        dir: root.join("spool"),
+        installation: root.join("installation"),
+        fingerprint: "test-fingerprint".to_owned(),
+        config: Config::new("http://127.0.0.1:1", "isolated-outbox-token").unwrap(),
+        warned: std::cell::Cell::new(false),
+        agent: None,
+    }
+}
+
+fn admit_captures(spool: &Spool, session: &str, count: usize) {
+    for index in 0..count {
+        spool
+            .admit(
+                session,
+                "chain",
+                Kind::Capture,
+                json!({"event_id": format!("event-{index}"), "content": "waiting"}),
+            )
+            .unwrap();
+    }
+}
+
+/// Every file under `dir` with its size.
+fn tree(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(tree(&path));
+        } else {
+            found.push((path, entry.metadata().map_or(0, |meta| meta.len())));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn doctor_counts_every_unticketed_capture_and_warns_past_the_cap() {
+    let spool = test_spool();
+    admit_captures(&spool, "busy", MAX_WAITING);
+    let before = tree(&spool.dir);
+    let lines = messages(&spool).unwrap();
+    assert_eq!(tree(&spool.dir), before, "diagnosing changes nothing");
+    assert_eq!(lines, [format!("{MAX_WAITING} retained captures")]);
+    admit_captures(&spool, "busy", 1);
+    admit_captures(&spool, "other", 1);
+    // Nothing is dropped past the cap, and the next hook says so once.
+    replace(&spool.dir.join("depth"), &spool.snapshot()).unwrap();
+    spool.warned.set(false);
+    admit_captures(&spool, "other", 1);
+    assert!(
+        spool.warned.get(),
+        "a hook warns about a backlog past the cap"
+    );
+    let lines = messages(&spool).unwrap();
+    assert!(
+        lines.contains(&"259 retained captures".to_owned()),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"outbox retains more than 256 captures".to_owned()),
+        "{lines:?}"
+    );
+    fs::remove_dir_all(spool.dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn doctor_reports_unreadable_journal_evidence_and_an_incomplete_count() {
+    let spool = test_spool();
+    admit_captures(&spool, "readable", 2);
+    admit_captures(&spool, "damaged", 2);
+    let journal = spool.journal("damaged");
+    let state = journal.checkpoint().unwrap();
+    fs::write(journal.log(&state.incarnation), b"not a journal").unwrap();
+    let lines = messages(&spool).unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.ends_with("journal evidence requires recovery")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("at least 2 retained captures")),
+        "the readable session is still counted, and the count says it is incomplete: {lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| !line.contains("waiting")),
+        "diagnostics carry no capture text"
+    );
+    fs::remove_dir_all(spool.dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn an_admission_records_its_agent_and_one_written_without_it_still_reads() {
+    let Record::Admission(admitted) = capture("with-agent") else {
+        unreachable!()
+    };
+    let mut value = serde_json::to_value(Admission {
+        agent: Some("hermes".to_owned()),
+        ..admitted
+    })
+    .unwrap();
+    let read: Admission = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(read.agent.as_deref(), Some("hermes"));
+    // A frame an earlier 0.1.22 build wrote has no such field: it reads, and sends as a bare hook.
+    value.as_object_mut().unwrap().remove("agent");
+    let old: Admission = serde_json::from_value(value).unwrap();
+    assert_eq!(old.agent, None);
+    let Record::Admission(bare) = capture("bare") else {
+        unreachable!()
+    };
+    assert!(serde_json::to_value(bare).unwrap().get("agent").is_none());
+}
+
+#[test]
+fn a_conflict_is_not_a_hook_failure_but_other_failures_are_recorded_by_class() {
+    let spool = test_spool();
+    let status = |status: u16| Error::Status {
+        status,
+        message: "not now".to_owned(),
+    };
+    // A 409 is an answer about the entry, not a failing hook (ported from the replay 409 test).
+    spool.failure(&status(409));
+    assert!(read::<HealthError>(&spool.health_path()).is_err());
+    for (error, class) in [
+        (status(401), "auth"),
+        (status(403), "auth"),
+        (status(503), "server"),
+        (Error::Request("connection refused".to_owned()), "network"),
+    ] {
+        spool.failure(&error);
+        assert_eq!(
+            read::<HealthError>(&spool.health_path()).unwrap().class,
+            class
+        );
+    }
+    fs::remove_dir_all(spool.dir.parent().unwrap()).unwrap();
+}

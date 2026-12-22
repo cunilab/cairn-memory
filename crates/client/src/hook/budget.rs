@@ -7,6 +7,7 @@ thread_local! {
 }
 
 const WRITE_MARGIN: Duration = Duration::from_millis(150);
+const COLD_RELEASE_MARGIN: Duration = Duration::from_millis(1050);
 
 /// Kept back from the host's limit for what the budget cannot see: process launch before it starts
 /// (a cold first launch of a new binary costs about 0.3 to 0.55 s on macOS), the exit after it
@@ -28,11 +29,13 @@ pub(super) fn start(agent: &str, event: &str) {
         _ => 10000,
     };
     let limit = super::deadline(Duration::from_millis(ms));
-    FINISH.set(Some(Instant::now() + limit.saturating_sub(reserve(limit))));
+    FINISH.set(Some(
+        Instant::now() + limit.saturating_sub(reserve(limit).max(COLD_RELEASE_MARGIN)),
+    ));
 }
 
 pub(super) fn shorten(timeout: Duration) {
-    let end = Instant::now() + timeout.saturating_sub(reserve(timeout));
+    let end = Instant::now() + timeout.saturating_sub(reserve(timeout).max(COLD_RELEASE_MARGIN));
     FINISH.set(Some(FINISH.get().map_or(end, |finish| finish.min(end))));
 }
 
@@ -80,7 +83,7 @@ mod tests {
 
     #[test]
     fn a_call_fits_only_when_its_whole_timeout_is_left() {
-        shorten(Duration::from_millis(1200));
+        shorten(Duration::from_millis(2200));
         assert!(fits(Duration::from_millis(500)));
         assert!(!fits(Duration::from_secs(1)));
         shorten(Duration::ZERO);

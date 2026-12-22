@@ -179,6 +179,9 @@ impl Env {
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
             .env("XDG_CONFIG_HOME", &self.home)
+            .env("XDG_STATE_HOME", self.home.join("state"))
+            .env("LOCALAPPDATA", self.home.join("state"))
+            .env("CAIRN_TEST_OUTBOX_MANUAL", "1")
             .env("CAIRN_NO_UPDATE_CHECK", "1")
             .current_dir(&self.repo)
             .args(["hook", event, "--agent", "claude", "--config"])
@@ -197,6 +200,22 @@ impl Env {
             Some(0),
             "{}",
             String::from_utf8_lossy(&output.stderr)
+        );
+        let drained = command
+            .get_envs()
+            .filter_map(|(name, value)| value.map(|value| (name, value)))
+            .fold(Command::new(&path), |mut drain, (name, value)| {
+                drain.env(name, value);
+                drain
+            })
+            .env("CAIRN_CONFIG", self.home.join("cairn/config.json"))
+            .args(["outbox", "drain"])
+            .output()
+            .unwrap();
+        assert!(
+            drained.status.success(),
+            "{}",
+            String::from_utf8_lossy(&drained.stderr)
         );
         output
     }

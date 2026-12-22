@@ -1,0 +1,1670 @@
+mod common;
+
+use common::{Agent, Rule, Server, command, temp_dir, with_stdin};
+use serde_json::json;
+
+fn hook(
+    agent: &Agent,
+    event: &str,
+    session: &str,
+    prompt: &str,
+    fault: Option<&str>,
+) -> std::process::Output {
+    let mut run = command(&agent.home);
+    run.env("XDG_STATE_HOME", agent.home.join("state"))
+        .env("LOCALAPPDATA", agent.home.join("state"))
+        .env("CAIRN_TEST_NO_DRAIN", "1")
+        .args(["hook", event, "--agent", "claude"]);
+    if let Some(fault) = fault {
+        run.env("CAIRN_TEST_OUTBOX_FAULT", fault);
+    }
+    with_stdin(
+        &mut run,
+        &json!({
+            "session_id": session, "cwd": agent.home, "prompt": prompt,
+            "source": if event == "SessionStart" { "compact" } else { "" }
+        })
+        .to_string(),
+    )
+}
+
+fn drain_with_fault(agent: &Agent, fault: &str) -> std::process::Output {
+    command(&agent.home)
+        .env("XDG_STATE_HOME", agent.home.join("state"))
+        .env("LOCALAPPDATA", agent.home.join("state"))
+        .env("CAIRN_TEST_OUTBOX_FAULT", fault)
+        .args(["outbox", "drain"])
+        .output()
+        .unwrap()
+}
+
+/// Every file of the agent's spool, with its path below the spool root.
+fn spool_files(agent: &Agent) -> Vec<String> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, found);
+            } else {
+                found.push(path.strip_prefix(root).unwrap().display().to_string());
+            }
+        }
+    }
+    let root = agent.home.join("state/cairn/spool");
+    let mut found = Vec::new();
+    walk(&root, &root, &mut found);
+    found
+}
+
+/// The files of every session directory, keyed by the directory's name.
+fn session_files(agent: &Agent) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut found: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for path in spool_files(agent) {
+        let parts: Vec<&str> = path.split(['/', '\\']).collect();
+        if let Some(at) = parts.iter().position(|part| *part == "sessions")
+            && parts.len() > at + 2
+        {
+            found
+                .entry(parts[at + 1].to_owned())
+                .or_default()
+                .push(parts[at + 2..].join("/"));
+        }
+    }
+    found
+}
+
+/// Lets the next drain retry now: see [`common::expire_backoff`].
+fn expire_backoff(agent: &Agent, session: &str) {
+    common::expire_backoff(&agent.home, session);
+}
+
+/// Starts `args` blocked at fixture `point` until the returned gate is dropped, and waits for it
+/// to report that it got there.
+fn paused(
+    owner: &Agent,
+    args: &[&str],
+    stdin: Option<String>,
+    point: &str,
+) -> (std::process::Child, std::fs::File) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let path = owner.home.join(format!("{point}.lock"));
+    let gate = std::fs::File::create(&path).unwrap();
+    gate.lock().unwrap();
+    let mut run = command(&owner.home);
+    run.args(args)
+        .env("XDG_STATE_HOME", owner.home.join("state"))
+        .env("LOCALAPPDATA", owner.home.join("state"))
+        .env("CAIRN_TEST_OUTBOX_FAULT", point)
+        .env("CAIRN_TEST_OUTBOX_BARRIER", &path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = run.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    if let Some(body) = stdin {
+        writeln!(input, "{body}").unwrap();
+    }
+    drop(input);
+    let mut line = String::new();
+    // The pipe stays open on the child: a later write to a closed stderr would kill it.
+    BufReader::new(child.stderr.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), format!("outbox fixture reached {point}"));
+    (child, gate)
+}
+
+fn prompt_payload(owner: &Agent, session: &str, text: &str) -> String {
+    json!({"session_id": session, "cwd": owner.home, "prompt": text}).to_string()
+}
+
+fn session_dir(agent: &Agent, session: &str) -> std::path::PathBuf {
+    let name = cairn_core::id::sha256_hex(&[session]);
+    let spool = agent.home.join("state/cairn/spool");
+    std::fs::read_dir(spool)
+        .unwrap()
+        .flatten()
+        .map(|origin| origin.path().join("sessions").join(&name))
+        .find(|dir| dir.join("checkpoint").exists())
+        .unwrap()
+}
+
+fn checkpoint(agent: &Agent, session: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(session_dir(agent, session).join("checkpoint")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn capture(agent: &Agent, session: &str, text: &str) {
+    assert!(
+        hook(agent, "UserPromptSubmit", session, text, None)
+            .status
+            .success()
+    );
+}
+
+fn receipts(server: &Server, session: &str) -> Vec<String> {
+    server
+        .block_on(
+            sqlx::query_scalar(
+                "SELECT outcome->>'result' FROM hook_receipts WHERE session_id = $1 ORDER BY sequence",
+            )
+            .bind(session)
+            .fetch_all(server.store.pool()),
+        )
+        .unwrap()
+}
+
+fn drain(agent: &Agent) {
+    let output = command(&agent.home)
+        .env("XDG_STATE_HOME", agent.home.join("state"))
+        .env("LOCALAPPDATA", agent.home.join("state"))
+        .args(["outbox", "drain"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn recovers_capture_before_close_without_its_callback_save() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-recovery");
+    for (fault, observed) in ["append", "stage", "ticket"]
+        .into_iter()
+        .flat_map(|fault| [(fault, false), (fault, true)])
+    {
+        let session = format!("{fault}-{observed}");
+        if observed {
+            drain(&team.owner);
+            assert!(
+                hook(&team.owner, "SessionStart", &session, "", None)
+                    .status
+                    .success()
+            );
+            drain(&team.owner);
+        }
+        let killed = hook(
+            &team.owner,
+            "UserPromptSubmit",
+            &session,
+            "capture-before-close",
+            Some(fault),
+        );
+        assert_eq!(killed.status.code(), Some(86), "{fault}: {killed:?}");
+        assert!(
+            hook(&team.owner, "SessionEnd", &session, "", None)
+                .status
+                .success()
+        );
+        assert!(
+            hook(
+                &team.owner,
+                "UserPromptSubmit",
+                &session,
+                "capture-after-close",
+                None
+            )
+            .status
+            .success()
+        );
+        drain(&team.owner);
+        drain(&team.owner);
+        let results: Vec<String> = server.block_on(
+            sqlx::query_scalar("SELECT outcome->>'result' FROM hook_receipts WHERE session_id = $1 ORDER BY sequence")
+                .bind(&session).fetch_all(server.store.pool())
+        ).unwrap();
+        if results != ["captured", "closed", "captured"] {
+            let doctor = team.owner.run(&["doctor"]);
+            let rows: Vec<(String, String, Option<String>)> = server.block_on(sqlx::query_as(
+                "SELECT transport_id,digest,callback_chain FROM hook_receipts WHERE session_id = $1"
+            ).bind(&session).fetch_all(server.store.pool())).unwrap();
+            panic!(
+                "{fault}: {results:?} {rows:?} {}",
+                String::from_utf8_lossy(&doctor.stdout)
+            );
+        }
+        let state: (i64, bool) = server
+            .block_on(
+                sqlx::query_as(
+                    "SELECT run_generation, ended_at IS NULL FROM sessions WHERE session_id = $1",
+                )
+                .bind(&session)
+                .fetch_one(server.store.pool()),
+            )
+            .unwrap();
+        assert_eq!(state, (2, true));
+    }
+}
+
+#[test]
+fn offline_admission_uses_one_private_spool_across_legacy_path_changes() {
+    let home = temp_dir("ordered-offline");
+    cairn_client::Config::new("http://127.0.0.1:1", "isolated-outbox-token")
+        .unwrap()
+        .save(&home.join("cairn").join("config.json"))
+        .unwrap();
+    let work = |path: &str, prompt: &str| {
+        let mut run = command(&home);
+        run.env("XDG_STATE_HOME", home.join("state"))
+            .env("LOCALAPPDATA", home.join("state"))
+            .env("CAIRN_OUTBOX", home.join(path))
+            .args(["hook", "UserPromptSubmit", "--agent", "claude"]);
+        let output = with_stdin(
+            &mut run,
+            &json!({
+                "session_id": "ordered-offline", "cwd": home, "prompt": prompt
+            })
+            .to_string(),
+        );
+        assert!(output.status.success(), "{output:?}");
+    };
+    work("one.json", "first admission");
+    work("two.json", "second admission");
+    assert!(!home.join("one.json").exists());
+    assert!(!home.join("two.json").exists());
+    let output = command(&home)
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("LOCALAPPDATA", home.join("state"))
+        .args(["doctor"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&output.stdout).contains("2 retained captures"));
+}
+
+#[test]
+fn cached_legacy_launcher_blocks_activation_until_its_path_is_current() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-launchers");
+    let owner = &team.owner;
+    let current = std::path::Path::new(env!("CARGO_BIN_EXE_cairn"));
+    let previous = owner.home.join("previous-cairn");
+    std::fs::write(&previous, b"older executable fixture").unwrap();
+    let plugin = owner.home.join("opencode/plugins/cairn/index.js");
+    std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+    let set_launcher = |path: &std::path::Path| {
+        std::fs::write(&plugin, format!("const EXE = {}\n", json!(path))).unwrap();
+    };
+    set_launcher(&previous);
+    assert!(
+        hook(
+            owner,
+            "UserPromptSubmit",
+            "legacy-launch",
+            "stored once",
+            None
+        )
+        .status
+        .success()
+    );
+    drain(owner);
+    set_launcher(current);
+    drain(owner);
+    let devices: Vec<Option<i64>> = server
+        .block_on(
+            sqlx::query_scalar("SELECT hook_installation_epoch FROM devices WHERE person_id = $1")
+                .bind(&team.owner_id)
+                .fetch_all(server.store.pool()),
+        )
+        .unwrap();
+    assert_eq!(devices, [None]);
+    assert_eq!(
+        server
+            .block_on(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM observations WHERE session_id = 'legacy-launch'"
+                )
+                .fetch_one(server.store.pool())
+            )
+            .unwrap(),
+        1
+    );
+    let doctor = owner.run(&["doctor"]);
+    assert!(String::from_utf8_lossy(&doctor.stdout).contains("previous-cairn"));
+    std::fs::copy(current, &previous).unwrap();
+    drain(owner);
+    assert!(
+        server
+            .block_on(
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT hook_installation_epoch IS NOT NULL FROM devices WHERE person_id = $1"
+                )
+                .bind(&team.owner_id)
+                .fetch_one(server.store.pool())
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn short_append_stays_private_and_does_not_bind_a_close() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-short");
+    let owner = &team.owner;
+    drain(owner);
+    assert!(
+        hook(owner, "SessionStart", "short-run", "", None)
+            .status
+            .success()
+    );
+    let torn = hook(
+        owner,
+        "UserPromptSubmit",
+        "short-run",
+        "short fragment body",
+        Some("short"),
+    );
+    assert_eq!(torn.status.code(), Some(86));
+    assert!(
+        hook(owner, "SessionEnd", "short-run", "", None)
+            .status
+            .success()
+    );
+    assert!(
+        hook(
+            owner,
+            "UserPromptSubmit",
+            "short-run",
+            "valid later frame",
+            None
+        )
+        .status
+        .success()
+    );
+    drain(owner);
+    let outcomes: Vec<String> = server.block_on(sqlx::query_scalar(
+        "SELECT outcome->>'result' FROM hook_receipts WHERE session_id = 'short-run' ORDER BY sequence"
+    ).fetch_all(server.store.pool())).unwrap();
+    assert_eq!(outcomes, ["no_op", "captured"]);
+    let doctor = owner.run(&["doctor"]);
+    assert!(String::from_utf8_lossy(&doctor.stdout).contains("non-admitted short write"));
+}
+
+#[test]
+fn a_paused_short_writer_retries_at_the_tail_after_close_and_suffix() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-short-live");
+    let owner = &team.owner;
+    let session = "short-live";
+    drain(owner);
+    assert!(
+        hook(owner, "SessionStart", session, "", None)
+            .status
+            .success()
+    );
+    let gate_path = owner.home.join("short.lock");
+    let gate = std::fs::File::create(&gate_path).unwrap();
+    gate.lock().unwrap();
+    let mut producer = command(&owner.home)
+        .args(["hook", "UserPromptSubmit", "--agent", "claude"])
+        .env("CAIRN_TEST_OUTBOX_FAULT", "short-pause")
+        .env("CAIRN_TEST_OUTBOX_BARRIER", gate_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        producer.stdin.take().unwrap(),
+        "{}",
+        json!({
+            "session_id":session, "cwd":owner.home, "prompt":"complete retry at the tail"
+        })
+    )
+    .unwrap();
+    let mut line = String::new();
+    let mut stderr = BufReader::new(producer.stderr.take().unwrap());
+    stderr.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "outbox fixture reached short-pause");
+    assert!(
+        hook(owner, "SessionEnd", session, "", None)
+            .status
+            .success()
+    );
+    drain(owner);
+    assert!(
+        hook(
+            owner,
+            "UserPromptSubmit",
+            session,
+            "suffix before retry",
+            None
+        )
+        .status
+        .success()
+    );
+    drop(gate);
+    assert!(producer.wait().unwrap().success());
+    drain(owner);
+    let outcomes: Vec<String> = server.block_on(sqlx::query_scalar(
+        "SELECT outcome->>'result' FROM hook_receipts WHERE session_id = $1 ORDER BY sequence"
+    ).bind(session).fetch_all(server.store.pool())).unwrap();
+    assert_eq!(outcomes, ["no_op", "captured", "captured"]);
+}
+
+#[test]
+fn legacy_import_reconciles_a_retained_capture_and_holds_an_unknown_attempt() {
+    use sha2::{Digest, Sha256};
+
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-legacy-import");
+    let owner = &team.owner;
+    let device = common::web(&server.url, &owner.token);
+    let accepted = json!({
+        "session_id":"legacy-known", "event_id":"retained-legacy-capture",
+        "kind":"prompt", "content":"legacy capture retained on the server"
+    });
+    assert_eq!(
+        device.post("/cairn-memory/observe", &accepted).unwrap()["accepted"],
+        true
+    );
+    assert_eq!(
+        device
+            .post(
+                "/cairn-memory/session/end",
+                &json!({"session_id":"legacy-known"})
+            )
+            .unwrap()["status"],
+        "queued"
+    );
+    let unknown = json!({
+        "session_id":"legacy-unknown", "event_id":"possibly-dispatched",
+        "kind":"prompt", "content":"unproved legacy capture"
+    });
+    let pending = |body: &serde_json::Value| {
+        json!({
+            "event_id":body["event_id"], "body":body, "attempts":0
+        })
+    };
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token))
+    );
+    let source = owner.home.join("cairn/outbox.json");
+    std::fs::write(
+        &source,
+        json!({
+            "version":3, "origin":server.url, "device":&fingerprint[..32],
+            "events":[pending(&accepted), pending(&unknown)]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(
+        hook(
+            owner,
+            "UserPromptSubmit",
+            "unrelated",
+            "independent delivery",
+            None
+        )
+        .status
+        .success()
+    );
+    drain(owner);
+    drain(owner);
+    assert!(!source.exists());
+    assert!(
+        std::fs::read_dir(source.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|file| file
+                .file_name()
+                .to_string_lossy()
+                .starts_with("outbox.json.cairn-retired-"))
+    );
+    assert!(
+        server
+            .block_on(
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT ended_at IS NOT NULL FROM sessions WHERE session_id = 'legacy-known'"
+                )
+                .fetch_one(server.store.pool())
+            )
+            .unwrap()
+    );
+    assert_eq!(server.block_on(sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM observations WHERE session_id IN ('legacy-known','unrelated')"
+    ).fetch_one(server.store.pool())).unwrap(), 2);
+    assert_eq!(
+        server
+            .block_on(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM observations WHERE session_id = 'legacy-unknown'"
+                )
+                .fetch_one(server.store.pool())
+            )
+            .unwrap(),
+        0
+    );
+    let doctor = owner.run(&["doctor"]);
+    assert!(
+        String::from_utf8_lossy(&doctor.stdout).contains("legacy capture outcome is uncertain")
+    );
+}
+
+#[test]
+fn a_known_token_rotation_preserves_the_capture_before_the_close() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-rotate");
+    let owner = &team.owner;
+    drain(owner);
+    let observed = hook(
+        owner,
+        "UserPromptSubmit",
+        "rotating",
+        "unticketed before rotation",
+        Some("append"),
+    );
+    assert_eq!(observed.status.code(), Some(86));
+    let device: String = server
+        .block_on(
+            sqlx::query_scalar("SELECT device_id FROM devices WHERE person_id = $1")
+                .bind(&team.owner_id)
+                .fetch_one(server.store.pool()),
+        )
+        .unwrap();
+    let registration = team
+        .owner_web
+        .post("/cairn-memory/devices/rotate", &json!({"device_id":device}))
+        .unwrap();
+    cairn_client::Config::new(&server.url, registration["token"].as_str().unwrap())
+        .unwrap()
+        .save(&owner.home.join("cairn/config.json"))
+        .unwrap();
+    assert!(
+        hook(owner, "SessionEnd", "rotating", "", None)
+            .status
+            .success()
+    );
+    drain(owner);
+    let outcomes: Vec<String> = server.block_on(sqlx::query_scalar(
+        "SELECT outcome->>'result' FROM hook_receipts WHERE session_id = 'rotating' ORDER BY sequence"
+    ).fetch_all(server.store.pool())).unwrap();
+    assert_eq!(outcomes, ["captured", "closed"]);
+}
+
+fn session_journal(owner: &Agent, origin: &str, session: &str) -> std::path::PathBuf {
+    use cairn_core::id::sha256_hex;
+    owner
+        .home
+        .join("state/cairn/spool")
+        .join(sha256_hex(&[origin]))
+        .join("sessions")
+        .join(sha256_hex(&[session]))
+}
+
+#[test]
+fn a_held_session_does_not_block_an_independent_prefix() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-held-replay");
+    let owner = &team.owner;
+    drain(owner);
+    assert_eq!(
+        hook(
+            owner,
+            "UserPromptSubmit",
+            "held",
+            "earlier capture",
+            Some("append")
+        )
+        .status
+        .code(),
+        Some(86)
+    );
+    let locked =
+        std::fs::File::create(session_journal(owner, &server.url, "held").join("replay.lock"))
+            .unwrap();
+    locked.lock().unwrap();
+    assert!(hook(owner, "SessionEnd", "held", "", None).status.success());
+    assert!(
+        hook(
+            owner,
+            "UserPromptSubmit",
+            "independent",
+            "independent capture",
+            None
+        )
+        .status
+        .success()
+    );
+    drain(owner);
+    let sessions: Vec<String> = server
+        .block_on(
+            sqlx::query_scalar("SELECT session_id FROM observations ORDER BY session_id")
+                .fetch_all(server.store.pool()),
+        )
+        .unwrap();
+    assert_eq!(sessions, ["independent"]);
+    drop(locked);
+    drain(owner);
+    let results: Vec<String> = server.block_on(sqlx::query_scalar(
+        "SELECT outcome->>'result' FROM hook_receipts WHERE session_id = 'held' ORDER BY sequence"
+    ).fetch_all(server.store.pool())).unwrap();
+    assert_eq!(results, ["captured", "closed"]);
+}
+
+#[test]
+fn a_business_duplicate_does_not_replace_the_later_run_evidence() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-duplicate-run");
+    let owner = &team.owner;
+    let session = "duplicate-run";
+    drain(owner);
+    assert_eq!(
+        hook(
+            owner,
+            "UserPromptSubmit",
+            session,
+            "first run",
+            Some("append")
+        )
+        .status
+        .code(),
+        Some(86)
+    );
+    drain(owner);
+    assert!(
+        hook(owner, "SessionEnd", session, "", None)
+            .status
+            .success()
+    );
+    drain(owner);
+    assert!(
+        hook(owner, "UserPromptSubmit", session, "second run", None)
+            .status
+            .success()
+    );
+    assert!(
+        hook(owner, "UserPromptSubmit", session, "first run", None)
+            .status
+            .success()
+    );
+    assert!(
+        hook(owner, "SessionEnd", session, "", None)
+            .status
+            .success()
+    );
+    drain(owner);
+    let results: Vec<(String, Option<i64>)> = server
+        .block_on(
+            sqlx::query_as(
+                "SELECT outcome->>'result', (outcome->>'generation')::bigint
+           FROM hook_receipts WHERE session_id = $1 ORDER BY sequence",
+            )
+            .bind(session)
+            .fetch_all(server.store.pool()),
+        )
+        .unwrap();
+    assert_eq!(
+        results,
+        [
+            ("captured".to_owned(), Some(1)),
+            ("closed".to_owned(), Some(1)),
+            ("captured".to_owned(), Some(2)),
+            ("duplicate".to_owned(), None),
+            ("closed".to_owned(), Some(2))
+        ]
+    );
+}
+
+/// A drain killed while it retires a settled journal leaves one journal and no routing record,
+/// whether the next capture arrives before the cleanup or long after it, and never resends.
+#[test]
+fn an_interrupted_idle_retirement_converges_without_resending() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-retire");
+    let owner = &team.owner;
+    for fault in [
+        "retire-before-gate",
+        "retire-gate",
+        "retire-checkpoint",
+        "retire-unlink",
+    ] {
+        for content_first in [false, true] {
+            let session = format!("{fault}-{content_first}");
+            let known: Vec<String> = session_files(owner).into_keys().collect();
+            assert!(
+                hook(
+                    owner,
+                    "UserPromptSubmit",
+                    &session,
+                    "settled before retirement",
+                    None
+                )
+                .status
+                .success()
+            );
+            let killed = drain_with_fault(owner, fault);
+            assert_eq!(killed.status.code(), Some(86), "{session}: {killed:?}");
+            assert_eq!(receipts(&server, &session), ["captured"], "{session}");
+            if content_first {
+                assert!(
+                    hook(
+                        owner,
+                        "UserPromptSubmit",
+                        &session,
+                        "arrived before the cleanup",
+                        None
+                    )
+                    .status
+                    .success()
+                );
+            }
+            drain(owner);
+            drain(owner);
+            let all = session_files(owner);
+            let mine: Vec<_> = all.iter().filter(|(dir, _)| !known.contains(dir)).collect();
+            assert_eq!(mine.len(), 1, "{session}: one session directory");
+            let files = mine[0].1;
+            assert_eq!(
+                files
+                    .iter()
+                    .filter(|path| path.ends_with(".journal"))
+                    .count(),
+                1,
+                "{session}: the settled journal was removed: {files:?}"
+            );
+            assert!(
+                !files.iter().any(|path| path == "redirect"),
+                "{session}: routing record left behind {files:?}"
+            );
+            if content_first {
+                assert_eq!(receipts(&server, &session), ["captured", "captured"]);
+            } else {
+                assert!(
+                    hook(
+                        owner,
+                        "UserPromptSubmit",
+                        &session,
+                        "arrived after the cleanup",
+                        None
+                    )
+                    .status
+                    .success()
+                );
+                drain(owner);
+            }
+            assert_eq!(
+                receipts(&server, &session),
+                ["captured", "captured"],
+                "{session}: each capture lands once, in order"
+            );
+        }
+    }
+}
+
+/// Kills the drainer after the server committed an entry and its outcome is durable locally but
+/// before the checkpoint moved, and loses a committed reply: neither resends a settled entry
+/// to a second effect, and later captures keep their order.
+#[test]
+fn a_crash_after_the_outcome_and_a_lost_reply_never_duplicate_an_entry() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-ack");
+    let owner = &team.owner;
+    drain(owner);
+
+    capture(owner, "ack-crash", "first");
+    let killed = drain_with_fault(owner, "ack");
+    assert_eq!(
+        killed.status.code(),
+        Some(86),
+        "{killed:?} {} {:?}",
+        String::from_utf8_lossy(&owner.run(&["doctor"]).stdout),
+        spool_files(owner)
+    );
+    assert_eq!(receipts(&server, "ack-crash"), ["captured"]);
+    let sent = server.seen("/hook-events").len();
+    assert_eq!(sent, 1);
+    drain(owner);
+    assert_eq!(
+        server.seen("/hook-events").len(),
+        sent,
+        "the settled entry was sent again after the crash"
+    );
+    capture(owner, "ack-crash", "second");
+    drain(owner);
+    assert_eq!(receipts(&server, "ack-crash"), ["captured", "captured"]);
+
+    server.inject(Rule {
+        suffix: "/hook-events",
+        status: 502,
+        after_commit: true,
+        min_entries: 1,
+        needle: Some("lost-reply"),
+        times: 1,
+    });
+    capture(owner, "ack-lost", "lost-reply capture");
+    drain(owner);
+    assert_eq!(
+        receipts(&server, "ack-lost"),
+        ["captured"],
+        "committed once"
+    );
+    expire_backoff(owner, "ack-lost");
+    drain(owner);
+    assert_eq!(receipts(&server, "ack-lost"), ["captured"]);
+    let observations: i64 = server
+        .block_on(
+            sqlx::query_scalar("SELECT count(*) FROM observations WHERE session_id = 'ack-lost'")
+                .fetch_one(server.store.pool()),
+        )
+        .unwrap();
+    assert_eq!(
+        observations, 1,
+        "the retry of a lost reply stored a second observation"
+    );
+    capture(owner, "ack-lost", "after the lost reply");
+    drain(owner);
+    assert_eq!(receipts(&server, "ack-lost"), ["captured", "captured"]);
+}
+
+/// A 413 halves the batch and the halved size is remembered; a single entry the server will not
+/// take holds only its session, which the doctor names, while another session keeps sending.
+#[test]
+fn a_413_halves_the_batch_and_a_singleton_holds_only_its_session() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-413");
+    let owner = &team.owner;
+    drain(owner);
+
+    server.inject(Rule {
+        suffix: "/hook-events",
+        status: 413,
+        after_commit: false,
+        min_entries: 2,
+        needle: None,
+        times: 10,
+    });
+    for text in ["one", "two", "three", "four"] {
+        capture(owner, "batch-413", &format!("batch {text}"));
+    }
+    drain(owner);
+    assert_eq!(receipts(&server, "batch-413"), ["captured"; 4]);
+    // The first entry goes alone, then the rest as one batch that the server refuses at 3 and 2.
+    let first = server.seen("/hook-events");
+    assert_eq!(
+        first[..4],
+        [(200, 1), (413, 3), (413, 2), (200, 1)],
+        "the batch halves until the server takes it: {first:?}"
+    );
+    assert!(
+        first[4..]
+            .iter()
+            .all(|(status, entries)| (*status, *entries) == (200, 1))
+    );
+    let before = first.len();
+    for text in ["five", "six", "seven"] {
+        capture(owner, "batch-413", &format!("batch {text}"));
+    }
+    drain(owner);
+    assert_eq!(receipts(&server, "batch-413").len(), 7);
+    let later = server.seen("/hook-events");
+    assert!(
+        later[before..]
+            .iter()
+            .all(|(status, entries)| (*status, *entries) == (200, 1)),
+        "the halved size was forgotten: {later:?}"
+    );
+
+    server.inject(Rule {
+        suffix: "/hook-events",
+        status: 413,
+        after_commit: false,
+        min_entries: 1,
+        needle: Some("too large for the server"),
+        times: 1000,
+    });
+    capture(owner, "huge-413", "too large for the server");
+    capture(owner, "small-413", "a small neighbour");
+    drain(owner);
+    assert_eq!(receipts(&server, "small-413"), ["captured"]);
+    assert!(receipts(&server, "huge-413").is_empty());
+    let doctor = String::from_utf8_lossy(&team.owner.run(&["doctor"]).stdout).into_owned();
+    assert!(doctor.contains("request exceeds server limit"), "{doctor}");
+    capture(owner, "small-413", "a second small capture");
+    drain(owner);
+    assert_eq!(receipts(&server, "small-413"), ["captured", "captured"]);
+    assert!(
+        receipts(&server, "huge-413").is_empty(),
+        "the held entry stays held"
+    );
+}
+
+/// A publisher paused with its pin and open descriptor keeps the settled journal live: the drain
+/// that settles the rest cannot retire it, the paused append lands there afterwards, and the
+/// frame is delivered in order.
+#[test]
+fn a_paused_stale_publisher_keeps_its_journal_live_until_it_appends() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-stale");
+    let owner = &team.owner;
+    drain(owner);
+    let session = "stale";
+    capture(owner, session, "settled before the pause");
+    let (mut producer, gate) = paused(
+        owner,
+        &["hook", "UserPromptSubmit", "--agent", "claude"],
+        Some(prompt_payload(
+            owner,
+            session,
+            "appended after the reclaim attempt",
+        )),
+        "pin-pause",
+    );
+    drain(owner);
+    assert_eq!(receipts(&server, session), ["captured"]);
+    let held = session_files(owner);
+    let files = held.values().next().unwrap();
+    assert!(
+        files.iter().any(|path| path == "redirect"),
+        "the reclaim is prepared but unfinished: {files:?}"
+    );
+    drop(gate);
+    assert!(producer.wait().unwrap().success());
+    drain(owner);
+    drain(owner);
+    assert_eq!(receipts(&server, session), ["captured", "captured"]);
+    let settled = session_files(owner);
+    let files = settled.values().next().unwrap();
+    assert_eq!(
+        files
+            .iter()
+            .filter(|path| path.ends_with(".journal"))
+            .count(),
+        1,
+        "{files:?}"
+    );
+    assert!(!files.iter().any(|path| path == "redirect"), "{files:?}");
+}
+
+/// A reclaimer paused after it removed the pin gate leaves new work on the successor, which is
+/// adopted afterwards and delivered after the settled frames.
+#[test]
+fn a_paused_reclaimer_after_the_gate_leaves_new_work_on_the_successor() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-successor");
+    let owner = &team.owner;
+    drain(owner);
+    let session = "successor";
+    capture(owner, session, "settled before the reclaim");
+    let (mut reclaimer, gate) = paused(owner, &["outbox", "drain"], None, "retire-gate-pause");
+    assert_eq!(receipts(&server, session), ["captured"]);
+    capture(owner, session, "admitted while the reclaimer waits");
+    // The gate is gone, so the hook found the redirect: the new frame is in the successor only.
+    let dir = session_dir(owner, session);
+    let redirect: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("redirect")).unwrap()).unwrap();
+    let journal_text = |name: &serde_json::Value| {
+        let path = dir.join(format!("{}.journal", name.as_str().unwrap()));
+        String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned()
+    };
+    assert!(!journal_text(&redirect["old"]).contains("admitted while the reclaimer waits"));
+    assert!(journal_text(&redirect["new"]).contains("admitted while the reclaimer waits"));
+    drop(gate);
+    assert!(reclaimer.wait().unwrap().success());
+    drain(owner);
+    drain(owner);
+    assert_eq!(receipts(&server, session), ["captured", "captured"]);
+    let settled = session_files(owner);
+    let files = settled.values().next().unwrap();
+    assert_eq!(
+        files
+            .iter()
+            .filter(|path| path.ends_with(".journal"))
+            .count(),
+        1,
+        "{files:?}"
+    );
+    assert!(!files.iter().any(|path| path == "redirect"), "{files:?}");
+}
+
+fn rotate_token(server: &Server, team: &common::Team) {
+    let device: String = server
+        .block_on(
+            sqlx::query_scalar("SELECT device_id FROM devices WHERE person_id = $1")
+                .bind(&team.owner_id)
+                .fetch_one(server.store.pool()),
+        )
+        .unwrap();
+    let rotated = team
+        .owner_web
+        .post(
+            "/cairn-memory/devices/rotate",
+            &json!({"device_id": device}),
+        )
+        .unwrap();
+    cairn_client::Config::new(&server.url, rotated["token"].as_str().unwrap())
+        .unwrap()
+        .save(&team.owner.home.join("cairn/config.json"))
+        .unwrap();
+}
+
+/// A rebind interrupted after the transfer boundary is appended finishes on the next drain: the
+/// capture before the rotation and the close after it each land once, and nothing is held.
+#[test]
+fn an_interrupted_rebind_finishes_once_between_a_capture_and_its_close() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-rebind");
+    let owner = &team.owner;
+    drain(owner);
+    capture(owner, "rebind", "settled under the old token");
+    drain(owner);
+    // The reply to the next entry is lost, so its ticket is pending when the token rotates.
+    server.inject(Rule {
+        suffix: "/hook-events",
+        status: 502,
+        after_commit: true,
+        min_entries: 1,
+        needle: Some("rebind-pending"),
+        times: 1,
+    });
+    capture(owner, "rebind", "rebind-pending before the rotation");
+    drain(owner);
+    assert_eq!(receipts(&server, "rebind"), ["captured", "captured"]);
+    rotate_token(&server, &team);
+    expire_backoff(owner, "rebind");
+    for _ in 0..2 {
+        let killed = drain_with_fault(owner, "rebind");
+        assert_eq!(killed.status.code(), Some(86), "{killed:?}");
+    }
+    // Two interrupted passes wrote one transfer boundary, not one per attempt.
+    let dir = session_dir(owner, "rebind");
+    let transfers: usize = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|file| file.file_name().to_string_lossy().ends_with(".journal"))
+        .map(|file| {
+            String::from_utf8_lossy(&std::fs::read(file.path()).unwrap())
+                .matches("\"record\":\"transfer\"")
+                .count()
+        })
+        .sum();
+    assert_eq!(transfers, 1);
+    assert_eq!(receipts(&server, "rebind"), ["captured", "captured"]);
+    assert!(
+        hook(owner, "SessionEnd", "rebind", "", None)
+            .status
+            .success()
+    );
+    drain(owner);
+    drain(owner);
+    assert_eq!(
+        receipts(&server, "rebind"),
+        ["captured", "captured", "closed"]
+    );
+    let doctor = String::from_utf8_lossy(&owner.run(&["doctor"]).stdout).into_owned();
+    assert!(!doctor.contains("unresolved"), "{doctor}");
+}
+
+/// Bytes of a committed frame (one a ticket already names) that rot or vanish are never skipped:
+/// the session is held and diagnosed, its checkpoint stays where it was, a neighbour still
+/// sends, and nothing reaches the server twice.
+#[test]
+fn corrupt_or_missing_committed_bytes_hold_the_session_without_advancing() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-corrupt");
+    let owner = &team.owner;
+    drain(owner);
+    for (session, damage) in [("rotted", "flip"), ("truncated", "cut")] {
+        server.inject(Rule {
+            suffix: "/hook-events",
+            status: 502,
+            after_commit: true,
+            min_entries: 1,
+            needle: Some(session),
+            times: 1,
+        });
+        capture(
+            owner,
+            session,
+            &format!("{session} capture whose reply is lost"),
+        );
+        drain(owner);
+        assert_eq!(receipts(&server, session), ["captured"]);
+        let before = checkpoint(owner, session);
+        let ticket = &before["pending"][0];
+        assert!(ticket["sequence"].is_i64(), "{before}");
+        let (start, end) = (
+            ticket["position"]["start"].as_u64().unwrap(),
+            ticket["position"]["end"].as_u64().unwrap(),
+        );
+        let journal = session_dir(owner, session).join(format!(
+            "{}.journal",
+            before["incarnation"].as_str().unwrap()
+        ));
+        let mut bytes = std::fs::read(&journal).unwrap();
+        match damage {
+            "flip" => bytes[(start + (end - start) / 2) as usize] ^= 0x55,
+            _ => bytes.truncate((start + (end - start) / 2) as usize),
+        }
+        std::fs::write(&journal, bytes).unwrap();
+        capture(owner, "neighbour", &format!("{session} neighbour"));
+        expire_backoff(owner, session);
+        drain(owner);
+        let after = checkpoint(owner, session);
+        assert_eq!(
+            after["offset"], before["offset"],
+            "{session}: advanced over the gap"
+        );
+        assert_eq!(
+            after["pending"][0]["sequence"], ticket["sequence"],
+            "{session}"
+        );
+        assert_eq!(
+            receipts(&server, session),
+            ["captured"],
+            "{session}: sent again"
+        );
+        let doctor = String::from_utf8_lossy(&owner.run(&["doctor"]).stdout).into_owned();
+        assert!(
+            doctor.contains("requires recovery") || doctor.contains("evidence"),
+            "{session}: {doctor}"
+        );
+    }
+    assert_eq!(
+        receipts(&server, "neighbour").len(),
+        2,
+        "a neighbour is not held by them"
+    );
+}
+
+/// The durable map from a retired legacy file to its imported journal survives a kill after the
+/// manifest, after the source retirement and after the imported append (before its published
+/// marker): the retained capture is imported once and never sent again, even when the same
+/// source file shows up again later.
+#[test]
+fn a_legacy_import_survives_a_crash_at_each_step_and_a_late_duplicate_source() {
+    use sha2::{Digest, Sha256};
+
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-import-crash");
+    let owner = &team.owner;
+    let device = common::web(&server.url, &owner.token);
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token))
+    );
+    let source = owner.home.join("cairn/outbox.json");
+    let observations = |session: &str| -> i64 {
+        server
+            .block_on(
+                sqlx::query_scalar("SELECT count(*) FROM observations WHERE session_id = $1")
+                    .bind(session)
+                    .fetch_one(server.store.pool()),
+            )
+            .unwrap()
+    };
+    let points = ["import-manifest", "import-retire", "import-append"];
+    // The legacy routes stop serving this device once its drainer enrols as an ordered writer.
+    for point in points {
+        let session = format!("legacy-{point}");
+        let body = json!({
+            "session_id": session, "event_id": format!("retained-{point}"),
+            "kind": "prompt", "content": "legacy capture the server already holds"
+        });
+        device.post("/cairn-memory/observe", &body).unwrap();
+        device
+            .post("/cairn-memory/session/end", &json!({"session_id": session}))
+            .unwrap();
+    }
+    for (index, point) in points.into_iter().enumerate() {
+        let session = format!("legacy-{point}");
+        let body = json!({
+            "session_id": session, "event_id": format!("retained-{point}"),
+            "kind": "prompt", "content": "legacy capture the server already holds"
+        });
+        let write_source = || {
+            std::fs::write(
+                &source,
+                json!({
+                    "version":3, "origin":server.url, "device":&fingerprint[..32],
+                    "events":[{"event_id": body["event_id"], "body": body, "attempts": 0}]
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        write_source();
+        capture(
+            owner,
+            &format!("independent-{point}"),
+            "an independent capture",
+        );
+        let mut killed = false;
+        for _ in 0..3 {
+            killed = drain_with_fault(owner, point).status.code() == Some(86);
+            if killed {
+                break;
+            }
+        }
+        assert!(killed, "{point}: the import never reached it");
+        for _ in 0..3 {
+            drain(owner);
+        }
+        assert!(!source.exists(), "{point}: the source stayed live");
+        let retired = std::fs::read_dir(source.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|file| {
+                file.file_name()
+                    .to_string_lossy()
+                    .starts_with("outbox.json.cairn-retired-")
+            })
+            .count();
+        assert!(retired > index, "{point}: {retired} retired sources");
+        assert_eq!(
+            observations(&session),
+            1,
+            "{point}: the capture was stored again"
+        );
+        let manifests = |published: bool| {
+            spool_files(owner)
+                .iter()
+                .filter(|path| {
+                    path.contains("/legacy-imports/") && path.ends_with(".published") == published
+                })
+                .count()
+        };
+        assert_eq!(
+            manifests(false),
+            index + 1,
+            "{point}: one manifest for each source"
+        );
+        assert_eq!(
+            manifests(true),
+            index + 1,
+            "{point}: each import was published"
+        );
+        let doctor = String::from_utf8_lossy(&owner.run(&["doctor"]).stdout).into_owned();
+        assert!(!doctor.contains("uncertain"), "{point}: {doctor}");
+
+        // The same source link shows up again: it adds nothing to the server.
+        let sent = server.seen("/hook-events").len();
+        write_source();
+        for _ in 0..3 {
+            drain(owner);
+        }
+        assert_eq!(
+            observations(&session),
+            1,
+            "{point}: a late duplicate source was sent"
+        );
+        assert!(server.seen("/hook-events").len() <= sent + 1, "{point}");
+    }
+    // One reconciliation per retained capture: a replayed import step never admits it twice.
+    let reconciled = server.seen("/reconcile-legacy");
+    assert_eq!(reconciled.len(), points.len(), "{reconciled:?}");
+}
+
+/// A drain paused between the server's ack reply and its write of the acknowledged floor does not
+/// overwrite what a hook publishes meanwhile: the ticket the hook linked stays in the checkpoint,
+/// the floor still advances, and every capture lands once and in order.
+#[test]
+fn the_ack_floor_is_written_over_the_checkpoint_as_it_is_then() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-floor");
+    let owner = &team.owner;
+    drain(owner);
+    let session = "floor";
+    capture(owner, session, "delivered before the ack");
+    drain(owner);
+    // The next pass first acknowledges what was delivered, then waits before writing the floor.
+    let (mut drainer, gate) = paused(owner, &["outbox", "drain"], None, "ack-floor-pause");
+    // A hook admits and links a ticket for its capture while the drain waits.
+    capture(owner, session, "published while the floor write waits");
+    let linked = checkpoint(owner, session);
+    assert_eq!(linked["pending"].as_array().unwrap().len(), 1, "{linked}");
+    drop(gate);
+    assert!(drainer.wait().unwrap().success());
+    let state = checkpoint(owner, session);
+    assert!(state["acknowledged_through"].as_u64() >= Some(1), "{state}");
+    drain(owner);
+    drain(owner);
+    assert_eq!(receipts(&server, session), ["captured"; 2]);
+    assert_eq!(checkpoint(owner, session)["acknowledged_through"], 2);
+}
+
+/// Metadata contention never blocks admission: a hook appends while another process holds the
+/// session's metadata lock, a drain meanwhile skips the session without an error, and the
+/// capture is delivered once the lock is free.
+#[test]
+fn metadata_contention_delays_publication_but_never_admission() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-metadata");
+    let owner = &team.owner;
+    drain(owner);
+    let session = "contended";
+    capture(owner, session, "settled before the contention");
+    drain(owner);
+    let locked = std::fs::File::create(session_dir(owner, session).join("metadata.lock")).unwrap();
+    locked.lock().unwrap();
+    capture(owner, session, "admitted under contention");
+    drain(owner);
+    assert_eq!(
+        receipts(&server, session),
+        ["captured"],
+        "nothing is sent while it is held"
+    );
+    drop(locked);
+    drain(owner);
+    assert_eq!(receipts(&server, session), ["captured", "captured"]);
+}
+
+/// Ported from the retired batch tests: a close never goes ahead of the captures it follows, at
+/// and around the 20-entry batch boundary, and no request carries more than 20 entries.
+#[test]
+fn a_close_stays_behind_its_captures_across_the_batch_boundary() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-batch");
+    let owner = &team.owner;
+    drain(owner);
+    for (session, captures) in [("batch-19", 19), ("batch-20", 20), ("batch-21", 21)] {
+        for index in 0..captures {
+            capture(owner, session, &format!("{session} capture number {index}"));
+        }
+        assert!(
+            hook(owner, "SessionEnd", session, "", None)
+                .status
+                .success()
+        );
+        let mut expected = vec!["captured".to_owned(); captures];
+        expected.push("closed".to_owned());
+        let mut progress = Vec::new();
+        for _ in 0..8 {
+            drain(owner);
+            progress.push(receipts(&server, session).len());
+            if progress.last() == Some(&expected.len()) {
+                break;
+            }
+        }
+        assert_eq!(
+            receipts(&server, session),
+            expected,
+            "{session}: {progress:?}"
+        );
+    }
+    assert!(
+        server
+            .seen("/hook-events")
+            .iter()
+            .all(|(_, entries)| *entries <= 20),
+        "{:?}",
+        server.seen("/hook-events")
+    );
+}
+
+/// Ported from the retired permission checks: every file and directory of the spool is private to
+/// the user.
+#[cfg(unix)]
+#[test]
+fn the_spool_is_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-private");
+    let owner = &team.owner;
+    drain(owner);
+    capture(owner, "private", "a capture that must stay private");
+    drain(owner);
+    let root = owner.home.join("state/cairn");
+    let mut stack = vec![root];
+    let mut checked = 0;
+    while let Some(path) = stack.pop() {
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        if path.is_dir() {
+            assert_eq!(
+                mode & 0o077,
+                0,
+                "{} is open to others: {mode:o}",
+                path.display()
+            );
+            stack.extend(
+                std::fs::read_dir(&path)
+                    .unwrap()
+                    .flatten()
+                    .map(|entry| entry.path()),
+            );
+        } else {
+            assert_eq!(
+                mode & 0o077,
+                0,
+                "{} is open to others: {mode:o}",
+                path.display()
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked > 5);
+}
+
+fn doctor(agent: &Agent) -> String {
+    String::from_utf8_lossy(&agent.run(&["doctor"]).stdout).into_owned()
+}
+
+/// The captured prompts of a session in the order the server stored them (one transaction applies
+/// a batch, so the row position breaks the tie of its identical timestamp).
+fn stored_in_order(server: &Server, session: &str) -> Vec<String> {
+    server
+        .block_on(
+            sqlx::query_scalar(
+                "SELECT content FROM observations WHERE session_id = $1 ORDER BY captured_at, ctid",
+            )
+            .bind(session)
+            .fetch_all(server.store.pool()),
+        )
+        .unwrap()
+}
+
+/// Ported from `permanent_responses_not_queued` and the retired replay tests: the new spool never
+/// drops a capture for a status. Each class keeps it, `cairn doctor` names the class without the
+/// content, and the capture is sent once, as the same event, when the cause is gone.
+#[test]
+fn every_failure_class_keeps_the_capture_names_its_cause_and_sends_it_once() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-statuses");
+    let owner = &team.owner;
+    drain(owner);
+    for (status, reason) in [
+        (400, "request frame rejected"),
+        (401, "writer authentication needs refresh"),
+        (403, "session scope denied"),
+        (404, "requested route unavailable"),
+        (409, "ordered session writer conflict"),
+        (422, "request frame rejected"),
+        (429, "server rate limited"),
+        (500, "requested route unavailable"),
+        (502, "requested route unavailable"),
+    ] {
+        let session = format!("status-{status}");
+        server.inject(Rule {
+            suffix: "/hook-events",
+            status,
+            after_commit: false,
+            min_entries: 1,
+            needle: Some(Box::leak(session.clone().into_boxed_str())),
+            times: 1,
+        });
+        capture(
+            owner,
+            &session,
+            &format!("{status} capture whose route fails"),
+        );
+        drain(owner);
+        assert!(
+            receipts(&server, &session).is_empty(),
+            "{status}: nothing was stored"
+        );
+        let report = doctor(owner);
+        assert!(report.contains(reason), "{status}: {report}");
+        assert!(report.contains("1 retained captures"), "{status}: {report}");
+        assert!(
+            !report.contains(&format!("{status} capture whose route fails")),
+            "{status}: doctor quoted the capture"
+        );
+        expire_backoff(owner, &session);
+        drain(owner);
+        assert_eq!(receipts(&server, &session), ["captured"], "{status}");
+        assert!(!doctor(owner).contains("retained captures"), "{status}");
+    }
+}
+
+/// Ported from `a_resumed_session_is_delivered_capture_close_capture`.
+#[test]
+fn a_resumed_session_is_delivered_capture_close_capture() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-resumed");
+    let owner = &team.owner;
+    drain(owner);
+    let session = "resumed";
+    capture(owner, session, "resumed capture one");
+    assert!(
+        hook(owner, "SessionEnd", session, "", None)
+            .status
+            .success()
+    );
+    capture(owner, session, "resumed capture two");
+    for _ in 0..3 {
+        drain(owner);
+    }
+    assert_eq!(
+        receipts(&server, session),
+        ["captured", "closed", "captured"]
+    );
+}
+
+/// Ported from `replay_order_budget_and_401` and the batch test: a backlog larger than one request
+/// reaches the server in the order it was admitted, whatever the pass limits are.
+#[test]
+fn a_backlog_reaches_the_server_in_admission_order() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-backlog");
+    let owner = &team.owner;
+    drain(owner);
+    server.inject(Rule {
+        suffix: "/hook-events",
+        status: 503,
+        after_commit: false,
+        min_entries: 1,
+        needle: None,
+        times: 1,
+    });
+    let session = "backlog";
+    for index in 0..25 {
+        capture(owner, session, &format!("backlog capture {index:02}"));
+    }
+    for _ in 0..8 {
+        expire_backoff(owner, session);
+        drain(owner);
+        if receipts(&server, session).len() == 25 {
+            break;
+        }
+    }
+    let stored = stored_in_order(&server, session);
+    assert_eq!(stored.len(), 25, "{stored:?}");
+    for (index, content) in stored.iter().enumerate() {
+        assert!(
+            content.contains(&format!("backlog capture {index:02}")),
+            "{index}: {content}"
+        );
+    }
+    assert!(
+        server
+            .seen("/hook-events")
+            .iter()
+            .all(|(_, entries)| *entries <= 20)
+    );
+}
+
+/// Ported from `a_flapping_server_loses_no_capture_across_many_processes`: eight hooks racing one
+/// session while the server fails its first requests lose nothing and store nothing twice.
+#[test]
+fn a_flapping_server_loses_no_capture_across_many_processes() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-flap");
+    let owner = &team.owner;
+    drain(owner);
+    server.inject(Rule {
+        suffix: "/hook-events",
+        status: 503,
+        after_commit: false,
+        min_entries: 1,
+        needle: None,
+        times: 2,
+    });
+    let session = "flap";
+    std::thread::scope(|scope| {
+        for index in 0..8 {
+            scope.spawn(move || capture(owner, session, &format!("flap capture {index}")));
+        }
+    });
+    for _ in 0..8 {
+        expire_backoff(owner, session);
+        drain(owner);
+        if receipts(&server, session).len() == 8 {
+            break;
+        }
+    }
+    let mut stored = stored_in_order(&server, session);
+    assert_eq!(receipts(&server, session), ["captured"; 8]);
+    stored.sort();
+    stored.dedup();
+    assert_eq!(
+        stored.len(),
+        8,
+        "every capture is stored exactly once: {stored:?}"
+    );
+}

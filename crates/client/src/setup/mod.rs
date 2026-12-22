@@ -11,7 +11,7 @@ pub(crate) mod hermes;
 mod jsonc;
 mod opencode;
 
-use crate::{Error, create_private_dir, selected_config_path, write_private};
+use crate::{Config, Error, create_private_dir, selected_config_path, write_private};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::ops::Range;
@@ -528,6 +528,14 @@ fn configure_with(
         .ok_or_else(|| Error::Config("no home directory (set HOME)".to_owned()))?;
     let config = std::path::absolute(config).map_err(|e| Error::Config(e.to_string()))?;
     let exe = exe.to_string_lossy();
+    if let Ok(configuration) = Config::load_from(&config) {
+        crate::hook::spool::register_before_refresh(&configuration).map_err(|error| {
+            Error::Config(format!(
+                "cannot record existing hook paths ({})",
+                error.kind()
+            ))
+        })?;
+    }
     let ctx = Ctx {
         agent,
         remove,

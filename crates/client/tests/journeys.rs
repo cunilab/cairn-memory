@@ -52,13 +52,15 @@ async fn gate_observe(
 ) -> axum::response::Response {
     let path = request.uri().path();
     let closed = !gate.open.load(Ordering::SeqCst);
-    if closed && (path.ends_with("/observe") || (gate.briefs && path.ends_with("/brief"))) {
+    // The ordered route delivers captures too: an outage refuses both.
+    let capture = path.ends_with("/observe") || path.ends_with("/hook-events");
+    if closed && (capture || (gate.briefs && path.ends_with("/brief"))) {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     next.run(request).await
 }
 
-/// The real server, with `/observe` refused until `open` is set. Dropping it stops the server.
+/// The real server, with `/observe` and `/hook-events` refused until `open` is set. Dropping it stops the server.
 struct Live {
     url: String,
     store: Store,
@@ -107,7 +109,7 @@ impl Live {
         });
         match receiver.recv().unwrap() {
             Some((addr, store, handle)) => Some(Self {
-                url: format!("http://{addr}"),
+                url: common::register_real(format!("http://{addr}")),
                 store,
                 open,
                 handle,
@@ -161,21 +163,58 @@ fn edit(home: &Path, repo: &Path, session: &str, tool_id: &str) -> Output {
     with_stdin(&mut cmd, &payload.to_string())
 }
 
-fn outbox_ids(home: &Path) -> Vec<String> {
-    let path = home.join("cairn/outbox.json");
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    value["events"]
-        .as_array()
-        .map(|events| {
-            events
-                .iter()
-                .filter_map(|event| event["event_id"].as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+/// Every regular file under the home's private spool.
+fn spool_files(home: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&home.join("state/cairn/spool"), &mut found);
+    found
+}
+
+/// Business IDs of the captures admitted to the home's spool, delivered or not.
+fn spool_ids(home: &Path) -> Vec<String> {
+    let mut ids = Vec::new();
+    for path in spool_files(home) {
+        if path
+            .extension()
+            .is_none_or(|extension| extension != "journal")
+        {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
+        for part in text.split("\"event_id\":\"").skip(1) {
+            if let Some((id, _)) = part.split_once('"') {
+                ids.push(id.to_owned());
+            }
+        }
+    }
+    ids
+}
+
+/// The spool's captures the server has not stored yet.
+fn unsent_ids(home: &Path, live: &Live) -> Vec<String> {
+    let stored: Vec<String> = live.observations().into_iter().map(|(id, _)| id).collect();
+    spool_ids(home)
+        .into_iter()
+        .filter(|id| !stored.contains(id))
+        .collect()
+}
+
+/// Everything the home's spool holds, as text, for leak checks.
+fn spool_text(home: &Path) -> String {
+    spool_files(home)
+        .iter()
+        .map(|path| String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned())
+        .collect()
 }
 
 fn project_id(repo: &Path) -> String {
@@ -242,14 +281,14 @@ fn d10_device_1_queued_captures_never_replay_as_the_other_home() {
         "edit-during-outage",
     );
     assert_eq!(queued.status.code(), Some(0), "{queued:?}");
-    let queued_ids = outbox_ids(&home_a.home);
+    let queued_ids = unsent_ids(&home_a.home, &live);
     assert_eq!(
         queued_ids.len(),
         1,
         "stderr {}",
         String::from_utf8_lossy(&queued.stderr)
     );
-    let queued_text = std::fs::read_to_string(home_a.home.join("cairn/outbox.json")).unwrap();
+    let queued_text = spool_text(&home_a.home);
     assert!(
         queued_text.contains(&project),
         "the queued capture is not the project: {queued_text}"
@@ -287,12 +326,12 @@ fn d10_device_1_queued_captures_never_replay_as_the_other_home() {
     );
     assert_eq!(from_b.status.code(), Some(0), "{from_b:?}");
     assert!(
-        outbox_ids(&home_b.home).is_empty(),
+        unsent_ids(&home_b.home, &live).is_empty(),
         "B still has a queue: {}",
         String::from_utf8_lossy(&from_b.stderr)
     );
     for id in &queued_ids {
-        assert!(!outbox_ids(&home_b.home).contains(id));
+        assert!(!spool_ids(&home_b.home).contains(id));
     }
 
     let denied = edit(
@@ -302,16 +341,19 @@ fn d10_device_1_queued_captures_never_replay_as_the_other_home() {
         "edit-with-old-token",
     );
     assert_eq!(denied.status.code(), Some(0), "{denied:?}");
-    assert_eq!(
-        outbox_ids(&home_a.home),
-        queued_ids,
-        "the denied replay dropped A's queue"
+    // The denied capture is kept as well: nothing in the spool is dropped for a refusal.
+    let kept = unsent_ids(&home_a.home, &live);
+    assert!(
+        queued_ids.iter().all(|id| kept.contains(id)) && kept.len() > queued_ids.len(),
+        "the denied replay dropped A's queue: {kept:?}"
     );
 
     Config::new(&live.url, &token_a_now)
         .unwrap()
         .save(&home_a.home.join("cairn/config.json"))
         .unwrap();
+    // A's outage and its refusal left its session behind a wall-clock backoff.
+    common::expire_backoff(&home_a.home, "d10-device-day10");
     let resumed = edit(
         &home_a.home,
         &repo_a,
@@ -319,17 +361,19 @@ fn d10_device_1_queued_captures_never_replay_as_the_other_home() {
         "edit-after-rotate",
     );
     assert_eq!(resumed.status.code(), Some(0), "{resumed:?}");
-    let still_queued =
-        std::fs::read_to_string(home_a.home.join("cairn/outbox.json")).unwrap_or_default();
-    assert!(
-        still_queued.contains(&queued_ids[0]),
-        "rotation replayed the old device file: {still_queued}"
-    );
-
     let rows = live.observations();
+    // The same device's rotation keeps its verified spool: A's queue lands as A, never as B.
     for id in &queued_ids {
-        assert!(!rows.iter().any(|(event, _)| event == id), "{rows:?}");
+        let device = rows
+            .iter()
+            .find(|(event, _)| event == id)
+            .and_then(|(_, device)| device.as_deref());
+        assert_eq!(device, Some(device_a.as_str()), "{rows:?}");
     }
+    assert!(
+        unsent_ids(&home_a.home, &live).is_empty(),
+        "A's queue stayed behind after the rotation"
+    );
     let owners: Vec<&str> = rows
         .iter()
         .filter_map(|(_, device)| device.as_deref())
@@ -1162,7 +1206,7 @@ fn d13_bound_4_outside_read_is_not_disclosed() {
             context.contains(&secret.display().to_string())
         );
     }
-    let queued = std::fs::read_to_string(home.home.join("cairn/outbox.json")).unwrap_or_default();
+    let queued = spool_text(&home.home);
     assert!(!queued.contains(sentinel), "{queued}");
 }
 

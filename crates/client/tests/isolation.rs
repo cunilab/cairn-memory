@@ -23,7 +23,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// What a hook test does: an unreachable server, so the capture is queued in the outbox.
+/// What a hook test does: an unreachable server, so the capture is admitted to the private spool.
 fn probe() {
     let home = temp_dir("isolation-probe");
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -45,8 +45,8 @@ fn probe() {
     let output = with_stdin(&mut hook, &payload);
     assert_eq!(output.status.code(), Some(0));
     assert!(
-        home.join("cairn/outbox.json").exists(),
-        "the capture was queued under the temporary home: {}",
+        home.join("state/cairn/spool").is_dir() && !home.join("cairn/outbox.json").exists(),
+        "the capture was admitted to the spool under the temporary home: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     // Every inherited CAIRN_* variable is removed (or set) on the command itself.

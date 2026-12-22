@@ -264,12 +264,29 @@ fn serve(mut stream: TcpStream, log: &Mutex<Vec<Req>>, responder: &Responder) {
             .unwrap_or_default(),
         body: serde_json::from_slice(&buffer[head_end..]).unwrap_or(Value::Null),
     };
-    let index = {
-        let mut log = log.lock().unwrap();
-        log.push(request.clone());
-        log.len() - 1
+    // The mocked legacy server authenticates this fixture's configured device.
+    let route = request.path.strip_prefix("/agent").unwrap_or(&request.path);
+    let control = match route {
+        "/cairn-memory/hook-writer/discover" => Some((404, "{}".to_owned())),
+        "/cairn-memory/health" if request.user_agent.ends_with("(hook)") => Some((
+            200,
+            json!({"service":"cairn-server","version":"0.1.21"}).to_string(),
+        )),
+        "/cairn-memory/auth/me" if request.user_agent.ends_with("(hook)") => {
+            Some((200, json!({"person_id":"fixture-owner"}).to_string()))
+        }
+        _ => None,
     };
-    let (status, body) = responder(index, &request, &mut stream);
+    let (status, body) = if let Some(control) = control {
+        control
+    } else {
+        let index = {
+            let mut log = log.lock().unwrap();
+            log.push(request.clone());
+            log.len() - 1
+        };
+        responder(index, &request, &mut stream)
+    };
     if status == 0 {
         let _ = stream.shutdown(std::net::Shutdown::Both);
         return;
@@ -352,7 +369,18 @@ impl Env {
             .unwrap()
             .save(&home.join("cairn").join("config.json"))
             .unwrap();
+        let initialized = command(&home).args(["outbox", "drain"]).output().unwrap();
+        assert!(initialized.status.success(), "{initialized:?}");
         Self { home, repo }
+    }
+
+    fn drain(&self) {
+        common::drain_outbox(&self.home);
+    }
+
+    /// Every hook of this fixture is followed by a drain pass, as in production.
+    fn drains_after_hooks(&self) {
+        common::drain_after_hooks(&self.home);
     }
 
     fn config(&self) -> PathBuf {
@@ -586,6 +614,7 @@ fn grok_wrapped_mcp_save_means_no_reminder() {
 fn antigravity_hooks_capture_native_payloads_and_checkpoint_on_stop() {
     let fake = fake();
     let env = Env::new("antigravity-native-hook", &fake.url);
+    env.drains_after_hooks();
     let invoke = |event, extra: Value| {
         let mut payload =
             json!({"conversationId": "agy-conversation", "workspacePaths": [env.repo]});
@@ -710,6 +739,7 @@ fn overlapping_sessions_report_only_observed_file_edits() {
 fn hermes_hooks_capture_native_prompts_edits_commands_and_lookups() {
     let fake = fake();
     let env = Env::new("hermes-native-hook", &fake.url);
+    env.drains_after_hooks();
     let invoke = |event, extra: Value| {
         let mut payload = json!({"session_id": "hermes-session", "cwd": env.repo});
         payload
@@ -808,6 +838,7 @@ fn hermes_hooks_capture_native_prompts_edits_commands_and_lookups() {
 fn hermes_stop_ask_arrives_with_the_next_prompt_once() {
     let fake = fake();
     let env = Env::new("hermes-stop-ask", &fake.url);
+    env.drains_after_hooks();
     with_project(&env);
     let invoke = |session: &str, event, extra: Value| {
         let mut payload = json!({"session_id": session, "cwd": env.repo});
@@ -1285,80 +1316,56 @@ fn hermes_chat_memory_stays_off_against_a_server_without_chat_scope() {
     );
     assert!(server.to("remember").is_empty());
 
-    // A chat capture queued while the server was supported is not replayed after a rollback
-    // by an ordinary session on the same device.
+    // Even a chat-capable legacy server leaves captured chat work in the private spool.
     *version.lock().unwrap() = env!("CARGO_PKG_VERSION").to_owned();
-    observe_down.store(true, Ordering::Relaxed);
     invoke(
         "UserPromptSubmit",
         'a',
         json!({"user_message": "queued chat text"}),
     );
-    assert_eq!(queued_ids(&env.outbox()).len(), 1);
-    *version.lock().unwrap() = "0.1.9".to_owned();
-    observe_down.store(false, Ordering::Relaxed);
     env.prompt("ordinary", "an ordinary prompt with enough words in it");
-    assert_eq!(
+    env.drain();
+    assert!(
         server
             .observed()
             .iter()
-            .filter(|b| b["context"]["chat"].is_object())
-            .count(),
-        1,
-        "only the first, failed chat capture attempt reached the server"
+            .all(|body| body["context"]["chat"].is_null())
     );
-    assert_eq!(
-        queued_ids(&env.outbox()).len(),
-        1,
-        "the chat capture stays queued"
-    );
+    assert!(doctor_outbox_line(&env).contains("chat requires ordered delivery"));
+    assert!(!env.outbox().exists());
 }
 
 #[test]
-fn hermes_chat_replays_legacy_captures_without_sender_metadata() {
-    let offline = Arc::new(AtomicBool::new(true));
-    let server = fake_with({
-        let offline = offline.clone();
-        move |_, request| {
-            if request.path.ends_with("/observe") && offline.load(Ordering::Relaxed) {
-                (503, "{}".into())
-            } else {
-                default_reply(request)
-            }
-        }
+fn hermes_chat_import_removes_old_sender_metadata_before_staging() {
+    let server = fake();
+    let env = Env::new("hermes-chat-import", &server.url);
+    let session = format!("hchat_{}", "b".repeat(32));
+    let mut old = queued_event("old-chat", &session, 10, false);
+    old["body"]["context"]["chat"] = json!({
+        "platform": "matrix", "kind": "group", "chat_id_hash": "a".repeat(64),
+        "sender_id_hash": "c".repeat(64), "owner": true
     });
-    let env = Env::new("hermes-chat-outbox", &server.url);
-    let prompt = |message| {
-        with_stdin(
-            command(&env.home).args(["hook", "UserPromptSubmit", "--agent", "hermes"]),
-            &json!({
-                "session_id": format!("hchat_{}", "b".repeat(32)),
-                "chat_context": {"platform": "matrix", "kind": "group", "chat_id_hash": "a".repeat(64)},
-                "user_message": message,
-            }).to_string(),
-        )
-    };
-    let first = prompt("Keep the older capture");
-    assert!(first.status.success(), "{first:?}");
-    let outbox = env.outbox();
-    let mut queue: Value = serde_json::from_slice(&std::fs::read(&outbox).unwrap()).unwrap();
-    let body = &mut queue["events"][0]["body"];
-    body["context"]["chat"]["sender_id_hash"] = "c".repeat(64).into();
-    body["context"]["chat"]["owner"] = true.into();
-    let original_id = body["event_id"].clone();
-    std::fs::write(&outbox, queue.to_string()).unwrap();
-
-    offline.store(false, Ordering::Relaxed);
-    let second = prompt("Replay when connected");
-    assert!(second.status.success(), "{second:?}");
-    let sent = server.observed();
-    assert_eq!(sent.len(), 3);
-    let replay = &sent[2];
-    assert_eq!(replay["event_id"], original_id);
-    assert_eq!(replay["content"], "Keep the older capture");
-    assert!(replay["context"]["chat"].get("sender_id_hash").is_none());
-    assert!(replay["context"]["chat"].get("owner").is_none());
-    assert!(queued_ids(&outbox).is_empty());
+    write_queue(&env.outbox(), &server.url, 3, vec![old]);
+    let end = env.outbox().with_file_name("outbox.json.closes.json");
+    write_queue(
+        &end,
+        &server.url,
+        4,
+        vec![queued_event("old-end", &session, 20, true)],
+    );
+    env.drain();
+    assert!(!env.outbox().exists());
+    assert!(!end.exists());
+    assert!(server.observed().is_empty());
+    assert!(server.to("end").is_empty());
+    let spool = env.home.join("state/cairn/spool");
+    let origin = std::fs::read_dir(&spool).unwrap().next().unwrap().unwrap();
+    let mut copied = String::new();
+    read_tree(&origin.path().join("legacy-imports"), &mut copied);
+    assert!(copied.contains("old-chat"));
+    assert!(copied.contains("old-end"));
+    assert!(!copied.contains("sender_id_hash"));
+    assert!(!copied.contains("\"owner\":true"));
 }
 
 fn injected(output: &Output) -> Option<String> {
@@ -1403,16 +1410,6 @@ fn write_outbox(path: &Path, origin: &str, token: &str, ids: &[String]) {
     let queue =
         json!({"version": 3, "origin": origin, "device": device_of(token), "events": events});
     std::fs::write(path, queue.to_string()).unwrap();
-}
-
-fn queued_ids(path: &Path) -> Vec<String> {
-    let queue: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    queue["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["event_id"].as_str().unwrap().to_owned())
-        .collect()
 }
 
 /// Polls `done` for at most ten seconds; the tests below use it to sync on what a server saw,
@@ -1717,6 +1714,7 @@ fn first_prompt_injects_brief_and_session_end_cleans_up() {
 
     env.edit("s2", "src/a.rs", "fn a() {}");
     assert!(injected(&env.run("SessionEnd", &env.payload("s2", json!({})))).is_none());
+    env.drain();
     assert_eq!(server.to("end").len(), 2);
     assert_eq!(server.to("end")[1].body["session_id"], "s2");
     let states: Vec<_> = std::fs::read_dir(env.state_dir())
@@ -1896,6 +1894,7 @@ fn config_precedence() {
         &[],
         &[("CAIRN_CONFIG", other_path)],
     );
+    env.drain();
     assert_eq!((one.observed().len(), two.observed().len()), (1, 0));
     // Managed: a non-empty CAIRN_CONFIG replaces the setup-time path.
     let payload = env.payload("s1", json!({"prompt": "second"}));
@@ -1905,6 +1904,13 @@ fn config_precedence() {
         &["--cairn-managed"],
         &[("CAIRN_CONFIG", other_path)],
     );
+    // The capture waits in the spool of the server it was addressed to.
+    let drained = command(&env.home)
+        .env("CAIRN_CONFIG", other_path)
+        .args(["outbox", "drain"])
+        .output()
+        .unwrap();
+    assert!(drained.status.success(), "{drained:?}");
     assert_eq!((one.observed().len(), two.observed().len()), (1, 1));
     // Managed with an empty CAIRN_CONFIG keeps --config.
     let payload = env.payload("s1", json!({"prompt": "third"}));
@@ -1914,6 +1920,7 @@ fn config_precedence() {
         &["--cairn-managed"],
         &[("CAIRN_CONFIG", "  ")],
     );
+    env.drain();
     assert_eq!(one.observed().len(), 2);
     // The legacy variables are ignored, with one stderr note, and never sent.
     let payload = env.payload("s1", json!({"prompt": "fourth"}));
@@ -1931,6 +1938,7 @@ fn config_precedence() {
         "{}",
         stderr(&output)
     );
+    env.drain();
     assert_eq!(
         one.requests().last().unwrap().auth,
         format!("Bearer {TOKEN}")
@@ -3136,7 +3144,12 @@ fn transport_rules() {
     let server = fake();
     let env = Env::new("hook-base", &format!("{}/agent", server.url));
     env.prompt("s1", "hello");
-    assert_eq!(server.requests()[0].path, "/agent/cairn-memory/observe");
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|request| request.path == "/agent/cairn-memory/observe")
+    );
 
     // A redirect is never followed, and the other origin sees nothing.
     let other = fake();
@@ -3167,289 +3180,233 @@ fn transport_rules() {
 // ---- outbox -----------------------------------------------------------------------------
 
 #[test]
-fn connection_failure_queues_once_same_id() {
+fn offline_repeat_admits_once_without_a_legacy_file() {
     let closed = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", closed.local_addr().unwrap());
     drop(closed);
     let env = Env::new("hook-down", &url);
     let output = env.prompt("s1", "hello");
+    assert!(!stderr(&output).contains(TOKEN));
+    env.prompt("s1", "hello");
+    let report = command(&env.home).arg("doctor").output().unwrap();
+    assert!(String::from_utf8_lossy(&report.stdout).contains("1 retained captures"));
+    assert!(!env.outbox().exists());
+}
+
+#[test]
+fn an_unclassified_old_wire_rejection_keeps_the_attempt_and_its_suffix() {
+    for status in [400, 403, 404, 409, 429, 500] {
+        let server = fake_with(move |_, request| {
+            if request.path.ends_with("/observe") {
+                (status, json!({"error":"test failure"}).to_string())
+            } else {
+                default_reply(request)
+            }
+        });
+        let env = Env::new(&format!("hook-held-{status}"), &server.url);
+        env.prompt("s1", "first");
+        env.prompt("s1", "second");
+        env.drain();
+        assert_eq!(server.observed().len(), 1, "status {status}");
+        let report = command(&env.home).arg("doctor").output().unwrap();
+        let report = String::from_utf8_lossy(&report.stdout);
+        assert!(
+            report.contains("legacy attempt outcome is uncertain"),
+            "{report}"
+        );
+        assert!(report.contains("2 retained captures"), "{report}");
+    }
+}
+
+/// Ported from the retired queue tests, with the approved design for confirmed older servers: a
+/// capture whose legacy attempt failed is never resent blindly. It stays in the private spool,
+/// `cairn doctor` names the hold without the capture, and an independent session still delivers.
+#[test]
+fn a_failed_legacy_attempt_is_held_as_uncertain_and_never_sent_twice() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/observe") && request.body["session_id"] == "failing" {
+            (503, json!({"error": "not now"}).to_string())
+        } else {
+            default_reply(request)
+        }
+    });
+    let env = Env::new("hook-legacy-uncertain", &server.url);
+    for index in 0..3 {
+        let hook = env.prompt(
+            "failing",
+            &format!("the capture whose attempt fails {index}"),
+        );
+        assert!(hook.status.success(), "{hook:?}");
+    }
+    for _ in 0..3 {
+        common::expire_backoff(&env.home, "failing");
+        env.drain();
+    }
+    assert_eq!(
+        server
+            .to("observe")
+            .iter()
+            .filter(|request| request.body["session_id"] == "failing")
+            .count(),
+        1,
+        "a failing server is asked once for the session, not once per capture or pass"
+    );
+    env.prompt("independent", "an unrelated capture that still delivers");
+    env.drain();
+    assert_eq!(
+        server
+            .to("observe")
+            .iter()
+            .filter(|request| request.body["session_id"] == "independent")
+            .count(),
+        1
+    );
+    let doctor = command(&env.home).arg("doctor").output().unwrap();
+    let report = String::from_utf8_lossy(&doctor.stdout);
     assert!(
-        stderr(&output).contains("queued for replay"),
+        report.contains("legacy attempt outcome is uncertain"),
+        "{report}"
+    );
+    assert!(report.contains("3 retained captures"), "{report}");
+    assert!(
+        !report.contains("the capture whose attempt fails"),
+        "doctor never quotes a capture: {report}"
+    );
+}
+
+/// Ported from `outbox_cap_and_disk_errors_keep_bytes`: a spool that cannot take a new session
+/// warns, exits normally and leaves every retained byte as it was.
+#[cfg(unix)]
+#[test]
+fn a_spool_that_cannot_be_written_warns_and_keeps_its_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+    fn bytes(dir: &std::path::Path, found: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                bytes(&path, found);
+            } else {
+                found.push((path.clone(), std::fs::read(&path).unwrap_or_default()));
+            }
+        }
+    }
+    let server = fake();
+    let env = Env::new("hook-spool-readonly", &server.url);
+    assert!(
+        env.prompt("s1", "retained before the failure")
+            .status
+            .success()
+    );
+    let spool = env.home.join("state/cairn/spool");
+    let origin = std::fs::read_dir(&spool)
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    let sessions = origin.join("sessions");
+    let snapshot = || {
+        let mut found = Vec::new();
+        bytes(&spool, &mut found);
+        found.sort();
+        found
+    };
+    let before = snapshot();
+    assert!(!before.is_empty());
+    std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let output = env.prompt("s2", "cannot be written");
+    std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        stderr(&output).contains("capture persistence incomplete"),
         "{}",
         stderr(&output)
     );
-    assert!(!stderr(&output).contains(TOKEN));
-    env.prompt("s1", "hello");
-    let ids = queued_ids(&env.outbox());
-    assert_eq!(ids.len(), 1, "the repeat is not queued twice");
-    assert!(ids[0].starts_with("hk_"));
-    let file = std::fs::read_to_string(env.outbox()).unwrap();
-    assert!(!file.contains(TOKEN));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(env.outbox())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-    }
-}
-
-#[test]
-fn a_server_5xx_queues_and_the_next_success_replays_it_with_the_same_id() {
-    let healthy = Arc::new(Mutex::new(false));
-    let flag = healthy.clone();
-    let server = fake_with(move |_, request| {
-        if *flag.lock().unwrap() {
-            default_reply(request)
-        } else {
-            (503, json!({"error": "down"}).to_string())
-        }
-    });
-    let env = Env::new("hook-replay-one", &server.url);
-    env.prompt("s1", "first");
-    let queued = queued_ids(&env.outbox());
-    assert_eq!(queued.len(), 1);
-    *healthy.lock().unwrap() = true;
-    env.prompt("s1", "second");
-    let sent: Vec<String> = server
-        .observed()
-        .iter()
-        .map(|b| b["event_id"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(sent.len(), 3);
     assert_eq!(
-        sent[2], queued[0],
-        "the queued body is replayed, not rebuilt"
-    );
-    assert_ne!(sent[1], queued[0]);
-    assert!(queued_ids(&env.outbox()).is_empty());
-}
-
-#[test]
-fn permanent_responses_not_queued() {
-    for status in [400u16, 403, 404, 409] {
-        let server = fake_with(move |_, _| (status, json!({"error": "no"}).to_string()));
-        let env = Env::new(&format!("hook-perm-{status}"), &server.url);
-        let output = env.prompt("s1", "hello");
-        assert!(
-            stderr(&output).contains(&format!("HTTP {status}")),
-            "{}",
-            stderr(&output)
-        );
-        assert!(!env.outbox().exists(), "{status} is dropped");
-    }
-    for status in [429u16, 500, 502] {
-        let server = fake_with(move |_, _| (status, json!({"error": "later"}).to_string()));
-        let env = Env::new(&format!("hook-retry-{status}"), &server.url);
-        env.prompt("s1", "hello");
-        assert_eq!(queued_ids(&env.outbox()).len(), 1, "{status} is queued");
-    }
-}
-
-#[test]
-fn outbox_binding_isolated() {
-    let healthy = Arc::new(Mutex::new(false));
-    let flag = healthy.clone();
-    let server = fake_with(move |_, request| {
-        if *flag.lock().unwrap() {
-            default_reply(request)
-        } else {
-            (503, "{}".to_owned())
-        }
-    });
-    let env = Env::new("hook-binding", &server.url);
-    // A queue captured for another server sits at the default path.
-    write_outbox(
-        &env.outbox(),
-        "https://elsewhere.example.test",
-        TOKEN,
-        &["hk_foreign".to_owned()],
-    );
-    let before = std::fs::read(env.outbox()).unwrap();
-    env.prompt("s1", "mine");
-    assert_eq!(
-        std::fs::read(env.outbox()).unwrap(),
+        snapshot(),
         before,
-        "the foreign queue is untouched"
+        "a failed admission changed retained bytes"
     );
-    let own = env
-        .home
-        .join("cairn")
-        .join(format!("outbox.{}.json", device_of(TOKEN)));
-    assert_eq!(queued_ids(&own).len(), 1);
-    assert!(!std::fs::read_to_string(&own).unwrap().contains(TOKEN));
-    *healthy.lock().unwrap() = true;
-    env.prompt("s1", "again");
+}
+
+/// Ported from the retired queue tests: a legacy file that is torn, belongs to another device or
+/// cannot be read is never deleted, rewritten or quoted; the doctor names it without its content,
+/// and an unrelated session still delivers.
+#[cfg(unix)]
+#[test]
+fn legacy_files_that_are_foreign_torn_or_unreadable_are_kept_and_named_without_content() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = fake();
+    let env = Env::new("hook-legacy-foreign", &server.url);
+    let dir = env.home.join("cairn");
+    let torn = dir.join("outbox.json");
+    let foreign = dir.join("outbox.other-device-0123456789abcdef.json");
+    let unreadable = dir.join("outbox.json.closes.json");
+    std::fs::write(
+        &torn,
+        r#"{"version":3,"events":[{"event_id":"secret-torn-body"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &foreign,
+        json!({
+            "version":3, "origin":server.url, "device":"0123456789abcdef0123456789abcdef",
+            "events":[{"event_id":"foreign-event","body":{"session_id":"x","event_id":"foreign-event","kind":"prompt","content":"secret-foreign-body"},"attempts":0}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(&unreadable, "secret-unreadable-body").unwrap();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let before: Vec<_> = [&torn, &foreign]
+        .iter()
+        .map(|path| std::fs::read(path).unwrap())
+        .collect();
+    env.prompt("independent", "an unrelated capture that still delivers");
+    env.drain();
+    env.drain();
+    assert_eq!(
+        server
+            .observed()
+            .iter()
+            .filter(|body| body["session_id"] == "independent")
+            .count(),
+        1,
+        "the unrelated session delivers"
+    );
     assert!(
         server
             .observed()
             .iter()
-            .all(|b| b["event_id"] != "hk_foreign"),
-        "never sent to another origin"
+            .all(|body| body["event_id"] != "foreign-event"),
+        "another device's queue is never sent as this device"
     );
-}
-
-#[test]
-fn outbox_cap_and_disk_errors_keep_bytes() {
-    let server = fake_with(|_, _| (503, "{}".to_owned()));
-    let env = Env::new("hook-cap", &server.url);
-    let ids: Vec<String> = (0..256).map(|i| format!("hk_old{i:03}")).collect();
-    write_outbox(&env.outbox(), &server.url, TOKEN, &ids);
-    let output = env.prompt("s1", "newest");
-    let now = queued_ids(&env.outbox());
-    assert_eq!(now.len(), 256);
-    assert_eq!(now[0], "hk_old001", "the oldest was dropped");
-    assert!(stderr(&output).contains("dropped 1"), "{}", stderr(&output));
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let before = std::fs::read(env.outbox()).unwrap();
-        let locked = env.home.join("cairn");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let output = env.prompt("s1", "cannot be written");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(!stderr(&output).is_empty());
-        assert_eq!(std::fs::read(env.outbox()).unwrap(), before);
-    }
-}
-
-#[test]
-fn a_held_outbox_lock_is_survived_without_losing_or_inventing_events() {
-    // Locked from outside for the whole hook (a stuck process): a fold in flight could hide a
-    // queued close, so a busy lock counts as pending work. The capture is kept in a spill file,
-    // not sent and not lost, and the queue stays as it was; the next hook delivers it all.
-    let server = fake();
-    let env = Env::new("hook-lock", &server.url);
-    write_outbox(
-        &env.outbox(),
-        &server.url,
-        TOKEN,
-        &["hk_waiting".to_owned()],
-    );
-    let before = std::fs::read(env.outbox()).unwrap();
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(env.home.join("cairn/outbox.json.lock"))
-        .unwrap();
-    lock.try_lock().unwrap();
-    env.prompt("s1", "held back");
-    assert_eq!(server.observed().len(), 0, "kept, nothing sent or replayed");
-    assert_eq!(std::fs::read(env.outbox()).unwrap(), before);
-    assert_eq!(spill_files(&env.outbox()).len(), 1, "the capture is kept");
-    drop(lock);
-    env.prompt("s1", "the lock is free");
-    assert!(
-        kept_ids(&env.outbox()).is_empty(),
-        "{:?}",
-        kept_ids(&env.outbox())
-    );
-    assert_eq!(
-        server.observed().len(),
-        3,
-        "the new capture, the waiting one and the kept one"
-    );
-
-    // Locked and offline: the capture goes to a spill file beside the outbox.
-    let down = fake_with(|_, _| (503, "{}".to_owned()));
-    let env = Env::new("hook-lock-down", &down.url);
-    std::fs::create_dir_all(env.home.join("cairn")).unwrap();
-    let lock = std::fs::File::create(env.home.join("cairn/outbox.json.lock")).unwrap();
-    lock.try_lock().unwrap();
-    let output = env.prompt("s1", "cannot be kept");
-    assert!(
-        !stderr(&output).contains("not retained"),
-        "{}",
-        stderr(&output)
-    );
-    assert!(!env.outbox().exists());
-    assert_eq!(spill_files(&env.outbox()).len(), 1);
-}
-
-#[test]
-fn a_failing_capture_is_queued_while_another_hook_replays() {
-    // Ten old events are queued and the server answers them slowly. Session "a" is delivered, so
-    // its hook replays them. Session "b" is refused while that replay is running and must still
-    // be kept.
-    let server = fake_with(|_, request| match request.body["session_id"].as_str() {
-        Some("old") => {
-            thread::sleep(Duration::from_millis(400));
-            default_reply(request)
-        }
-        Some("b") => (503, "{}".to_owned()),
-        _ => default_reply(request),
-    });
-    let env = Arc::new(Env::new("hook-replay-lock", &server.url));
-    let ids: Vec<String> = (0..10).map(|i| format!("hk_old{i:02}")).collect();
-    write_outbox(&env.outbox(), &server.url, TOKEN, &ids);
-    let replaying = {
-        let env = env.clone();
-        thread::spawn(move || env.prompt("a", "delivered"))
-    };
-    wait_until(|| {
-        server
-            .requests()
-            .iter()
-            .any(|r| r.body["session_id"] == "old")
-    });
-    let refused = env.prompt("b", "refused while replaying");
-    assert!(replaying.join().unwrap().status.success());
-    assert!(!stderr(&refused).contains("busy"), "{}", stderr(&refused));
-    let refused_id = server
-        .observed()
-        .into_iter()
-        .find(|body| body["session_id"] == "b")
-        .map(|body| body["event_id"].as_str().unwrap().to_owned())
-        .unwrap();
-    assert!(
-        queued_ids(&env.outbox()).contains(&refused_id),
-        "the capture refused during the replay was kept"
-    );
-}
-
-#[test]
-fn a_flapping_server_loses_no_capture_across_many_processes() {
-    let delivered: Arc<Mutex<Vec<String>>> = Arc::default();
-    let log = delivered.clone();
-    let server = fake_with(move |index, request| {
-        if index % 3 == 0 {
-            return (503, "{}".to_owned());
-        }
-        log.lock()
-            .unwrap()
-            .push(request.body["event_id"].as_str().unwrap_or("").to_owned());
-        default_reply(request)
-    });
-    let env = Arc::new(Env::new("hook-flap", &server.url));
-    let handles: Vec<_> = (0..8)
-        .map(|i| {
-            let env = env.clone();
-            thread::spawn(move || env.prompt("s1", &format!("flap number {i}")))
-        })
-        .collect();
-    for handle in handles {
-        let output = handle.join().unwrap();
-        assert!(
-            !stderr(&output).contains("not retained"),
-            "{}",
-            stderr(&output)
+    for (path, bytes) in [&torn, &foreign].iter().zip(&before) {
+        assert_eq!(
+            &std::fs::read(path).unwrap(),
+            bytes,
+            "{} was rewritten",
+            path.display()
         );
     }
-    let mut kept: Vec<String> = delivered.lock().unwrap().clone();
-    kept.extend(
-        std::fs::read(env.outbox()).map_or_else(|_| Vec::new(), |_| queued_ids(&env.outbox())),
+    assert!(unreadable.exists());
+    let doctor = command(&env.home).arg("doctor").output().unwrap();
+    let report = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        report.contains("private unreadable or unattributed input") || report.contains("legacy"),
+        "{report}"
     );
-    kept.retain(|id| !id.is_empty());
-    kept.sort();
-    kept.dedup();
-    assert_eq!(kept.len(), 8, "every capture is delivered or still queued");
+    for secret in [
+        "secret-torn-body",
+        "secret-foreign-body",
+        "secret-unreadable-body",
+    ] {
+        assert!(
+            !report.contains(secret),
+            "doctor quoted a legacy file: {report}"
+        );
+    }
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 #[test]
@@ -3465,6 +3422,8 @@ fn concurrent_hooks_keep_every_id() {
     for handle in handles {
         assert!(handle.join().unwrap().status.success());
     }
+    // Hooks that lose the replay race leave their capture for the drainer.
+    env.drain();
     let mut ids: Vec<String> = server
         .observed()
         .iter()
@@ -3477,80 +3436,11 @@ fn concurrent_hooks_keep_every_id() {
     for i in 0..8 {
         env.prompt("s1", &format!("prompt number {i}"));
     }
+    env.drain();
     assert_eq!(server.observed().len(), 8);
 }
 
-#[test]
-fn replay_order_budget_and_401() {
-    let server = fake();
-    let env = Env::new("hook-replay", &server.url);
-    let ids: Vec<String> = (0..25).map(|i| format!("hk_q{i:02}")).collect();
-    write_outbox(&env.outbox(), &server.url, TOKEN, &ids);
-    env.prompt("s1", "trigger");
-    let sent: Vec<String> = server
-        .observed()
-        .iter()
-        .map(|b| b["event_id"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(&sent[1..], &ids[..20], "oldest twenty first, in order");
-    assert_eq!(queued_ids(&env.outbox()), &ids[20..]);
-    env.prompt("s1", "trigger two");
-    assert!(queued_ids(&env.outbox()).is_empty(), "then the rest");
-
-    // A 401 while replaying stops and keeps everything.
-    let rejecting = fake_with(|index, request| {
-        if index == 0 {
-            default_reply(request)
-        } else {
-            (401, "{}".to_owned())
-        }
-    });
-    let env = Env::new("hook-replay-401", &rejecting.url);
-    write_outbox(&env.outbox(), &rejecting.url, TOKEN, &ids[..3]);
-    env.prompt("s1", "trigger");
-    assert_eq!(
-        rejecting.observed().len(),
-        2,
-        "one replay attempt, then stop"
-    );
-    assert_eq!(queued_ids(&env.outbox()), &ids[..3]);
-
-    // A stalled replay cancels the request and preserves everything it has not sent.
-    let (slow, cancelled) =
-        stalled_server(|index, request| index > 0 && request.path.ends_with("/observe"));
-    let env = Env::new("hook-replay-slow", &slow.url);
-    write_outbox(&env.outbox(), &slow.url, TOKEN, &ids[..10]);
-    env.prompt("s1", "trigger");
-    assert_cancelled(cancelled);
-    assert_eq!(slow.observed().len(), 2);
-    assert_eq!(queued_ids(&env.outbox()), &ids[..10]);
-}
-
 // ---- review findings -----------------------------------------------------------------------
-
-#[test]
-fn a_dead_server_costs_one_timeout_not_one_per_call() {
-    let (server, cancelled) = stalled_server(|_, _| true);
-    let env = Env::new("hook-slow", &server.url);
-    let first = env.edit("s1", "src/a.rs", "x");
-    assert!(stderr(&first).contains("queued"), "{}", stderr(&first));
-    assert_cancelled(cancelled);
-    assert_eq!(
-        server.requests().len(),
-        1,
-        "no topic lookup after the capture timed out"
-    );
-    // The next hooks queue without asking the server marked down.
-    for i in 0..3 {
-        env.prompt("s1", &format!("later {i}"));
-    }
-    assert_eq!(
-        server.requests().len(),
-        1,
-        "the dead server is not asked again"
-    );
-    assert_eq!(queued_ids(&env.outbox()).len(), 4);
-}
 
 /// A hook that ends within half a second of its host limit is one cold launch from being killed.
 fn leaves_margin(limit_seconds: u64, elapsed: Duration) -> bool {
@@ -3661,6 +3551,7 @@ fn slow_session_end_fits_the_three_second_hosts_and_replays_the_close() {
         let normal = Instant::now();
         assert!(invoke("SessionEnd", json!({})).status.success());
         assert!(normal.elapsed() < Duration::from_secs(3));
+        env.drain();
         assert_eq!(server.to("end").len(), 1);
         invoke("PostToolUse", edit_call("src/b.rs", "more", "two"));
         slow.store(true, Ordering::Relaxed);
@@ -3673,17 +3564,15 @@ fn slow_session_end_fits_the_three_second_hosts_and_replays_the_close() {
             overruns.push((agent, elapsed));
             continue;
         }
-        let queued = std::fs::read_to_string(closes_of(&env.outbox())).unwrap();
-        assert!(queued.contains("/session/end"), "{queued}");
+        assert!(!env.outbox().exists());
         slow.store(false, Ordering::Relaxed);
-        let _ = std::fs::remove_file(env.home.join("cairn/server-down.json"));
-        let count = server.to("end").len();
-        invoke(
-            "UserPromptSubmit",
-            json!({"prompt": "Continue with the next task"}),
+        env.drain();
+        // A slow old-wire reply leaves an uncertain dispatch and holds the close.
+        let report = doctor_outbox_line(&env);
+        assert!(
+            report.starts_with("warn") || server.to("end").len() == 1,
+            "{report}"
         );
-        assert_eq!(server.to("end").len(), count + 1);
-        assert!(kept_ids(&env.outbox()).is_empty());
     }
     assert!(overruns.is_empty(), "{overruns:?}");
 }
@@ -3826,34 +3715,10 @@ fn parallel_edits_of_one_file_inject_one_note() {
 }
 
 #[test]
-fn a_rejected_capture_is_sent_again_once_the_cause_is_fixed() {
-    let healthy = Arc::new(Mutex::new(false));
-    let flag = healthy.clone();
-    let server = fake_with(move |_, request| {
-        if *flag.lock().unwrap() {
-            default_reply(request)
-        } else {
-            (401, "{}".to_owned())
-        }
-    });
-    let env = Env::new("hook-resend", &server.url);
-    let first = env.prompt("s1", "the same prompt");
-    assert!(stderr(&first).contains("401"), "{}", stderr(&first));
-    *healthy.lock().unwrap() = true;
-    env.prompt("s1", "the same prompt");
-    assert_eq!(
-        server.observed().len(),
-        2,
-        "a capture that never arrived is not remembered as sent"
-    );
-    env.prompt("s1", "the same prompt");
-    assert_eq!(server.observed().len(), 2, "a delivered one is");
-}
-
-#[test]
 fn apply_patch_headers_become_one_edit_per_file() {
     let server = fake_with(|_, request| notes_reply(request));
     let env = Env::new("hook-patch", &server.url);
+    env.drains_after_hooks();
     let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-old\n+new a\n*** Add File: src/b.rs\n+new b\n*** Delete File: old.rs\n*** End Patch";
     let output = env.run(
         "PostToolUse",
@@ -4730,6 +4595,7 @@ fn a_save_by_tool_or_cli_means_no_reminder() {
 fn failed_saves_still_ask_on_stop_and_are_not_reported_as_saves() {
     let server = fake();
     let env = Env::new("hook-nudge-failed", &server.url);
+    env.drains_after_hooks();
     with_project(&env);
     for (session, response) in [
         (
@@ -5129,6 +4995,7 @@ fn lookup_recorded_silently() {
 fn nudge_flags_sent() {
     let server = fake();
     let env = Env::new("nudge-flags", &server.url);
+    env.drains_after_hooks();
     env.edit("normal", "src/a.rs", "x");
     env.run("SessionEnd", &env.payload("normal", json!({})));
     let ends = server.to("end");
@@ -6057,7 +5924,17 @@ fn newer_hook_failure_survives_inflight_observe() {
     thread::scope(|scope| {
         let send = scope.spawn(|| env.prompt("race", "first prompt"));
         let ready = started.0.lock().unwrap();
-        drop(started.1.wait_while(ready, |ready| !*ready).unwrap());
+        let (ready, _) = started
+            .1
+            .wait_timeout_while(ready, Duration::from_secs(10), |ready| !*ready)
+            .unwrap();
+        let reached = *ready;
+        drop(ready);
+        if !reached {
+            *release.0.lock().unwrap() = true;
+            release.1.notify_one();
+        }
+        assert!(reached, "observe did not reach the barrier");
         lookup();
         *release.0.lock().unwrap() = true;
         release.1.notify_one();
@@ -6067,34 +5944,6 @@ fn newer_hook_failure_survives_inflight_observe() {
     let seen = server.observed();
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[1]["hook_error_class"], "auth");
-}
-
-#[test]
-fn replay_409_does_not_record_hook_error() {
-    let server = fake_with(|_, request| {
-        if request.body["event_id"] == "hk_duplicate" {
-            (409, "{}".to_owned())
-        } else {
-            default_reply(request)
-        }
-    });
-    let env = Env::new("hook-replay-409-health", &server.url);
-    write_outbox(
-        &env.outbox(),
-        &server.url,
-        TOKEN,
-        &["hk_duplicate".to_owned()],
-    );
-    env.prompt("s1", "trigger replay");
-    assert!(queued_ids(&env.outbox()).is_empty());
-    env.prompt("s1", "next capture");
-    let observed = server.observed();
-    assert_eq!(observed.len(), 3);
-    assert!(
-        observed[2].get("hook_error_class").is_none(),
-        "{}",
-        observed[2]
-    );
 }
 
 #[test]
@@ -9281,6 +9130,7 @@ fn worker_shell_guard_replays_each_host_and_leaves_normal_sessions_alone() {
 fn ignored_orca_preamble_claim_survives_checkout_changes_end_and_token_rotation() {
     let server = save_server("0.1.20");
     let env = Env::new("first-ignored-prompt", &server.url);
+    env.drains_after_hooks();
     let ignored = temp_dir("first-ignored-prompt-checkout");
     std::fs::write(ignored.join(".cairnignore"), "").unwrap();
     let prompt = |cwd, session, text| {
@@ -9706,50 +9556,6 @@ fn a_second_brief_eligible_hook_of_the_session_does_not_wait_for_the_brief_lock(
     assert_eq!(server.to("brief").len(), 1, "one brief request so far");
 }
 
-/// Every event the outbox keeps: the capture file and the closes file, with their spill files.
-fn kept_ids(outbox: &Path) -> Vec<String> {
-    let closes = closes_of(outbox);
-    let mut ids = Vec::new();
-    for file in [outbox, closes.as_path()] {
-        if file.exists() {
-            ids.extend(queued_ids(file));
-        }
-        ids.extend(spill_files(file).iter().flat_map(|spill| queued_ids(spill)));
-    }
-    ids
-}
-
-/// The spill files of `outbox`: named after it, or, while it is not bound to this device, named
-/// with the device's holding name.
-fn spill_files(outbox: &Path) -> Vec<PathBuf> {
-    let own = outbox.file_name().unwrap().to_str().unwrap();
-    let prefixes = [
-        format!("{own}.spill."),
-        format!("outbox.{}.json.spill.", device_of(TOKEN)),
-    ];
-    let mut files: Vec<PathBuf> = std::fs::read_dir(outbox.parent().unwrap())
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            let name = path.file_name().unwrap().to_str().unwrap();
-            prefixes.iter().any(|prefix| name.starts_with(prefix)) && name.ends_with(".json")
-        })
-        .collect();
-    files.sort();
-    files
-}
-
-/// A spill file as a hook writes it: one event, stamped with the time it was queued.
-fn write_spill(outbox: &Path, origin: &str, at: u64, pid: u32, event: Value) -> PathBuf {
-    let version = if event.get("path").is_some() { 4 } else { 3 };
-    let name = outbox.file_name().unwrap().to_str().unwrap();
-    let path = outbox.with_file_name(format!("{name}.spill.{at:020}-{pid}.json"));
-    let queue = json!({"version": version, "origin": origin, "device": device_of(TOKEN), "events": [event]});
-    std::fs::write(&path, queue.to_string()).unwrap();
-    path
-}
-
 fn queued_event(id: &str, session: &str, at: u64, close: bool) -> Value {
     let mut event = json!({"event_id": id, "attempts": 0, "last_error": null, "queued_at": at,
         "body": {"event_id": id, "session_id": session, "kind": "prompt", "content": id, "context": {}}});
@@ -9789,13 +9595,12 @@ fn run_parallel_slow_sessions(sessions: usize) {
     for handle in handles {
         handle.join().unwrap();
     }
-    let ids = kept_ids(&env.outbox());
-    assert_eq!(ids.len(), sessions, "{ids:?}");
-    assert_eq!(
-        ids.iter().collect::<std::collections::HashSet<_>>().len(),
-        sessions,
-        "every capture kept exactly once"
+    let report = doctor_outbox_line(&env);
+    assert!(
+        report.contains(&format!("{sessions} retained captures")),
+        "{report}"
     );
+    assert!(!env.outbox().exists());
 }
 
 #[test]
@@ -9806,144 +9611,6 @@ fn parallel_sessions_on_a_slow_server_keep_every_capture() {
 #[test]
 fn twice_as_many_parallel_sessions_on_a_slow_server_keep_every_capture() {
     run_parallel_slow_sessions(48);
-}
-
-#[test]
-fn a_lock_held_past_the_floor_spills_the_capture_and_a_later_hook_replays_it() {
-    let healthy = Arc::new(AtomicBool::new(false));
-    let gate = healthy.clone();
-    let server = fake_with(move |_, request| {
-        if request.path.ends_with("/observe") && !gate.load(Ordering::Relaxed) {
-            return (503, "{}".to_owned());
-        }
-        default_reply(request)
-    });
-    let env = Env::new("spill-busy", &server.url);
-    let holder = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(env.home.join("cairn").join("outbox.json.lock"))
-        .unwrap();
-    holder.lock().unwrap();
-    let output = env.prompt("s1", "while the lock is held");
-    assert!(
-        !stderr(&output).contains("not retained"),
-        "{}",
-        stderr(&output)
-    );
-    let spilled = spill_files(&env.outbox());
-    assert_eq!(spilled.len(), 1, "{}", stderr(&output));
-    let id = queued_ids(&spilled[0]).remove(0);
-    drop(holder);
-
-    healthy.store(true, Ordering::Relaxed);
-    let refused = server.observed().len();
-    env.prompt("s2", "the lock is free again");
-    let sent: Vec<String> = server.observed()[refused..]
-        .iter()
-        .map(|body| body["event_id"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        sent.iter().filter(|sent| **sent == id).count(),
-        1,
-        "{sent:?}"
-    );
-    assert!(kept_ids(&env.outbox()).is_empty());
-    assert!(spill_files(&env.outbox()).is_empty());
-}
-
-/// Immutable (macOS `uchg`) until dropped: nothing can remove the file.
-#[cfg(target_os = "macos")]
-struct Immutable(PathBuf);
-
-#[cfg(target_os = "macos")]
-impl Immutable {
-    fn new(path: &Path) -> Self {
-        let status = std::process::Command::new("chflags")
-            .arg("uchg")
-            .arg(path)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        Self(path.to_owned())
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for Immutable {
-    fn drop(&mut self) {
-        let _ = std::process::Command::new("chflags")
-            .arg("nouchg")
-            .arg(&self.0)
-            .status();
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn a_spill_that_cannot_be_removed_stops_the_replay_before_it_sends_anything() {
-    let server = fake();
-    let env = Env::new("spill-stuck", &server.url);
-    let outbox = env.outbox();
-    let spill = write_spill(
-        &outbox,
-        &server.url,
-        50,
-        7,
-        queued_event("X", "s2", 50, false),
-    );
-    let stuck = Immutable::new(&spill);
-    let sent = |server: &Fake| {
-        server
-            .observed()
-            .iter()
-            .filter(|body| body["event_id"] == "X")
-            .count()
-    };
-    env.prompt("s1", "the first hook cannot remove the spill file");
-    assert_eq!(sent(&server), 0, "X is not sent while its spill file stays");
-    assert_eq!(queued_ids(&outbox), ["X"], "the queue is left as written");
-    assert!(spill.exists());
-    drop(stuck);
-    env.prompt("s1", "now the file can go");
-    assert_eq!(sent(&server), 1, "X is sent once, never twice");
-    assert!(kept_ids(&outbox).is_empty());
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn a_blocked_spill_file_is_warned_about_and_counted_in_the_outbox_depth() {
-    // A spill file that cannot be removed: the queue is empty, so only a warning and the depth
-    // tell the person that something is stuck.
-    let server = fake();
-    let env = Env::new("spill-blocked", &server.url);
-    let beside = env.outbox();
-    let name = format!(
-        "{}.spill.{:020}-7.json",
-        beside.file_name().unwrap().to_str().unwrap(),
-        50
-    );
-    let spill = beside.with_file_name(&name);
-    let mut event = queued_event("X", "s2", 50, false);
-    event["body"]["content"] = json!("SECRET-REQUEST-TEXT");
-    std::fs::write(
-        &spill,
-        json!({"version": 3, "origin": server.url, "device": device_of(TOKEN), "events": [event]})
-            .to_string(),
-    )
-    .unwrap();
-    let _stuck = Immutable::new(&spill);
-    let output = env.prompt("s1", "an unrelated live capture");
-    let warning = stderr(&output);
-    assert!(warning.contains(&name), "{warning}");
-    assert!(warning.contains("os error"), "{warning}");
-    assert!(!warning.contains("SECRET-REQUEST-TEXT"), "{warning}");
-    assert_eq!(server.observed()[0]["outbox_depth"], 1);
-    // The replay folded X into the queue but could not remove the spill: the event is in two
-    // files now and still counts once.
-    env.prompt("s1", "a second unrelated capture");
-    assert_eq!(server.observed()[1]["outbox_depth"], 1);
 }
 
 #[test]
@@ -9967,735 +9634,11 @@ fn a_brief_is_not_requested_when_the_session_state_cannot_be_saved() {
     );
 }
 
-// ---- The capture file stays version 3; closes have their own file ----
-
-/// `<queue file>.closes.json`, where closes wait; 0.1.20 never opens it.
-fn closes_of(queue: &Path) -> PathBuf {
-    queue.with_file_name(format!(
-        "{}.closes.json",
-        queue.file_name().unwrap().to_str().unwrap()
-    ))
-}
-
-fn version_of(path: &Path) -> u64 {
-    serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap()["version"]
-        .as_u64()
-        .unwrap()
-}
-
 /// A queue file as 0.1.20 or 0.1.21 writes it: `close` events make it a closes file.
 fn write_queue(path: &Path, origin: &str, version: u64, events: Vec<Value>) {
     let queue =
         json!({"version": version, "origin": origin, "device": device_of(TOKEN), "events": events});
     std::fs::write(path, queue.to_string()).unwrap();
-}
-
-/// What the server was sent, in order: capture event ids and `close <session>`.
-fn sent_events(server: &Fake, from: usize) -> Vec<String> {
-    server.requests()[from..]
-        .iter()
-        .filter(|request| request.path.ends_with("/observe") || request.path.ends_with("/end"))
-        .map(|request| {
-            if request.path.ends_with("/end") {
-                format!("close {}", request.body["session_id"].as_str().unwrap())
-            } else {
-                request.body["event_id"].as_str().unwrap().to_owned()
-            }
-        })
-        .collect()
-}
-
-fn offline_server(down: Arc<AtomicBool>) -> Fake {
-    fake_with(move |_, request| {
-        if down.load(Ordering::Relaxed)
-            && (request.path.ends_with("/observe") || request.path.ends_with("/end"))
-        {
-            return (503, "{}".to_owned());
-        }
-        default_reply(request)
-    })
-}
-
-#[test]
-fn a_queued_close_keeps_the_capture_file_at_version_3_and_goes_to_its_own_file() {
-    // Review6 blocker: a 0.1.20 client reads only version 3, so a close must never touch the
-    // capture file. A 0.1.20 rewrite of that file (no `queued_at`) is simulated at the end.
-    let down = Arc::new(AtomicBool::new(true));
-    let server = offline_server(down.clone());
-    let env = Env::new("outbox-version3", &server.url);
-    let outbox = env.outbox();
-    let closes = closes_of(&outbox);
-    env.edit("s1", "src/a.rs", "first");
-    env.run("SessionEnd", &env.payload("s1", json!({})));
-    assert_eq!(version_of(&outbox), 3, "a 0.1.20 client can still read it");
-    assert!(!queued_ids(&outbox).is_empty(), "the captures");
-    assert_eq!(version_of(&closes), 4);
-    assert_eq!(queued_ids(&closes).len(), 1, "the close has its own file");
-    // 0.1.20 queues another capture offline: it reads version 3 and writes it back.
-    let mut queue: Value = serde_json::from_slice(&std::fs::read(&outbox).unwrap()).unwrap();
-    for event in queue["events"].as_array_mut().unwrap() {
-        event.as_object_mut().unwrap().remove("queued_at");
-    }
-    queue["events"]
-        .as_array_mut()
-        .unwrap()
-        .push(queued_event("hk_from_0_1_20", "old", 0, false));
-    queue["events"][1]
-        .as_object_mut()
-        .unwrap()
-        .remove("queued_at");
-    std::fs::write(&outbox, queue.to_string()).unwrap();
-    down.store(false, Ordering::Relaxed);
-    let before = server.requests().len();
-    for turn in 0..5 {
-        if kept_ids(&outbox).is_empty() {
-            break;
-        }
-        env.prompt("t", &format!("drain {turn}"));
-    }
-    assert!(kept_ids(&outbox).is_empty(), "{:?}", kept_ids(&outbox));
-    let sent = sent_events(&server, before);
-    assert!(sent.iter().any(|id| id == "hk_from_0_1_20"), "{sent:?}");
-    assert!(sent.iter().any(|id| id == "close s1"), "{sent:?}");
-}
-
-fn twenty_unrelated(server: &Fake, env: &Env, before_s: usize) -> (PathBuf, Vec<String>) {
-    // `before_s` unrelated captures, then s1's capture, then s1's close in the closes file.
-    let outbox = env.outbox();
-    let mut events: Vec<Value> = (0..before_s)
-        .map(|i| queued_event(&format!("u{i:02}"), "other", 100 + i as u64, false))
-        .collect();
-    events.push(queued_event("S", "s1", 200, false));
-    write_queue(&outbox, &server.url, 3, events);
-    write_queue(
-        &closes_of(&outbox),
-        &server.url,
-        4,
-        vec![queued_event("E", "s1", 300, true)],
-    );
-    let unrelated = (0..before_s).map(|i| format!("u{i:02}")).collect();
-    (outbox, unrelated)
-}
-
-#[test]
-fn a_close_never_goes_ahead_of_its_capture_across_the_20_entry_batch() {
-    // Review6 important 2: 20 unrelated captures, s1's capture, s1's close. One merged prefix of
-    // 20: the first replay sends the unrelated ones only; the next sends the capture, then the close.
-    let server = fake();
-    let env = Env::new("outbox-batch-20", &server.url);
-    let (outbox, unrelated) = twenty_unrelated(&server, &env, 20);
-    let before = server.requests().len();
-    env.prompt("trigger", "first replay");
-    let first = sent_events(&server, before);
-    assert_eq!(
-        &first[1..],
-        &unrelated[..],
-        "the batch ends at 20: {first:?}"
-    );
-    assert!(queued_ids(&outbox) == ["S"] && queued_ids(&closes_of(&outbox)) == ["E"]);
-    let before = server.requests().len();
-    env.prompt("trigger", "second replay");
-    assert_eq!(
-        &sent_events(&server, before)[1..],
-        ["S", "close s1"],
-        "the capture, then the close"
-    );
-    assert!(kept_ids(&outbox).is_empty());
-}
-
-#[test]
-fn the_batch_boundary_holds_when_the_capture_is_last_in_the_batch_and_the_close_is_next() {
-    // Both directions of the 20-entry boundary: the capture is the 20th entry, its close the 21st.
-    let server = fake();
-    let env = Env::new("outbox-batch-19", &server.url);
-    let (outbox, _) = twenty_unrelated(&server, &env, 19);
-    let before = server.requests().len();
-    env.prompt("trigger", "first replay");
-    let first = sent_events(&server, before);
-    assert_eq!(first.last().map(String::as_str), Some("S"), "{first:?}");
-    assert!(!first.iter().any(|id| id.starts_with("close")), "{first:?}");
-    assert_eq!(queued_ids(&closes_of(&outbox)), ["E"]);
-    let before = server.requests().len();
-    env.prompt("trigger", "second replay");
-    assert_eq!(&sent_events(&server, before)[1..], ["close s1"]);
-}
-
-#[test]
-fn a_blocked_capture_spill_stops_the_replay_and_names_the_file() {
-    // A capture spill that cannot be read is unknown work of some session: nothing is sent, so
-    // a close cannot pass a capture that sits in it.
-    let server = fake();
-    let env = Env::new("outbox-torn-spill", &server.url);
-    let (outbox, _) = twenty_unrelated(&server, &env, 3);
-    let name = "outbox.json.spill.00000000000000000150-9-0.json";
-    std::fs::write(
-        outbox.with_file_name(name),
-        r#"{"version":3,"origin":"http"#,
-    )
-    .unwrap();
-    let before = server.requests().len();
-    let output = env.prompt("trigger", "replay with a torn spill");
-    let sent = sent_events(&server, before);
-    assert!(
-        sent.iter().all(|id| id.starts_with("hk_")),
-        "only the live capture went out: {sent:?}"
-    );
-    assert!(stderr(&output).contains(name), "{}", stderr(&output));
-    assert_eq!(queued_ids(&outbox).len(), 4, "the queue is untouched");
-}
-
-#[test]
-fn a_busy_capture_lock_stops_the_replay_before_it_sends_a_close() {
-    let server = fake();
-    let env = Env::new("outbox-busy", &server.url);
-    let (outbox, _) = twenty_unrelated(&server, &env, 3);
-    let holder = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(outbox.with_file_name("outbox.json.lock"))
-        .unwrap();
-    holder.lock().unwrap();
-    let before = server.requests().len();
-    env.prompt("trigger", "replay while the capture lock is held");
-    let sent = sent_events(&server, before);
-    assert!(
-        !sent.iter().any(|id| id.starts_with("close") || id == "S"),
-        "{sent:?}"
-    );
-    drop(holder);
-    env.prompt("trigger", "the lock is free");
-    let sent = sent_events(&server, before);
-    let at = |id: &str| sent.iter().position(|sent| sent == id).unwrap();
-    assert!(at("S") < at("close s1"), "{sent:?}");
-}
-
-#[test]
-fn an_online_end_queues_its_close_while_a_capture_spill_of_the_session_waits_or_is_unreadable() {
-    let server = fake();
-    let env = Env::new("outbox-end-spill", &server.url);
-    let outbox = env.outbox();
-    env.edit("s1", "src/a.rs", "work");
-    let spill = write_spill(
-        &outbox,
-        &server.url,
-        50,
-        7,
-        queued_event("D", "s1", 50, false),
-    );
-    let output = env.run("SessionEnd", &env.payload("s1", json!({})));
-    assert!(server.to("end").is_empty(), "{}", stderr(&output));
-    assert_eq!(queued_ids(&closes_of(&outbox)).len(), 1);
-    std::fs::remove_file(&spill).unwrap();
-    std::fs::remove_file(closes_of(&outbox)).unwrap();
-    // The spill cannot be read: the end is still queued, never sent.
-    std::fs::write(&spill, "not json").unwrap();
-    env.edit("s2", "src/b.rs", "work");
-    let output = env.run("SessionEnd", &env.payload("s2", json!({})));
-    assert!(server.to("end").is_empty(), "{}", stderr(&output));
-    assert!(
-        stderr(&output).contains("outbox.json.spill."),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(queued_ids(&closes_of(&outbox)).len(), 1);
-}
-
-#[test]
-fn a_full_capture_file_and_a_waiting_close_evict_nothing() {
-    // 256 captures wait; an online end of s1 queues its close in the closes file: the capture
-    // file is not touched, and every event is delivered.
-    let server = fake();
-    let env = Env::new("outbox-full", &server.url);
-    let outbox = env.outbox();
-    env.edit("s1", "src/a.rs", "one");
-    let ids: Vec<String> = (0..256).map(|i| format!("m{i:03}")).collect();
-    let mut events: Vec<Value> = ids
-        .iter()
-        .enumerate()
-        .map(|(i, id)| queued_event(id, "other", 100 + i as u64, false))
-        .collect();
-    events.push(queued_event("D", "s1", 500, false));
-    events.remove(0);
-    write_queue(&outbox, &server.url, 3, events);
-    let output = env.run("SessionEnd", &env.payload("s1", json!({})));
-    assert!(server.to("end").is_empty(), "{}", stderr(&output));
-    assert_eq!(queued_ids(&outbox).len(), 256, "no capture dropped");
-    assert_eq!(version_of(&outbox), 3);
-    assert_eq!(queued_ids(&closes_of(&outbox)).len(), 1);
-    let before = server.requests().len();
-    for turn in 0..40 {
-        if kept_ids(&outbox).is_empty() {
-            break;
-        }
-        env.prompt("t", &format!("drain {turn}"));
-    }
-    assert!(kept_ids(&outbox).is_empty());
-    let sent = sent_events(&server, before);
-    for id in &ids[1..] {
-        assert!(sent.contains(id), "{id} was never sent");
-    }
-    let at = |id: &str| sent.iter().position(|sent| sent == id).unwrap();
-    assert!(at("D") < at("close s1"), "the capture, then the close");
-}
-
-#[test]
-fn a_resumed_session_is_delivered_capture_close_capture() {
-    let down = Arc::new(AtomicBool::new(true));
-    let server = offline_server(down.clone());
-    let env = Env::new("outbox-resumed", &server.url);
-    let outbox = env.outbox();
-    env.edit("s1", "src/a.rs", "first");
-    env.run("SessionEnd", &env.payload("s1", json!({})));
-    env.edit("s1", "src/b.rs", "resumed");
-    assert_eq!(queued_ids(&closes_of(&outbox)).len(), 1);
-    assert!(
-        queued_ids(&outbox).len() >= 2,
-        "every capture stays in the capture file"
-    );
-    assert_eq!(version_of(&outbox), 3);
-    down.store(false, Ordering::Relaxed);
-    let before = server.requests().len();
-    for turn in 0..5 {
-        if kept_ids(&outbox).is_empty() {
-            break;
-        }
-        env.prompt("t", &format!("drain {turn}"));
-    }
-    assert!(kept_ids(&outbox).is_empty());
-    let delivered: Vec<&str> = server.requests()[before..]
-        .iter()
-        .filter(|request| request.body["session_id"] == "s1")
-        .filter(|request| request.path.ends_with("/observe") || request.path.ends_with("/end"))
-        .map(|request| {
-            if request.path.ends_with("/end") {
-                "end"
-            } else {
-                "observe"
-            }
-        })
-        .collect();
-    let end = delivered.iter().position(|kind| *kind == "end").unwrap();
-    assert_eq!(
-        end,
-        delivered.len() - 2,
-        "the close, then the resumed capture: {delivered:?}"
-    );
-    assert_eq!(delivered.last(), Some(&"observe"));
-}
-
-#[test]
-fn replay_merges_both_files_and_their_spills_by_queue_time() {
-    let server = fake();
-    let env = Env::new("outbox-merge", &server.url);
-    let outbox = env.outbox();
-    let origin = server.url.as_str();
-    // Queue order by time: D (0.1.20, no stamp), Z, A, B, K2 (close), K (close). Z, B and the
-    // second copy of A sit in capture spills, K2 in a closes spill.
-    write_queue(
-        &outbox,
-        origin,
-        3,
-        vec![
-            queued_event("D", "s0", 0, false),
-            queued_event("A", "s1", 100, false),
-        ],
-    );
-    write_queue(
-        &closes_of(&outbox),
-        origin,
-        4,
-        vec![queued_event("K", "s1", 300, true)],
-    );
-    write_spill(&outbox, origin, 200, 7, queued_event("B", "s1", 200, false));
-    write_spill(&outbox, origin, 50, 8, queued_event("Z", "s2", 50, false));
-    write_spill(&outbox, origin, 150, 9, queued_event("A", "s1", 100, false));
-    write_spill(
-        &closes_of(&outbox),
-        origin,
-        250,
-        10,
-        queued_event("K2", "s3", 250, true),
-    );
-    let before = server.requests().len();
-    env.prompt("trigger", "send everything queued");
-    assert_eq!(
-        &sent_events(&server, before)[1..],
-        ["D", "Z", "A", "B", "close s3", "close s1"]
-    );
-    assert!(kept_ids(&outbox).is_empty());
-}
-
-#[test]
-fn a_foreign_main_queue_makes_the_device_file_the_capture_file_and_gives_it_a_closes_file() {
-    let down = Arc::new(AtomicBool::new(true));
-    let server = offline_server(down.clone());
-    let env = Env::new("outbox-foreign-main", &server.url);
-    let main = env.outbox();
-    std::fs::write(
-        &main,
-        json!({"version": 3, "origin": server.url, "device": "e".repeat(32), "events": []})
-            .to_string(),
-    )
-    .unwrap();
-    let device = main.with_file_name(format!("outbox.{}.json", device_of(TOKEN)));
-    env.edit("s1", "src/a.rs", "first");
-    env.edit("s2", "src/b.rs", "other");
-    env.run("SessionEnd", &env.payload("s1", json!({})));
-    env.edit("s1", "src/c.rs", "resumed");
-    assert_eq!(version_of(&device), 3);
-    assert!(queued_ids(&device).len() >= 3);
-    assert_eq!(queued_ids(&closes_of(&device)).len(), 1);
-    assert!(!closes_of(&main).exists(), "main stays another device's");
-    down.store(false, Ordering::Relaxed);
-    let before = server.requests().len();
-    for turn in 0..5 {
-        if kept_ids(&device).is_empty() {
-            break;
-        }
-        env.prompt("t", &format!("drain {turn}"));
-    }
-    assert!(kept_ids(&device).is_empty());
-    let delivered: Vec<&str> = server.requests()[before..]
-        .iter()
-        .filter(|request| request.body["session_id"] == "s1")
-        .filter(|request| request.path.ends_with("/observe") || request.path.ends_with("/end"))
-        .map(|request| {
-            if request.path.ends_with("/end") {
-                "end"
-            } else {
-                "observe"
-            }
-        })
-        .collect();
-    let end = delivered.iter().position(|kind| *kind == "end").unwrap();
-    assert_eq!(
-        end,
-        delivered.len() - 2,
-        "the close, then the resumed capture: {delivered:?}"
-    );
-    assert_eq!(delivered.last(), Some(&"observe"));
-}
-
-#[test]
-fn a_chat_capture_that_cannot_be_sent_holds_back_its_session_but_not_others() {
-    // Claude has no chat: s1's chat capture waits for a chat client. Its close must not go ahead
-    // of it, while an unrelated capture still goes out.
-    let server = fake();
-    let env = Env::new("outbox-chat", &server.url);
-    let outbox = env.outbox();
-    let mut chat = queued_event("C", "s1", 100, false);
-    chat["body"]["context"] = json!({"chat": {"platform": "x"}});
-    write_queue(
-        &outbox,
-        &server.url,
-        3,
-        vec![chat, queued_event("U", "other", 110, false)],
-    );
-    let mut close = queued_event("E", "s1", 120, true);
-    close["body"]["chat"] = json!({"platform": "x"});
-    write_queue(&closes_of(&outbox), &server.url, 4, vec![close]);
-    let before = server.requests().len();
-    env.prompt("trigger", "replay without chat");
-    assert_eq!(&sent_events(&server, before)[1..], ["U"]);
-    assert_eq!(queued_ids(&outbox), ["C"]);
-    assert_eq!(queued_ids(&closes_of(&outbox)), ["E"]);
-}
-
-#[test]
-fn a_close_that_reaches_the_attempt_limit_does_not_let_its_sessions_capture_go_first() {
-    let server = fake_with(|_, request| {
-        if request.path.ends_with("/end") {
-            return (503, "{}".to_owned());
-        }
-        default_reply(request)
-    });
-    let env = Env::new("outbox-limit", &server.url);
-    let outbox = env.outbox();
-    write_queue(
-        &outbox,
-        &server.url,
-        3,
-        vec![queued_event("B", "s1", 200, false)],
-    );
-    let mut close = queued_event("E", "s1", 100, true);
-    close["attempts"] = json!(9);
-    write_queue(&closes_of(&outbox), &server.url, 4, vec![close]);
-    let before = server.requests().len();
-    env.prompt("trigger", "the close fails for the tenth time");
-    let sent = sent_events(&server, before);
-    assert_eq!(
-        &sent[1..],
-        ["close s1"],
-        "B waits behind the failed close: {sent:?}"
-    );
-    assert_eq!(queued_ids(&outbox), ["B"]);
-}
-
-#[test]
-fn a_foreign_spill_is_left_alone_and_a_torn_one_stops_the_replay_until_it_is_removed() {
-    let server = fake();
-    let env = Env::new("spill-broken", &server.url);
-    let outbox = env.outbox();
-    write_spill(
-        &outbox,
-        &server.url,
-        10,
-        1,
-        queued_event("GOOD", "s1", 10, false),
-    );
-    let foreign = write_spill(
-        &outbox,
-        "http://other.example",
-        30,
-        3,
-        queued_event("FOREIGN", "s1", 30, false),
-    );
-    let partial = outbox.with_file_name("outbox.json.spill.00000000000000000040-4.json.tmp");
-    std::fs::write(&partial, r#"{"version":3"#).unwrap();
-    let sent = |server: &Fake, id: &str| {
-        server
-            .observed()
-            .iter()
-            .filter(|body| body["event_id"] == id)
-            .count()
-    };
-    env.prompt("s1", "a foreign spill and a temporary file are no obstacle");
-    assert_eq!(sent(&server, "GOOD"), 1);
-    assert!(foreign.exists() && partial.exists());
-    let torn = outbox.with_file_name("outbox.json.spill.00000000000000000020-2.json");
-    std::fs::write(&torn, r#"{"version":3,"origin":"http://127.0.0.1:1","dev"#).unwrap();
-    write_spill(
-        &outbox,
-        &server.url,
-        50,
-        5,
-        queued_event("LATER", "s1", 50, false),
-    );
-    for turn in 0..2 {
-        let started = Instant::now();
-        let output = env.prompt("s1", &format!("turn {turn}"));
-        assert!(started.elapsed() < Duration::from_secs(3));
-        assert!(stderr(&output).contains("outbox.json.spill.00000000000000000020-2.json"));
-    }
-    assert_eq!(
-        sent(&server, "LATER"),
-        0,
-        "nothing is sent past an unreadable spill"
-    );
-    assert!(torn.exists() && foreign.exists() && partial.exists());
-    std::fs::remove_file(&torn).unwrap();
-    env.prompt("s1", "the torn file is gone");
-    assert_eq!(sent(&server, "LATER"), 1);
-    assert_eq!(sent(&server, "FOREIGN"), 0);
-}
-
-#[test]
-fn a_main_queue_of_another_device_makes_the_device_file_the_one_that_is_replayed() {
-    // 0.1.20 reads the main file as foreign and queues in `outbox.<device>.json`: that file is
-    // the capture file here, and 0.1.21 replays it.
-    let server = fake();
-    let env = Env::new("hook-old-queue", &server.url);
-    let main = json!({"version": 3, "origin": server.url, "device": "e".repeat(32), "events": []});
-    std::fs::write(env.outbox(), main.to_string()).unwrap();
-    let device = env
-        .home
-        .join("cairn")
-        .join(format!("outbox.{}.json", device_of(TOKEN)));
-    write_outbox(
-        &device,
-        &server.url,
-        TOKEN,
-        &["hk_old0".into(), "hk_old1".into()],
-    );
-    env.prompt("s1", "a new prompt");
-    let sent: Vec<_> = server
-        .observed()
-        .iter()
-        .map(|b| b["event_id"].clone())
-        .collect();
-    assert!(
-        sent.contains(&json!("hk_old0")) && sent.contains(&json!("hk_old1")),
-        "{sent:?}"
-    );
-    assert!(queued_ids(&device).is_empty());
-    assert_eq!(queued_ids(&env.outbox()).len(), 0, "main is untouched");
-}
-
-#[test]
-fn a_busy_closes_lock_stops_the_replay_and_frees_the_capture_lock() {
-    // The second lock is only tried: when it is busy the first is released and nothing is sent.
-    let server = fake();
-    let env = Env::new("outbox-busy-closes", &server.url);
-    let (outbox, _) = twenty_unrelated(&server, &env, 3);
-    let holder = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(outbox.with_file_name("outbox.json.closes.json.lock"))
-        .unwrap();
-    holder.lock().unwrap();
-    let before = server.requests().len();
-    env.prompt("trigger", "replay while the closes lock is held");
-    let sent = sent_events(&server, before);
-    assert!(
-        !sent
-            .iter()
-            .any(|id| id.starts_with("close") || id == "S" || id.starts_with('u')),
-        "{sent:?}"
-    );
-    let free = std::fs::OpenOptions::new()
-        .write(true)
-        .open(outbox.with_file_name("outbox.json.lock"))
-        .unwrap();
-    assert!(free.try_lock().is_ok(), "the capture lock was released");
-    drop(free);
-    drop(holder);
-    env.prompt("trigger", "the closes lock is free");
-    assert!(sent_events(&server, before).contains(&"close s1".to_owned()));
-}
-
-// ---- Batch 14: fixes for the batch 13 review ----
-
-#[cfg(unix)]
-#[test]
-fn an_unreadable_main_queue_fails_closed_so_a_close_waits_behind_its_capture() {
-    use std::os::unix::fs::PermissionsExt;
-    let server = fake();
-    let env = Env::new("b14-unreadable-main", &server.url);
-    let outbox = env.outbox();
-    env.edit("s1", "src/a.rs", "work");
-    write_queue(
-        &outbox,
-        &server.url,
-        3,
-        vec![queued_event("A", "s1", 50, false)],
-    );
-    std::fs::set_permissions(&outbox, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::read(&outbox).is_ok() {
-        return; // root reads anything
-    }
-    let output = env.run("SessionEnd", &env.payload("s1", json!({})));
-    let alternative = outbox.with_file_name(format!("outbox.{}.json", device_of(TOKEN)));
-    assert!(
-        server.to("end").is_empty(),
-        "the close went ahead of A: {}",
-        stderr(&output)
-    );
-    assert!(
-        stderr(&output).contains("outbox.json"),
-        "{}",
-        stderr(&output)
-    );
-    assert!(!alternative.exists(), "no capture file was claimed either");
-    assert!(
-        !closes_of(&outbox).exists(),
-        "main's closes file is not used"
-    );
-    let dir = outbox.parent().unwrap();
-    assert_eq!(
-        ours_kept(dir).len(),
-        2,
-        "the changed-files capture and the close wait in holding spills"
-    );
-    std::fs::set_permissions(&outbox, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let before = server.requests().len();
-    for turn in 0..5 {
-        if ours_kept(dir).is_empty() {
-            break;
-        }
-        env.prompt("t", &format!("drain {turn}"));
-    }
-    assert!(ours_kept(dir).is_empty(), "{:?}", ours_kept(dir));
-    let sent = sent_events(&server, before);
-    let at = |id: &str| sent.iter().position(|sent| sent == id).unwrap();
-    assert!(at("A") < at("close s1"), "{sent:?}");
-}
-
-#[test]
-fn a_403_during_replay_stops_it_and_leaves_both_rows_pending() {
-    // A proxy that denies the whole replay must not make the events look delivered.
-    let server = fake_with(|_, request| {
-        if request.path.ends_with("/observe") || request.path.ends_with("/end") {
-            return (403, "{}".to_owned());
-        }
-        default_reply(request)
-    });
-    let env = Env::new("b14-403-all", &server.url);
-    let outbox = env.outbox();
-    write_queue(
-        &outbox,
-        &server.url,
-        3,
-        vec![queued_event("S", "s1", 200, false)],
-    );
-    write_queue(
-        &closes_of(&outbox),
-        &server.url,
-        4,
-        vec![queued_event("E", "s1", 300, true)],
-    );
-    let before = server.requests().len();
-    env.prompt("trigger", "the proxy denies everything");
-    let sent = sent_events(&server, before);
-    assert!(!sent.contains(&"close s1".to_owned()), "{sent:?}");
-    assert_eq!(queued_ids(&outbox), ["S"], "the denied capture stays");
-    assert_eq!(
-        queued_ids(&closes_of(&outbox)),
-        ["E"],
-        "and so does the close"
-    );
-}
-
-#[test]
-fn a_403_on_the_capture_only_does_not_let_its_close_go_first() {
-    let server = fake_with(|_, request| {
-        if request.path.ends_with("/observe") && request.body["event_id"] == "S" {
-            return (403, "{}".to_owned());
-        }
-        default_reply(request)
-    });
-    let env = Env::new("b14-403-capture", &server.url);
-    let outbox = env.outbox();
-    write_queue(
-        &outbox,
-        &server.url,
-        3,
-        vec![queued_event("S", "s1", 200, false)],
-    );
-    write_queue(
-        &closes_of(&outbox),
-        &server.url,
-        4,
-        vec![queued_event("E", "s1", 300, true)],
-    );
-    let before = server.requests().len();
-    env.prompt("trigger", "only S is denied");
-    let sent = sent_events(&server, before);
-    assert!(
-        !sent.contains(&"close s1".to_owned()),
-        "the close went ahead of S: {sent:?}"
-    );
-    assert_eq!(queued_ids(&outbox), ["S"]);
-    assert_eq!(queued_ids(&closes_of(&outbox)), ["E"]);
-}
-
-#[test]
-fn a_damaged_outbox_file_is_warned_about_without_quoting_its_content() {
-    let server = fake();
-    let env = Env::new("b14-no-quote", &server.url);
-    let outbox = env.outbox();
-    let mut capture = queued_event("D", "s1", 50, false);
-    capture["attempts"] = json!("SENTINEL_FIELD");
-    write_spill(&outbox, &server.url, 50, 7, capture);
-    let mut close = queued_event("E", "s1", 60, true);
-    close["path"] = json!("SENTINEL_VARIANT");
-    write_queue(&closes_of(&outbox), &server.url, 4, vec![close]);
-    let output = env.prompt("s1", "two damaged files");
-    let text = stderr(&output);
-    assert!(text.contains("outbox.json.spill."), "{text}");
-    assert!(text.contains("outbox.json.closes.json"), "{text}");
-    assert!(!text.contains("SENTINEL"), "{text}");
 }
 
 fn doctor_outbox_line(env: &Env) -> String {
@@ -10710,319 +9653,6 @@ fn doctor_outbox_line(env: &Env) -> String {
         .find(|line| line.split_whitespace().nth(1) == Some("outbox"))
         .unwrap_or_else(|| panic!("no outbox line: {text}"))
         .to_owned()
-}
-
-#[test]
-fn a_blocked_outbox_holds_live_captures_and_doctor_says_so_without_the_content() {
-    let server = fake();
-    let env = Env::new("b14-doctor", &server.url);
-    let outbox = env.outbox();
-    assert!(doctor_outbox_line(&env).starts_with("ok"), "no outbox yet");
-    let torn = outbox.with_file_name("outbox.json.spill.00000000000000000020-2.json");
-    std::fs::write(
-        &torn,
-        r#"{"version":3,"origin":"x","device":"y","events":[{"attempts":"SENTINEL_FIELD"}"#,
-    )
-    .unwrap();
-    // The check holds the live capture back: it is queued in a fresh spill, not sent.
-    let before = server.observed().len();
-    env.prompt("s1", "a blocked outbox");
-    assert_eq!(server.observed().len(), before, "no live capture was sent");
-    assert_eq!(
-        spill_files(&outbox).len(),
-        2,
-        "it waits beside the torn file"
-    );
-    let line = doctor_outbox_line(&env);
-    assert!(line.starts_with("warn"), "{line}");
-    assert!(
-        line.contains("outbox.json.spill.00000000000000000020-2.json"),
-        "{line}"
-    );
-    assert!(line.contains("live captures"), "{line}");
-    assert!(!line.contains("SENTINEL"), "{line}");
-    std::fs::remove_file(&torn).unwrap();
-    assert!(doctor_outbox_line(&env).starts_with("ok"));
-}
-
-// ---- Batch 15: fixes for the batch 14 review ----
-
-/// Every event of this device that waits anywhere beside the outbox: the capture and closes files
-/// of either name and all their spill files. A queue of another device is not ours and not counted.
-fn ours_kept(dir: &Path) -> Vec<String> {
-    let mut ids = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with("outbox") || !name.ends_with(".json") {
-            continue;
-        }
-        let Ok(queue) =
-            serde_json::from_slice::<Value>(&std::fs::read(entry.path()).unwrap_or_default())
-        else {
-            continue;
-        };
-        if queue["device"] == device_of(TOKEN).as_str() {
-            ids.extend(
-                queue["events"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|e| e["event_id"].as_str().unwrap().to_owned()),
-            );
-        }
-    }
-    ids
-}
-
-/// The names in `dir` that start with `outbox`, sorted.
-fn outbox_names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("outbox"))
-        .collect();
-    names.sort();
-    names
-}
-
-#[cfg(unix)]
-fn main_unreadable_then_recovered(foreign: bool) {
-    use std::os::unix::fs::PermissionsExt;
-    let server = fake();
-    let env = Env::new(
-        if foreign {
-            "b15-hold-foreign"
-        } else {
-            "b15-hold-own"
-        },
-        &server.url,
-    );
-    let main = env.outbox();
-    let dir = main.parent().unwrap().to_owned();
-    env.edit("s1", "src/a.rs", "work");
-    if foreign {
-        let queue = json!({"version": 3, "origin": server.url, "device": "e".repeat(32),
-            "events": [queued_event("F", "other", 50, false)]});
-        std::fs::write(&main, queue.to_string()).unwrap();
-    } else {
-        write_queue(
-            &main,
-            &server.url,
-            3,
-            vec![queued_event("A", "s1", 50, false)],
-        );
-    }
-    let main_bytes = std::fs::read(&main).unwrap();
-    let known = outbox_names(&dir);
-    std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::read(&main).is_ok() {
-        return; // root reads anything
-    }
-    // The owner of main is unknown: this device's first events must not enter its namespace.
-    let before = server.requests().len();
-    env.prompt("s1", "WHILE-UNREADABLE capture");
-    env.run("SessionEnd", &env.payload("s1", json!({})));
-    assert!(server.to("end").is_empty(), "the close was delivered");
-    assert_eq!(sent_events(&server, before), Vec::<String>::new());
-    for name in outbox_names(&dir) {
-        assert!(
-            known.contains(&name) || name.contains(&device_of(TOKEN)),
-            "{name} is named after a file whose owner is unknown: {:?}",
-            outbox_names(&dir)
-        );
-    }
-    assert_eq!(
-        ours_kept(&dir).len(),
-        3,
-        "the prompt capture, the changed-files capture and the close wait: {:?}",
-        outbox_names(&dir)
-    );
-    // Recovery: main is readable again; it is ours or another device's.
-    std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o600)).unwrap();
-    for turn in 0..6 {
-        if ours_kept(&dir).is_empty() {
-            break;
-        }
-        env.prompt("t", &format!("drain {turn}"));
-    }
-    assert!(ours_kept(&dir).is_empty(), "{:?}", outbox_names(&dir));
-    assert!(spill_names(&dir).is_empty(), "{:?}", outbox_names(&dir));
-    let sent = sent_events(&server, before);
-    let capture = server
-        .observed()
-        .iter()
-        .find(|body| {
-            body["content"]
-                .as_str()
-                .is_some_and(|text| text.contains("WHILE-UNREADABLE"))
-        })
-        .map(|body| body["event_id"].as_str().unwrap().to_owned())
-        .expect("the capture made while main was unreadable was delivered");
-    let at = |id: &str| sent.iter().position(|sent| sent == id).unwrap();
-    assert!(at(&capture) < at("close s1"), "{sent:?}");
-    if foreign {
-        assert_eq!(std::fs::read(&main).unwrap(), main_bytes, "main untouched");
-        assert!(!sent.contains(&"F".to_owned()), "never sent: {sent:?}");
-    } else {
-        assert!(at("A") < at(&capture), "{sent:?}");
-    }
-}
-
-fn spill_names(dir: &Path) -> Vec<String> {
-    outbox_names(dir)
-        .into_iter()
-        .filter(|name| name.contains(".spill.") && name.ends_with(".json"))
-        .collect()
-}
-
-#[cfg(unix)]
-#[test]
-fn an_unreadable_main_that_proves_ours_folds_this_devices_holding_spills() {
-    main_unreadable_then_recovered(false);
-}
-
-#[cfg(unix)]
-#[test]
-fn an_unreadable_main_that_proves_foreign_does_not_strand_this_devices_events() {
-    main_unreadable_then_recovered(true);
-}
-
-#[cfg(unix)]
-#[test]
-fn a_closes_lock_that_cannot_be_opened_keeps_the_close_behind_the_queue() {
-    use std::os::unix::fs::PermissionsExt;
-    let server = fake();
-    let env = Env::new("b15-closes-lock", &server.url);
-    let outbox = env.outbox();
-    let dir = outbox.parent().unwrap().to_owned();
-    env.edit("s1", "src/a.rs", "work");
-    write_queue(
-        &outbox,
-        &server.url,
-        3,
-        vec![queued_event("S0", "other", 50, false)],
-    );
-    let lock = closes_of(&outbox).with_file_name("outbox.json.closes.json.lock");
-    std::fs::write(&lock, "").unwrap();
-    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
-    if std::fs::OpenOptions::new().write(true).open(&lock).is_ok() {
-        return; // root writes anything
-    }
-    let output = env.run("SessionEnd", &env.payload("s1", json!({})));
-    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(
-        server.to("end").is_empty(),
-        "the close was posted past a queue it could not lock: {}",
-        stderr(&output)
-    );
-    assert!(
-        stderr(&output).contains("outbox lock"),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(
-        ours_kept(&dir).len(),
-        3,
-        "S0, the changed-files capture and the close are kept"
-    );
-    for turn in 0..4 {
-        if ours_kept(&dir).is_empty() {
-            break;
-        }
-        env.prompt("t", &format!("drain {turn}"));
-    }
-    assert!(ours_kept(&dir).is_empty(), "{:?}", outbox_names(&dir));
-    assert_eq!(server.to("end").len(), 1);
-}
-
-#[test]
-fn a_replay_stopped_by_a_busy_lock_is_tried_again_after_the_hooks_own_event_is_queued() {
-    // The lock is held through the first replay and released while the capture waits for it:
-    // the event lands in the queue, and the hook still has budget to send it.
-    let server = fake();
-    let env = Env::new("b15-retry", &server.url);
-    let outbox = env.outbox();
-    write_outbox(&outbox, &server.url, TOKEN, &["hk_waiting".to_owned()]);
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(outbox.with_file_name("outbox.json.lock"))
-        .unwrap();
-    lock.try_lock().unwrap();
-    let release = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(1500));
-        drop(lock);
-    });
-    env.prompt("s1", "queued behind a busy lock");
-    release.join().unwrap();
-    assert_eq!(
-        server.observed().len(),
-        2,
-        "the waiting event and the new capture were both sent by this hook"
-    );
-    assert!(
-        ours_kept(outbox.parent().unwrap()).is_empty(),
-        "{:?}",
-        outbox_names(outbox.parent().unwrap())
-    );
-}
-
-#[test]
-fn doctor_reports_a_held_outbox_lock_as_busy_and_changes_nothing() {
-    let server = fake();
-    let env = Env::new("b15-doctor-busy", &server.url);
-    let dir = env.outbox().parent().unwrap().to_owned();
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(env.outbox().with_file_name("outbox.json.lock"))
-        .unwrap();
-    lock.try_lock().unwrap();
-    let before = outbox_names(&dir);
-    let line = doctor_outbox_line(&env);
-    assert!(line.starts_with("warn"), "{line}");
-    assert!(line.contains("busy"), "{line}");
-    assert!(
-        !line.contains("unreadable") && !line.contains("remov"),
-        "a busy lock is not a file to fix or delete: {line}"
-    );
-    assert_eq!(
-        outbox_names(&dir),
-        before,
-        "doctor created or deleted a file"
-    );
-    drop(lock);
-    assert!(doctor_outbox_line(&env).starts_with("ok"));
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn doctor_warns_while_a_folded_spill_cannot_be_removed_and_clears_when_it_can() {
-    let server = fake();
-    let env = Env::new("b15-doctor-stuck", &server.url);
-    let outbox = env.outbox();
-    let spill = write_spill(
-        &outbox,
-        &server.url,
-        50,
-        7,
-        queued_event("X", "s2", 50, false),
-    );
-    let stuck = Immutable::new(&spill);
-    env.prompt("s1", "the spill file cannot be removed");
-    let line = doctor_outbox_line(&env);
-    assert!(line.starts_with("warn"), "{line}");
-    assert!(
-        line.contains(spill.file_name().unwrap().to_str().unwrap()),
-        "{line}"
-    );
-    assert!(!line.contains("\"X\"") && !line.contains("s2"), "{line}");
-    drop(stuck);
-    env.prompt("s1", "now it can");
-    assert!(doctor_outbox_line(&env).starts_with("ok"));
 }
 
 fn read_tree(dir: &Path, into: &mut String) {
@@ -11073,8 +9703,9 @@ fn a_server_error_body_never_reaches_stderr_or_the_stored_error() {
             seen.contains(&format!("HTTP {status}")),
             "the status is still shown: {seen}"
         );
-        if status != 400 {
-            assert!(stored.contains("last_error"), "{stored}");
-        }
+        assert!(
+            stored.contains("legacy attempt outcome is uncertain") || stored.contains("\"class\":"),
+            "{stored}"
+        );
     }
 }

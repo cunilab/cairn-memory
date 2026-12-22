@@ -349,24 +349,49 @@ impl Client {
         } else {
             request
         };
-        self.read(request.header("authorization", self.bearer()).call())
+        self.read(
+            request.header("authorization", self.bearer()).call(),
+            &mut None,
+        )
     }
 
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, Error> {
+        self.post_with_code(path, body).0
+    }
+
+    pub(crate) fn post_with_code(
+        &self,
+        path: &str,
+        body: &Value,
+    ) -> (Result<Value, Error>, Option<String>) {
+        let body = match serde_json::to_vec(body) {
+            Ok(body) => body,
+            Err(_) => {
+                return (
+                    Err(Error::Input("cannot encode request body".to_owned())),
+                    None,
+                );
+            }
+        };
         let request = self.agent.post(format!("{}{path}", self.base));
         let request = if hook::budget::active() {
-            request
-                .config()
-                .timeout_global(Some(self.hook_timeout()?))
-                .build()
+            let timeout = match self.hook_timeout() {
+                Ok(timeout) => timeout,
+                Err(error) => return (Err(error), None),
+            };
+            request.config().timeout_global(Some(timeout)).build()
         } else {
             request
         };
-        self.read(
+        let mut code = None;
+        let result = self.read(
             request
                 .header("authorization", self.bearer())
-                .send_json(body),
-        )
+                .header("content-type", "application/json")
+                .send(body.as_slice()),
+            &mut code,
+        );
+        (result, code)
     }
 
     fn hook_timeout(&self) -> Result<Duration, Error> {
@@ -384,6 +409,7 @@ impl Client {
     fn read(
         &self,
         response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+        code: &mut Option<String>,
     ) -> Result<Value, Error> {
         let mut response =
             response.map_err(|error| Error::Request(format!("request failed: {error}")))?;
@@ -425,6 +451,7 @@ impl Client {
         }
         // The server's `{"error": ...}` text, or axum's plain-text rejection.
         let parsed = serde_json::from_str::<Value>(&text).ok().and_then(|value| {
+            *code = value["code"].as_str().map(str::to_owned);
             value
                 .get("error")
                 .and_then(Value::as_str)

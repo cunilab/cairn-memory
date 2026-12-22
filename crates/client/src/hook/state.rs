@@ -598,7 +598,15 @@ impl Locked {
     /// `<key>.json.<milliseconds>.damaged`, and the session starts over empty so hook events keep
     /// working. The separate worker record still provides save evidence.
     pub fn open(dir: &Path, key: &str) -> Result<Self, String> {
-        let lock = lock_state(dir, &format!("{key}.lock"), "hook state", LOCK_WAIT)?;
+        Self::open_with_wait(dir, key, LOCK_WAIT)
+    }
+
+    pub fn try_open(dir: &Path, key: &str) -> Result<Self, String> {
+        Self::open_with_wait(dir, key, Duration::ZERO)
+    }
+
+    fn open_with_wait(dir: &Path, key: &str, wait: Duration) -> Result<Self, String> {
+        let lock = lock_state(dir, &format!("{key}.lock"), "hook state", wait)?;
         let path = dir.join(format!("{key}.json"));
         let state = match fs::read(&path) {
             Ok(body) => serde_json::from_slice(&body).or_else(|_| set_aside(dir, key, &path))?,

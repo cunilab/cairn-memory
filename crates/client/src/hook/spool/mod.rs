@@ -1,0 +1,580 @@
+//! The hook admits into a fixed private journal. The drainer owns delivery and retirement.
+
+mod journal;
+mod sender;
+mod transfer;
+
+pub(super) use self::journal::Kind;
+use self::journal::{Admission, Journal, Owner, Record, invalid, private_options};
+use crate::{Config, Error, create_private_dir};
+use cairn_core::id::{new_id, sha256_hex};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_WAITING: usize = 256;
+
+fn state_root() -> io::Result<PathBuf> {
+    let absolute_env = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let home = absolute_env("HOME").or_else(|| absolute_env("USERPROFILE"));
+    let base = if cfg!(windows) {
+        absolute_env("LOCALAPPDATA").or_else(|| home.map(|path| path.join("AppData/Local")))
+    } else {
+        absolute_env("XDG_STATE_HOME").or_else(|| home.map(|path| path.join(".local/state")))
+    };
+    Ok(base
+        .ok_or_else(|| io::Error::other("no private state directory"))?
+        .join("cairn"))
+}
+
+fn read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
+    serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)
+}
+
+fn optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match read(path) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn sync_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return File::open(path)?.sync_all();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+        private_options()
+            .read(true)
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+            .sync_all()
+    }
+}
+
+fn replace(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let temporary = path.with_extension(new_id("write"));
+    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    let mut file = private_options()
+        .create_new(true)
+        .write(true)
+        .open(&temporary)?;
+    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    result
+        .and_then(|()| fs::rename(&temporary, path))
+        .and_then(|()| sync_dir(path.parent().ok_or_else(invalid)?))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
+}
+
+fn create_tree(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    let parent = path.parent().ok_or_else(invalid)?;
+    create_tree(parent)?;
+    create_private_dir(path)?;
+    sync_dir(parent)
+}
+
+fn fault(point: &str) {
+    if cfg!(debug_assertions) && std::env::var("CAIRN_TEST_OUTBOX_FAULT").as_deref() == Ok(point) {
+        std::process::exit(86);
+    }
+}
+
+fn barrier(point: &str) -> io::Result<()> {
+    if cfg!(debug_assertions)
+        && std::env::var("CAIRN_TEST_OUTBOX_FAULT").as_deref() == Ok(point)
+        && let Some(path) = std::env::var_os("CAIRN_TEST_OUTBOX_BARRIER")
+    {
+        let file = private_options().read(true).write(true).open(path)?;
+        eprintln!("outbox fixture reached {point}");
+        file.lock()?;
+    }
+    Ok(())
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Route {
+    owner: Owner,
+    epoch: Option<i64>,
+    max_entries: usize,
+    max_bytes: usize,
+    observed_at: u64,
+}
+
+pub(crate) struct Spool {
+    dir: PathBuf,
+    installation: PathBuf,
+    fingerprint: String,
+    config: Config,
+    warned: std::cell::Cell<bool>,
+    agent: Option<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Depth {
+    captures: usize,
+    #[serde(default)]
+    pending: usize,
+    exact: bool,
+    held: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+struct HealthError {
+    class: String,
+    at: u64,
+    id: String,
+}
+
+impl Spool {
+    pub fn open(config: &Config) -> io::Result<Self> {
+        let state = state_root()?;
+        let origin = sha256_hex(&[config.url()]);
+        let digest = Sha256::digest(format!("cairn-outbox-v3\0{}", config.token));
+        Ok(Self {
+            dir: state.join("spool").join(origin),
+            installation: state.join("hook-installation"),
+            fingerprint: format!("{digest:x}")[..32].to_owned(),
+            config: config.clone(),
+            warned: std::cell::Cell::new(false),
+            agent: None,
+        })
+    }
+
+    /// Records `agent` with every admission this handle makes.
+    pub fn for_agent(mut self, agent: &str) -> Self {
+        self.agent = (!agent.is_empty()).then(|| agent.to_owned());
+        self
+    }
+
+    fn sessions(&self) -> PathBuf {
+        self.dir.join("sessions")
+    }
+
+    fn journal(&self, session: &str) -> Journal {
+        Journal::new(&self.sessions(), session)
+    }
+
+    pub fn has_chain(&self, session: &str) -> bool {
+        self.journal(session).dir.join("initial").exists()
+    }
+
+    pub fn has_pending(&self, session: &str) -> bool {
+        let journal = self.journal(session);
+        self.has_chain(session)
+            && journal
+                .checkpoint()
+                .and_then(|state| journal.has_pending(&state))
+                .unwrap_or(true)
+    }
+
+    fn route(&self) -> io::Result<Option<Route>> {
+        optional(&self.dir.join("owners").join(&self.fingerprint))
+    }
+
+    fn health_path(&self) -> PathBuf {
+        self.dir.join("health").join(&self.fingerprint)
+    }
+
+    pub fn failure(&self, error: &Error) {
+        let class = match error {
+            Error::Status { status: 409, .. } => return,
+            Error::Status {
+                status: 401 | 403, ..
+            } => "auth",
+            Error::Status { status, .. } if *status >= 500 => "server",
+            Error::Request(message)
+                if message.contains("invalid JSON") || message.contains("cannot read response") =>
+            {
+                "parse"
+            }
+            Error::Request(_) => "network",
+            _ => "parse",
+        };
+        let path = self.health_path();
+        let Some(dir) = path.parent() else {
+            return;
+        };
+        if create_tree(dir).is_ok()
+            && let Ok(Some(_lock)) = journal::lock(&path.with_extension("lock"))
+        {
+            let _ = replace(
+                &path,
+                &HealthError {
+                    class: class.to_owned(),
+                    at: now(),
+                    id: new_id("failure"),
+                },
+            );
+        }
+    }
+
+    fn legacy_health(&self, body: &mut Value) -> Option<HealthError> {
+        let error = read::<HealthError>(&self.health_path()).ok();
+        let count = read::<Depth>(&self.dir.join("depth")).map_or(0, |depth| depth.captures);
+        body["outbox_depth"] = json!(count);
+        if let Some(error) = &error {
+            body["hook_error_class"] = json!(error.class);
+            body["hook_error_at"] = json!(error.at);
+        }
+        error
+    }
+
+    fn clear_health(&self, sent: Option<HealthError>) {
+        let path = self.health_path();
+        if let Some(sent) = sent
+            && let Ok(Some(_lock)) = journal::lock(&path.with_extension("lock"))
+            && read::<HealthError>(&path).is_ok_and(|stored| stored == sent)
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    fn proof(&self) -> io::Result<String> {
+        if let Some(proof) = optional(&self.installation)? {
+            return Ok(proof);
+        }
+        let directory = self.installation.parent().ok_or_else(invalid)?;
+        create_tree(directory)?;
+        let candidate = directory.join(new_id("proof"));
+        replace(
+            &candidate,
+            &format!("{}{}", new_id("installation"), new_id("proof")),
+        )?;
+        let result = fs::hard_link(&candidate, &self.installation);
+        fs::remove_file(candidate)?;
+        match result {
+            Ok(()) => sync_dir(directory)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error),
+        }
+        read(&self.installation)
+    }
+
+    pub fn record_paths(&self) -> io::Result<()> {
+        transfer::record_paths(self)
+    }
+
+    pub fn admit(
+        &self,
+        session: &str,
+        chain: &str,
+        kind: Kind,
+        mut body: Value,
+    ) -> io::Result<String> {
+        create_tree(&self.sessions())?;
+        let journal = self.journal(session);
+        let id = new_id("admission");
+        if kind == Kind::Close {
+            body["close_id"] = json!(new_id("close"));
+        }
+        journal.append(&Record::Admission(Admission {
+            id: id.clone(),
+            chain: chain.to_owned(),
+            fingerprint: self.fingerprint.clone(),
+            at: now(),
+            kind,
+            body,
+            imported: false,
+            agent: self.agent.clone(),
+        }))?;
+        if kind == Kind::Capture {
+            let _ = self.record_paths();
+            fault("append");
+            self.warn_depth();
+        }
+        Ok(id)
+    }
+
+    fn warn_depth(&self) {
+        if self.warned.get() {
+            return;
+        }
+        if optional::<Depth>(&self.dir.join("depth"))
+            .ok()
+            .flatten()
+            .is_some_and(|report| report.captures > MAX_WAITING)
+        {
+            self.warned.set(true);
+            eprintln!("cairn hook: outbox retains more than 256 captures");
+            return;
+        }
+        let cutoff = Instant::now() + super::budget::local(Duration::from_millis(10));
+        let upper = self.frame_byte_upper_bound(cutoff);
+        if upper.map_or(true, |bytes| bytes >= (MAX_WAITING as u64 + 1) * 81) {
+            self.warned.set(true);
+            eprintln!("cairn hook: outbox count is incomplete and may exceed 256 captures");
+        }
+    }
+
+    fn frame_byte_upper_bound(&self, cutoff: Instant) -> io::Result<u64> {
+        let mut bytes = 0_u64;
+        for root in [self.sessions(), self.dir.join("imported")] {
+            let sessions = match fs::read_dir(root) {
+                Ok(sessions) => sessions,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            for session in sessions {
+                if Instant::now() >= cutoff {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                for entry in fs::read_dir(session?.path())? {
+                    let entry = entry?;
+                    if entry
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "journal")
+                    {
+                        bytes = bytes.saturating_add(entry.metadata()?.len());
+                    }
+                }
+            }
+        }
+        Ok(bytes)
+    }
+
+    pub fn ordered_intent(&self, callback_chain: &str) -> Option<Value> {
+        let route = self.route().ok().flatten()?;
+        route.epoch?;
+        let proof = read::<String>(&self.installation).ok()?;
+        Some(json!({"installation_proof": proof, "callback_chain": callback_chain}))
+    }
+
+    pub fn try_publish(&self, session: &str) {
+        let cutoff = Instant::now() + super::budget::local(Duration::from_millis(50));
+        if let Err(error) = self.journal(session).try_publish(cutoff)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("cairn hook: outbox publication deferred ({})", error.kind());
+        }
+    }
+
+    pub fn drain_hook(&self, agent: &str, session: &str) {
+        self.try_publish(session);
+        if super::budget::network(Duration::from_secs(2)) >= Duration::from_millis(300) {
+            let _ = sender::hook_pass(self, agent, session);
+        }
+    }
+
+    fn snapshot(&self) -> Depth {
+        let mut depth = Depth {
+            exact: true,
+            ..Depth::default()
+        };
+        let mut counted = HashSet::new();
+        for dir in [self.dir.join("imported"), self.sessions()] {
+            let entries = match fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    depth.exact = false;
+                    continue;
+                }
+            };
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    depth.exact = false;
+                    continue;
+                };
+                let locator = entry
+                    .file_name()
+                    .to_string_lossy()
+                    .chars()
+                    .take(12)
+                    .collect::<String>();
+                let journal = match Journal::open(entry.path()) {
+                    Ok(journal) => journal,
+                    Err(_) => {
+                        depth.exact = false;
+                        depth.held.push(format!(
+                            "session {locator}: journal evidence requires recovery"
+                        ));
+                        continue;
+                    }
+                };
+                let state = match journal.checkpoint() {
+                    Ok(state) => state,
+                    Err(_) => {
+                        depth.exact = false;
+                        continue;
+                    }
+                };
+                if let Some(reason) = state.reason.as_ref() {
+                    depth.held.push(format!("session {locator}: {reason}"));
+                }
+                let mut oldest = None;
+                if let Ok(entries) = fs::read_dir(&journal.dir) {
+                    for entry in entries.flatten() {
+                        if entry.file_name().to_string_lossy().starts_with("fragment-") {
+                            depth.held.push(format!(
+                                "session {locator}: retained a non-admitted short write"
+                            ));
+                            break;
+                        }
+                    }
+                }
+                let result = journal.scan(&state, |frame| {
+                    if let Record::Admission(admission) = &frame.record
+                        && counted.insert(admission.id.clone())
+                    {
+                        depth.pending += 1;
+                        if admission.kind == Kind::Capture {
+                            depth.captures += 1;
+                            oldest = Some(
+                                oldest.map_or(admission.at, |before: u64| before.min(admission.at)),
+                            );
+                        }
+                    }
+                });
+                depth.exact &= matches!(result, Ok(true));
+                if let Some(at) = oldest
+                    && state.reason.is_some()
+                {
+                    depth.held.push(format!(
+                        "session {locator}: oldest retained capture {} seconds ago",
+                        now().saturating_sub(at)
+                    ));
+                }
+            }
+        }
+        depth
+    }
+}
+
+pub(crate) fn diagnostics(config: &Config) -> io::Result<Vec<String>> {
+    messages(&Spool::open(config)?)
+}
+
+fn messages(spool: &Spool) -> io::Result<Vec<String>> {
+    let depth = spool.snapshot();
+    let mut messages = depth.held;
+    if let Some(reason) = optional::<Option<String>>(&spool.dir.join("cutover-hold"))?.flatten() {
+        messages.push(reason);
+    }
+    if !depth.exact {
+        messages.push(format!(
+            "at least {} retained captures; the incomplete count may exceed 256",
+            depth.captures
+        ));
+    } else if depth.captures != 0 {
+        messages.push(format!("{} retained captures", depth.captures));
+        if depth.captures > MAX_WAITING {
+            messages.push("outbox retains more than 256 captures".to_owned());
+        }
+    }
+    Ok(messages)
+}
+
+pub(crate) fn run() -> Result<(), Error> {
+    let config = Config::load()?;
+    let spool = Spool::open(&config).map_err(spool_error)?;
+    sender::pass(&spool).map_err(spool_error)
+}
+
+pub(crate) fn run_scheduled() -> Result<(), Error> {
+    let config = Config::load()?;
+    let spool = Spool::open(&config).map_err(spool_error)?;
+    create_tree(&spool.dir).map_err(spool_error)?;
+    let Some(_schedule) = journal::lock(&spool.dir.join("schedule.lock")).map_err(spool_error)?
+    else {
+        return Ok(());
+    };
+    loop {
+        let next = Config::load();
+        if let Ok(config) = next
+            && config.url() == spool.config.url()
+        {
+            let spool = Spool::open(&config).map_err(spool_error)?;
+            let _ = sender::pass(&spool);
+            let depth = spool.snapshot();
+            let cutover = optional::<Option<String>>(&spool.dir.join("cutover-hold"))
+                .map_err(spool_error)?
+                .flatten();
+            if depth.exact && depth.pending == 0 && depth.held.is_empty() && cutover.is_none() {
+                return Ok(());
+            }
+        }
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+fn spool_error(error: io::Error) -> Error {
+    Error::Config(format!(
+        "outbox storage or recovery error ({})",
+        error.kind()
+    ))
+}
+
+pub(crate) fn register_before_refresh(config: &Config) -> io::Result<()> {
+    transfer::register_before_refresh(&Spool::open(config)?)
+}
+
+impl Spool {
+    pub fn kick(&self) {
+        if cfg!(debug_assertions) && std::env::var_os("CAIRN_TEST_OUTBOX_MANUAL").is_some() {
+            return;
+        }
+        let Some(config) = self.config.path() else {
+            return;
+        };
+        if create_tree(&self.dir).is_err() {
+            return;
+        }
+        let Ok(Some(_guard)) = journal::lock(&self.dir.join("wake.lock")) else {
+            return;
+        };
+        let wake = self.dir.join("last-wake");
+        if optional::<u64>(&wake)
+            .ok()
+            .flatten()
+            .is_some_and(|at| now().saturating_sub(at) < 15)
+        {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        if replace(&wake, &now()).is_ok() {
+            let mut child = std::process::Command::new(exe);
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut child, 0);
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut child, 0x00000008);
+            let _ = child
+                .args(["outbox", "drain", "--scheduled"])
+                .env("CAIRN_CONFIG", config)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -3,7 +3,7 @@
 
 use super::common::{Agent, PASSWORD, checkout, device_token, web};
 use super::require_db;
-use super::{Live, hook_at, injected, join_checkout, outbox_ids};
+use super::{Live, hook_at, injected, join_checkout, unsent_ids};
 use cairn_client::{Client, Config};
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
@@ -98,10 +98,12 @@ fn d12_off_6_outage_replays_the_brief_once() {
     assert!(!failed_text.contains(&title), "{failed_text}");
     assert_eq!(failed_text.matches(fallback).count(), 1, "{failed_text}");
     assert!(
-        !outbox_ids(&home.home).is_empty(),
+        !unsent_ids(&home.home, &live).is_empty(),
         "the observe was not queued"
     );
     live.open.store(true, Ordering::SeqCst);
+    // The outage held the session behind a wall-clock backoff; a test does not sleep through it.
+    super::common::expire_backoff(&home.home, "d12-off-6-day2");
     let _ = std::fs::remove_file(home.home.join("cairn/server-down.json"));
     // The hook's brief request stops at 2s and, once the fallback was shown,
     // injects nothing. Parallel load missed a handoff that was already stored.
@@ -170,9 +172,9 @@ fn d12_off_6_outage_replays_the_brief_once() {
     assert!(!later_text.contains(fallback), "{later_text}");
     // The repeated prompt is not sent again. The next different prompt replays the queue.
     assert!(
-        outbox_ids(&home.home).is_empty(),
+        unsent_ids(&home.home, &live).is_empty(),
         "still queued: {:?}",
-        outbox_ids(&home.home)
+        unsent_ids(&home.home, &live)
     );
 }
 

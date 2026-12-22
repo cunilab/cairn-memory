@@ -1,0 +1,553 @@
+use super::journal::{Admission, Journal, Kind, Owner, Record, lock};
+use super::{Spool, create_tree, fault, invalid, optional, read, replace, sync_dir};
+use crate::hook::outbox::LegacyQueue;
+use cairn_core::id::sha256_hex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize, Serialize)]
+struct Launcher {
+    host: String,
+    path: PathBuf,
+    version: Option<String>,
+}
+
+fn remember(spool: &Spool, launcher: &Launcher) -> io::Result<()> {
+    if !launcher.path.is_absolute() {
+        return Err(invalid());
+    }
+    let inventory = spool.dir.join("launchers");
+    create_tree(&inventory)?;
+    let path = inventory.join(sha256_hex(&[
+        &launcher.host,
+        &launcher.path.to_string_lossy(),
+    ]));
+    if !path.exists()
+        || launcher.version.as_ref().is_some_and(|version| {
+            read::<Launcher>(&path)
+                .map_or(true, |previous| previous.version.as_ref() != Some(version))
+        })
+    {
+        replace(&path, launcher)?;
+    }
+    Ok(())
+}
+
+/// Collects the launcher of every managed command; returns how many managed commands name none.
+/// A retired Python hook (`cairn_hook.py`) never ran this binary, so it has no launcher to record.
+fn hook_paths(value: &Value, paths: &mut Vec<PathBuf>) -> usize {
+    match value {
+        Value::Array(values) => values.iter().map(|value| hook_paths(value, paths)).sum(),
+        Value::Object(fields) => {
+            let mut unread = 0;
+            if let Some(command) = fields.get("command").and_then(Value::as_str)
+                && command.contains(" --cairn-managed")
+            {
+                match command.split_once(" hook ") {
+                    Some((exe, _)) => paths.push(PathBuf::from(
+                        exe.trim_matches('\'').replace(r#"'"'"'"#, "'"),
+                    )),
+                    None if command.contains("cairn_hook.py") => {}
+                    None => unread += 1,
+                }
+            }
+            unread
+                + fields
+                    .values()
+                    .map(|value| hook_paths(value, paths))
+                    .sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
+fn read_launchers(spool: &Spool) -> io::Result<()> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .ok_or_else(invalid)?;
+    for (host, file) in crate::setup::hook_files(Path::new(&home)) {
+        let content = match fs::read_to_string(file) {
+            Ok(content) => content,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let mut paths = Vec::new();
+        match host {
+            "opencode" => {
+                if let Some(value) = content
+                    .lines()
+                    .find_map(|line| line.strip_prefix("const EXE = "))
+                {
+                    paths.push(serde_json::from_str(value).map_err(io::Error::other)?);
+                }
+            }
+            "hermes" => {
+                if let Some(value) = content
+                    .lines()
+                    .find_map(|line| line.strip_prefix("EXE, CONFIG = "))
+                {
+                    let [exe, _]: [PathBuf; 2] =
+                        serde_json::from_str(value).map_err(io::Error::other)?;
+                    paths.push(exe);
+                }
+            }
+            _ => {
+                if content.contains(" --cairn-managed") {
+                    let value: Value = serde_json::from_str(&content).map_err(io::Error::other)?;
+                    if hook_paths(&value, &mut paths) > 0 {
+                        return Err(invalid());
+                    }
+                }
+            }
+        }
+        if matches!(host, "opencode" | "hermes")
+            && content.contains(" --cairn-managed")
+            && paths.is_empty()
+        {
+            return Err(invalid());
+        }
+        for path in paths {
+            remember(
+                spool,
+                &Launcher {
+                    host: host.to_owned(),
+                    path,
+                    version: None,
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn record_paths(spool: &Spool) -> io::Result<()> {
+    remember(
+        spool,
+        &Launcher {
+            host: "hook".to_owned(),
+            path: std::env::current_exe()?,
+            version: Some(crate::update::VERSION.to_owned()),
+        },
+    )?;
+    let mut sources = Vec::new();
+    if let Some(config) = spool.config.path()
+        && let Some(parent) = config.parent()
+    {
+        sources.push(parent.join("outbox.json"));
+    }
+    if let Some(path) = std::env::var_os("CAIRN_OUTBOX").filter(|path| !path.is_empty()) {
+        sources.push(PathBuf::from(path));
+    }
+    let root = spool.dir.join("legacy-paths");
+    create_tree(&root)?;
+    for path in sources {
+        let path = std::path::absolute(path)?;
+        let key = root.join(sha256_hex(&[&path.to_string_lossy()]));
+        if !key.exists() {
+            replace(&key, &path)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn register_before_refresh(spool: &Spool) -> io::Result<()> {
+    record_paths(spool)?;
+    read_launchers(spool)
+}
+
+fn executable_digest(path: &Path) -> io::Result<[u8; 32]> {
+    let mut file = File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 32768];
+    loop {
+        let len = file.read(&mut buffer)?;
+        if len == 0 {
+            return Ok(digest.finalize().into());
+        }
+        digest.update(&buffer[..len]);
+    }
+}
+
+pub(super) fn blockers(spool: &Spool) -> io::Result<Option<String>> {
+    record_paths(spool)?;
+    if read_launchers(spool).is_err() {
+        return Ok(Some(
+            "cutover waits for readable managed hook configuration".to_owned(),
+        ));
+    }
+    let current = std::env::current_exe()?;
+    let current_digest = executable_digest(&current)?;
+    let mut seen = BTreeSet::new();
+    for entry in fs::read_dir(spool.dir.join("launchers"))? {
+        let launcher: Launcher = read(&entry?.path())?;
+        if !seen.insert(launcher.path.clone()) {
+            continue;
+        }
+        match executable_digest(&launcher.path) {
+            Ok(digest) if digest == current_digest => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            _ => {
+                return Ok(Some(format!(
+                    "cutover waits for {}: old or unverifiable executable at {}",
+                    launcher.host,
+                    launcher.path.display()
+                )));
+            }
+        }
+    }
+    let fixture = cfg!(debug_assertions) && std::env::var_os("CAIRN_TEST_OUTBOX_MANUAL").is_some();
+    if !fixture && let Some(pid) = older_writer(&seen)? {
+        return Ok(Some(format!(
+            "cutover waits for possible legacy hook process {pid} to exit"
+        )));
+    }
+    Ok(None)
+}
+
+fn older_writer(paths: &BTreeSet<PathBuf>) -> io::Result<Option<u32>> {
+    let user = std::env::var("USER").unwrap_or_default();
+    let output = if cfg!(windows) {
+        std::process::Command::new("powershell").args([
+            "-NoProfile", "-NonInteractive", "-Command",
+            "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ExecutablePath)\" }"
+        ]).output()?
+    } else if user.is_empty() {
+        std::process::Command::new("ps")
+            .args(["-axo", "pid=,comm="])
+            .output()?
+    } else {
+        std::process::Command::new("ps")
+            .args(["-U", &user, "-o", "pid=,comm="])
+            .output()?
+    };
+    if !output.status.success() {
+        return Err(io::Error::other("could not verify legacy processes"));
+    }
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let Some((pid, program)) = line.trim().split_once(char::is_whitespace) else {
+            continue;
+        };
+        let Ok(pid) = pid.parse::<u32>() else {
+            continue;
+        };
+        let program = Path::new(program.trim());
+        if pid != std::process::id()
+            && (paths.contains(program)
+                || program
+                    .file_name()
+                    .is_some_and(|name| name == "cairn" || name == "cairn.exe"))
+        {
+            // An MCP process serves tools and never touches the legacy capture queue.
+            if !cfg!(windows)
+                && let Ok(args) = std::process::Command::new("ps")
+                    .args(["-p", &pid.to_string(), "-o", "args="])
+                    .output()
+            {
+                let args = String::from_utf8_lossy(&args.stdout);
+                if args
+                    .trim()
+                    .strip_prefix(program.to_string_lossy().as_ref())
+                    .is_some_and(|rest| rest.split_whitespace().next() == Some("mcp"))
+                {
+                    continue;
+                }
+            }
+            return Ok(Some(pid));
+        }
+    }
+    Ok(None)
+}
+
+fn inventory(spool: &Spool) -> io::Result<BTreeSet<PathBuf>> {
+    let mut files = BTreeSet::new();
+    for entry in fs::read_dir(spool.dir.join("legacy-paths"))? {
+        let main: PathBuf = read(&entry?.path())?;
+        let parent = main.parent().ok_or_else(invalid)?;
+        let base = main
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(invalid)?;
+        let listing = match fs::read_dir(parent) {
+            Ok(listing) => listing,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in listing {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.ends_with(".json")
+                && (name == base
+                    || name.strip_prefix(base).is_some_and(|tail| {
+                        tail.starts_with(".closes.") || tail.starts_with(".spill.")
+                    })
+                    || name.starts_with("outbox.")
+                        && name[7..].split('.').next().is_some_and(|part| {
+                            part.len() == 32 && part.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        }))
+            {
+                files.insert(entry.path());
+            }
+        }
+    }
+    Ok(files)
+}
+
+pub(super) fn unretired_sessions(spool: &Spool) -> io::Result<BTreeSet<String>> {
+    let mut sessions = BTreeSet::new();
+    for file in inventory(spool)? {
+        if let Ok(queue) = read::<LegacyQueue>(&file)
+            && queue.origin == spool.config.url()
+        {
+            for event in queue.events {
+                if let Some(session) = event.body["session_id"].as_str() {
+                    sessions.insert(sha256_hex(&[session]));
+                }
+            }
+        }
+    }
+    Ok(sessions)
+}
+
+fn locks(files: &BTreeSet<PathBuf>) -> io::Result<Option<Vec<File>>> {
+    let mut roots: [BTreeSet<PathBuf>; 3] = Default::default();
+    for file in files {
+        let base = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(invalid)?;
+        let capture = base.split(".closes.json").next().unwrap_or(base);
+        let capture = capture.split(".spill.").next().unwrap_or(capture);
+        for (group, suffix) in roots
+            .iter_mut()
+            .zip([".replay.lock", ".lock", ".closes.json.lock"])
+        {
+            group.insert(file.with_file_name(format!("{capture}{suffix}")));
+        }
+    }
+    let mut held = Vec::new();
+    for path in roots.into_iter().flatten() {
+        let Some(guard) = lock(&path)? else {
+            return Ok(None);
+        };
+        held.push(guard);
+    }
+    Ok(Some(held))
+}
+
+#[derive(Deserialize, Serialize)]
+struct Import {
+    session: String,
+    source: PathBuf,
+    digest: String,
+    admission: Admission,
+}
+
+// Records are kept in the manifest and in the retired private source. Manifest identity
+// survives a crash before retirement and before or during publication of a prefix.
+pub(super) fn import(spool: &Spool, owner: &Owner) -> io::Result<(bool, Option<String>)> {
+    let files = inventory(spool)?;
+    let Some(_legacy_locks) = locks(&files)? else {
+        return Ok((
+            false,
+            Some("cutover waits for a legacy replay or write lock".to_owned()),
+        ));
+    };
+    if files != inventory(spool)? {
+        return Ok((
+            false,
+            Some("legacy inputs changed during cutover".to_owned()),
+        ));
+    }
+    let imports_dir = spool.dir.join("legacy-imports");
+    create_tree(&imports_dir)?;
+    let mut unseen = false;
+    let mut records = BTreeMap::<PathBuf, VecDeque<(u64, bool, Import)>>::new();
+    let mut originals = BTreeMap::new();
+    let mut paths_by_session = BTreeMap::<String, BTreeSet<PathBuf>>::new();
+    for file in files {
+        let bytes = match fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                unseen = true;
+                continue;
+            }
+        };
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let queue: LegacyQueue = match serde_json::from_slice(&bytes) {
+            Ok(queue) => queue,
+            Err(_) => {
+                unseen = true;
+                continue;
+            }
+        };
+        if queue.origin != spool.config.url() {
+            continue;
+        }
+        if !matches!(queue.version, 3 | 4) {
+            unseen = true;
+            continue;
+        }
+        if !queue.device.bytes().all(|byte| byte.is_ascii_hexdigit()) || queue.device.len() != 32 {
+            unseen = true;
+            continue;
+        }
+        let known = queue.device == spool.fingerprint
+            || optional::<super::Route>(&spool.dir.join("owners").join(&queue.device))?
+                .is_some_and(|route| route.owner == *owner);
+        for mut event in queue.events {
+            let Some(session) = event.body["session_id"]
+                .as_str()
+                .filter(|session| !session.is_empty())
+                .map(str::to_owned)
+            else {
+                unseen = true;
+                continue;
+            };
+            let close =
+                queue.version == 4 && event.path.as_deref() == Some("/cairn-memory/session/end");
+            if !known || close != (queue.version == 4) || close != event.path.is_some() {
+                hold_session(
+                    spool,
+                    &session,
+                    "legacy source ownership or kind is unresolved",
+                )?;
+                unseen = true;
+                continue;
+            }
+            if let Some(chat) = event
+                .body
+                .pointer_mut("/context/chat")
+                .and_then(Value::as_object_mut)
+            {
+                chat.remove("sender_id_hash");
+                chat.remove("owner");
+            }
+            let canonical = file.parent().ok_or_else(invalid)?;
+            let sources = paths_by_session.entry(session.clone()).or_default();
+            sources.insert(canonical.to_path_buf());
+            let entry = serde_json::to_string(&event.body).map_err(io::Error::other)?;
+            let id = sha256_hex(&[&queue.device, &session, &event.event_id, &entry]);
+            if close {
+                event.body["close_id"] = json!(id);
+            }
+            records.entry(file.clone()).or_default().push_back((
+                event.queued_at,
+                close,
+                Import {
+                    session,
+                    source: file.clone(),
+                    digest: digest.clone(),
+                    admission: Admission {
+                        id,
+                        fingerprint: queue.device.clone(),
+                        chain: String::new(),
+                        at: event.queued_at / 1_000_000_000,
+                        kind: if close { Kind::Close } else { Kind::Capture },
+                        body: event.body,
+                        imported: true,
+                        agent: None,
+                    },
+                },
+            ));
+        }
+        if known {
+            originals.insert(file, digest);
+        }
+    }
+    let mut order = 0_u64;
+    let mut added = BTreeSet::new();
+    while let Some(queue) = records
+        .values_mut()
+        .filter(|queue| !queue.is_empty())
+        .min_by_key(|queue| queue.front().map(|(at, close, _)| (*at, *close)))
+    {
+        let (_, _, record) = queue.pop_front().ok_or_else(invalid)?;
+        if !added.insert(record.admission.id.clone()) {
+            continue;
+        }
+        if paths_by_session[&record.session].len() > 1 {
+            hold_session(
+                spool,
+                &record.session,
+                "independent legacy sources have no proven relative order",
+            )?;
+        }
+        let live = Journal::new(&spool.sessions(), &record.session);
+        if live.dir.join("initial").exists() && live.checkpoint()?.ticket > 1 {
+            hold_session(
+                spool,
+                &record.session,
+                "legacy input was discovered behind the committed prefix",
+            )?;
+        }
+        let path = imports_dir.join(format!("{order:016x}-{}", record.admission.id));
+        if !path.exists() {
+            replace(&path, &record)?;
+        }
+        order += 1;
+    }
+    fault("import-manifest");
+    for (file, digest) in &originals {
+        let current = format!("{:x}", Sha256::digest(fs::read(file)?));
+        if current != *digest {
+            return Ok((
+                false,
+                Some("legacy inputs changed during cutover".to_owned()),
+            ));
+        }
+    }
+    // Publication follows retirement and is resumable even when the last rename already happened.
+    for (file, digest) in originals {
+        let mut retired = file.as_os_str().to_os_string();
+        retired.push(format!(".cairn-retired-{digest}"));
+        fs::rename(&file, retired)?;
+        sync_dir(file.parent().ok_or_else(invalid)?)?;
+    }
+    fault("import-retire");
+    let mut entries = fs::read_dir(imports_dir)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    entries.sort();
+    for manifest in entries {
+        let done = manifest.with_extension("published");
+        if manifest.extension().is_some() || done.exists() {
+            continue;
+        }
+        let record: Import = read(&manifest)?;
+        let root = spool.dir.join("imported");
+        create_tree(&root)?;
+        let journal = Journal::new(&root, &record.session);
+        let mut exists = false;
+        if journal.dir.join("initial").exists() {
+            let state = journal.checkpoint()?;
+            journal.scan(&state, |frame| {
+                if let Record::Admission(admission) = &frame.record {
+                    exists |= admission.id == record.admission.id;
+                }
+            })?;
+        }
+        if !exists {
+            journal.append(&Record::Admission(record.admission))?;
+        }
+        fault("import-append");
+        replace(&done, &true)?;
+    }
+    Ok((
+        true,
+        unseen.then(|| {
+            "legacy inventory contains private unreadable or unattributed input".to_owned()
+        }),
+    ))
+}
+
+fn hold_session(spool: &Spool, session: &str, reason: &str) -> io::Result<()> {
+    let holds = spool.dir.join("holds");
+    create_tree(&holds)?;
+    replace(&holds.join(sha256_hex(&[session])), &reason)
+}

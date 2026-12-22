@@ -20,6 +20,7 @@ const USAGE: &str = "Usage:
   cairn fixes [apply [fx_id]]  (list or apply this device's fixes)
   cairn doctor                  (check config, server, device, project, agents)
   cairn mcp
+  cairn outbox drain            (retry retained hook events)
   cairn update [--check]        (install the latest release; --check only reports)
   cairn --version
   cairn search <query> [--kind <kind>] [--limit <n>]
@@ -53,6 +54,7 @@ fn check_arguments(args: &[String]) -> Result<bool, Error> {
                 | "--version"
                 | "doctor"
                 | "hook"
+                | "outbox"
                 | "fixes"
         ) || tools::find(name).is_some()
     };
@@ -134,6 +136,16 @@ fn main() {
         },
         Some("mcp") if args.len() == 1 => Config::load().and_then(mcp::run_stdio),
         Some("doctor") if args.len() == 1 => doctor_command(),
+        Some("outbox") => match args[1..]
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["drain"] => hook::drain_outbox(false),
+            ["drain", "--scheduled"] => hook::drain_outbox(true),
+            _ => usage(),
+        },
         Some("hook") => match hook::run(&args[1..]) {
             Ok(code) => process::exit(code),
             Err(error) => Err(error),
@@ -161,7 +173,7 @@ fn main() {
     // Keep protocol, diagnostic and import commands free of background update requests.
     if !matches!(
         args.first().map(String::as_str),
-        Some("mcp" | "update" | "version" | "--version" | "doctor" | "hook" | "import")
+        Some("mcp" | "update" | "version" | "--version" | "doctor" | "hook" | "import" | "outbox")
     ) {
         update::notify();
     }
