@@ -447,14 +447,15 @@ async fn ordered_brief_cursor_survives_a_delayed_reply_in_both_orders() {
             )
             .await["writer_epoch"]
             .clone();
-        let make_capture = |sequence: i64, event_id: &str, chain: &str, chat_override: Option<Value>| {
-            let mut ev = capture(sequence, session, event_id);
-            ev["entry"]["body"]["callback_chain"] = json!(chain);
-            if let Some(chat) = chat_override.or_else(|| session_chat.clone()) {
-                ev["entry"]["body"]["context"]["chat"] = chat;
-            }
-            ev
-        };
+        let make_capture =
+            |sequence: i64, event_id: &str, chain: &str, chat_override: Option<Value>| {
+                let mut ev = capture(sequence, session, event_id);
+                ev["entry"]["body"]["callback_chain"] = json!(chain);
+                if let Some(chat) = chat_override.or_else(|| session_chat.clone()) {
+                    ev["entry"]["body"]["context"]["chat"] = chat;
+                }
+                ev
+            };
         if !brief_first {
             let ev = make_capture(1, session, "chain", None);
             apply(&app, &token, session, &epoch, vec![ev]).await;
@@ -518,11 +519,9 @@ async fn ordered_brief_cursor_survives_a_delayed_reply_in_both_orders() {
                     )
                     .await;
                 let other_epoch = &to_other["streams"][0]["writer_epoch"];
-                let wrong_device =
-                    make_capture(1, &format!("{session}-wrong-dev"), "chain", None);
+                let wrong_device = make_capture(1, &format!("{session}-wrong-dev"), "chain", None);
                 assert_eq!(
-                    apply(&app, &other, session, other_epoch, vec![wrong_device]).await
-                        ["committed_through"],
+                    apply(&app, &other, session, other_epoch, vec![wrong_device]).await["committed_through"],
                     1
                 );
                 assert_eq!(
@@ -564,8 +563,12 @@ async fn ordered_brief_cursor_survives_a_delayed_reply_in_both_orders() {
                     for key in ["chat_id_hash", "thread_id_hash"] {
                         let mut bad_chat = chat.clone();
                         bad_chat[key] = json!("e".repeat(64));
-                        let bad =
-                            make_capture(2, &format!("{session}-bad-{key}"), "chain", Some(bad_chat));
+                        let bad = make_capture(
+                            2,
+                            &format!("{session}-bad-{key}"),
+                            "chain",
+                            Some(bad_chat),
+                        );
                         assert_eq!(
                             apply(&app, &token, session, epoch, vec![bad]).await["blocked"]["reason"],
                             "scope_denied"
@@ -1214,12 +1217,11 @@ async fn legacy_end_after_sweep_prevents_a_second_explicit_close() {
         &legacy_other,
     )
     .await;
-    let historical_prov: Option<String> = sqlx::query_scalar(
-        "SELECT close_provenance FROM sessions WHERE session_id = 'historical'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let historical_prov: Option<String> =
+        sqlx::query_scalar("SELECT close_provenance FROM sessions WHERE session_id = 'historical'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
     assert_eq!(historical_prov.as_deref(), Some("unknown"));
 
     app.finish().await;
@@ -1332,13 +1334,20 @@ async fn chat_project_retry_and_repeated_close_survive_rename_and_ambiguity() {
     };
     let (retry, ()) = tokio::join!(retry_fut, barrier);
     assert_eq!(retry["committed_through"], 2, "{retry}");
-    assert_eq!(retry["outcomes"], json!([original["outcomes"][0]]), "{retry}");
+    assert_eq!(
+        retry["outcomes"],
+        json!([original["outcomes"][0]]),
+        "{retry}"
+    );
 
     // A changed body on the committed sequence conflicts on digest instead of alias resolution.
     let mut tampered = first.clone();
     tampered["entry"]["body"]["content"] = json!("tampered");
     let conflict = apply(&app, &device, session, &epoch, vec![tampered]).await;
-    assert_eq!(conflict["blocked"]["reason"], "identity_conflict", "{conflict}");
+    assert_eq!(
+        conflict["blocked"]["reason"], "identity_conflict",
+        "{conflict}"
+    );
 
     // Exact retry of close and repeated close_id both succeed without re-resolving the alias.
     let close_retry = apply(
@@ -1414,7 +1423,10 @@ async fn chat_project_retry_and_repeated_close_survive_rename_and_ambiguity() {
         .await
         .unwrap();
     let denied_retry = apply(&app, &device, session, &epoch, vec![first]).await;
-    assert_eq!(denied_retry["blocked"]["reason"], "scope_denied", "{denied_retry}");
+    assert_eq!(
+        denied_retry["blocked"]["reason"], "scope_denied",
+        "{denied_retry}"
+    );
     assert_eq!(denied_retry["outcomes"], json!([]));
     let denied_repeat = apply(
         &app,
@@ -1424,7 +1436,10 @@ async fn chat_project_retry_and_repeated_close_survive_rename_and_ambiguity() {
         vec![close_body(5, "chat-close-t4")],
     )
     .await;
-    assert_eq!(denied_repeat["blocked"]["reason"], "scope_denied", "{denied_repeat}");
+    assert_eq!(
+        denied_repeat["blocked"]["reason"], "scope_denied",
+        "{denied_repeat}"
+    );
     assert_eq!(denied_repeat["outcomes"], json!([]));
 
     app.finish().await;

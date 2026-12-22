@@ -1054,7 +1054,10 @@ async fn sweep_does_not_close_a_session_refreshed_while_waiting() {
         Some(report) => report,
         None => sweep_task.await.unwrap().unwrap(),
     };
-    assert_eq!(report.sessions_closed, 0, "sweep closed a refreshed session");
+    assert_eq!(
+        report.sessions_closed, 0,
+        "sweep closed a refreshed session"
+    );
     let state: (bool, Option<String>, i64) = sqlx::query_as(
         "SELECT ended_at IS NULL, close_provenance, run_generation
            FROM sessions WHERE person_id = $1 AND session_id = 's'",
@@ -1064,11 +1067,10 @@ async fn sweep_does_not_close_a_session_refreshed_while_waiting() {
     .await
     .unwrap();
     assert_eq!(state, (true, None, 1));
-    let distill_jobs: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM jobs WHERE kind = 'distill'")
-            .fetch_one(pool)
-            .await
-            .unwrap();
+    let distill_jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs WHERE kind = 'distill'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
     assert_eq!(distill_jobs, 0, "sweep queued distill for a refreshed run");
 
     db.store
