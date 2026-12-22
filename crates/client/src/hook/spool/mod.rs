@@ -488,6 +488,32 @@ impl Spool {
     }
 
     /// Whether some journal may hold a frame no pass has read: every append marks its journal.
+    /// The length of each journal that may hold unread frames: only saved work makes one longer.
+    fn journal_lengths(&self) -> BTreeMap<PathBuf, u64> {
+        let mut lengths = BTreeMap::new();
+        for mark in fs::read_dir(self.dir.join("unread"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = mark.file_name();
+            let Some((root, session)) = name.to_str().and_then(|name| name.split_once('.')) else {
+                continue;
+            };
+            for entry in fs::read_dir(self.dir.join(root).join(session))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                if entry.path().extension().is_some_and(|end| end == "journal") {
+                    let length = entry.metadata().map_or(0, |data| data.len());
+                    lengths.insert(entry.path(), length);
+                }
+            }
+        }
+        lengths
+    }
+
     fn has_unread(&self) -> bool {
         fs::read_dir(self.dir.join("unread")).is_ok_and(|mut marks| marks.next().is_some())
     }
@@ -691,6 +717,8 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
                 break;
             }
             let spool = Spool::open(&config).map_err(spool_error)?;
+            // Read before the pass, so work saved while it runs counts as new.
+            let before = spool.journal_lengths();
             let _ = sender::pass(&spool);
             if spool.idle().map_err(spool_error)? {
                 // A hook that saved work this soon after a wake-up started no drainer: watch for
@@ -711,6 +739,17 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
                 schedule = again;
                 continue;
             }
+            // The rest is retried after the pause. Work saved meanwhile does not wait for it.
+            let retry = Instant::now() + pause;
+            while Instant::now() < retry
+                && !spool
+                    .journal_lengths()
+                    .iter()
+                    .any(|(path, length)| before.get(path).is_none_or(|was| length > was))
+            {
+                std::thread::sleep(pause.min(Duration::from_millis(500)));
+            }
+            continue;
         } else if spool.config.path().is_some_and(|path| !path.exists()) {
             // A removed config: nothing here can send, and the next setup's hooks start anew.
             break;

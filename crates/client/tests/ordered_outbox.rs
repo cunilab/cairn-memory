@@ -2474,12 +2474,23 @@ fn a_copied_spool_and_token_are_refused_and_a_new_token_sends_again() {
 #[cfg(unix)]
 #[test]
 fn hooks_alone_deliver_a_session_that_ends_soon_after_it_starts() {
+    deliver_with_hooks_alone("ordered-self", false);
+}
+
+#[cfg(unix)]
+#[test]
+fn hooks_alone_deliver_new_work_while_other_work_waits() {
+    deliver_with_hooks_alone("ordered-self-waiting", true);
+}
+
+#[cfg(unix)]
+fn deliver_with_hooks_alone(label: &str, waiting: bool) {
     use std::os::unix::fs::PermissionsExt;
 
     let Some(server) = Server::start() else {
         return;
     };
-    let team = common::team(&server.url, "ordered-self");
+    let team = common::team(&server.url, label);
     let agent = &team.owner;
     // The drainer checks processes; this list keeps the ones of the test machine out of it.
     let bin = agent.home.join("bin");
@@ -2488,14 +2499,14 @@ fn hooks_alone_deliver_a_session_that_ends_soon_after_it_starts() {
     std::fs::write(&ps, "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let alone = |event: &str, prompt: &str| {
+    let alone_in = |session: &str, event: &str, prompt: &str| {
         let mut run = command(&agent.home);
         run.env("XDG_STATE_HOME", agent.home.join("state"))
             .env_remove("CAIRN_TEST_OUTBOX_MANUAL")
             .env("CAIRN_TEST_NO_DRAIN", "1")
             .env("PATH", &path)
             .args(["hook", event, "--agent", "claude"]);
-        let payload = json!({"session_id": "short", "cwd": agent.home, "prompt": prompt});
+        let payload = json!({"session_id": session, "cwd": agent.home, "prompt": prompt});
         assert!(with_stdin(&mut run, &payload.to_string()).status.success());
     };
     let count = |query: &str| -> i64 {
@@ -2503,6 +2514,21 @@ fn hooks_alone_deliver_a_session_that_ends_soon_after_it_starts() {
             .block_on(sqlx::query_scalar(query).fetch_one(server.store.pool()))
             .unwrap()
     };
+    let alone = |event: &str, prompt: &str| alone_in("short", event, prompt);
+    // Another session whose capture the server keeps failing: the drainer then has work left.
+    if waiting {
+        server.inject(Rule {
+            suffix: "/hook-events",
+            status: 500,
+            after_commit: false,
+            min_entries: 0,
+            needle: Some("never arrives"),
+            times: 1000,
+        });
+        alone_in("stuck", "SessionStart", "");
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        alone_in("stuck", "UserPromptSubmit", "never arrives");
+    }
     alone("SessionStart", "");
     std::thread::sleep(std::time::Duration::from_secs(3));
     alone("UserPromptSubmit", "sent without a manual drain");
@@ -2512,7 +2538,8 @@ fn hooks_alone_deliver_a_session_that_ends_soon_after_it_starts() {
     let started = std::time::Instant::now();
     while count(ended) == 0 {
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(40),
+            // Well under the pause between retries.
+            started.elapsed() < std::time::Duration::from_secs(15),
             "the session end never left this computer: {}",
             doctor(agent)
         );
@@ -2523,6 +2550,11 @@ fn hooks_alone_deliver_a_session_that_ends_soon_after_it_starts() {
         1
     );
     // The drainer holds this lock until it exits; the fixture's folder is removed after that.
+    // With work left it exits once its config file is gone.
+    if waiting {
+        std::fs::remove_file(agent.home.join("cairn/config.json")).unwrap();
+        return;
+    }
     let spool = std::fs::read_dir(agent.home.join("state/cairn/spool"))
         .unwrap()
         .flatten()
