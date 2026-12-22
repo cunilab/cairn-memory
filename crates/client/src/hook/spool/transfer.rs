@@ -234,9 +234,12 @@ pub(super) fn blockers(spool: &Spool) -> io::Result<Option<String>> {
         }
     }
     let fixture = cfg!(debug_assertions) && std::env::var_os("CAIRN_TEST_OUTBOX_MANUAL").is_some();
+    // Each process records itself under its own state folder.
+    let mut folders = spool.other_folders();
+    folders.push(state_root()?);
     if !fixture
-        && let Some(pid) =
-            older_writer(&seen).map_err(unchecked("running processes cannot be listed"))?
+        && let Some(pid) = older_writer(&seen, &folders)
+            .map_err(unchecked("running processes cannot be listed"))?
     {
         return Ok(Some(format!(
             "cutover waits for possible legacy hook process {pid} to exit"
@@ -258,8 +261,9 @@ impl Drop for Running {
     }
 }
 
-/// The record of process `pid`, if it runs the executable this process was started from.
-fn running_file(pid: u32) -> io::Result<PathBuf> {
+/// The record of process `pid` below `folder`, if it runs the executable this process was started
+/// from.
+fn running_file(folder: &Path, pid: u32) -> io::Result<PathBuf> {
     let file = std::env::current_exe()?.metadata()?;
     let modified = file
         .modified()?
@@ -273,25 +277,27 @@ fn running_file(pid: u32) -> io::Result<PathBuf> {
     #[cfg(not(unix))]
     let replaced = "";
     let name = format!("{pid}-{}-{}-{replaced}", file.len(), modified.as_nanos());
-    Ok(state_root()?.join("running").join(name))
+    Ok(folder.join("running").join(name))
 }
 
 /// Without the record this process only counts as possibly old, so a failure is not an error.
 pub(crate) fn register_process() -> Option<Running> {
-    let path = running_file(std::process::id()).ok()?;
+    let path = running_file(&state_root().ok()?, std::process::id()).ok()?;
     create_tree(path.parent()?).ok()?;
     let _lock = lock(&path).ok()??;
     Some(Running { path, _lock })
 }
 
 /// A record that nothing holds was left by a killed process and proves nothing.
-fn runs_this_executable(pid: u32) -> bool {
-    running_file(pid)
-        .and_then(File::open)
-        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+fn runs_this_executable(folders: &[PathBuf], pid: u32) -> bool {
+    folders.iter().any(|folder| {
+        running_file(folder, pid)
+            .and_then(File::open)
+            .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+    })
 }
 
-fn older_writer(paths: &BTreeSet<PathBuf>) -> io::Result<Option<u32>> {
+fn older_writer(paths: &BTreeSet<PathBuf>, folders: &[PathBuf]) -> io::Result<Option<u32>> {
     let user = std::env::var("USER").unwrap_or_default();
     let output = if cfg!(windows) {
         std::process::Command::new("powershell").args([
@@ -327,7 +333,7 @@ fn older_writer(paths: &BTreeSet<PathBuf>) -> io::Result<Option<u32>> {
                 || path
                     .file_name()
                     .is_some_and(|name| name == "cairn" || name == "cairn.exe"))
-            && !runs_this_executable(pid)
+            && !runs_this_executable(folders, pid)
             && !runs_mcp(pid, program, command_line)
         {
             return Ok(Some(pid));

@@ -3087,3 +3087,65 @@ fn a_server_failure_is_not_a_refused_installation_proof() {
     drain_in(owner, "fresh");
     assert_eq!(contents(&server, "fresh"), ["from the other folder"]);
 }
+
+/// A Cairn process whose `XDG_STATE_HOME` is another folder is not an older hook: it does not hold
+/// the switch-over to ordered sending.
+#[cfg(unix)]
+#[test]
+fn a_process_of_another_state_folder_does_not_hold_the_switch_over() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-other-process");
+    let owner = &team.owner;
+    // Records the other folder beside the config file.
+    capture_in(owner, "other", "there", "from the other folder");
+    // A hook of that folder, alive while it waits for its input.
+    let mut running = command(&owner.home)
+        .env("XDG_STATE_HOME", owner.home.join("other"))
+        .env("LOCALAPPDATA", owner.home.join("other"))
+        .env("CAIRN_TEST_NO_DRAIN", "1")
+        .args(["hook", "UserPromptSubmit", "--agent", "claude"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let records = owner.home.join("other/cairn/running");
+    let prefix = format!("{}-", running.id());
+    let started = std::time::Instant::now();
+    while !std::fs::read_dir(&records)
+        .unwrap()
+        .flatten()
+        .any(|record| record.file_name().to_string_lossy().starts_with(&prefix))
+    {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let path = empty_process_list(owner);
+    let ps = owner.home.join("bin/ps");
+    std::fs::write(
+        &ps,
+        format!(
+            "#!/bin/sh\necho '{} {}'\n",
+            running.id(),
+            env!("CARGO_BIN_EXE_cairn")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
+    capture(owner, "s", "waiting for the switch-over");
+    let output = command(&owner.home)
+        .env_remove("CAIRN_TEST_OUTBOX_MANUAL")
+        .env("PATH", &path)
+        .args(["outbox", "drain"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report = doctor(owner);
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert!(!report.contains("legacy hook process"), "{report}");
+    assert_eq!(contents(&server, "s"), ["waiting for the switch-over"]);
+}
