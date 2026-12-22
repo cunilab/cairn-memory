@@ -626,8 +626,11 @@ impl Store {
     pub async fn sweep(&self) -> Result<SweepReport> {
         let mut report = SweepReport::default();
         let mut tx = self.pool.begin().await?;
-        let idle = sqlx::query(&format!(
-            "UPDATE sessions s SET ended_at = now(), close_provenance = 'sweep'
+        // Lock idle candidates without waiting on active writers, then recheck idleness in a
+        // fresh statement so an observation committed before the lock is acquired is visible.
+        let candidates: Vec<(String, String)> = sqlx::query_as(&format!(
+            "SELECT s.person_id, s.session_id
+               FROM sessions s
               WHERE s.ended_at IS NULL
                 AND EXISTS (SELECT 1 FROM observations o
                              WHERE o.person_id = s.person_id AND o.session_id = s.session_id
@@ -635,10 +638,36 @@ impl Store {
                 AND (SELECT max(o.captured_at) FROM observations o
                       WHERE o.person_id = s.person_id AND o.session_id = s.session_id)
                     < now() - make_interval(secs => {IDLE_SESSION_SECONDS})
-              RETURNING s.person_id, s.session_id"
+              ORDER BY s.person_id, s.session_id
+              FOR NO KEY UPDATE OF s SKIP LOCKED"
         ))
         .fetch_all(&mut *tx)
         .await?;
+        let idle = if candidates.is_empty() {
+            Vec::new()
+        } else {
+            let (persons, sessions): (Vec<&str>, Vec<&str>) = candidates
+                .iter()
+                .map(|(person, session)| (person.as_str(), session.as_str()))
+                .unzip();
+            sqlx::query(&format!(
+                "UPDATE sessions s SET ended_at = now(), close_provenance = 'sweep'
+                   FROM unnest($1::text[], $2::text[]) AS c(person_id, session_id)
+                  WHERE s.person_id = c.person_id AND s.session_id = c.session_id
+                    AND s.ended_at IS NULL
+                    AND EXISTS (SELECT 1 FROM observations o
+                                 WHERE o.person_id = s.person_id AND o.session_id = s.session_id
+                                   AND o.captured_at > now() - interval '48 hours')
+                    AND (SELECT max(o.captured_at) FROM observations o
+                          WHERE o.person_id = s.person_id AND o.session_id = s.session_id)
+                        < now() - make_interval(secs => {IDLE_SESSION_SECONDS})
+                  RETURNING s.person_id, s.session_id"
+            ))
+            .bind(persons)
+            .bind(sessions)
+            .fetch_all(&mut *tx)
+            .await?
+        };
         for row in &idle {
             let person: String = row.try_get("person_id")?;
             let session: String = row.try_get("session_id")?;

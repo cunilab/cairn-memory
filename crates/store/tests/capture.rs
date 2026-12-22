@@ -972,3 +972,116 @@ async fn observation_order_survives_wall_clock_rollback() {
     assert_eq!(ids, ["old", "first", "second"]);
     db.finish().await;
 }
+
+#[tokio::test]
+async fn sweep_does_not_close_a_session_refreshed_while_waiting() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("race").await;
+    let pool = db.store.pool();
+    db.store
+        .capture(&me, observation("old", "s", "initial event"))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE observations SET captured_at = now() - interval '2 hours' WHERE event_id = 'old'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Hold the session row lock in a capture transaction before inserting its new observation.
+    let mut capture_tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE sessions SET pending_since = COALESCE(pending_since, now())
+          WHERE person_id = $1 AND session_id = 's'",
+    )
+    .bind(&me)
+    .execute(&mut *capture_tx)
+    .await
+    .unwrap();
+    let txid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+        .fetch_one(&mut *capture_tx)
+        .await
+        .unwrap();
+
+    let sweep_store = db.store.clone();
+    let mut sweep_task = tokio::spawn(async move { sweep_store.sweep().await });
+    let mut sweep_result = None;
+
+    // Wait until sweep either skips the locked row or blocks waiting on this capture transaction.
+    let wait_for_barrier = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                     SELECT 1 FROM pg_locks
+                      WHERE locktype = 'transactionid'
+                        AND NOT granted
+                        AND transactionid::text = $1
+                 )",
+            )
+            .bind(&txid)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    });
+    tokio::select! {
+        res = &mut sweep_task => {
+            sweep_result = Some(res.unwrap().unwrap());
+        }
+        waited = wait_for_barrier => {
+            waited.expect("sweep neither skipped the locked session nor waited on it");
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO observations (person_id, event_id, session_id, role, source, kind, content, content_hash, captured_at, expires_at)
+         VALUES ($1, 'fresh', 's', 'user', 'prompt', 'prompt', 'fresh event', 'hash-fresh', now(), now() + interval '1 day')",
+    )
+    .bind(&me)
+    .execute(&mut *capture_tx)
+    .await
+    .unwrap();
+    capture_tx.commit().await.unwrap();
+
+    let report = match sweep_result {
+        Some(report) => report,
+        None => sweep_task.await.unwrap().unwrap(),
+    };
+    assert_eq!(report.sessions_closed, 0, "sweep closed a refreshed session");
+    let state: (bool, Option<String>, i64) = sqlx::query_as(
+        "SELECT ended_at IS NULL, close_provenance, run_generation
+           FROM sessions WHERE person_id = $1 AND session_id = 's'",
+    )
+    .bind(&me)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(state, (true, None, 1));
+    let distill_jobs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM jobs WHERE kind = 'distill'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(distill_jobs, 0, "sweep queued distill for a refreshed run");
+
+    db.store
+        .capture(&me, observation("next", "s", "after refresh"))
+        .await
+        .unwrap();
+    let generation: i64 = sqlx::query_scalar(
+        "SELECT run_generation FROM sessions WHERE person_id = $1 AND session_id = 's'",
+    )
+    .bind(&me)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(generation, 1, "generation advanced mid-run");
+    db.finish().await;
+}
