@@ -1668,3 +1668,174 @@ fn a_flapping_server_loses_no_capture_across_many_processes() {
         "every capture is stored exactly once: {stored:?}"
     );
 }
+
+/// As [`hook`], with the session's working folder and `SessionStart` source chosen by the test.
+fn hook_from(agent: &Agent, event: &str, session: &str, cwd: &std::path::Path, extra: serde_json::Value) {
+    let mut payload = json!({"session_id": session, "cwd": cwd});
+    payload
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let output = with_stdin(
+        command(&agent.home)
+            .env("XDG_STATE_HOME", agent.home.join("state"))
+            .env("LOCALAPPDATA", agent.home.join("state"))
+            .env("CAIRN_TEST_NO_DRAIN", "1")
+            .args(["hook", event, "--agent", "claude"]),
+        &payload.to_string(),
+    );
+    assert!(output.status.success(), "{output:?}");
+}
+
+fn count(server: &Server, session: &str) -> i64 {
+    server
+        .block_on(
+            sqlx::query_scalar("SELECT count(*) FROM observations WHERE session_id = $1")
+                .bind(session)
+                .fetch_one(server.store.pool()),
+        )
+        .unwrap()
+}
+
+/// The idle sweep's own rule, with the session's captures moved past the idle time.
+fn sweep_idle(server: &Server, session: &str) {
+    server
+        .block_on(
+            sqlx::query(
+                "UPDATE observations SET captured_at = captured_at - interval '31 minutes'
+                  WHERE session_id = $1",
+            )
+            .bind(session)
+            .execute(server.store.pool()),
+        )
+        .unwrap();
+    assert_eq!(server.block_on(server.store.sweep()).unwrap().sessions_closed, 1);
+}
+
+/// The session worked under 0.1.21, so nothing here names the run its end belongs to. Only the
+/// server's proof that the run ended may settle it, never the open session.
+#[test]
+fn an_end_left_by_the_upgrade_settles_once_the_sweep_ends_the_run() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-upgrade-end");
+    let owner = &team.owner;
+    let session = "upgraded";
+    // What 0.1.21 left: the session state says it was prompted, the server holds the capture,
+    // and there is no spool.
+    capture(owner, session, "work from before the upgrade");
+    std::fs::remove_dir_all(owner.home.join("state/cairn/spool")).unwrap();
+    common::web(&server.url, &owner.token)
+        .post(
+            "/cairn-memory/observe",
+            &json!({"session_id": session, "event_id": "before-upgrade", "kind": "prompt",
+                    "content": "work from before the upgrade"}),
+        )
+        .unwrap();
+    hook_from(owner, "SessionEnd", session, &owner.home, json!({}));
+    capture(owner, session, "typed after that end");
+    drain(owner);
+    drain(owner);
+    assert_eq!(count(&server, session), 1, "the open run settles nothing");
+    assert!(
+        doctor(owner).contains("close has no proven run or no-session observation"),
+        "{}",
+        doctor(owner)
+    );
+    sweep_idle(&server, session);
+    expire_backoff(owner, session);
+    drain(owner);
+    drain(owner);
+    assert_eq!(count(&server, session), 2, "{}", doctor(owner));
+    let run: (i64, bool) = server
+        .block_on(
+            sqlx::query_as(
+                "SELECT run_generation, ended_at IS NULL FROM sessions WHERE session_id = $1",
+            )
+            .bind(session)
+            .fetch_one(server.store.pool()),
+        )
+        .unwrap();
+    assert_eq!(run, (2, true), "the held end closed no later run");
+}
+
+#[test]
+fn an_imported_end_settles_once_the_sweep_ends_its_run() {
+    use sha2::{Digest, Sha256};
+
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-imported-end");
+    let owner = &team.owner;
+    let session = "imported";
+    let body = json!({"session_id": session, "event_id": "imported-capture", "kind": "prompt",
+                      "content": "queued by 0.1.21, though the server already has it"});
+    common::web(&server.url, &owner.token)
+        .post("/cairn-memory/observe", &body)
+        .unwrap();
+    let device = format!(
+        "{:x}",
+        Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token))
+    )[..32]
+        .to_owned();
+    let queue = |version: u8, event: serde_json::Value| {
+        json!({"version": version, "origin": server.url, "device": device, "events": [event]})
+            .to_string()
+    };
+    std::fs::write(
+        owner.home.join("cairn/outbox.json"),
+        queue(
+            3,
+            json!({"event_id": body["event_id"], "body": body, "attempts": 0, "queued_at": 10}),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        owner.home.join("cairn/outbox.json.closes.json"),
+        queue(
+            4,
+            json!({"event_id": "imported-end", "body": {"session_id": session}, "attempts": 0,
+                   "queued_at": 20, "path": "/cairn-memory/session/end"}),
+        ),
+    )
+    .unwrap();
+    capture(owner, session, "typed after the upgrade");
+    drain(owner);
+    drain(owner);
+    assert_eq!(count(&server, session), 1, "the open run settles nothing");
+    let held = doctor(owner);
+    assert!(held.contains("legacy attempt outcome is uncertain"), "{held}");
+    assert!(held.contains("earlier legacy prefix is unresolved"), "{held}");
+    sweep_idle(&server, session);
+    expire_backoff(owner, session);
+    drain(owner);
+    drain(owner);
+    drain(owner);
+    assert_eq!(count(&server, session), 2, "{}", doctor(owner));
+}
+
+#[test]
+fn a_session_that_ends_outside_its_project_still_closes() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-end-elsewhere");
+    let owner = &team.owner;
+    let (project, _, _) = common::shared_project(&team, "end-elsewhere");
+    let session = "moved";
+    drain(owner);
+    hook_from(owner, "UserPromptSubmit", session, &project, json!({"prompt": "work in the project"}));
+    drain(owner);
+    hook_from(owner, "SessionEnd", session, &owner.home, json!({}));
+    hook_from(owner, "UserPromptSubmit", session, &owner.home, json!({"prompt": "work after it"}));
+    drain(owner);
+    drain(owner);
+    assert_eq!(
+        receipts(&server, session),
+        ["captured", "closed", "captured"],
+        "{}",
+        doctor(owner)
+    );
+}

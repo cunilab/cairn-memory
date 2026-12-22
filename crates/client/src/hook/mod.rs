@@ -2087,12 +2087,15 @@ impl Hook<'_> {
             .spool
             .as_ref()
             .is_some_and(|spool| spool.has_chain(&self.session_id));
-        if worked
-            || used_recall
-            || prompted
-            || self.chat.is_some()
-            || journal_exists
-            || maybe_missing
+        // A resume that did no work leaves the last end standing.
+        let idle = !worked && !used_recall && snapshot.is_some_and(|state| state.ended);
+        if !idle
+            && (worked
+                || used_recall
+                || prompted
+                || self.chat.is_some()
+                || journal_exists
+                || maybe_missing)
         {
             let context = self.work_context();
             let mut body = json!({"session_id": self.session_id, "project_id": context.project_id,
@@ -2132,6 +2135,7 @@ impl Hook<'_> {
                     nudged: pending_stop_nudge.is_some(),
                     pending_stop_nudge,
                     restore_after_compact,
+                    ended: true,
                     ..SessionState::default()
                 };
                 if let Err(message) = locked.save() {

@@ -609,12 +609,11 @@ pub fn expire_backoff(home: &Path, session: &str) {
         .unwrap()
         .flatten()
     {
-        let path = origin
-            .path()
-            .join("sessions")
-            .join(&name)
-            .join("checkpoint");
-        if let Ok(text) = std::fs::read_to_string(&path) {
+        for journals in ["sessions", "imported"] {
+            let path = origin.path().join(journals).join(&name).join("checkpoint");
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             let mut state: Value = serde_json::from_str(&text).unwrap();
             state["retry_at"] = json!(0);
             state["retry_count"] = json!(0);

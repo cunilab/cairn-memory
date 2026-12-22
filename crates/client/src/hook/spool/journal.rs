@@ -212,6 +212,9 @@ pub(super) struct Witness {
     pub transport: String,
     pub digest: String,
     pub generation: i64,
+    /// The captured request's context: binding stays strict about its project.
+    #[serde(default)]
+    pub context: Value,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

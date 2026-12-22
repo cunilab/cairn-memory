@@ -364,12 +364,14 @@ impl Store {
             lock_hook_stream(&mut tx, writer.person, session).await?;
             let existing = scope(&mut tx, writer.person, session).await?;
             check_scope(&mut tx, writer.person, existing.as_ref(), work, true).await?;
+            // No run is left to end: none was ever stored, or an end or the sweep closed it.
+            let ended = existing.as_ref().is_none_or(|run| run.ended);
             Some(match stream(&mut tx, writer.person, session).await? {
                 Some(stream) if stream.device_id == writer.device => {
-                    json!({"claimed": true, "stream": stream})
+                    json!({"claimed": true, "stream": stream, "run_ended": ended})
                 }
-                Some(_) => json!({"claimed": true}),
-                None => json!({"claimed": false}),
+                Some(_) => json!({"claimed": true, "run_ended": ended}),
+                None => json!({"claimed": false, "run_ended": ended}),
             })
         } else {
             None

@@ -9634,6 +9634,107 @@ fn a_brief_is_not_requested_when_the_session_state_cannot_be_saved() {
     );
 }
 
+/// How many closes are still on disk in the spool journals.
+fn spooled_closes(env: &Env) -> usize {
+    let mut spool = String::new();
+    read_tree(&env.home.join("state/cairn/spool"), &mut spool);
+    spool.matches(r#""kind":"close""#).count()
+}
+
+#[test]
+fn a_resume_that_did_no_work_admits_no_close() {
+    let server = fake();
+    let env = Env::new("resume-idle", &server.url);
+    env.prompt("s1", "Prepare the fixtures for the queue");
+    env.drain();
+    env.run("SessionEnd", &env.payload("s1", json!({})));
+    env.drain();
+    let closes = spooled_closes(&env);
+    env.run(
+        "SessionStart",
+        &env.payload("s1", json!({"source": "resume"})),
+    );
+    env.run("SessionEnd", &env.payload("s1", json!({})));
+    assert_eq!(spooled_closes(&env), closes, "the idle resume admits no close");
+    env.prompt("s1", "after the resume");
+    env.drain();
+    assert!(
+        server
+            .observed()
+            .iter()
+            .any(|body| body["content"] == "after the resume"),
+        "{}",
+        doctor_outbox_line(&env)
+    );
+    assert_eq!(server.to("end").len(), 1);
+}
+
+/// A repeat of an earlier capture reopens nothing, so the close after it has nothing to end.
+#[test]
+fn a_close_after_only_repeated_captures_releases_what_follows() {
+    let repeats = AtomicUsize::new(0);
+    let server = fake_with(move |_, request| {
+        if request.path.ends_with("/observe")
+            && request.body["content"] == "continue"
+            && repeats.fetch_add(1, Ordering::SeqCst) > 0
+        {
+            let reply = json!({"accepted": true, "duplicate": true,
+                               "event_id": request.body["event_id"]});
+            return (200, reply.to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("repeat-close", &server.url);
+    env.prompt("s1", "continue");
+    env.drain();
+    env.run("SessionEnd", &env.payload("s1", json!({})));
+    env.drain();
+    env.run(
+        "SessionStart",
+        &env.payload("s1", json!({"source": "resume"})),
+    );
+    env.prompt("s1", "continue");
+    env.drain();
+    env.run("SessionEnd", &env.payload("s1", json!({})));
+    env.drain();
+    env.prompt("s1", "after the repeat");
+    env.drain();
+    assert!(
+        server
+            .observed()
+            .iter()
+            .any(|body| body["content"] == "after the repeat"),
+        "{}",
+        doctor_outbox_line(&env)
+    );
+    assert_eq!(server.to("end").len(), 1, "the settled run is not ended again");
+}
+
+#[test]
+fn an_old_server_session_that_ends_outside_its_project_still_closes() {
+    let server = fake();
+    let env = Env::new("end-outside", &server.url);
+    std::fs::create_dir_all(env.repo.join(".cairn")).unwrap();
+    std::fs::write(
+        env.repo.join(".cairn/project.json"),
+        r#"{"project_id":"proj_fixture","name":"Fixture"}"#,
+    )
+    .unwrap();
+    env.prompt("s1", "Prepare the queue fixtures");
+    env.drain();
+    let elsewhere = checkout("end-outside-other");
+    env.run("SessionEnd", &json!({"session_id": "s1", "cwd": elsewhere}));
+    env.prompt("s1", "after the move");
+    env.drain();
+    assert_eq!(server.to("end").len(), 1, "{}", doctor_outbox_line(&env));
+    assert!(
+        server
+            .observed()
+            .iter()
+            .any(|body| body["content"] == "after the move")
+    );
+}
+
 /// A queue file as 0.1.20 or 0.1.21 writes it: `close` events make it a closes file.
 fn write_queue(path: &Path, origin: &str, version: u64, events: Vec<Value>) {
     let queue =

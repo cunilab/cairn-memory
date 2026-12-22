@@ -1,6 +1,6 @@
 use super::journal::{
-    Admission, Boundary, Checkpoint, Journal, Kind, Next, Owner, Record, Ticket, Witness, invalid,
-    lock,
+    Admission, Boundary, Checkpoint, Frame, Journal, Kind, Next, Owner, Record, Ticket, Witness,
+    invalid, lock,
 };
 use super::{Route, Spool, create_tree, fault, now, optional, replace, transfer};
 use crate::{Client, Error};
@@ -319,10 +319,6 @@ fn scoped_context(admission: &Admission) -> Value {
     json!({"project_id":work["project_id"], "chat":work["chat"]})
 }
 
-fn match_scope(left: &Value, right: &Value) -> bool {
-    left["project_id"] == right["project_id"] && left["chat"] == right["chat"]
-}
-
 fn fold(
     state: &mut Checkpoint,
     admission: &Admission,
@@ -344,9 +340,12 @@ fn fold(
                     transport: admission.id.clone(),
                     digest: sha256_hex(&[session, &wire]),
                     generation,
+                    context: context(admission),
                 })
             });
         }
+        // Stored by an earlier, uncertain dispatch of this chain: it may have reopened the run.
+        Kind::Capture if outcome["reconciled"] == true => chain.closed = false,
         Kind::Close => {
             chain.closed = true;
             chain.probe = None;
@@ -393,7 +392,9 @@ fn finish(
     journal.sync_ticket(&settled)?;
     fault("ack");
     fold(state, admission, &outcome, ticket, &journal.session);
-    if let Some(sequence) = ticket.sequence {
+    if let Some(sequence) = ticket.sequence
+        && outcome["local"] != true
+    {
         state.next_sequence = Some(sequence.checked_add(1).ok_or_else(invalid)?);
         state.acknowledge_scope = Some(scoped_context(admission));
     }
@@ -405,6 +406,60 @@ fn finish(
     state.retry_at = 0;
     journal.save(state)?;
     journal.forget_ticket(ticket.number)
+}
+
+/// A close that needs nothing keeps its place in the journal without using a sequence number.
+fn settle_close(
+    journal: &Journal,
+    state: &mut Checkpoint,
+    admission: &Admission,
+    frame: &Frame,
+) -> io::Result<()> {
+    if state.pending.is_empty() {
+        let fingerprint = admission.fingerprint.clone();
+        journal.publish(state, frame, admission, fingerprint, None)?;
+    }
+    let ticket = state.pending[0].clone();
+    let outcome = json!({"result":"no_op", "local":true});
+    finish(journal, state, admission, &ticket, outcome)
+}
+
+/// A close that cannot be bound is a proven no-op only once the server shows its run has ended,
+/// never while the run is open: until then it is held with `reason`. True when it was settled.
+fn settle_ended_or_hold(
+    client: &Client,
+    route: &Route,
+    journal: &Journal,
+    admission: &Admission,
+    frame: &Frame,
+    reason: &str,
+) -> io::Result<bool> {
+    // The chat must still match; the folder the session ended in may name another project.
+    let query = json!({"session_id":journal.session, "context":{"chat":context(admission)["chat"]}});
+    let claim = client
+        .post(DISCOVER, &query)
+        .ok()
+        .filter(|reply| reply["person_id"].as_str() == Some(route.owner.person.as_str()))
+        .map(|mut reply| reply["session_claim"].take());
+    let Some(_metadata) = journal.metadata_lock()? else {
+        return Ok(false);
+    };
+    let mut state = journal.checkpoint()?;
+    let ended = claim.is_some_and(|claim| {
+        claim["run_ended"] == true
+            // A numbered close settles here only if the server never committed that number.
+            && state.pending.first().and_then(|ticket| ticket.sequence).is_none_or(|sequence| {
+                claim["stream"]["committed_through"]
+                    .as_i64()
+                    .is_some_and(|through| through < sequence)
+            })
+    });
+    if ended {
+        settle_close(journal, &mut state, admission, frame)?;
+    } else {
+        hold(journal, &mut state, reason, true)?;
+    }
+    Ok(ended)
 }
 
 fn drain(
@@ -638,6 +693,28 @@ fn drain(
             }
         }
 
+        // A close not yet numbered may need nothing: its chain has had no capture since the last
+        // end. One that may already have been sent is never sent again.
+        if admission.kind == Kind::Close
+            && state.pending.first().is_none_or(|ticket| ticket.sequence.is_none())
+        {
+            if state.chains.get(&admission.chain).is_some_and(|chain| chain.closed) {
+                settle_close(journal, &mut state, admission, &frame)?;
+                continue;
+            }
+            if state.pending.first().map_or(admission.imported, |ticket| ticket.attempted) {
+                if hook {
+                    return Ok(());
+                }
+                drop(meta);
+                let reason = "legacy attempt outcome is uncertain";
+                if settle_ended_or_hold(client, route, journal, admission, &frame, reason)? {
+                    continue;
+                }
+                return Ok(());
+            }
+        }
+
         if let Some(proof) = proof.as_deref() {
             let work = context(admission);
             if state.writer_epoch.is_none() {
@@ -672,10 +749,14 @@ fn drain(
             }
             let epoch = state.writer_epoch.ok_or_else(invalid)?;
             let mut ticket;
-            let meta = if state.pending.is_empty() {
+            // A close ticket without its body (an interrupted writer's) is bound like a new one.
+            let meta = if state.pending.is_empty()
+                || admission.kind == Kind::Close && state.pending[0].entry.is_none()
+            {
                 let mut body = admission.body.clone();
                 let mut metadata = Some(meta);
                 if admission.kind == Kind::Close {
+                    let mut unbound = None;
                     let mut chain = state.chains.get(&admission.chain).cloned();
                     if !hook && let Some(chain) = &mut chain {
                         journal.scan(&state, |frame| {
@@ -687,7 +768,8 @@ fn drain(
                             }
                         })?;
                     }
-                    let chain = chain.filter(|chain| match_scope(&chain.scope, &work));
+                    // The chat must still match; a moved session ends from another project.
+                    let chain = chain.filter(|chain| chain.scope["chat"] == work["chat"]);
                     if let Some(chain) = chain {
                         let observed = chain.observed.as_ref().unwrap_or(&Value::Null);
                         if let Some(witness) = chain.witness {
@@ -698,7 +780,8 @@ fn drain(
                             let reply = client.post("/cairn-memory/hook-events/bind-close", &json!({
                                 "session_id":journal.session, "writer_epoch":epoch, "installation_proof":proof,
                                 "callback_chain":admission.chain, "capture_transport_id":witness.transport,
-                                "capture_digest":witness.digest, "context":work
+                                "capture_digest":witness.digest,
+                                "context": if witness.context.is_null() { &work } else { &witness.context }
                             }));
                             metadata = journal.metadata_lock()?;
                             if metadata.is_none() {
@@ -713,56 +796,66 @@ fn drain(
                                     body["project_id"] = reply["project_id"].clone();
                                 }
                                 Ok(_) => {
-                                    return hold(
-                                        journal,
-                                        &mut state,
+                                    unbound = Some(
                                         "the server cannot verify the capture receipt that binds this close",
-                                        true,
                                     );
                                 }
-                                Err(error) => {
-                                    return hold(journal, &mut state, request_error(error), true);
-                                }
+                                Err(error) => unbound = Some(request_error(error)),
                             }
                         }
+                        // What was observed names the project of the run it observed.
                         if body["generation"].is_null()
                             && let Some(generation) = observed["generation"].as_i64()
                         {
                             body["generation"] = json!(generation);
+                            body["project_id"] = chain.scope["project_id"].clone();
                         }
                         if body["generation"].is_null()
                             && !chain.legacy_fresh
                             && let Some(observation) = observed["no_session_observation"].as_str()
                         {
                             body["no_session_observation"] = json!(observation);
+                            body["project_id"] = chain.scope["project_id"].clone();
                         }
                     }
-                    if body["generation"].is_null() && body["no_session_observation"].is_null() {
-                        return hold(
-                            journal,
-                            &mut state,
-                            "close has no proven run or no-session observation",
-                            true,
-                        );
+                    if unbound.is_none()
+                        && body["generation"].is_null()
+                        && body["no_session_observation"].is_null()
+                    {
+                        unbound = Some("close has no proven run or no-session observation");
+                    }
+                    if let Some(reason) = unbound {
+                        if hook {
+                            return Ok(());
+                        }
+                        drop(metadata);
+                        if settle_ended_or_hold(client, route, journal, admission, &frame, reason)? {
+                            continue;
+                        }
+                        return Ok(());
                     }
                 }
                 let meta = metadata.ok_or_else(invalid)?;
                 // The ticket and its binding become durable together, before a wire number.
-                journal.publish(
-                    &mut state,
-                    &frame,
-                    admission,
-                    spool.fingerprint.clone(),
-                    Some(entry(admission, body)),
-                )?;
-                ticket = state.pending[0].clone();
+                if state.pending.is_empty() {
+                    journal.publish(
+                        &mut state,
+                        &frame,
+                        admission,
+                        spool.fingerprint.clone(),
+                        Some(entry(admission, body)),
+                    )?;
+                    ticket = state.pending[0].clone();
+                } else {
+                    ticket = state.pending[0].clone();
+                    journal.freeze_entry(&mut ticket, entry(admission, body))?;
+                    state.pending[0] = ticket.clone();
+                    journal.save(&state)?;
+                }
                 meta
             } else {
                 ticket = state.pending[0].clone();
                 if ticket.entry.is_none() {
-                    if admission.kind == Kind::Close {
-                        return Err(invalid());
-                    }
                     journal.freeze_entry(&mut ticket, entry(admission, admission.body.clone()))?;
                 }
                 meta
@@ -786,7 +879,8 @@ fn drain(
                 };
                 state = journal.checkpoint()?;
                 return match reply {
-                    Ok(answer) if answer["result"] == "duplicate" => {
+                    Ok(mut answer) if answer["result"] == "duplicate" => {
+                        answer["reconciled"] = json!(true);
                         finish(journal, &mut state, admission, &ticket, answer)
                     }
                     _ => hold(
@@ -904,6 +998,20 @@ fn drain(
                         committed += 1;
                     }
                     if committed < candidates.len() {
+                        if admission.kind == Kind::Close
+                            && !hook
+                            && matches!(
+                                answer["blocked"]["reason"].as_str(),
+                                Some("unresolved_close" | "scope_denied")
+                            )
+                        {
+                            drop(_meta);
+                            let reason = reason(&answer);
+                            if settle_ended_or_hold(client, route, journal, admission, &frame, reason)? {
+                                continue;
+                            }
+                            return Ok(());
+                        }
                         return hold(journal, &mut state, reason(&answer), true);
                     }
                 }
@@ -937,19 +1045,21 @@ fn drain(
             if !context(admission)["chat"].is_null() {
                 return hold(journal, &mut state, "chat requires ordered delivery", false);
             }
+            // The released close names no project, so only the chat has to match.
             if admission.kind == Kind::Close
                 && !state.chains.get(&admission.chain).is_some_and(|chain| {
-                    chain.legacy_fresh
-                        && !chain.closed
-                        && match_scope(&chain.scope, &context(admission))
+                    chain.legacy_fresh && chain.scope["chat"] == context(admission)["chat"]
                 })
             {
-                return hold(
-                    journal,
-                    &mut state,
-                    "legacy close has no proven fresh capture",
-                    true,
-                );
+                if hook {
+                    return Ok(());
+                }
+                drop(meta);
+                let reason = "legacy close has no proven fresh capture";
+                if settle_ended_or_hold(client, route, journal, admission, &frame, reason)? {
+                    continue;
+                }
+                return Ok(());
             }
             if state.pending.is_empty() {
                 journal.publish(

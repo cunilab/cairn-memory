@@ -124,6 +124,9 @@ pub struct SessionState {
     /// from the Orca preamble. A resume or compaction also marks the conversation as started.
     #[serde(default)]
     pub saw_prompt: bool,
+    /// The last run was ended and nothing was captured since, so another end names no work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
     /// SHA-256 of the first prompt of a new session, for hosts that resend that prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_prompt: Option<String>,
@@ -187,6 +190,7 @@ impl SessionState {
             return false;
         }
         push_capped(&mut self.capture_hashes, hash, HASHES_MAX);
+        self.ended = false;
         true
     }
 }

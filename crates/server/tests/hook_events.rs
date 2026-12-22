@@ -219,6 +219,29 @@ async fn close_for_swept_run_does_not_close_a_resumed_run() {
 }
 
 #[tokio::test]
+async fn discovery_says_whether_a_session_still_has_a_run_to_end() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let epoch = writer(&app, &device, "s").await;
+    let ended = async |session: &str| {
+        app.post("hook-writer/discover", json!({"session_id": session}), &device)
+            .await["session_claim"]["run_ended"]
+            .clone()
+    };
+    assert_eq!(ended("never-stored").await, true);
+    apply(&app, &device, "s", &epoch, vec![capture(1, "s", "first")]).await;
+    assert_eq!(ended("s").await, false, "an open run is not ended");
+    sqlx::query("UPDATE observations SET captured_at = now() - interval '31 minutes'")
+        .execute(app.db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(app.db.store.sweep().await.unwrap().sessions_closed, 1);
+    assert_eq!(ended("s").await, true);
+    app.finish().await;
+}
+
+#[tokio::test]
 async fn scope_and_legacy_fences_apply_before_retry() {
     let Some(app) = App::new().await else { return };
     let web = app.admin("owner").await;
