@@ -77,10 +77,10 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Req>>, brief: &Mutex<S
     let control = if path.ends_with("/hook-writer/discover") {
         Some((404, "{}".to_owned()))
     } else if path.ends_with("/health") {
-        let version = env!("CARGO_PKG_VERSION");
+        // The newest release that still takes captures on the old route.
         Some((
             200,
-            json!({"service": "cairn-server", "version": version}).to_string(),
+            json!({"service": "cairn-server", "version": "0.1.21"}).to_string(),
         ))
     } else if path.ends_with("/auth/me") {
         Some((200, json!({"person_id": "fixture-owner"}).to_string()))
