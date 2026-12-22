@@ -151,6 +151,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/cairn-memory/hook-writer/claim", post(hook_events::claim))
         .route(
+            "/cairn-memory/hook-writer/take-over",
+            post(hook_events::take_over),
+        )
+        .route(
             "/cairn-memory/hook-writer/rebind",
             post(hook_events::rebind),
         )

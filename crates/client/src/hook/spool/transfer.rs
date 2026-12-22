@@ -1,4 +1,4 @@
-use super::journal::{Admission, Journal, Kind, Owner, Record, lock};
+use super::journal::{Admission, Journal, Kind, Record, lock};
 use super::{Spool, create_tree, fault, invalid, optional, read, replace, state_root, sync_dir};
 use crate::hook::outbox::LegacyQueue;
 use cairn_core::id::sha256_hex;
@@ -501,7 +501,11 @@ struct Import {
 
 // Records are kept in the manifest and in the retired private source. Manifest identity
 // survives a crash before retirement and before or during publication of a prefix.
-pub(super) fn import(spool: &Spool, owner: &Owner) -> io::Result<(bool, Option<String>)> {
+pub(super) fn import(
+    spool: &Spool,
+    current: &super::Route,
+    pending: &BTreeSet<String>,
+) -> io::Result<(bool, Option<String>)> {
     let (files, unsearched) = inventory(spool)?;
     if unsearched.is_some() {
         return Ok((false, unsearched));
@@ -551,9 +555,21 @@ pub(super) fn import(spool: &Spool, owner: &Owner) -> io::Result<(bool, Option<S
             unseen = true;
             continue;
         }
+        let saved = optional::<super::Route>(&spool.dir.join("owners").join(&queue.device))?
+            .map(|saved| saved.owner);
+        // A token whose replacement is still being checked would be held for good if read now.
+        if saved
+            .as_ref()
+            .and_then(|saved| saved.device.as_ref())
+            .is_some_and(|device| pending.contains(device))
+        {
+            let reason = "cutover waits for a replaced device token's work to be handed over";
+            return Ok((false, Some(reason.to_owned())));
+        }
         let known = queue.device == spool.fingerprint
-            || optional::<super::Route>(&spool.dir.join("owners").join(&queue.device))?
-                .is_some_and(|route| route.owner == *owner);
+            || saved.is_some_and(|saved| {
+                saved == current.owner || super::sender::ours(&saved, current)
+            });
         for mut event in queue.events {
             let Some(session) = event.body["session_id"]
                 .as_str()

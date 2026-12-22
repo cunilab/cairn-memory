@@ -408,6 +408,50 @@ impl Store {
         Ok(json!(stream))
     }
 
+    /// Hands what `source` holds to the writer's device, which replaced it on one computer. The
+    /// evidence is the installation proof the server accepted for `source`, revoked or not, shown
+    /// by an active device of the same person. Without a session this only checks that evidence.
+    /// With one, its stream and brief stages move; repeating it changes nothing more.
+    pub async fn take_over_hook_writer(
+        &self,
+        writer: Writer<'_>,
+        proof: &str,
+        source: &str,
+        session: Option<&str>,
+    ) -> Result<()> {
+        if source == writer.device {
+            return Err(stream_conflict());
+        }
+        let mut tx = self.pool.begin().await?;
+        let mut devices = [source, writer.device];
+        devices.sort_unstable();
+        let mut destination = None;
+        for device in devices {
+            if device == writer.device {
+                destination = Some(writer.lock(&mut tx).await?);
+            } else {
+                lock_device(&mut tx, writer.person, device, None, false)
+                    .await?
+                    .verify(proof)?;
+            }
+        }
+        if let Some(session) = session {
+            let installation = destination
+                .ok_or(StoreError::DeviceUnauthorized)?
+                .verify(proof)?;
+            lock_hook_stream(&mut tx, writer.person, session).await?;
+            if stream(&mut tx, writer.person, session)
+                .await?
+                .is_some_and(|stream| stream.device_id == source)
+            {
+                change_writer(&mut tx, writer.person, session, writer.device, installation).await?;
+            }
+            move_brief_stages(&mut tx, writer.person, session, source, writer.device).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn rebind_hook_writers(
         &self,
         person: &str,
@@ -452,16 +496,13 @@ impl Store {
                 transfer.destination_installation_epoch,
             )
             .await?;
-            sqlx::query(
-                "UPDATE hook_brief_stages SET transferred_device_id = $4
-                  WHERE person_id = $1 AND session_id = $2
-                    AND COALESCE(transferred_device_id, device_id) = $3",
+            move_brief_stages(
+                &mut tx,
+                person,
+                &expected.session_id,
+                &transfer.source_device_id,
+                &transfer.destination_device_id,
             )
-            .bind(person)
-            .bind(&expected.session_id)
-            .bind(&transfer.source_device_id)
-            .bind(&transfer.destination_device_id)
-            .execute(&mut *tx)
             .await?;
             changed.push(
                 json!({"session_id": expected.session_id, "writer_epoch": stream.writer_epoch,
@@ -471,6 +512,27 @@ impl Store {
         tx.commit().await?;
         Ok(changed)
     }
+}
+
+async fn move_brief_stages(
+    conn: &mut PgConnection,
+    person: &str,
+    session: &str,
+    source: &str,
+    destination: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE hook_brief_stages SET transferred_device_id = $4
+          WHERE person_id = $1 AND session_id = $2
+            AND COALESCE(transferred_device_id, device_id) = $3",
+    )
+    .bind(person)
+    .bind(session)
+    .bind(source)
+    .bind(destination)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 async fn set_installation(conn: &mut PgConnection, device: &str, proof: &str) -> Result<i64> {

@@ -181,6 +181,34 @@ pub async fn recover_installation(
     Ok(Json(json!({"installation_epoch": epoch})))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakeOver {
+    installation_proof: String,
+    source_device_id: String,
+    session_id: Option<String>,
+}
+
+pub async fn take_over(
+    State(state): State<AppState>,
+    caller: DeviceCaller,
+    headers: HeaderMap,
+    HookJson(body): HookJson<TakeOver>,
+) -> ApiResult<Value> {
+    let session = push_session_id(body.session_id.as_deref())?;
+    state
+        .store
+        .take_over_hook_writer(
+            writer(&caller, &headers)?,
+            proof(&body.installation_proof)?,
+            &body.source_device_id,
+            session,
+        )
+        .await
+        .map_err(safe_error)?;
+    Ok(Json(json!({"device_id": caller.device_id})))
+}
+
 pub async fn rebind(
     State(state): State<AppState>,
     Web(owner): Web,

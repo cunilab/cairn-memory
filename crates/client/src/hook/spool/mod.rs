@@ -1,5 +1,6 @@
 //! The hook admits into a fixed private journal. The drainer owns delivery and retirement.
 
+mod handover;
 mod journal;
 mod sender;
 mod transfer;
@@ -12,7 +13,7 @@ use cairn_core::id::{new_id, sha256_hex};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -118,6 +119,12 @@ fn now() -> u64 {
         .as_secs()
 }
 
+/// The name a device token goes by in the spool: a digest, never the token.
+fn fingerprint(token: &str) -> String {
+    let digest = Sha256::digest(format!("cairn-outbox-v3\0{token}"));
+    format!("{digest:x}")[..32].to_owned()
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Route {
     owner: Owner,
@@ -125,6 +132,12 @@ struct Route {
     max_entries: usize,
     max_bytes: usize,
     observed_at: u64,
+    /// Devices this computer replaced with this one: their work moves here.
+    #[serde(default)]
+    replaced: Vec<String>,
+    /// Why another device's work cannot move here, by device.
+    #[serde(default)]
+    unmoved: BTreeMap<String, String>,
 }
 
 pub(crate) struct Spool {
@@ -163,11 +176,10 @@ impl Spool {
     pub fn open(config: &Config) -> io::Result<Self> {
         let state = state_root()?;
         let origin = sha256_hex(&[config.url()]);
-        let digest = Sha256::digest(format!("cairn-outbox-v3\0{}", config.token));
         Ok(Self {
             dir: state.join("spool").join(origin),
             installation: state.join("hook-installation"),
-            fingerprint: format!("{digest:x}")[..32].to_owned(),
+            fingerprint: fingerprint(&config.token),
             config: config.clone(),
             warned: std::cell::Cell::new(false),
             agent: None,
@@ -318,6 +330,7 @@ impl Spool {
 
     pub fn record_paths(&self) -> io::Result<()> {
         let _ = self.record_folder();
+        let _ = self.note_config();
         transfer::record_paths(self)
     }
 

@@ -166,14 +166,18 @@ impl Config {
     }
 }
 
-/// What to do about a 401: refresh the device credential, in the config file in use.
+/// What to do about a 401: give the config file in use a working token. A rotated token keeps the
+/// device, so nothing waiting has to move.
 pub(crate) fn auth_hint(config_path: Option<&Path>) -> String {
+    const ROTATE: &str = "choose Rotate token for this device under Settings > Devices in the web \
+         console (add a new device only if this one was revoked), then run \
+         `cairn setup <server-url>` with that token";
     match config_path {
         Some(path) => format!(
-            "check {} and refresh the device credential with `cairn setup <server-url>` (set CAIRN_CONFIG to that file)",
+            "check {}; {ROTATE} (set CAIRN_CONFIG to that file)",
             path.display()
         ),
-        None => "refresh the device credential with `cairn setup <server-url>`".to_owned(),
+        None => ROTATE.to_owned(),
     }
 }
 

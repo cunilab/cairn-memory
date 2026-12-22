@@ -1,3 +1,4 @@
+use super::handover::{self, TAKE_OVER};
 use super::journal::{
     Admission, Boundary, Checkpoint, Frame, Journal, Kind, Next, Owner, Record, Ticket, Witness,
     invalid, lock,
@@ -12,15 +13,16 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const DISCOVER: &str = "/cairn-memory/hook-writer/discover";
+pub(super) const DISCOVER: &str = "/cairn-memory/hook-writer/discover";
 const CLAIM: &str = "/cairn-memory/hook-writer/claim";
 const ENROLL: &str = "/cairn-memory/hook-writer/enroll";
 const EVENTS: &str = "/cairn-memory/hook-events";
 const APPLY_LEGACY: &str = "/cairn-memory/hook-events/apply-legacy";
 const CACHE_SECONDS: u64 = 60;
 const PROOF_REFUSED: &str = "this device token only sends from another state folder, which Cairn \
-     cannot find, so nothing here is sent. Create a new device token in the web console and run \
-     `cairn setup` with it: new work is then sent, and work already waiting here stays unsent";
+     cannot find, so nothing here is sent. Rotate token keeps the same device and does not help: \
+     add a new device in the web console and run `cairn setup` with its token. New conversations \
+     are then sent, and work already waiting here stays unsent";
 
 fn request_error(error: Error) -> &'static str {
     match error {
@@ -60,6 +62,8 @@ fn negotiate(spool: &Spool, client: &Client) -> Result<(Route, bool), &'static s
             max_bytes: usize::try_from(reply["max_bytes"].as_u64().ok_or("missing limits")?)
                 .map_err(|_| "invalid limits")?,
             observed_at: now(),
+            replaced: Vec::new(),
+            unmoved: Default::default(),
         },
         Ok(_) => return Err("ordered origin or protocol is unverified"),
         Err(Error::Status {
@@ -90,6 +94,8 @@ fn negotiate(spool: &Spool, client: &Client) -> Result<(Route, bool), &'static s
                     max_entries: 1,
                     max_bytes: 0,
                     observed_at: now(),
+                    replaced: Vec::new(),
+                    unmoved: Default::default(),
                 },
                 false,
             ));
@@ -139,11 +145,21 @@ pub(super) fn pass(spool: &Spool) -> io::Result<()> {
         None
     };
     let mut ready = blocker.is_none();
+    // Work of a replaced device token moves to this one.
+    let _ = spool.note_config();
+    let handover = if ordered {
+        handover::check(spool, &client, &route.owner).unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    route.replaced.clone_from(&handover.replaced);
+    route.unmoved = handover.unmoved;
     if ready {
-        (ready, blocker) = transfer::import(spool, &route.owner).unwrap_or_else(|error| {
-            let reason = format!("cutover waits: legacy transfer cannot finish: {error}");
-            (false, Some(reason))
-        });
+        (ready, blocker) =
+            transfer::import(spool, &route, &handover.pending).unwrap_or_else(|error| {
+                let reason = format!("cutover waits: legacy transfer cannot finish: {error}");
+                (false, Some(reason))
+            });
     }
     // For an enrolled device the server answers this only to the proof it accepted.
     if ordered
@@ -160,6 +176,10 @@ pub(super) fn pass(spool: &Spool) -> io::Result<()> {
             Err(reason) if route.epoch.is_none() => blocker = Some(reason.to_owned()),
             Err(_) => {}
         }
+    }
+    // Nothing moves until this device sends in order itself.
+    if route.epoch.is_none() {
+        route.replaced.clear();
     }
     replace(&owners.join(&spool.fingerprint), &route)?;
     replace(&spool.dir.join("cutover-hold"), &blocker)?;
@@ -244,7 +264,7 @@ pub(super) fn hook_pass(spool: &Spool, agent: &str, session: &str) -> io::Result
     Ok(())
 }
 
-fn directories(parent: &Path) -> io::Result<Vec<std::path::PathBuf>> {
+pub(super) fn directories(parent: &Path) -> io::Result<Vec<std::path::PathBuf>> {
     let paths = match fs::read_dir(parent) {
         Ok(paths) => paths,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -356,10 +376,21 @@ fn hold(journal: &Journal, state: &mut Checkpoint, reason: &str, backoff: bool) 
     journal.save(state)
 }
 
-fn matched_owner(previous: &Owner, current: &Owner) -> bool {
-    previous.person == current.person
-        && previous.device.is_some()
-        && previous.device == current.device
+/// Whether `owner` is a device that this computer replaced with the route's, of the same account.
+fn replaced_by(owner: &Owner, route: &Route) -> bool {
+    owner.person == route.owner.person
+        && owner
+            .device
+            .as_ref()
+            .is_some_and(|device| route.replaced.contains(device))
+}
+
+/// Whether the route's device may send what `owner` saved.
+pub(super) fn ours(owner: &Owner, route: &Route) -> bool {
+    owner.person == route.owner.person
+        && owner.device.is_some()
+        && owner.device == route.owner.device
+        || replaced_by(owner, route)
 }
 
 fn admission_allowed(
@@ -381,10 +412,37 @@ fn admission_allowed(
         return Ok(state
             .owner
             .as_ref()
-            .is_none_or(|old| old.device.is_none() || matched_owner(old, &route.owner)));
+            .is_none_or(|old| old.device.is_none() || ours(old, route)));
     }
     let previous: Option<Route> = optional(&spool.dir.join("owners").join(&admission.fingerprint))?;
-    Ok(previous.is_some_and(|previous| matched_owner(&previous.owner, &route.owner)))
+    Ok(previous.is_some_and(|previous| ours(&previous.owner, route)))
+}
+
+/// Why the current token does not send what another one saved.
+fn refusal(
+    spool: &Spool,
+    admission: &Admission,
+    route: &Route,
+    state: &Checkpoint,
+) -> io::Result<String> {
+    let saved: Option<Route> = optional(&spool.dir.join("owners").join(&admission.fingerprint))?;
+    let others = [
+        state.owner.as_ref(),
+        saved.as_ref().map(|saved| &saved.owner),
+    ];
+    if others
+        .iter()
+        .flatten()
+        .any(|old| old.person != route.owner.person)
+    {
+        return Ok("this work belongs to another account's device token".to_owned());
+    }
+    Ok(others
+        .iter()
+        .flatten()
+        .find_map(|old| route.unmoved.get(old.device.as_ref()?))
+        .cloned()
+        .unwrap_or_else(|| "credential ownership or handoff is unresolved".to_owned()))
 }
 
 fn context(admission: &Admission) -> Value {
@@ -564,6 +622,23 @@ fn drain(
     if state.retry_at > now() {
         return Ok(());
     }
+    // The writer of a replaced device is dead: the next send moves the session and claims it again.
+    if state.writer_epoch.is_some()
+        && state
+            .owner
+            .as_ref()
+            .is_some_and(|old| replaced_by(old, route))
+    {
+        if hook {
+            return Ok(());
+        }
+        let Some(_metadata) = journal.metadata_lock()? else {
+            return Ok(());
+        };
+        state = journal.checkpoint()?;
+        state.writer_epoch = None;
+        journal.save(&state)?;
+    }
     let proof = if route.epoch.is_some() {
         Some(spool.proof()?)
     } else {
@@ -652,7 +727,7 @@ fn drain(
         let admission = match &frame.record {
             Record::Admission(admission) => admission,
             Record::Transfer(boundary) => {
-                if !matched_owner(&boundary.owner, &route.owner) {
+                if !ours(&boundary.owner, route) {
                     return hold(journal, &mut state, "transfer owner is unresolved", false);
                 }
                 state.fingerprint = Some(boundary.to.clone());
@@ -693,12 +768,8 @@ fn drain(
             }
         }
         if !admission_allowed(spool, admission, route, &state)? {
-            return hold(
-                journal,
-                &mut state,
-                "credential ownership or handoff is unresolved",
-                false,
-            );
+            let reason = refusal(spool, admission, route, &state)?;
+            return hold(journal, &mut state, &reason, false);
         }
         if state
             .fingerprint
@@ -820,12 +891,38 @@ fn drain(
                     return Ok(());
                 }
                 drop(meta);
-                let claim = client.post(
-                    CLAIM,
-                    &json!({
-                        "session_id": journal.session, "installation_proof": proof, "context": work
-                    }),
-                );
+                // A replaced device's stream moves to this one first; without one nothing changes.
+                let claim = route
+                    .replaced
+                    .iter()
+                    .try_for_each(|device| {
+                        let moved = client.post(
+                            TAKE_OVER,
+                            &json!({
+                                "session_id": journal.session, "installation_proof": proof,
+                                "source_device_id": device
+                            }),
+                        );
+                        fault("take-over");
+                        match moved {
+                            // Refused for good: there is nothing to move, and the claim decides.
+                            Err(Error::Status { status, .. })
+                                if (400..500).contains(&status) && status != 429 =>
+                            {
+                                Ok(())
+                            }
+                            moved => moved.map(drop),
+                        }
+                    })
+                    .and_then(|()| {
+                        client.post(
+                            CLAIM,
+                            &json!({
+                                "session_id": journal.session, "installation_proof": proof,
+                                "context": work
+                            }),
+                        )
+                    });
                 let Some(_meta) = journal.metadata_lock()? else {
                     return Ok(());
                 };

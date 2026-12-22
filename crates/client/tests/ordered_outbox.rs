@@ -2448,7 +2448,7 @@ fn a_copied_spool_and_token_are_refused_and_a_new_token_sends_again() {
     assert!(contents(&server, "waiting").is_empty(), "the copy was sent");
     let report = doctor(&copy);
     assert!(
-        report.contains("Create a new device token in the web console"),
+        report.contains("add a new device in the web console"),
         "{report}"
     );
 
@@ -2531,4 +2531,343 @@ fn hooks_alone_deliver_a_session_that_ends_soon_after_it_starts() {
         .path();
     let schedule = std::fs::File::open(spool.join("schedule.lock")).unwrap();
     schedule.lock().unwrap();
+}
+
+/// Makes the last pass old enough that the next hook only saves its work, as when offline. A hook
+/// sends by itself for a minute after a pass.
+fn offline(agent: &Agent) {
+    let spools = agent.home.join("state/cairn/spool");
+    for spool in std::fs::read_dir(spools).unwrap().flatten() {
+        for record in std::fs::read_dir(spool.path().join("owners"))
+            .unwrap()
+            .flatten()
+        {
+            let mut route: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(record.path()).unwrap()).unwrap();
+            route["observed_at"] = json!(0);
+            std::fs::write(record.path(), route.to_string()).unwrap();
+        }
+    }
+}
+
+/// The ID of the owner's device named `name`.
+fn device_id(web: &cairn_client::Client, name: &str) -> String {
+    let devices = web.get("/cairn-memory/devices").unwrap();
+    devices
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|device| device["name"] == name)
+        .unwrap()["device_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// `cairn setup` with a token of another device in the config file at `config`.
+fn set_token(agent: &Agent, config: &std::path::Path, url: &str, token: &str) {
+    let mut run = command(&agent.home);
+    run.env("CAIRN_CONFIG", config).args(["setup", url]);
+    let output = with_stdin(&mut run, token);
+    assert!(output.status.success(), "{output:?}");
+}
+
+fn main_config(agent: &Agent) -> std::path::PathBuf {
+    agent.home.join("cairn/config.json")
+}
+
+/// A hook of the agent whose config file is `config`.
+fn capture_with(agent: &Agent, config: &std::path::Path, session: &str, text: &str) {
+    let mut run = command(&agent.home);
+    run.env("CAIRN_CONFIG", config)
+        .env("CAIRN_TEST_NO_DRAIN", "1")
+        .args(["hook", "UserPromptSubmit", "--agent", "claude"]);
+    let output = with_stdin(&mut run, &prompt_payload(agent, session, text));
+    assert!(output.status.success(), "{output:?}");
+}
+
+fn drain_with(agent: &Agent, config: &std::path::Path) {
+    let output = command(&agent.home)
+        .env("CAIRN_CONFIG", config)
+        .args(["outbox", "drain"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// A new device token in the same config file takes over what waited under the replaced one, and
+/// the conversations it started, with no other step. The old device may be revoked already.
+#[test]
+fn a_replaced_device_token_hands_over_its_waiting_work_and_conversations() {
+    for revoked in [true, false] {
+        let Some(server) = Server::start() else {
+            return;
+        };
+        let team = common::team(&server.url, &format!("ordered-replaced-{revoked}"));
+        let owner = &team.owner;
+        capture(owner, "talk", "before");
+        capture(owner, "quiet", "all sent");
+        drain(owner);
+        drain(owner);
+        offline(owner);
+        capture(owner, "talk", "waiting");
+        // Never claimed by the old device.
+        capture(owner, "fresh", "never claimed");
+        let old = device_id(&team.owner_web, "owner agent");
+        if revoked {
+            team.owner_web
+                .post("/cairn-memory/devices/revoke", &json!({"device_id": old}))
+                .unwrap();
+        }
+        let token = common::device_token(&team.owner_web, "owner agent again");
+        set_token(owner, &main_config(owner), &server.url, &token);
+        capture(owner, "talk", "after");
+        drain(owner);
+        drain(owner);
+        assert_eq!(
+            contents(&server, "talk"),
+            ["before", "waiting", "after"],
+            "{revoked}: {}",
+            doctor(owner)
+        );
+        assert_eq!(contents(&server, "fresh"), ["never claimed"]);
+        // Nothing waited there, and the conversation still goes on.
+        capture(owner, "quiet", "continued");
+        drain(owner);
+        assert_eq!(
+            contents(&server, "quiet"),
+            ["all sent", "continued"],
+            "{revoked}: {}",
+            doctor(owner)
+        );
+        assert!(
+            !doctor(owner).contains("retained capture"),
+            "{}",
+            doctor(owner)
+        );
+    }
+}
+
+/// The server committed a send of the old device and its reply was lost: the new device neither
+/// loses that capture nor stores it twice.
+#[test]
+fn a_lost_reply_is_not_sent_twice_after_a_token_replacement() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-replaced-lost");
+    let owner = &team.owner;
+    capture(owner, "talk", "before");
+    drain(owner);
+    server.inject(Rule {
+        suffix: "/hook-events",
+        status: 500,
+        after_commit: true,
+        min_entries: 0,
+        needle: None,
+        times: 1,
+    });
+    capture(owner, "talk", "reply lost");
+    drain(owner);
+    offline(owner);
+    capture(owner, "talk", "waiting");
+    assert_eq!(contents(&server, "talk"), ["before", "reply lost"]);
+    let token = common::device_token(&team.owner_web, "owner agent again");
+    set_token(owner, &main_config(owner), &server.url, &token);
+    drain(owner);
+    expire_backoff(owner, "talk");
+    drain(owner);
+    drain(owner);
+    assert_eq!(
+        contents(&server, "talk"),
+        ["before", "reply lost", "waiting"],
+        "{}",
+        doctor(owner)
+    );
+    assert!(
+        !doctor(owner).contains("retained capture"),
+        "{}",
+        doctor(owner)
+    );
+}
+
+/// Two config files may hold two live tokens of one person on one computer. Neither takes the
+/// other's conversations, not even after one of them held the other's token for a while.
+#[test]
+fn two_live_tokens_on_one_computer_never_take_each_others_sessions() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-two-live");
+    let owner = &team.owner;
+    let main = main_config(owner);
+    let second = owner.home.join("second/config.json");
+    std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+    std::fs::copy(&main, &second).unwrap();
+    // The second file starts as a copy of the first, is used, and then gets its own token.
+    capture_with(owner, &second, "copied", "while both held one token");
+    drain_with(owner, &second);
+    let token = common::device_token(&team.owner_web, "owner agent too");
+    set_token(owner, &second, &server.url, &token);
+    capture_with(owner, &main, "first", "one");
+    drain_with(owner, &main);
+    offline(owner);
+    capture_with(owner, &main, "first", "waiting under the first");
+    capture_with(owner, &second, "second", "from the second");
+    drain_with(owner, &second);
+    drain_with(owner, &second);
+    assert_eq!(
+        contents(&server, "first"),
+        ["one"],
+        "the second token took the first one's work"
+    );
+    assert_eq!(contents(&server, "second"), ["from the second"]);
+    drain_with(owner, &main);
+    drain_with(owner, &main);
+    assert_eq!(
+        contents(&server, "first"),
+        ["one", "waiting under the first"]
+    );
+    assert_eq!(contents(&server, "second"), ["from the second"]);
+}
+
+/// A rotated token that has not sent anything yet still counts as in use: the other config file
+/// asks the server whose it is before it moves anything.
+#[test]
+fn a_rotated_token_in_another_config_still_counts_as_in_use() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-two-rotated");
+    let owner = &team.owner;
+    let main = main_config(owner);
+    let second = owner.home.join("second/config.json");
+    std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+    std::fs::copy(&main, &second).unwrap();
+    capture_with(owner, &second, "copied", "while both held one token");
+    drain_with(owner, &second);
+    let token = common::device_token(&team.owner_web, "owner agent too");
+    set_token(owner, &second, &server.url, &token);
+    capture_with(owner, &main, "first", "one");
+    drain_with(owner, &main);
+    offline(owner);
+    capture_with(owner, &main, "first", "waiting under the first");
+    let rotated = team
+        .owner_web
+        .post(
+            "/cairn-memory/devices/rotate",
+            &json!({"device_id": device_id(&team.owner_web, "owner agent")}),
+        )
+        .unwrap();
+    set_token(
+        owner,
+        &main,
+        &server.url,
+        rotated["token"].as_str().unwrap(),
+    );
+    capture_with(owner, &second, "second", "from the second");
+    drain_with(owner, &second);
+    drain_with(owner, &second);
+    assert_eq!(
+        contents(&server, "first"),
+        ["one"],
+        "the second token took the first one's work"
+    );
+    drain_with(owner, &main);
+    drain_with(owner, &main);
+    assert_eq!(
+        contents(&server, "first"),
+        ["one", "waiting under the first"]
+    );
+}
+
+/// Another account's token on the same computer takes nothing over, and doctor says why.
+#[test]
+fn another_persons_token_takes_nothing_over() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-other-person");
+    let owner = &team.owner;
+    capture(owner, "talk", "before");
+    drain(owner);
+    offline(owner);
+    capture(owner, "talk", "the owner's");
+    set_token(owner, &main_config(owner), &server.url, &team.member.token);
+    capture(owner, "talk", "the member continues it");
+    capture(owner, "mine", "the member's own");
+    drain(owner);
+    drain(owner);
+    assert_eq!(contents(&server, "talk"), ["before"]);
+    assert_eq!(contents(&server, "mine"), ["the member's own"]);
+    let report = doctor(owner);
+    assert!(report.contains("another account"), "{report}");
+}
+
+/// The move is safe to repeat: the server fails before or after its commit, the client stops after
+/// the reply, or the server is too old to move anything.
+#[test]
+fn a_token_handover_survives_failures_on_both_sides() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-handover-faults");
+    let owner = &team.owner;
+    capture(owner, "talk", "before");
+    drain(owner);
+    offline(owner);
+    capture(owner, "talk", "waiting");
+    let token = common::device_token(&team.owner_web, "owner agent again");
+    set_token(owner, &main_config(owner), &server.url, &token);
+    let take_over = |status, after_commit, needle, times| Rule {
+        suffix: "/take-over",
+        status,
+        after_commit,
+        min_entries: 0,
+        needle,
+        times,
+    };
+    // A server without the route: the work stays, and doctor says what to do.
+    server.inject(take_over(404, false, None, 100));
+    drain(owner);
+    drain(owner);
+    assert_eq!(contents(&server, "talk"), ["before"]);
+    let report = doctor(owner);
+    assert!(report.contains("update the server"), "{report}");
+    server.tap.rules.lock().unwrap().clear();
+    // Failures before and after the commit, of the check and of the move.
+    let session = Some("\"session_id\"");
+    for rule in [
+        take_over(500, false, None, 1),
+        take_over(500, false, session, 1),
+        take_over(500, true, session, 1),
+    ] {
+        server.inject(rule);
+        drain(owner);
+        expire_backoff(owner, "talk");
+        assert_eq!(contents(&server, "talk"), ["before"]);
+    }
+    // The client stops between the server's reply and its own record.
+    let stopped = drain_with_fault(owner, "take-over");
+    assert_eq!(stopped.status.code(), Some(86), "{stopped:?}");
+    expire_backoff(owner, "talk");
+    drain(owner);
+    drain(owner);
+    assert_eq!(
+        contents(&server, "talk"),
+        ["before", "waiting"],
+        "{}",
+        doctor(owner)
+    );
+    // A server that refuses the move later does not stop conversations that need none.
+    server.inject(take_over(403, false, session, 100));
+    capture(owner, "later", "a new conversation");
+    drain(owner);
+    drain(owner);
+    assert_eq!(
+        contents(&server, "later"),
+        ["a new conversation"],
+        "{}",
+        doctor(owner)
+    );
 }

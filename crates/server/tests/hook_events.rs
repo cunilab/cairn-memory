@@ -771,6 +771,85 @@ async fn a_brief_stage_follows_its_session_to_another_device() {
 }
 
 #[tokio::test]
+async fn a_replaced_device_is_taken_over_only_with_its_installation_proof() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let old = app.device(&web, "old").await;
+    let new = app.device(&web, "new").await;
+    let stranger = app.member(&web, "stranger").await;
+    let theirs = app.device(&stranger, "theirs").await;
+    let proof = json!({"installation_proof": PROOF});
+    let source = app.post("hook-writer/enroll", proof.clone(), &old).await["device_id"].clone();
+    let destination =
+        app.post("hook-writer/enroll", proof.clone(), &new).await["device_id"].clone();
+    app.post("hook-writer/enroll", proof, &theirs).await;
+    let epoch = claim(&app, &old, "talk").await;
+    let applied = apply(
+        &app,
+        &old,
+        "talk",
+        &epoch,
+        vec![capture(1, "talk", "before")],
+    )
+    .await;
+    assert_eq!(applied["committed_through"], 1);
+    let request = |source: &Value, proof: &str| json!({"installation_proof": proof, "source_device_id": source, "session_id": "talk"});
+    let take_over = async |body: Value, token: &str| {
+        app.send("POST", "hook-writer/take-over", body, Some(token))
+            .await
+            .0
+    };
+    // A leaked old token alone: it has no other device of this installation to move from.
+    let guessed = "guessed-proof-guessed-proof-guessed-proof";
+    assert_eq!(take_over(request(&destination, guessed), &old).await, 401);
+    assert_eq!(take_over(request(&source, guessed), &new).await, 401);
+    // Another person, even with the same proof string.
+    assert_eq!(take_over(request(&source, PROOF), &theirs).await, 401);
+    assert_eq!(take_over(request(&destination, PROOF), &new).await, 409);
+    app.post("devices/revoke", json!({"device_id": source}), &web)
+        .await;
+    assert_eq!(take_over(request(&destination, PROOF), &old).await, 401);
+    // The check alone moves nothing; the move keeps the prefix and fences the old writer's epoch.
+    let check = json!({"installation_proof": PROOF, "source_device_id": source});
+    assert_eq!(take_over(check, &new).await, 200);
+    let moved = claim_status(&app, &new, "talk").await;
+    assert_eq!(moved, 409);
+    for _ in 0..2 {
+        assert_eq!(take_over(request(&source, PROOF), &new).await, 200);
+    }
+    let stream = app
+        .post(
+            "hook-writer/claim",
+            json!({"session_id": "talk", "installation_proof": PROOF}),
+            &new,
+        )
+        .await;
+    assert_eq!(stream["committed_through"], 1);
+    assert_ne!(stream["writer_epoch"], epoch);
+    let after = apply(
+        &app,
+        &new,
+        "talk",
+        &stream["writer_epoch"],
+        vec![capture(1, "talk", "before"), capture(2, "talk", "after")],
+    )
+    .await;
+    assert_eq!(after["committed_through"], 2, "{after}");
+    app.finish().await;
+}
+
+async fn claim_status(app: &App, token: &str, session: &str) -> u16 {
+    app.send(
+        "POST",
+        "hook-writer/claim",
+        json!({"session_id": session, "installation_proof": PROOF}),
+        Some(token),
+    )
+    .await
+    .0
+}
+
+#[tokio::test]
 async fn brief_only_stage_expires_only_in_sweep() {
     let Some(app) = App::new().await else { return };
     let web = app.admin("owner").await;
