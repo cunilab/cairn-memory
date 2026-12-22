@@ -389,12 +389,17 @@ impl Journal {
         let raw = serde_json::to_string(&entry).map_err(io::Error::other)?;
         let digest = sha256_hex(&[&self.session, &raw]);
         let path = self.wire_path(ticket);
-        if let Some(existing) = super::optional::<Value>(&path)? {
-            if existing != entry {
-                return Err(invalid());
-            }
+        if super::optional::<Value>(&path)?.as_ref() == Some(&entry) {
             sync_dir(&self.dir)?;
         } else {
+            // A file no ticket records is left by a writer killed before it wrote the ticket.
+            let stored = self.dir.join(format!("ticket-{}", ticket.number));
+            if path.try_exists()?
+                && super::optional::<Ticket>(&stored)?
+                    .is_some_and(|stored| stored.entry_digest.is_some())
+            {
+                return Err(invalid());
+            }
             replace(&path, &entry)?;
         }
         ticket.entry_digest = Some(digest);
@@ -556,15 +561,22 @@ impl Journal {
         if let Some(entry) = entry {
             self.freeze_entry(&mut ticket, entry)?;
         }
+        // A writer killed before it saved the checkpoint leaves its ticket, with or without the
+        // frozen entry: whichever writer comes next finishes that one.
         if let Some(found) = self.ticket_on_disk(number)? {
             if found.number != number
                 || found.admission != ticket.admission
                 || found.position != ticket.position
-                || found.entry != ticket.entry
+                || found.entry.is_some() && ticket.entry.is_some() && found.entry != ticket.entry
                 || found.sequence.is_some()
                 || found.outcome.is_some()
             {
                 return Err(invalid());
+            }
+            if found.entry.is_some() {
+                ticket = found;
+            } else if ticket.entry.is_some() {
+                replace(&path, &ticket)?;
             }
             sync_dir(&self.dir)?;
         } else {

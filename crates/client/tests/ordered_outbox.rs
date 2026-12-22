@@ -732,6 +732,27 @@ fn a_business_duplicate_does_not_replace_the_later_run_evidence() {
 
 /// A drain killed while it retires a settled journal leaves one journal and no routing record,
 /// whether the next capture arrives before the cleanup or long after it, and never resends.
+/// A hook killed between writing its ticket and saving the checkpoint leaves a ticket with no
+/// entry. The drainer finishes it: no later hook of the session may be coming.
+#[test]
+fn a_ticket_left_by_a_killed_hook_does_not_hold_the_session() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-ticket");
+    let owner = &team.owner;
+    assert!(
+        hook(owner, "UserPromptSubmit", "s", "first", None)
+            .status
+            .success()
+    );
+    drain(owner);
+    let killed = hook(owner, "UserPromptSubmit", "s", "killed while publishing", Some("ticket"));
+    assert_eq!(killed.status.code(), Some(86), "{killed:?}");
+    drain(owner);
+    assert_eq!(receipts(&server, "s"), ["captured", "captured"], "{}", doctor(owner));
+}
+
 #[test]
 fn an_interrupted_idle_retirement_converges_without_resending() {
     let Some(server) = Server::start() else {
@@ -1814,6 +1835,40 @@ fn an_imported_end_settles_once_the_sweep_ends_its_run() {
     drain(owner);
     drain(owner);
     assert_eq!(count(&server, session), 2, "{}", doctor(owner));
+}
+
+/// A drainer killed after it recorded a reconciled outcome picks the ticket up again. The ticket
+/// was made on the old wire, so it had no frozen entry until the reconcile.
+#[test]
+fn a_reconciled_capture_interrupted_before_its_checkpoint_does_not_hold_the_session() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-reconcile-kill");
+    let owner = &team.owner;
+    let rule = |suffix, status, after_commit| common::Rule {
+        suffix,
+        status,
+        after_commit,
+        min_entries: 0,
+        needle: None,
+        times: 1,
+    };
+    // One pass sees an older server, whose stored reply to the capture is lost.
+    server.tap.rules.lock().unwrap().extend([
+        rule("/hook-writer/discover", 404, false),
+        rule("/observe", 500, true),
+    ]);
+    let prompt = |text| hook(owner, "UserPromptSubmit", "s", text, None);
+    assert!(prompt("sent before the upgrade").status.success());
+    drain(owner);
+    expire_backoff(owner, "s");
+    let killed = drain_with_fault(owner, "ack");
+    assert_eq!(killed.status.code(), Some(86), "{killed:?}");
+    assert!(prompt("typed after the upgrade").status.success());
+    drain(owner);
+    drain(owner);
+    assert_eq!(count(&server, "s"), 2, "{}", doctor(owner));
 }
 
 #[test]

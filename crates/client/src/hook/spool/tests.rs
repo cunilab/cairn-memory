@@ -360,3 +360,41 @@ fn an_mcp_server_is_told_from_a_hook_by_its_arguments() {
         assert_eq!(line_runs_mcp(command_line, program), expected, "{line}");
     }
 }
+
+#[test]
+fn a_ticket_from_a_writer_killed_before_the_checkpoint_is_finished_not_rejected() {
+    let publisher = |journal: &Journal| {
+        journal.append(&capture("candidate")).unwrap();
+        let first = journal.checkpoint().unwrap();
+        let journal::Next::Record(frame) = journal.next_head(&first, u64::MAX).unwrap() else {
+            panic!("no admission")
+        };
+        let dir = journal.dir.clone();
+        move |entry: Option<Value>| {
+            let journal = Journal::open(dir.clone()).unwrap();
+            let journal::Record::Admission(admission) = &frame.record else {
+                panic!("no admission")
+            };
+            // Each writer is killed before it saves the checkpoint, so no ticket is recorded.
+            let mut state = journal.checkpoint().unwrap();
+            state.pending.clear();
+            journal
+                .publish(&mut state, &frame, admission, "test-device".to_owned(), entry)
+                .map(|()| state.pending[0].entry.clone())
+        }
+    };
+    let entry = json!({"kind": "capture"});
+    let journal = test_journal();
+    let publish = publisher(&journal);
+    assert_eq!(publish(None).unwrap(), None);
+    assert_eq!(publish(Some(entry.clone())).unwrap(), Some(entry.clone()));
+    assert_eq!(publish(None).unwrap(), Some(entry.clone()));
+    // Killed between the frozen entry and its ticket: no ticket ever recorded that file.
+    let unticketed = test_journal();
+    let publish = publisher(&unticketed);
+    replace(&unticketed.dir.join("wire-1"), &json!({"kind": "half"})).unwrap();
+    assert_eq!(publish(Some(entry.clone())).unwrap(), Some(entry));
+    for journal in [journal, unticketed] {
+        fs::remove_dir_all(journal.dir.parent().unwrap()).unwrap();
+    }
+}

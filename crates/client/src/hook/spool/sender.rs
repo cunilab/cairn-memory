@@ -857,6 +857,9 @@ fn drain(
                 ticket = state.pending[0].clone();
                 if ticket.entry.is_none() {
                     journal.freeze_entry(&mut ticket, entry(admission, admission.body.clone()))?;
+                    // The checkpoint records it too, before anything can settle the ticket.
+                    state.pending[0] = ticket.clone();
+                    journal.save(&state)?;
                 }
                 meta
             };
