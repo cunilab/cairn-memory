@@ -507,7 +507,16 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
     else {
         return Ok(());
     };
-    loop {
+    // This process stays the binary it started as. Once an update replaced or removed it, it
+    // leaves, releasing the lock, and the next hook starts the new drainer.
+    let executable = std::env::current_exe().map_err(spool_error)?;
+    let digest = transfer::executable_digest(&executable).map_err(spool_error)?;
+    let pause = std::env::var("CAIRN_TEST_OUTBOX_PAUSE_MS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|millis| millis.parse().ok())
+        .map_or(Duration::from_secs(30), Duration::from_millis);
+    while transfer::executable_digest(&executable).is_ok_and(|current| current == digest) {
         let next = Config::load();
         if let Ok(config) = next
             && config.url() == spool.config.url()
@@ -522,8 +531,9 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
                 return Ok(());
             }
         }
-        std::thread::sleep(Duration::from_secs(30));
+        std::thread::sleep(pause);
     }
+    Ok(())
 }
 
 fn spool_error(error: io::Error) -> Error {

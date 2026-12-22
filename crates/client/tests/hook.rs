@@ -3474,6 +3474,45 @@ fn a_hook_starts_a_drainer_that_delivers_by_itself() {
     schedule.lock().unwrap();
 }
 
+/// A drainer that outlives its binary keeps the schedule lock and, on Linux, can verify nothing:
+/// it has to leave so that the next hook starts the new one.
+#[test]
+fn a_scheduled_drainer_exits_once_an_update_replaces_it() {
+    let (sent, received) = mpsc::channel();
+    let server = fake_with(move |_, request| {
+        if request.path.ends_with("/observe") {
+            let _ = sent.send(());
+            return (500, json!({"error": "not now"}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = env_without_route("drainer-replaced", &server.url);
+    env.prompt("s1", "held, so the drainer stays");
+    let copy = env.home.join("cairn-drainer");
+    std::fs::copy(env!("CARGO_BIN_EXE_cairn"), &copy).unwrap();
+    let mut drainer = std::process::Command::new(&copy);
+    isolate(&mut drainer, &env.home);
+    let mut drainer = drainer
+        .env("CAIRN_TEST_OUTBOX_PAUSE_MS", "50")
+        .args(["outbox", "drain", "--scheduled"])
+        .spawn()
+        .unwrap();
+    received.recv_timeout(Duration::from_secs(60)).unwrap();
+    let update = env.home.join("cairn-update");
+    std::fs::write(&update, "the next release").unwrap();
+    std::fs::rename(update, &copy).unwrap();
+    let process = drainer.id();
+    let (finished, exit) = mpsc::channel();
+    thread::spawn(move || finished.send(drainer.wait().unwrap()));
+    let status = exit.recv_timeout(Duration::from_secs(30));
+    if status.is_err() {
+        let _ = std::process::Command::new("kill")
+            .arg(process.to_string())
+            .status();
+    }
+    assert!(status.is_ok_and(|status| status.success()));
+}
+
 /// Ported from the retired queue tests, with the approved design for confirmed older servers: a
 /// capture whose legacy attempt failed is never resent blindly. It stays in the private spool,
 /// `cairn doctor` names the hold without the capture, and an independent session still delivers.

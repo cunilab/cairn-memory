@@ -160,7 +160,7 @@ pub(super) fn register_before_refresh(spool: &Spool) -> io::Result<()> {
     read_launchers(spool)
 }
 
-fn executable_digest(path: &Path) -> io::Result<[u8; 32]> {
+pub(super) fn executable_digest(path: &Path) -> io::Result<[u8; 32]> {
     let mut file = File::open(path)?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 32768];
