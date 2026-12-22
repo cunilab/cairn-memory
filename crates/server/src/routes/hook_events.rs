@@ -440,7 +440,9 @@ pub async fn bind_close(
         .await
         .map_err(safe_error)?;
     Ok(Json(match generation {
-        Some(generation) => json!({"result": "bound", "generation": generation}),
+        Some((generation, project)) => {
+            json!({"result": "bound", "generation": generation, "project_id": project})
+        }
         None => json!({"result": "unknown"}),
     }))
 }

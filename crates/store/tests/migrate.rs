@@ -58,6 +58,7 @@ async fn migrate_twice_is_a_no_op() {
             "0040_active_rule_created_idx",
             "0041_session_runs",
             "0042_hook_streams",
+            "0043_hook_close_evidence",
         ]
     );
     let tables: i64 = sqlx::query_scalar(
@@ -1077,6 +1078,7 @@ async fn fixes_migration_additive() {
     versions.push("0040_active_rule_created_idx".into());
     versions.push("0041_session_runs".into());
     versions.push("0042_hook_streams".into());
+    versions.push("0043_hook_close_evidence".into());
 
     versions.sort();
     let after_versions: Vec<String> =

@@ -827,7 +827,7 @@ impl Store {
         writer: Writer<'_>,
         proof: &str,
         binding: CloseBinding<'_>,
-    ) -> Result<Option<i64>> {
+    ) -> Result<Option<(i64, Option<String>)>> {
         let mut tx = self.pool.begin().await?;
         locked_stream(&mut tx, writer, proof, binding.session, binding.epoch).await?;
         let Some(actual) = scope(&mut tx, writer.person, binding.session).await? else {
@@ -852,15 +852,17 @@ impl Store {
         .bind(binding.transport_id)
         .bind(binding.digest)
         .bind(binding.chain)
-        .bind(project)
+        .bind(project.as_deref())
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(generation.filter(|&generation| {
-            generation < actual.run_generation
-                || (generation == actual.run_generation
-                    && actual.close_provenance.as_deref() != Some("unknown"))
-        }))
+        Ok(generation
+            .filter(|&generation| {
+                generation < actual.run_generation
+                    || (generation == actual.run_generation
+                        && actual.close_provenance.as_deref() != Some("unknown"))
+            })
+            .map(|generation| (generation, project)))
     }
 }
 
