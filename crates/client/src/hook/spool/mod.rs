@@ -145,6 +145,13 @@ struct Depth {
     held: Vec<String>,
 }
 
+/// The installation proof the server last accepted from a folder, by its digest only.
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+struct Accepted {
+    device: String,
+    proof: String,
+}
+
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 struct HealthError {
     class: String,
@@ -275,6 +282,38 @@ impl Spool {
             Err(error) => return Err(error),
         }
         read(&self.installation)
+    }
+
+    fn accept(&self, device: &str, proof: &str) -> io::Result<()> {
+        let accepted = Accepted {
+            device: device.to_owned(),
+            proof: sha256_hex(&[proof]),
+        };
+        let path = self.dir.join("accepted");
+        if read::<Accepted>(&path).ok().as_ref() != Some(&accepted) {
+            replace(&path, &accepted)?;
+        }
+        Ok(())
+    }
+
+    /// Whether any server accepted `proof` here: one proof serves every server of a folder.
+    fn was_accepted(&self, proof: &str) -> bool {
+        let digest = sha256_hex(&[proof]);
+        self.dir
+            .parent()
+            .and_then(|spools| fs::read_dir(spools).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|server| read::<Accepted>(&server.path().join("accepted")).ok())
+            .any(|accepted| accepted.proof == digest)
+    }
+
+    /// This folder's proof, when this server accepted it for `device`.
+    fn accepted_proof(&self, device: &str) -> Option<String> {
+        let proof = read::<String>(&self.installation).ok()?;
+        let accepted = read::<Accepted>(&self.dir.join("accepted")).ok()?;
+        (accepted.device == device && accepted.proof == sha256_hex(&[&proof])).then_some(proof)
     }
 
     pub fn record_paths(&self) -> io::Result<()> {

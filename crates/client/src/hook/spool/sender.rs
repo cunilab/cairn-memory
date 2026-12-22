@@ -18,6 +18,9 @@ const ENROLL: &str = "/cairn-memory/hook-writer/enroll";
 const EVENTS: &str = "/cairn-memory/hook-events";
 const APPLY_LEGACY: &str = "/cairn-memory/hook-events/apply-legacy";
 const CACHE_SECONDS: u64 = 60;
+const PROOF_REFUSED: &str = "this device token only sends from another state folder, which Cairn \
+     cannot find, so nothing here is sent. Create a new device token in the web console and run \
+     `cairn setup` with it: new work is then sent, and work already waiting here stays unsent";
 
 fn request_error(error: Error) -> &'static str {
     match error {
@@ -142,14 +145,20 @@ pub(super) fn pass(spool: &Spool) -> io::Result<()> {
             (false, Some(reason))
         });
     }
-    if route.epoch.is_none() && ordered && ready {
-        let proof = spool.proof()?;
-        match client.post(ENROLL, &json!({"installation_proof": proof})) {
-            Ok(reply) if reply["device_id"].as_str() == route.owner.device.as_deref() => {
-                route.epoch = reply["installation_epoch"].as_i64();
+    // For an enrolled device the server answers this only to the proof it accepted.
+    if ordered
+        && (route.epoch.is_some() || ready)
+        && let Some(device) = route.owner.device.clone()
+    {
+        match enroll(spool, &client, &device) {
+            Ok(epoch) => route.epoch = Some(epoch),
+            // Nothing ordered can be sent, and no hook should start signing with this proof.
+            Err(PROOF_REFUSED) => {
+                replace(&spool.dir.join("cutover-hold"), &Some(PROOF_REFUSED))?;
+                return replace(&spool.dir.join("depth"), &spool.snapshot());
             }
-            Err(error) => blocker = Some(request_error(error).to_owned()),
-            Ok(_) => blocker = Some("installation enrollment could not be verified".to_owned()),
+            Err(reason) if route.epoch.is_none() => blocker = Some(reason.to_owned()),
+            Err(_) => {}
         }
     }
     replace(&owners.join(&spool.fingerprint), &route)?;
@@ -163,6 +172,51 @@ pub(super) fn pass(spool: &Spool) -> io::Result<()> {
     scan(spool, &client, &route)?;
     let depth = spool.snapshot();
     replace(&spool.dir.join("depth"), &depth)
+}
+
+/// Enrolls this state folder's installation proof, or has the server confirm it. A refused proof
+/// that was never accepted gives way to one the server accepted from another recorded folder, so a
+/// moved `XDG_STATE_HOME` still sends. The proof stays out of the spool and the config folder.
+fn enroll(spool: &Spool, client: &Client, device: &str) -> Result<i64, &'static str> {
+    let ask = |proof: &str| {
+        client
+            .post(ENROLL, &json!({"installation_proof": proof}))
+            .map(|reply| {
+                (reply["device_id"].as_str() == Some(device))
+                    .then(|| reply["installation_epoch"].as_i64())
+                    .flatten()
+            })
+    };
+    let confirmed = |proof: &str, epoch: Option<i64>| {
+        let epoch = epoch.ok_or("installation enrollment could not be verified")?;
+        spool
+            .accept(device, proof)
+            .map_err(|_| "installation proof cannot be recorded")?;
+        Ok(epoch)
+    };
+    let proof = spool
+        .proof()
+        .map_err(|_| "installation proof is unreadable")?;
+    match ask(&proof) {
+        Ok(epoch) => confirmed(&proof, epoch),
+        Err(Error::Status { status: 401, .. }) => {
+            // An accepted proof is never replaced: the server moved on from it on purpose.
+            if !spool.was_accepted(&proof) {
+                for folder in spool.other_folders() {
+                    let Some(theirs) = spool.at(&folder).accepted_proof(device) else {
+                        continue;
+                    };
+                    if let Ok(epoch) = ask(&theirs) {
+                        replace(&spool.installation, &theirs)
+                            .map_err(|_| "installation proof cannot be recorded")?;
+                        return confirmed(&theirs, epoch);
+                    }
+                }
+            }
+            Err(PROOF_REFUSED)
+        }
+        Err(error) => Err(request_error(error)),
+    }
 }
 
 pub(super) fn hook_pass(spool: &Spool, agent: &str, session: &str) -> io::Result<()> {

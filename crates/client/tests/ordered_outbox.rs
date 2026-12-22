@@ -2291,3 +2291,179 @@ fn doctor_names_another_state_folder_with_unsent_work() {
     std::fs::remove_dir_all(&other).unwrap();
     assert!(!doctor(owner).contains("state folder"));
 }
+
+fn drain_in(agent: &Agent, state: &str) {
+    let output = command(&agent.home)
+        .env("XDG_STATE_HOME", agent.home.join(state))
+        .env("LOCALAPPDATA", agent.home.join(state))
+        .args(["outbox", "drain"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Pointing `XDG_STATE_HOME` at another folder sends its work: it takes over the installation
+/// proof the server accepted, and an accepted proof is never replaced.
+#[test]
+fn another_state_folder_sends_with_the_proof_the_server_accepted() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-second-folder");
+    let owner = &team.owner;
+    capture(owner, "first", "enrolls the usual folder");
+    drain(owner);
+    let usual = owner.home.join("state/cairn/hook-installation");
+    let accepted = std::fs::read(&usual).unwrap();
+
+    // A folder with no proof of its own.
+    capture_in(owner, "fresh", "fresh", "from a folder with no proof");
+    drain_in(owner, "fresh");
+    assert_eq!(
+        contents(&server, "fresh"),
+        ["from a folder with no proof"],
+        "{}",
+        doctor_in(owner, "fresh")
+    );
+    let copy = owner.home.join("fresh/cairn/hook-installation");
+    assert_eq!(std::fs::read(&copy).unwrap(), accepted);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    // A folder that made its own proof, which the server never accepted.
+    std::fs::create_dir_all(owner.home.join("own/cairn")).unwrap();
+    std::fs::write(
+        owner.home.join("own/cairn/hook-installation"),
+        "\"a-proof-that-the-server-has-never-seen\"",
+    )
+    .unwrap();
+    capture_in(owner, "own", "own", "from a folder with its own proof");
+    drain_in(owner, "own");
+    assert_eq!(
+        contents(&server, "own"),
+        ["from a folder with its own proof"],
+        "{}",
+        doctor_in(owner, "own")
+    );
+    assert_eq!(std::fs::read(&usual).unwrap(), accepted);
+
+    // The web console's recovery gives the device another key. The folders the server accepted
+    // before keep theirs.
+    std::fs::create_dir_all(owner.home.join("recovered/cairn")).unwrap();
+    std::fs::write(
+        owner.home.join("recovered/cairn/hook-installation"),
+        "\"the-recovered-installation-proof\"",
+    )
+    .unwrap();
+    let device: String = server
+        .block_on(
+            sqlx::query_scalar("SELECT device_id FROM devices WHERE name = 'owner agent'")
+                .fetch_one(server.store.pool()),
+        )
+        .unwrap();
+    team.owner_web
+        .post(
+            "/cairn-memory/hook-writer/recover-installation",
+            &json!({"device_id": device, "installation_proof": "the-recovered-installation-proof"}),
+        )
+        .unwrap();
+    capture_in(owner, "recovered", "recovered", "after the recovery");
+    drain_in(owner, "recovered");
+    assert_eq!(contents(&server, "recovered"), ["after the recovery"]);
+    capture(owner, "fenced", "from the folder the recovery fenced");
+    drain(owner);
+    assert!(contents(&server, "fenced").is_empty());
+    assert_eq!(
+        std::fs::read(&usual).unwrap(),
+        accepted,
+        "an accepted proof was replaced"
+    );
+}
+
+/// Two folders, one session: the server keeps each sequence's sender, so neither folder's capture
+/// is dropped or counted as received because of the other's.
+#[test]
+fn one_session_in_two_state_folders_loses_no_capture() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-shared-session");
+    let owner = &team.owner;
+    capture(owner, "shared", "a1");
+    drain(owner);
+    capture_in(owner, "b", "shared", "b1");
+    drain_in(owner, "b");
+    assert_eq!(contents(&server, "shared"), ["a1", "b1"]);
+    // The usual folder still numbers from what it knew.
+    capture(owner, "shared", "a2");
+    drain(owner);
+    expire_backoff(owner, "shared");
+    drain(owner);
+    let stored = contents(&server, "shared");
+    let report = doctor(owner);
+    assert!(
+        stored.contains(&"a2".to_owned()) || report.contains("1 retained captures"),
+        "a2 is neither stored nor kept: {stored:?} {report}"
+    );
+}
+
+/// The key never travels with the spool and the token: a copy on another computer is refused,
+/// and doctor names the fix, which a new device token then proves.
+#[test]
+fn a_copied_spool_and_token_are_refused_and_a_new_token_sends_again() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-copied");
+    let owner = &team.owner;
+    capture(owner, "first", "enrolls this computer");
+    drain(owner);
+    capture(owner, "waiting", "not sent before the copy");
+
+    let other = temp_dir("ordered-copied-other-computer");
+    for (path, bytes) in tree(&owner.home.join("cairn"))
+        .into_iter()
+        .chain(tree(&owner.home.join("state/cairn/spool")))
+    {
+        let target = other.join(path.strip_prefix(&owner.home).unwrap());
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, bytes).unwrap();
+    }
+    // The other computer has no folder at the paths the copied record names.
+    std::fs::rename(owner.home.join("state"), owner.home.join("state-away")).unwrap();
+    let copy = Agent {
+        home: other,
+        token: owner.token.clone(),
+    };
+    drain(&copy);
+    drain(&copy);
+    assert!(contents(&server, "waiting").is_empty(), "the copy was sent");
+    let report = doctor(&copy);
+    assert!(
+        report.contains("Create a new device token in the web console"),
+        "{report}"
+    );
+
+    let token = common::device_token(&team.owner_web, "owner agent again");
+    let output = with_stdin(command(&copy.home).args(["setup", &server.url]), &token);
+    assert!(output.status.success());
+    capture(&copy, "renewed", "sent with the new token");
+    drain(&copy);
+    assert_eq!(
+        contents(&server, "renewed"),
+        ["sent with the new token"],
+        "{}",
+        doctor(&copy)
+    );
+    // What already waited belongs to the old device and stays.
+    assert!(contents(&server, "waiting").is_empty());
+    assert!(doctor(&copy).contains("retained captures"));
+}
