@@ -838,6 +838,106 @@ async fn a_replaced_device_is_taken_over_only_with_its_installation_proof() {
     app.finish().await;
 }
 
+/// A brief alone makes the session row. Where that row shows no capture ever arrived, an earlier
+/// send of a capture cannot have; with any sign of one it stays held.
+#[tokio::test]
+async fn a_capture_for_a_session_that_only_got_a_brief_is_applied() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let older = app.device(&web, "older").await;
+    app.post(
+        "hook-writer/enroll",
+        json!({"installation_proof": PROOF}),
+        &device,
+    )
+    .await;
+    let project = app.project(&device, "example.test/demo/brief").await;
+    let person: String = sqlx::query_scalar("SELECT person_id FROM accounts")
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap();
+    let work = json!({"repository": "example.test/demo/brief", "branch": "main",
+        "worktree": "/work/brief", "commit": "0123abc", "recent_files": ["src/a.rs"]});
+    let mut automated = work.clone();
+    automated["origin"] = json!("automation");
+    // The row as each release wrote it: 0.1.19 knew no project on a brief.
+    let insert = async |session: &str, project: Option<&str>, context: &Value| {
+        sqlx::query(
+            "INSERT INTO sessions (person_id, session_id, project_id, context, pending_since, device_id)
+             VALUES ($1, $2, $3, $4, NULL, NULL)",
+        )
+        .bind(&person)
+        .bind(session)
+        .bind(project)
+        .bind(context)
+        .execute(app.db.store.pool())
+        .await
+        .unwrap();
+    };
+    for (session, project, context) in [
+        ("brief-0119", None, &work),
+        ("brief-0120", Some(project.as_str()), &work),
+        ("brief-0121", Some(project.as_str()), &automated),
+    ] {
+        insert(session, project, context).await;
+        let epoch = claim(&app, &device, session).await;
+        let events = [format!("{session}-one"), format!("{session}-two")];
+        for (sequence, event) in (1..).zip(&events) {
+            let answer = resend(
+                &app,
+                &device,
+                session,
+                &epoch,
+                capture(sequence, session, event),
+            )
+            .await;
+            assert_eq!(
+                answer["outcomes"][0]["result"], "captured",
+                "{session}: {answer}"
+            );
+        }
+        assert_eq!(observations(&app, session).await, events);
+    }
+
+    // A capture with no project leaves the key with a null: it arrived all the same.
+    insert("no-project", None, &json!({"capture_project_id": null})).await;
+    // Rows from before the key: each other sign of a capture holds them.
+    insert("pending", None, &work).await;
+    insert("distilled", None, &work).await;
+    app.post(
+        "observe",
+        input("observed", "observed-kept", "kept"),
+        &older,
+    )
+    .await;
+    for change in [
+        "SET pending_since = now() WHERE session_id = 'pending'",
+        "SET distilled_at = now() WHERE session_id = 'distilled'",
+        "SET pending_since = NULL, context = context - 'capture_project_id' WHERE session_id = 'observed'",
+    ] {
+        let done = sqlx::query(&format!("UPDATE sessions {change}"))
+            .execute(app.db.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1, "{change}");
+    }
+    // And a session whose capture did arrive.
+    app.post("observe", input("got-one", "got-one-kept", "kept"), &older)
+        .await;
+    for session in ["no-project", "pending", "distilled", "observed", "got-one"] {
+        let epoch = claim(&app, &device, session).await;
+        let event = format!("{session}-old");
+        let answer = resend(&app, &device, session, &epoch, capture(1, session, &event)).await;
+        assert_eq!(
+            answer["blocked"]["reason"], "uncertain",
+            "{session}: {answer}"
+        );
+        assert_eq!(answer["committed_through"], 0);
+    }
+    app.finish().await;
+}
+
 async fn claim_status(app: &App, token: &str, session: &str) -> u16 {
     app.send(
         "POST",

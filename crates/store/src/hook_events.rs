@@ -574,8 +574,11 @@ pub struct Entry<'a> {
 
 /// Whether a capture sent once before still is here (`true`) or cannot have arrived (`false`);
 /// the error is why neither can be said. A capture and its session row are written together and
-/// rows are never deleted, so without a row none of the session's earlier sends arrived. A receipt
-/// that found none speaks for the rest: each was sent before this writer took the session.
+/// rows are never deleted, so without a row none of the session's earlier sends arrived. A row
+/// also says so when nothing on it is a capture's: every capture since 0.1.9 leaves the
+/// `capture_project_id` key, even with no project, and older ones leave a pending or distilled
+/// mark or an observation. A receipt that found none speaks for the rest: each was sent before this
+/// writer took the session.
 async fn prior_send(
     conn: &mut PgConnection,
     person: &str,
@@ -595,7 +598,13 @@ async fn prior_send(
     let never = !has_row
         || sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM hook_receipts
-              WHERE person_id = $1 AND session_id = $2 AND outcome ? 'session_absent')",
+              WHERE person_id = $1 AND session_id = $2 AND outcome ? 'session_absent')
+             OR EXISTS (SELECT 1 FROM sessions s
+              WHERE s.person_id = $1 AND s.session_id = $2
+                AND NOT s.context ? 'capture_project_id'
+                AND s.pending_since IS NULL AND s.distilled_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM observations o
+                  WHERE o.person_id = s.person_id AND o.session_id = s.session_id))",
         )
         .bind(person)
         .bind(session)

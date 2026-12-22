@@ -2159,41 +2159,50 @@ fn a_server_without_the_operation_keeps_a_queued_capture_held() {
 
 #[test]
 fn a_capture_that_failed_on_an_older_server_is_sent_after_the_upgrade() {
-    let Some(server) = Server::start() else {
-        return;
-    };
-    let team = common::team(&server.url, "ordered-resend-old-wire");
-    let owner = &team.owner;
-    let rule = |suffix, status| common::Rule {
-        suffix,
-        status,
-        after_commit: false,
-        min_entries: 0,
-        needle: None,
-        times: 1,
-    };
-    // One pass sees an older server, which fails the brief and the capture without storing
-    // either. The client cannot know that: a 500 after the bytes were sent proves nothing.
-    server.tap.rules.lock().unwrap().extend([
-        rule("/hook-writer/discover", 404),
-        rule("/session/brief", 500),
-        rule("/observe", 500),
-    ]);
-    capture(owner, "s", "sent before the upgrade");
-    drain(owner);
-    expire_backoff(owner, "s");
-    // The drainer's next pass finds the upgraded server before the session is used again. A
-    // brief sent first would create the session row and leave the capture held.
-    drain(owner);
-    capture(owner, "s", "typed after the upgrade");
-    drain(owner);
-    drain(owner);
-    assert_eq!(
-        contents(&server, "s"),
-        ["sent before the upgrade", "typed after the upgrade"],
-        "{}",
-        doctor(owner)
-    );
+    // With no brief the server has no record of the session; with one, a record that shows no
+    // capture ever arrived.
+    for brief_fails in [true, false] {
+        let Some(server) = Server::start() else {
+            return;
+        };
+        let team = common::team(
+            &server.url,
+            &format!("ordered-resend-old-wire-{brief_fails}"),
+        );
+        let owner = &team.owner;
+        let rule = |suffix, status| common::Rule {
+            suffix,
+            status,
+            after_commit: false,
+            min_entries: 0,
+            needle: None,
+            times: 1,
+        };
+        // One pass sees an older server, which fails the capture without storing it. The client
+        // cannot know that: a 500 after the bytes were sent proves nothing.
+        server
+            .tap
+            .rules
+            .lock()
+            .unwrap()
+            .extend([rule("/hook-writer/discover", 404), rule("/observe", 500)]);
+        if brief_fails {
+            server.inject(rule("/session/brief", 500));
+        }
+        capture(owner, "s", "sent before the upgrade");
+        drain(owner);
+        expire_backoff(owner, "s");
+        drain(owner);
+        capture(owner, "s", "typed after the upgrade");
+        drain(owner);
+        drain(owner);
+        assert_eq!(
+            contents(&server, "s"),
+            ["sent before the upgrade", "typed after the upgrade"],
+            "{}",
+            doctor(owner)
+        );
+    }
 }
 
 /// A capture by a launcher whose `XDG_STATE_HOME` is `state` below the agent's home. Nothing is
