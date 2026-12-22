@@ -466,6 +466,30 @@ impl Spool {
         }
     }
 
+    /// Whether a drainer was started in the last 15 seconds: hooks then start no other one.
+    fn woken_recently(&self) -> bool {
+        optional::<u64>(&self.dir.join("last-wake"))
+            .ok()
+            .flatten()
+            .is_some_and(|at| now().saturating_sub(at) < 15)
+    }
+
+    /// Whether some journal may hold a frame no pass has read: every append marks its journal.
+    fn has_unread(&self) -> bool {
+        fs::read_dir(self.dir.join("unread")).is_ok_and(|mut marks| marks.next().is_some())
+    }
+
+    /// Nothing for a drainer to do: nothing waits, nothing is held and no cutover is pending.
+    fn idle(&self) -> io::Result<bool> {
+        let depth = self.snapshot();
+        let cutover = optional::<Option<String>>(&self.dir.join("cutover-hold"))?.flatten();
+        // A retained fragment is evidence to keep, not work: nothing ever changes it.
+        Ok(depth.exact
+            && depth.pending == 0
+            && depth.held.iter().all(|line| line.ends_with(SHORT_WRITE))
+            && cutover.is_none())
+    }
+
     pub fn drain_hook(&self, agent: &str, session: &str) {
         self.try_publish(session);
         if super::budget::network(Duration::from_secs(2)) >= Duration::from_millis(300) {
@@ -634,8 +658,8 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
     let config = Config::load()?;
     let spool = Spool::open(&config).map_err(spool_error)?;
     create_tree(&spool.dir).map_err(spool_error)?;
-    let Some(_schedule) = journal::lock(&spool.dir.join("schedule.lock")).map_err(spool_error)?
-    else {
+    let lock_path = spool.dir.join("schedule.lock");
+    let Some(mut schedule) = journal::lock(&lock_path).map_err(spool_error)? else {
         return Ok(());
     };
     // This process stays the binary it started as. Once an update replaced or removed it, it
@@ -655,17 +679,24 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
             }
             let spool = Spool::open(&config).map_err(spool_error)?;
             let _ = sender::pass(&spool);
-            let depth = spool.snapshot();
-            let cutover = optional::<Option<String>>(&spool.dir.join("cutover-hold"))
-                .map_err(spool_error)?
-                .flatten();
-            // A retained fragment is evidence to keep, not work: nothing ever changes it.
-            if depth.exact
-                && depth.pending == 0
-                && depth.held.iter().all(|line| line.ends_with(SHORT_WRITE))
-                && cutover.is_none()
-            {
-                break;
+            if spool.idle().map_err(spool_error)? {
+                // A hook that saved work this soon after a wake-up started no drainer: watch for
+                // it here. The watch is local, so the server is asked again only for work.
+                while spool.woken_recently()
+                    && (!spool.has_unread() || spool.idle().map_err(spool_error)?)
+                {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                // Released before the last look: a hook that wakes from here on gets the lock.
+                drop(schedule);
+                if spool.idle().map_err(spool_error)? {
+                    break;
+                }
+                let Some(again) = journal::lock(&lock_path).map_err(spool_error)? else {
+                    break;
+                };
+                schedule = again;
+                continue;
             }
         }
         std::thread::sleep(pause);
@@ -692,24 +723,21 @@ impl Spool {
         let Some(config) = self.config.path() else {
             return;
         };
-        if create_tree(&self.dir).is_err() {
+        // Read before the lock: this hook's work is saved, so a drainer still inside the window
+        // sees it, even while another hook holds the lock.
+        if self.woken_recently() || create_tree(&self.dir).is_err() {
             return;
         }
         let Ok(Some(_guard)) = journal::lock(&self.dir.join("wake.lock")) else {
             return;
         };
-        let wake = self.dir.join("last-wake");
-        if optional::<u64>(&wake)
-            .ok()
-            .flatten()
-            .is_some_and(|at| now().saturating_sub(at) < 15)
-        {
+        if self.woken_recently() {
             return;
         }
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
-        if replace(&wake, &now()).is_ok() {
+        if replace(&self.dir.join("last-wake"), &now()).is_ok() {
             let mut child = std::process::Command::new(exe);
             #[cfg(unix)]
             std::os::unix::process::CommandExt::process_group(&mut child, 0);

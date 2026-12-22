@@ -2467,3 +2467,68 @@ fn a_copied_spool_and_token_are_refused_and_a_new_token_sends_again() {
     assert!(contents(&server, "waiting").is_empty());
     assert!(doctor(&copy).contains("retained captures"));
 }
+
+/// Hooks deliver by themselves on the ordered route, with no manual drain. The first hook's drainer
+/// has nothing to send; the prompt and the session end then arrive inside the 15 seconds in which
+/// no hook starts another one.
+#[cfg(unix)]
+#[test]
+fn hooks_alone_deliver_a_session_that_ends_soon_after_it_starts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-self");
+    let agent = &team.owner;
+    // The drainer checks processes; this list keeps the ones of the test machine out of it.
+    let bin = agent.home.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let ps = bin.join("ps");
+    std::fs::write(&ps, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let alone = |event: &str, prompt: &str| {
+        let mut run = command(&agent.home);
+        run.env("XDG_STATE_HOME", agent.home.join("state"))
+            .env_remove("CAIRN_TEST_OUTBOX_MANUAL")
+            .env("CAIRN_TEST_NO_DRAIN", "1")
+            .env("PATH", &path)
+            .args(["hook", event, "--agent", "claude"]);
+        let payload = json!({"session_id": "short", "cwd": agent.home, "prompt": prompt});
+        assert!(with_stdin(&mut run, &payload.to_string()).status.success());
+    };
+    let count = |query: &str| -> i64 {
+        server
+            .block_on(sqlx::query_scalar(query).fetch_one(server.store.pool()))
+            .unwrap()
+    };
+    alone("SessionStart", "");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    alone("UserPromptSubmit", "sent without a manual drain");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    alone("SessionEnd", "");
+    let ended = "SELECT count(*) FROM sessions WHERE session_id = 'short' AND ended_at IS NOT NULL";
+    let started = std::time::Instant::now();
+    while count(ended) == 0 {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(40),
+            "the session end never left this computer: {}",
+            doctor(agent)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(
+        count("SELECT count(*) FROM observations WHERE session_id = 'short'"),
+        1
+    );
+    // The drainer holds this lock until it exits; the fixture's folder is removed after that.
+    let spool = std::fs::read_dir(agent.home.join("state/cairn/spool"))
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    let schedule = std::fs::File::open(spool.join("schedule.lock")).unwrap();
+    schedule.lock().unwrap();
+}
