@@ -186,7 +186,10 @@ fn next(bytes: &[u8], offset: u64, frozen: bool) -> io::Result<Next> {
     if !frozen && boundary.is_none() {
         return Ok(Next::End);
     }
+    // Only the last start can still be a write in progress: with another one after it, the next
+    // write is torn too, and its turn comes after this one.
     if let Some(boundary) = boundary
+        && !bytes[boundary + 1..].contains(&START)
         && frame(&bytes[boundary..], offset + boundary as u64)?.is_none()
     {
         return Ok(Next::End);

@@ -265,6 +265,32 @@ fn delivered_bytes_do_not_warn_about_a_backlog() {
 }
 
 #[test]
+fn two_torn_writes_in_a_row_do_not_hide_the_write_after_them() {
+    let journal = test_journal();
+    journal.append(&capture("torn")).unwrap();
+    let state = journal.checkpoint().unwrap();
+    let log = journal.log(&state.incarnation);
+    let whole = fs::read(&log).unwrap();
+    let start = usize::try_from(state.offset).unwrap();
+    // One write stopped inside its frame header, the next inside its body.
+    let mut bytes = whole[..start].to_vec();
+    bytes.extend(&whole[start..start + 30]);
+    bytes.extend(&whole[start..whole.len() - 20]);
+    fs::write(&log, bytes).unwrap();
+    journal.append(&capture("whole")).unwrap();
+    let mut read = Vec::new();
+    journal
+        .scan(&state, |frame| {
+            if let Record::Admission(admission) = &frame.record {
+                read.push(admission.id.clone());
+            }
+        })
+        .unwrap();
+    assert_eq!(read, ["whole"]);
+    fs::remove_dir_all(journal.dir.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn doctor_reports_unreadable_journal_evidence_and_an_incomplete_count() {
     let spool = test_spool();
     admit_captures(&spool, "readable", 2);
