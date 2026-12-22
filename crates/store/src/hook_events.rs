@@ -228,6 +228,21 @@ async fn require_project(
     Ok(())
 }
 
+async fn check_session_scope(
+    conn: &mut PgConnection,
+    person: &str,
+    existing: Option<&Scope>,
+    work: &WorkContext,
+) -> Result<()> {
+    if let Some(existing) = existing {
+        if !existing.matches_chat(work.chat.as_ref()) {
+            return Err(denied());
+        }
+        require_project(conn, person, existing.project_id.as_deref()).await?;
+    }
+    Ok(())
+}
+
 async fn check_scope(
     conn: &mut PgConnection,
     person: &str,
@@ -235,12 +250,7 @@ async fn check_scope(
     work: &WorkContext,
     allow_project_change: bool,
 ) -> Result<Option<String>> {
-    if let Some(existing) = existing {
-        if !existing.matches_chat(work.chat.as_ref()) {
-            return Err(denied());
-        }
-        require_project(conn, person, existing.project_id.as_deref()).await?;
-    }
+    check_session_scope(conn, person, existing, work).await?;
     let project = resolve_project_on(&mut *conn, person, work)
         .await?
         .project_id;
@@ -251,6 +261,24 @@ async fn check_scope(
         return Err(denied());
     }
     Ok(project)
+}
+
+async fn resolve_incoming_project(
+    conn: &mut PgConnection,
+    person: &str,
+    work: &WorkContext,
+    capture: bool,
+) -> Result<std::result::Result<Option<String>, &'static str>> {
+    match resolve_project_on(&mut *conn, person, work).await {
+        Ok(resolved) if !capture && work.project_id.is_some() && resolved.project_id.is_none() => {
+            Ok(Err("scope_denied"))
+        }
+        Ok(resolved) => Ok(Ok(resolved.project_id)),
+        Err(StoreError::Forbidden(_) | StoreError::NotFound(_) | StoreError::Validation(_)) => {
+            Ok(Err("scope_denied"))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) async fn lock_legacy(
@@ -500,24 +528,17 @@ impl Store {
             },
         };
         let capture = matches!(event, HookEvent::Capture(..));
-        let resolution =
-            check_scope(&mut tx, writer.person, session_scope.as_ref(), &work, true).await;
-        let project = match resolution {
-            Ok(None) if !capture && work.project_id.is_some() => {
-                return Ok(Applied {
+        if let Err(error) =
+            check_session_scope(&mut tx, writer.person, session_scope.as_ref(), &work).await
+        {
+            return match error {
+                StoreError::Forbidden(_) => Ok(Applied {
                     blocked: Some("scope_denied"),
                     ..Applied::default()
-                });
-            }
-            Ok(project) => project,
-            Err(StoreError::Forbidden(_) | StoreError::NotFound(_) | StoreError::Validation(_)) => {
-                return Ok(Applied {
-                    blocked: Some("scope_denied"),
-                    ..Applied::default()
-                });
-            }
-            Err(error) => return Err(error),
-        };
+                }),
+                error => Err(error),
+            };
+        }
         let blocked = |reason| Applied {
             blocked: Some(reason),
             committed_through: Some(stream.committed_through),
@@ -551,10 +572,27 @@ impl Store {
                         blocked: None,
                     });
                 }
+                return Ok(blocked("identity_conflict"));
+            }
+            if let Err(reason) =
+                resolve_incoming_project(&mut tx, writer.person, &work, capture).await?
+            {
+                return Ok(Applied {
+                    blocked: Some(reason),
+                    ..Applied::default()
+                });
             }
             return Ok(blocked("identity_conflict"));
         }
         if stream.committed_through.checked_add(1) != Some(entry.sequence) {
+            if let Err(reason) =
+                resolve_incoming_project(&mut tx, writer.person, &work, capture).await?
+            {
+                return Ok(Applied {
+                    blocked: Some(reason),
+                    ..Applied::default()
+                });
+            }
             return Ok(blocked("sequence_gap"));
         }
         let transport_used = sqlx::query_scalar::<_, bool>(
@@ -564,9 +602,19 @@ impl Store {
             return Ok(blocked("identity_conflict"));
         }
         let mut close_id = None;
-        let mut receipt_project = project;
+        let mut receipt_project;
         let mut result = match event {
             HookEvent::Capture(input, chain) => {
+                receipt_project =
+                    match resolve_incoming_project(&mut tx, writer.person, &work, true).await? {
+                        Ok(project) => project,
+                        Err(reason) => {
+                            return Ok(Applied {
+                                blocked: Some(reason),
+                                ..Applied::default()
+                            });
+                        }
+                    };
                 let (capture, attachment) = match capture_in_tx(
                     &mut tx,
                     writer.person,
@@ -633,8 +681,20 @@ impl Store {
                     if digest != entry.digest {
                         return Ok(blocked("identity_conflict"));
                     }
+                    receipt_project = project;
                     json!({"result": "no_op", "generation": old["generation"]})
                 } else {
+                    receipt_project =
+                        match resolve_incoming_project(&mut tx, writer.person, &work, false).await?
+                        {
+                            Ok(project) => project,
+                            Err(reason) => {
+                                return Ok(Applied {
+                                    blocked: Some(reason),
+                                    ..Applied::default()
+                                });
+                            }
+                        };
                     let result = match apply_close(
                         &mut tx,
                         writer,

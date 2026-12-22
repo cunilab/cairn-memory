@@ -998,3 +998,208 @@ async fn legacy_end_after_sweep_prevents_a_second_explicit_close() {
 
     app.finish().await;
 }
+
+#[tokio::test]
+async fn chat_project_retry_and_repeated_close_survive_rename_and_ambiguity() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let pool = app.db.store.pool();
+    let project_a = app
+        .post(
+            "projects/init",
+            json!({"name": "Alpha", "repository": "github.com/example/alpha"}),
+            &device,
+        )
+        .await["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let session = "hchat_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let chat = json!({
+        "platform": "matrix", "kind": "group",
+        "chat_id_hash": "a".repeat(64), "thread_id_hash": "b".repeat(64)
+    });
+    app.post(
+        "hook-writer/enroll",
+        json!({"installation_proof": PROOF}),
+        &device,
+    )
+    .await;
+    let epoch = app
+        .post(
+            "hook-writer/claim",
+            json!({
+                "session_id": session, "installation_proof": PROOF,
+                "context": {"chat": chat, "project_id": "Alpha"}
+            }),
+            &device,
+        )
+        .await["writer_epoch"]
+        .clone();
+
+    let mut first = capture(1, session, "chat-cap");
+    first["entry"]["body"]["context"] = json!({"chat": chat, "project_id": "Alpha"});
+    let close_body = |sequence, transport| {
+        entry(
+            sequence,
+            transport,
+            "close",
+            json!({
+                "session_id": session, "generation": 1, "close_id": "chat-close-1",
+                "chat": chat, "project_id": "Alpha"
+            }),
+        )
+    };
+    let original = apply(
+        &app,
+        &device,
+        session,
+        &epoch,
+        vec![first.clone(), close_body(2, "chat-close-t1")],
+    )
+    .await;
+    assert_eq!(original["committed_through"], 2, "{original}");
+
+    // Hold a DB barrier while renaming the project so the retry definitely runs after the rename.
+    let mut rename_tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM sessions WHERE session_id = $1 FOR UPDATE")
+        .bind(session)
+        .execute(&mut *rename_tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE projects SET name = 'Alpha Renamed' WHERE project_id = $1")
+        .bind(&project_a)
+        .execute(&mut *rename_tx)
+        .await
+        .unwrap();
+    let txid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+        .fetch_one(&mut *rename_tx)
+        .await
+        .unwrap();
+
+    let retry_fut = apply(&app, &device, session, &epoch, vec![first.clone()]);
+    let barrier = async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM pg_locks
+                          WHERE locktype = 'transactionid'
+                            AND NOT granted
+                            AND transactionid::text = $1
+                     )",
+                )
+                .bind(&txid)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("retry did not wait behind rename transaction");
+        rename_tx.commit().await.unwrap();
+    };
+    let (retry, ()) = tokio::join!(retry_fut, barrier);
+    assert_eq!(retry["committed_through"], 2, "{retry}");
+    assert_eq!(retry["outcomes"], json!([original["outcomes"][0]]), "{retry}");
+
+    // A changed body on the committed sequence conflicts on digest instead of alias resolution.
+    let mut tampered = first.clone();
+    tampered["entry"]["body"]["content"] = json!("tampered");
+    let conflict = apply(&app, &device, session, &epoch, vec![tampered]).await;
+    assert_eq!(conflict["blocked"]["reason"], "identity_conflict", "{conflict}");
+
+    // Exact retry of close and repeated close_id both succeed without re-resolving the alias.
+    let close_retry = apply(
+        &app,
+        &device,
+        session,
+        &epoch,
+        vec![close_body(2, "chat-close-t1")],
+    )
+    .await;
+    assert_eq!(
+        close_retry["outcomes"],
+        json!([original["outcomes"][1]]),
+        "{close_retry}"
+    );
+    let repeated_after_rename = apply(
+        &app,
+        &device,
+        session,
+        &epoch,
+        vec![close_body(3, "chat-close-t2")],
+    )
+    .await;
+    assert_eq!(
+        repeated_after_rename["outcomes"][0]["result"], "no_op",
+        "{repeated_after_rename}"
+    );
+    assert_eq!(repeated_after_rename["committed_through"], 3);
+
+    // Ambiguous name: create a second member project called Alpha and rename the original back.
+    app.post(
+        "projects/init",
+        json!({"name": "Alpha", "repository": "github.com/example/alpha-two"}),
+        &device,
+    )
+    .await;
+    sqlx::query("UPDATE projects SET name = 'Alpha' WHERE project_id = $1")
+        .bind(&project_a)
+        .execute(pool)
+        .await
+        .unwrap();
+    let retry_ambig = apply(&app, &device, session, &epoch, vec![first.clone()]).await;
+    assert_eq!(
+        retry_ambig["outcomes"],
+        json!([original["outcomes"][0]]),
+        "{retry_ambig}"
+    );
+    let repeated_ambig = apply(
+        &app,
+        &device,
+        session,
+        &epoch,
+        vec![close_body(4, "chat-close-t3")],
+    )
+    .await;
+    assert_eq!(
+        repeated_ambig["outcomes"][0]["result"], "no_op",
+        "{repeated_ambig}"
+    );
+
+    // Mismatched thread on retry is still refused.
+    let mut wrong_thread = first.clone();
+    wrong_thread["entry"]["body"]["context"]["chat"]["thread_id_hash"] = json!("c".repeat(64));
+    assert_eq!(
+        apply(&app, &device, session, &epoch, vec![wrong_thread]).await["blocked"]["reason"],
+        "scope_denied"
+    );
+
+    // Removing membership in the original project refuses both exact retry and repeated close_id.
+    sqlx::query("DELETE FROM project_members WHERE project_id = $1")
+        .bind(&project_a)
+        .execute(pool)
+        .await
+        .unwrap();
+    let denied_retry = apply(&app, &device, session, &epoch, vec![first]).await;
+    assert_eq!(denied_retry["blocked"]["reason"], "scope_denied", "{denied_retry}");
+    assert_eq!(denied_retry["outcomes"], json!([]));
+    let denied_repeat = apply(
+        &app,
+        &device,
+        session,
+        &epoch,
+        vec![close_body(5, "chat-close-t4")],
+    )
+    .await;
+    assert_eq!(denied_repeat["blocked"]["reason"], "scope_denied", "{denied_repeat}");
+    assert_eq!(denied_repeat["outcomes"], json!([]));
+
+    app.finish().await;
+}
