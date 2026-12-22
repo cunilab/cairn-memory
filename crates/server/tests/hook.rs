@@ -72,10 +72,32 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Req>>, brief: &Mutex<S
     }
     let head = String::from_utf8_lossy(&buffer[..head_end]);
     let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
-    let body = serde_json::from_slice(&buffer[head_end..]).unwrap_or(Value::Null);
+    let body: Value = serde_json::from_slice(&buffer[head_end..]).unwrap_or(Value::Null);
+    // The drainer first proves a confirmed older server; those requests are not captures.
+    let control = if path.ends_with("/hook-writer/discover") {
+        Some((404, "{}".to_owned()))
+    } else if path.ends_with("/health") {
+        let version = env!("CARGO_PKG_VERSION");
+        Some((
+            200,
+            json!({"service": "cairn-server", "version": version}).to_string(),
+        ))
+    } else if path.ends_with("/auth/me") {
+        Some((200, json!({"person_id": "fixture-owner"}).to_string()))
+    } else {
+        None
+    };
+    if let Some((status, body)) = control {
+        let reply = format!(
+            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(reply.as_bytes());
+        return;
+    }
     log.lock().unwrap().push(Req {
         path: path.clone(),
-        body,
+        body: body.clone(),
     });
     let body = if path.ends_with("/checkpoint") {
         r#"{"status":"stored"}"#.to_owned()
@@ -83,9 +105,13 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Req>>, brief: &Mutex<S
         r#"{"notes":[]}"#.to_owned()
     } else if path.ends_with("/brief") {
         brief.lock().unwrap().clone()
+    } else if path.ends_with("/session/end") {
+        r#"{"status":"queued"}"#.to_owned()
     } else {
-        r#"{"accepted":true,"duplicate":false,"event_id":"e","project_attachment":{"status":"personal"}}"#
-            .to_owned()
+        // The drainer accepts a capture only when its own event ID comes back.
+        json!({"accepted": true, "duplicate": false, "event_id": body["event_id"],
+               "project_attachment": {"status": "personal"}})
+        .to_string()
     };
     let reply = format!(
         "HTTP/1.1 200 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
