@@ -246,6 +246,8 @@ fn decode(session: &str, frozen: &RawValue) -> Option<HookEvent> {
             let chain = body.as_object_mut()?.remove("callback_chain");
             let chain = match chain {
                 Some(Value::String(id)) if opaque(&id) => Some(id),
+                // A capture an older release queued belongs to no chain.
+                Some(Value::String(id)) if id.is_empty() => None,
                 None => None,
                 _ => return None,
             };
@@ -268,6 +270,29 @@ pub async fn apply(
     caller: DeviceCaller,
     headers: HeaderMap,
     HookJson(body): HookJson<Batch>,
+) -> ApiResult<Value> {
+    frame(state, caller, headers, body, false).await
+}
+
+/// One capture an older writer may already have sent, see [`Entry::unproven`].
+pub async fn apply_legacy(
+    State(state): State<AppState>,
+    caller: DeviceCaller,
+    headers: HeaderMap,
+    HookJson(body): HookJson<Batch>,
+) -> ApiResult<Value> {
+    if body.entries.len() != 1 {
+        return Err(ApiError::invalid("invalid ordered hook frame"));
+    }
+    frame(state, caller, headers, body, true).await
+}
+
+async fn frame(
+    state: AppState,
+    caller: DeviceCaller,
+    headers: HeaderMap,
+    body: Batch,
+    unproven: bool,
 ) -> ApiResult<Value> {
     push_session_id(Some(&body.session_id))?;
     let proof = proof(&body.installation_proof)?;
@@ -302,7 +327,9 @@ pub async fn apply(
                     sequence: wire.sequence,
                     transport_id: &wire.transport_id,
                     digest: &digest,
-                    event: decode(&body.session_id, &wire.entry),
+                    event: decode(&body.session_id, &wire.entry)
+                        .filter(|event| !unproven || matches!(event, HookEvent::Capture(..))),
+                    unproven,
                 },
             )
             .await

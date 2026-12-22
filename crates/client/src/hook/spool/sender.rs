@@ -16,6 +16,7 @@ const DISCOVER: &str = "/cairn-memory/hook-writer/discover";
 const CLAIM: &str = "/cairn-memory/hook-writer/claim";
 const ENROLL: &str = "/cairn-memory/hook-writer/enroll";
 const EVENTS: &str = "/cairn-memory/hook-events";
+const APPLY_LEGACY: &str = "/cairn-memory/hook-events/apply-legacy";
 const CACHE_SECONDS: u64 = 60;
 
 fn request_error(error: Error) -> &'static str {
@@ -543,6 +544,8 @@ fn drain(
             journal.save(&state)?;
         }
     }
+    // Set once the server turns out to lack the operation for a capture sent before.
+    let mut unsupported = false;
     for _ in 0..if hook { 1 } else { 20 } {
         let Some(meta) = journal.metadata_lock()? else {
             return Ok(());
@@ -905,8 +908,13 @@ fn drain(
                 }
                 meta
             };
-            if ticket.attempted && ticket.sequence.is_none() {
-                if hook || admission.kind == Kind::Close {
+            // Sent once before and never confirmed: the server applies it only if it cannot
+            // have arrived. A server without that operation only says whether it has it.
+            if ticket.attempted && (hook || unsupported || admission.kind == Kind::Close) {
+                if hook && admission.kind == Kind::Capture {
+                    return Ok(());
+                }
+                if admission.kind == Kind::Close {
                     return hold(
                         journal,
                         &mut state,
@@ -936,10 +944,15 @@ fn drain(
                     ),
                 };
             }
-            let limit = state
-                .ceiling
-                .unwrap_or(route.max_entries)
-                .min(route.max_entries);
+            let unproven = ticket.attempted;
+            let limit = if unproven {
+                1
+            } else {
+                state
+                    .ceiling
+                    .unwrap_or(route.max_entries)
+                    .min(route.max_entries)
+            };
             let mut candidates = Vec::<(Admission, Ticket)>::new();
             let mut entries = Vec::<Value>::new();
             let mut report = json!({});
@@ -1010,7 +1023,7 @@ fn drain(
             journal.save(&state)?;
             let request = events_body(&journal.session, epoch, proof, &entries, &report);
             drop(meta);
-            let reply = client.post(EVENTS, &request);
+            let reply = client.post(if unproven { APPLY_LEGACY } else { EVENTS }, &request);
             let Some(_meta) = journal.metadata_lock()? else {
                 return Ok(());
             };
@@ -1042,7 +1055,11 @@ fn drain(
                         {
                             break;
                         }
-                        finish(journal, &mut state, admitted, mapped, outcome.clone())?;
+                        let mut outcome = outcome.clone();
+                        if unproven {
+                            outcome["reconciled"] = json!(true);
+                        }
+                        finish(journal, &mut state, admitted, mapped, outcome)?;
                         committed += 1;
                     }
                     if committed < candidates.len() {
@@ -1067,6 +1084,13 @@ fn drain(
                 }
                 Err(error) => {
                     match error {
+                        // Nothing was numbered there: ask the older way instead.
+                        Error::Status { status: 404, .. } if unproven => {
+                            unsupported = true;
+                            state.pending[0].sequence = None;
+                            journal.save(&state)?;
+                            continue;
+                        }
                         Error::Status { status: 409, .. } => state.writer_epoch = None,
                         Error::Status {
                             status: 400 | 413 | 422,
@@ -1294,6 +1318,7 @@ fn reason(reply: &Value) -> &'static str {
         }
         Some("invalid_entry") => "entry validation failed",
         Some("unresolved_close") => "server could not verify the close binding",
+        Some("uncertain") => "legacy capture outcome is uncertain",
         _ => "ordered outcome could not be verified",
     }
 }

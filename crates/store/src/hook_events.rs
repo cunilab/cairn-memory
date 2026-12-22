@@ -505,6 +505,41 @@ pub struct Entry<'a> {
     pub transport_id: &'a str,
     pub digest: &'a str,
     pub event: Option<HookEvent>,
+    /// A capture sent once before by a writer that kept no receipt, applied only when it cannot
+    /// have arrived.
+    pub unproven: bool,
+}
+
+/// Whether a capture sent once before still is here (`true`) or cannot have arrived (`false`);
+/// the error is why neither can be said. A capture and its session row are written together and
+/// rows are never deleted, so without a row none of the session's earlier sends arrived. A receipt
+/// that found none speaks for the rest: each was sent before this writer took the session.
+async fn prior_send(
+    conn: &mut PgConnection,
+    person: &str,
+    session: &str,
+    has_row: bool,
+    input: &ObservationInput,
+) -> Result<std::result::Result<bool, &'static str>> {
+    let Ok(observation) = cairn_core::capture::normalize_observation(input) else {
+        return Ok(Err("invalid_entry"));
+    };
+    match known_capture(&mut *conn, person, &observation).await {
+        Ok(false) => {}
+        Ok(true) => return Ok(Ok(true)),
+        Err(StoreError::Conflict(_)) => return Ok(Err("business_conflict")),
+        Err(error) => return Err(error),
+    }
+    let never = !has_row
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM hook_receipts
+              WHERE person_id = $1 AND session_id = $2 AND outcome ? 'session_absent')",
+        )
+        .bind(person)
+        .bind(session)
+        .fetch_one(conn)
+        .await?;
+    Ok(if never { Ok(false) } else { Err("uncertain") })
 }
 
 pub struct CloseBinding<'a> {
@@ -628,7 +663,19 @@ impl Store {
         let mut callback_chain = None;
         let mut receipt_project;
         let mut result = match event {
-            HookEvent::Capture(input, chain) => {
+            HookEvent::Capture(input, chain) => 'capture: {
+                if entry.unproven {
+                    let has_row = session_scope.is_some();
+                    match prior_send(&mut tx, writer.person, session, has_row, &input).await? {
+                        Ok(false) => {}
+                        // Still here: settled without touching the session.
+                        Ok(true) => {
+                            receipt_project = session_scope.and_then(|row| row.project_id);
+                            break 'capture json!({"result": "duplicate", "generation": null});
+                        }
+                        Err(reason) => return Ok(blocked(reason)),
+                    }
+                }
                 receipt_project =
                     match resolve_incoming_project(&mut tx, writer.person, &work, true).await? {
                         Ok(project) => project,
@@ -676,12 +723,16 @@ impl Store {
                     callback_chain = chain;
                     actual.map(|row| row.run_generation)
                 };
-                json!({
+                let mut result = json!({
                     "result": if capture.duplicate { "duplicate" } else { "captured" },
                     "generation": generation, "event_id": capture.event_id,
                     "project_attachment": {"status": if attachment.by_repository { "attached_by_repository" }
                         else if attachment.project_id.is_some() { "attached" } else { "personal" }}
-                })
+                });
+                if entry.unproven {
+                    result["session_absent"] = json!(true);
+                }
+                result
             }
             HookEvent::Close(close) => {
                 let prior: Option<(String, Value, Option<String>)> = sqlx::query_as(

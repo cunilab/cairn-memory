@@ -138,6 +138,10 @@ pub fn router() -> Router<AppState> {
             post(hook_events::reconcile),
         )
         .route(
+            "/cairn-memory/hook-events/apply-legacy",
+            post(hook_events::apply_legacy).layer(DefaultBodyLimit::max(hook_events::MAX_BYTES)),
+        )
+        .route(
             "/cairn-memory/hook-writer/discover",
             post(hook_events::discover),
         )

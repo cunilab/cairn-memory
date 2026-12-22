@@ -457,7 +457,7 @@ fn a_paused_short_writer_retries_at_the_tail_after_close_and_suffix() {
 }
 
 #[test]
-fn legacy_import_reconciles_a_retained_capture_and_holds_an_unknown_attempt() {
+fn legacy_import_sends_what_never_arrived_and_holds_what_may_have() {
     use sha2::{Digest, Sha256};
 
     let Some(server) = Server::start() else {
@@ -484,7 +484,19 @@ fn legacy_import_reconciles_a_retained_capture_and_holds_an_unknown_attempt() {
         "queued"
     );
     let unknown = json!({
-        "session_id":"legacy-unknown", "event_id":"possibly-dispatched",
+        "session_id":"legacy-unknown", "event_id":"never-arrived",
+        "kind":"prompt", "content":"legacy capture the server never saw"
+    });
+    // The server has this session, so its missing capture may be one that was cleaned up.
+    device
+        .post(
+            "/cairn-memory/observe",
+            &json!({"session_id":"legacy-uncertain", "event_id":"other", "kind":"prompt",
+                    "content":"the capture the server does have"}),
+        )
+        .unwrap();
+    let uncertain = json!({
+        "session_id":"legacy-uncertain", "event_id":"possibly-dispatched",
         "kind":"prompt", "content":"unproved legacy capture"
     });
     let pending = |body: &serde_json::Value| {
@@ -501,7 +513,7 @@ fn legacy_import_reconciles_a_retained_capture_and_holds_an_unknown_attempt() {
         &source,
         json!({
             "version":3, "origin":server.url, "device":&fingerprint[..32],
-            "events":[pending(&accepted), pending(&unknown)]
+            "events":[pending(&accepted), pending(&unknown), pending(&uncertain)]
         })
         .to_string(),
     )
@@ -542,23 +554,14 @@ fn legacy_import_reconciles_a_retained_capture_and_holds_an_unknown_attempt() {
     assert_eq!(server.block_on(sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM observations WHERE session_id IN ('legacy-known','unrelated')"
     ).fetch_one(server.store.pool())).unwrap(), 2);
-    assert_eq!(
-        server
-            .block_on(
-                sqlx::query_scalar::<_, i64>(
-                    "SELECT count(*) FROM observations WHERE session_id = 'legacy-unknown'"
-                )
-                .fetch_one(server.store.pool())
-            )
-            .unwrap(),
-        0
-    );
-    let doctor = owner.run(&["doctor"]);
+    assert_eq!(count(&server, "legacy-unknown"), 1);
+    assert_eq!(count(&server, "legacy-uncertain"), 1);
+    let held = doctor(owner);
     assert!(
-        String::from_utf8_lossy(&doctor.stdout).contains("legacy capture outcome is uncertain")
+        held.contains("legacy capture outcome is uncertain") && held.contains("stay unsent"),
+        "{held}"
     );
 }
-
 #[test]
 fn a_known_token_rotation_preserves_the_capture_before_the_close() {
     let Some(server) = Server::start() else {
@@ -1362,9 +1365,9 @@ fn a_legacy_import_survives_a_crash_at_each_step_and_a_late_duplicate_source() {
         );
         assert!(server.seen("/hook-events").len() <= sent + 1, "{point}");
     }
-    // One reconciliation per retained capture: a replayed import step never admits it twice.
-    let reconciled = server.seen("/reconcile-legacy");
-    assert_eq!(reconciled.len(), points.len(), "{reconciled:?}");
+    // One send per retained capture: a replayed import step never admits it twice.
+    let sent = server.seen("/apply-legacy");
+    assert_eq!(sent.len(), points.len(), "{sent:?}");
 }
 
 /// A drain paused between the server's ack reply and its write of the acknowledged floor does not
@@ -1978,4 +1981,217 @@ fn an_ordered_send_reports_hook_health() {
         .unwrap();
     assert_eq!(classes, ["auth"]);
     assert!(!spool.join("health").join(&fingerprint[..32]).exists());
+}
+
+/// What 0.1.21 left queued: captures `(session, text, at)` in one file, session ends
+/// `(session, at)` in another.
+fn queued_by_an_older_release(
+    server: &Server,
+    owner: &Agent,
+    captures: &[(&str, &str, u64)],
+    ends: &[(&str, u64)],
+) {
+    use sha2::{Digest, Sha256};
+
+    let device = format!(
+        "{:x}",
+        Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token))
+    )[..32]
+        .to_owned();
+    let write = |name: &str, version: u8, events: Vec<serde_json::Value>| {
+        if !events.is_empty() {
+            std::fs::write(
+                owner.home.join(name),
+                json!({"version": version, "origin": server.url, "device": device,
+                       "events": events})
+                .to_string(),
+            )
+            .unwrap();
+        }
+    };
+    write(
+        "cairn/outbox.json",
+        3,
+        captures
+            .iter()
+            .map(|(session, text, at)| {
+                json!({"event_id": text, "attempts": 0, "queued_at": at,
+                       "body": {"session_id": session, "event_id": text, "kind": "prompt",
+                                "content": text}})
+            })
+            .collect(),
+    );
+    write(
+        "cairn/outbox.json.closes.json",
+        4,
+        ends.iter()
+            .map(|(session, at)| {
+                json!({"event_id": format!("end-{at}"), "attempts": 0, "queued_at": at,
+                       "body": {"session_id": session}, "path": "/cairn-memory/session/end"})
+            })
+            .collect(),
+    );
+}
+
+fn contents(server: &Server, session: &str) -> Vec<String> {
+    server
+        .block_on(
+            sqlx::query_scalar(
+                "SELECT content FROM observations WHERE session_id = $1 ORDER BY observation_order",
+            )
+            .bind(session)
+            .fetch_all(server.store.pool()),
+        )
+        .unwrap()
+}
+
+#[test]
+fn queued_captures_that_never_arrived_are_sent_in_order_then_the_end_and_new_work() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-never-arrived");
+    let owner = &team.owner;
+    let session = "offline";
+    queued_by_an_older_release(
+        &server,
+        owner,
+        &[
+            (session, "first offline", 10),
+            (session, "second offline", 20),
+        ],
+        &[(session, 30)],
+    );
+    // `cairn update` starts a drainer, which switches over before the session is used again.
+    drain(owner);
+    capture(owner, session, "typed after the upgrade");
+    drain(owner);
+    drain(owner);
+    assert_eq!(
+        contents(&server, session),
+        ["first offline", "second offline"],
+        "{}",
+        doctor(owner)
+    );
+    // The end still waits for proof that its run is over, and new work waits behind it.
+    sweep_idle(&server, session);
+    expire_backoff(owner, session);
+    drain(owner);
+    drain(owner);
+    drain(owner);
+    assert_eq!(
+        contents(&server, session),
+        ["first offline", "second offline", "typed after the upgrade"],
+        "{}",
+        doctor(owner)
+    );
+    assert!(!doctor(owner).contains("uncertain"), "{}", doctor(owner));
+}
+
+#[test]
+fn a_lost_reply_or_a_crash_does_not_send_a_queued_capture_twice() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-resend-lost");
+    let owner = &team.owner;
+    let session = "lost";
+    server.inject(common::Rule {
+        suffix: "hook-events/apply-legacy",
+        status: 500,
+        after_commit: true,
+        min_entries: 0,
+        needle: None,
+        times: 1,
+    });
+    queued_by_an_older_release(&server, owner, &[(session, "only once", 10)], &[]);
+    drain(owner);
+    assert_eq!(
+        contents(&server, session),
+        ["only once"],
+        "{}",
+        doctor(owner)
+    );
+    expire_backoff(owner, session);
+    // The receipt answers the second send, and the drainer dies before it records that.
+    let killed = drain_with_fault(owner, "ack");
+    assert_eq!(killed.status.code(), Some(86), "{killed:?}");
+    drain(owner);
+    capture(owner, session, "after it");
+    drain(owner);
+    assert_eq!(
+        contents(&server, session),
+        ["only once", "after it"],
+        "{}",
+        doctor(owner)
+    );
+}
+
+#[test]
+fn a_server_without_the_operation_keeps_a_queued_capture_held() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-resend-unsupported");
+    let owner = &team.owner;
+    let session = "older-server";
+    server.inject(common::Rule {
+        suffix: "hook-events/apply-legacy",
+        status: 404,
+        after_commit: false,
+        min_entries: 0,
+        needle: None,
+        times: 1,
+    });
+    queued_by_an_older_release(&server, owner, &[(session, "waiting", 10)], &[]);
+    drain(owner);
+    assert_eq!(count(&server, session), 0);
+    let held = doctor(owner);
+    assert!(
+        held.contains("legacy capture outcome is uncertain") && held.contains("stay unsent"),
+        "{held}"
+    );
+    // The server is updated.
+    expire_backoff(owner, session);
+    drain(owner);
+    assert_eq!(count(&server, session), 1, "{}", doctor(owner));
+}
+
+#[test]
+fn a_capture_that_failed_on_an_older_server_is_sent_after_the_upgrade() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-resend-old-wire");
+    let owner = &team.owner;
+    let rule = |suffix, status| common::Rule {
+        suffix,
+        status,
+        after_commit: false,
+        min_entries: 0,
+        needle: None,
+        times: 1,
+    };
+    // One pass sees an older server, which fails the brief and the capture without storing
+    // either. The client cannot know that: a 500 after the bytes were sent proves nothing.
+    server.tap.rules.lock().unwrap().extend([
+        rule("/hook-writer/discover", 404),
+        rule("/session/brief", 500),
+        rule("/observe", 500),
+    ]);
+    capture(owner, "s", "sent before the upgrade");
+    drain(owner);
+    expire_backoff(owner, "s");
+    // The drainer's next pass finds the upgraded server before the session is used again. A
+    // brief sent first would create the session row and leave the capture held.
+    drain(owner);
+    capture(owner, "s", "typed after the upgrade");
+    drain(owner);
+    drain(owner);
+    assert_eq!(
+        contents(&server, "s"),
+        ["sent before the upgrade", "typed after the upgrade"],
+        "{}",
+        doctor(owner)
+    );
 }

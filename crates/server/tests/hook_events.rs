@@ -1791,3 +1791,275 @@ async fn a_session_that_moves_projects_is_served_on_every_ordered_route() {
     }
     app.finish().await;
 }
+
+/// Sends one capture that an older writer may already have sent.
+async fn resend(app: &App, token: &str, session: &str, epoch: &Value, entry: Value) -> Value {
+    app.post(
+        "hook-events/apply-legacy",
+        json!({
+            "session_id": session, "writer_epoch": epoch, "installation_proof": PROOF,
+            "entries": [entry]
+        }),
+        token,
+    )
+    .await
+}
+
+async fn observations(app: &App, session: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT content FROM observations WHERE session_id = $1 ORDER BY observation_order",
+    )
+    .bind(session)
+    .fetch_all(app.db.store.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_possibly_sent_capture_is_applied_only_when_it_cannot_have_arrived() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let older = app.device(&web, "older").await;
+
+    // No session row: nothing of this session ever arrived, and that holds for the rest.
+    let epoch = writer(&app, &device, "absent").await;
+    let first = resend(&app, &device, "absent", &epoch, capture(1, "absent", "one")).await;
+    assert_eq!(first["outcomes"][0]["result"], "captured", "{first}");
+    let second = resend(&app, &device, "absent", &epoch, capture(2, "absent", "two")).await;
+    assert_eq!(second["outcomes"][0]["result"], "captured", "{second}");
+    // A reply that was lost is asked again and answered from the receipt.
+    let again = resend(&app, &device, "absent", &epoch, capture(2, "absent", "two")).await;
+    assert_eq!(again["outcomes"], second["outcomes"], "{again}");
+    assert_eq!(observations(&app, "absent").await, ["one", "two"]);
+
+    // The session is there: only a copy the server still holds can be settled.
+    app.post("observe", input("seen", "kept", "kept"), &older)
+        .await;
+    app.post("session/end", json!({"session_id": "seen"}), &older)
+        .await;
+    let epoch = claim(&app, &device, "seen").await;
+    let state = "SELECT to_jsonb(sessions)::text FROM sessions WHERE session_id = 'seen'";
+    let before: String = sqlx::query_scalar(state)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap();
+    for (sequence, event, content) in [(1, "kept", "kept"), (2, "same-content", "kept")] {
+        let mut event = capture(sequence, "seen", event);
+        event["entry"]["body"]["content"] = json!(content);
+        let answer = resend(&app, &device, "seen", &epoch, event).await;
+        assert_eq!(answer["outcomes"][0]["result"], "duplicate", "{answer}");
+    }
+    let mut other = capture(3, "seen", "kept");
+    other["transport_id"] = json!("another-send");
+    other["entry"]["body"]["content"] = json!("something else");
+    let conflict = resend(&app, &device, "seen", &epoch, other).await;
+    assert_eq!(conflict["blocked"]["reason"], "business_conflict");
+    let missing = resend(&app, &device, "seen", &epoch, capture(3, "seen", "missing")).await;
+    assert_eq!(missing["blocked"]["reason"], "uncertain", "{missing}");
+    assert_eq!(missing["committed_through"], 2);
+    assert_eq!(missing["outcomes"], json!([]));
+    let after: String = sqlx::query_scalar(state)
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(after, before, "no answer above touched the session");
+    // The unanswered capture used no sequence number.
+    let next = apply(
+        &app,
+        &device,
+        "seen",
+        &epoch,
+        vec![capture(3, "seen", "new")],
+    )
+    .await;
+    assert_eq!(next["committed_through"], 3, "{next}");
+    assert_eq!(observations(&app, "seen").await, ["kept", "new"]);
+
+    // Only one capture per request, never a close.
+    let close = entry(
+        4,
+        "close",
+        "close",
+        json!({"session_id": "seen", "close_id": "close"}),
+    );
+    let answer = resend(&app, &device, "seen", &epoch, close).await;
+    assert_eq!(answer["blocked"]["reason"], "invalid_entry", "{answer}");
+    let two = app
+        .send(
+            "POST",
+            "hook-events/apply-legacy",
+            json!({
+                "session_id": "seen", "writer_epoch": epoch, "installation_proof": PROOF,
+                "entries": [capture(4, "seen", "a"), capture(5, "seen", "b")]
+            }),
+            Some(&device),
+        )
+        .await;
+    assert_eq!(two.0, 400, "{two:?}");
+
+    // Another person's session of the same name is their own; another device has no stream.
+    let stranger = app.member(&web, "stranger").await;
+    let stranger = app.device(&stranger, "stranger").await;
+    let their = writer(&app, &stranger, "seen").await;
+    let theirs = resend(
+        &app,
+        &stranger,
+        "seen",
+        &their,
+        capture(1, "seen", "theirs"),
+    )
+    .await;
+    assert_eq!(theirs["outcomes"][0]["result"], "captured", "{theirs}");
+    app.post(
+        "hook-writer/enroll",
+        json!({"installation_proof": PROOF}),
+        &older,
+    )
+    .await;
+    let refused = app
+        .send(
+            "POST",
+            "hook-events/apply-legacy",
+            json!({
+                "session_id": "absent", "writer_epoch": 1, "installation_proof": PROOF,
+                "entries": [capture(3, "absent", "three")]
+            }),
+            Some(&older),
+        )
+        .await;
+    assert_ne!(refused.0, 200, "{refused:?}");
+    assert_eq!(observations(&app, "absent").await, ["one", "two"]);
+    app.finish().await;
+}
+
+/// What the server no longer holds it cannot rule out: cleanup removes captures, never sessions.
+#[tokio::test]
+async fn a_cleaned_up_capture_is_not_applied_again() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let older = app.device(&web, "older").await;
+    for session in ["expired", "distilled", "reopened"] {
+        app.post("observe", input(session, session, session), &older)
+            .await;
+        app.post("session/end", json!({"session_id": session}), &older)
+            .await;
+    }
+    let pool = app.db.store.pool();
+    sqlx::query("UPDATE observations SET expires_at = now() - interval '1 second' WHERE session_id = 'expired'")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE sessions SET pending_since = NULL, ended_at = now() - interval '8 days'
+          WHERE session_id IN ('distilled', 'reopened')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    app.db.store.sweep().await.unwrap();
+    app.post("observe", input("reopened", "later", "later work"), &older)
+        .await;
+    for session in ["expired", "distilled", "reopened"] {
+        let epoch = writer(&app, &device, session).await;
+        let held = observations(&app, session).await;
+        let answer = resend(&app, &device, session, &epoch, capture(1, session, session)).await;
+        assert_eq!(
+            answer["blocked"]["reason"], "uncertain",
+            "{session} {answer}"
+        );
+        assert_eq!(observations(&app, session).await, held, "{session}");
+    }
+    app.finish().await;
+}
+
+/// A write from an older release either commits before the writer takes the session, and the
+/// check sees it, or finds the session taken and is refused.
+#[tokio::test]
+async fn a_legacy_write_falls_on_one_side_of_the_writer_or_the_other() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let older = app.device(&web, "older").await;
+    app.post(
+        "hook-writer/enroll",
+        json!({"installation_proof": PROOF}),
+        &device,
+    )
+    .await;
+    let pool = app.db.store.pool();
+    sqlx::raw_sql(
+        "CREATE FUNCTION pause_inflight() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF NEW.event_id = 'in-flight' THEN PERFORM pg_advisory_xact_lock(41220010); END IF;
+           RETURN NEW;
+         END;
+         $$;
+         CREATE TRIGGER pause_inflight BEFORE INSERT ON observations
+           FOR EACH ROW EXECUTE FUNCTION pause_inflight();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut barrier = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(41220010)")
+        .execute(&mut *barrier)
+        .await
+        .unwrap();
+    let waiting = async |locks: i64| {
+        let query = "SELECT count(*) >= $1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !sqlx::query_scalar::<_, bool>(query)
+                .bind(locks)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    let legacy = app.post("observe", input("fence", "in-flight", "in-flight"), &older);
+    let claimed = async {
+        waiting(1).await;
+        claim(&app, &device, "fence").await
+    };
+    let release = async {
+        waiting(2).await;
+        barrier.commit().await.unwrap();
+    };
+    let (accepted, epoch, ()) = tokio::join!(legacy, claimed, release);
+    assert_eq!(accepted["accepted"], true, "{accepted}");
+    let answer = resend(
+        &app,
+        &device,
+        "fence",
+        &epoch,
+        capture(1, "fence", "in-flight"),
+    )
+    .await;
+    assert_eq!(answer["outcomes"][0]["result"], "duplicate", "{answer}");
+
+    // The other side: the session is taken before the old write arrives.
+    let epoch = claim(&app, &device, "taken").await;
+    let refused = app
+        .send(
+            "POST",
+            "observe",
+            input("taken", "late", "late"),
+            Some(&older),
+        )
+        .await;
+    assert_eq!(
+        (refused.0, &refused.1["code"]),
+        (401, &json!("ordered_writer_required"))
+    );
+    let answer = resend(&app, &device, "taken", &epoch, capture(1, "taken", "late")).await;
+    assert_eq!(answer["outcomes"][0]["result"], "captured", "{answer}");
+    assert_eq!(observations(&app, "taken").await, ["late"]);
+    app.finish().await;
+}
