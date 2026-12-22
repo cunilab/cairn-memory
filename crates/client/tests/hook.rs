@@ -3328,6 +3328,16 @@ fn a_send_the_old_server_denied_is_made_again_once_the_credential_works() {
 }
 
 /// The spool of this fixture's one origin.
+/// The drainer's lock, named for the token it sends with.
+fn schedule_lock(spool: &Path) -> PathBuf {
+    std::fs::read_dir(spool)
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.file_name().to_string_lossy().starts_with("schedule-"))
+        .unwrap()
+        .path()
+}
+
 fn spool_of(env: &Env) -> PathBuf {
     let spool = env.home.join("state/cairn/spool");
     std::fs::read_dir(spool)
@@ -3489,7 +3499,7 @@ fn a_hook_starts_a_drainer_that_delivers_by_itself() {
     assert!(output.status.success(), "{output:?}");
     received.recv_timeout(Duration::from_secs(60)).unwrap();
     // The drainer holds this lock until it exits; the fixture's folder is removed after that.
-    let schedule = std::fs::File::open(spool_of(&env).join("schedule.lock")).unwrap();
+    let schedule = std::fs::File::open(schedule_lock(&spool_of(&env))).unwrap();
     schedule.lock().unwrap();
 }
 

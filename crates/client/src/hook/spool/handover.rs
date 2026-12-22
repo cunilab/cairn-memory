@@ -49,6 +49,17 @@ impl Spool {
         Ok(())
     }
 
+    /// Tokens, other than this one, that a recorded config file holds: each sends its own work.
+    pub(super) fn other_tokens(&self) -> BTreeSet<String> {
+        self.recorded_configs()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|path| held(path, self.config.url()).ok().flatten())
+            .map(|config| fingerprint(&config.token))
+            .filter(|token| *token != self.fingerprint)
+            .collect()
+    }
+
     /// Every config file recorded for this server, in this state folder and the other ones.
     fn recorded_configs(&self) -> io::Result<BTreeSet<PathBuf>> {
         let mut paths = BTreeSet::new();

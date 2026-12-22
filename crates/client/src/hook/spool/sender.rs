@@ -8,6 +8,7 @@ use crate::{Client, Error};
 use cairn_core::account::ClientKind;
 use cairn_core::id::sha256_hex;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -418,6 +419,25 @@ fn admission_allowed(
     Ok(previous.is_some_and(|previous| ours(&previous.owner, route)))
 }
 
+/// Whether the session's next entry is for the drainer of another config file: saved with a token
+/// in `others`, which this device cannot send for.
+pub(super) fn theirs(
+    spool: &Spool,
+    journal: &Journal,
+    state: &Checkpoint,
+    route: &Route,
+    others: &BTreeSet<String>,
+) -> io::Result<bool> {
+    let Next::Record(frame) = journal.next_head(state, u64::MAX)? else {
+        return Ok(false);
+    };
+    let Record::Admission(admission) = &frame.record else {
+        return Ok(false);
+    };
+    Ok(others.contains(&admission.fingerprint)
+        && !admission_allowed(spool, admission, route, state)?)
+}
+
 /// Why the current token does not send what another one saved.
 fn refusal(
     spool: &Spool,
@@ -768,6 +788,10 @@ fn drain(
             }
         }
         if !admission_allowed(spool, admission, route, &state)? {
+            // Another config file's own token: its drainer sends this, so it is not held here.
+            if spool.other_tokens().contains(&admission.fingerprint) {
+                return Ok(());
+            }
             let reason = refusal(spool, admission, route, &state)?;
             return hold(journal, &mut state, &reason, false);
         }

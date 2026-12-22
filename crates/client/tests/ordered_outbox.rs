@@ -2492,22 +2492,28 @@ fn hooks_alone_deliver_new_work_while_other_work_waits() {
     deliver_with_hooks_alone("ordered-self-waiting", true);
 }
 
+/// A `PATH` whose process list is empty: the drainer checks processes, and this keeps the ones of the
+/// test machine out of it.
 #[cfg(unix)]
-fn deliver_with_hooks_alone(label: &str, waiting: bool) {
+fn empty_process_list(agent: &Agent) -> String {
     use std::os::unix::fs::PermissionsExt;
 
-    let Some(server) = Server::start() else {
-        return;
-    };
-    let team = common::team(&server.url, label);
-    let agent = &team.owner;
-    // The drainer checks processes; this list keeps the ones of the test machine out of it.
     let bin = agent.home.join("bin");
     std::fs::create_dir(&bin).unwrap();
     let ps = bin.join("ps");
     std::fs::write(&ps, "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
+}
+
+#[cfg(unix)]
+fn deliver_with_hooks_alone(label: &str, waiting: bool) {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, label);
+    let agent = &team.owner;
+    let path = empty_process_list(agent);
     let alone_in = |session: &str, event: &str, prompt: &str| {
         let mut run = command(&agent.home);
         run.env("XDG_STATE_HOME", agent.home.join("state"))
@@ -2570,7 +2576,13 @@ fn deliver_with_hooks_alone(label: &str, waiting: bool) {
         .next()
         .unwrap()
         .path();
-    let schedule = std::fs::File::open(spool.join("schedule.lock")).unwrap();
+    let lock = std::fs::read_dir(&spool)
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.file_name().to_string_lossy().starts_with("schedule-"))
+        .unwrap()
+        .path();
+    let schedule = std::fs::File::open(lock).unwrap();
     schedule.lock().unwrap();
 }
 
@@ -2911,4 +2923,92 @@ fn a_token_handover_survives_failures_on_both_sides() {
         "{}",
         doctor(owner)
     );
+}
+
+/// Whether the drainer ends by itself; it is killed otherwise.
+#[cfg(unix)]
+fn leaves(drainer: &mut std::process::Child) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(20) {
+        if let Some(status) = drainer.try_wait().unwrap() {
+            return status.success();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    drainer.kill().unwrap();
+    drainer.wait().unwrap();
+    false
+}
+
+/// Two config files with two tokens have a drainer each, and neither holds, waits for or blocks the
+/// other's work, also not work an older release queued.
+#[cfg(unix)]
+#[test]
+fn two_tokens_on_one_computer_each_send_their_own_work() {
+    use sha2::{Digest, Sha256};
+
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-two-drainers");
+    let owner = &team.owner;
+    let path = empty_process_list(owner);
+    let main = main_config(owner);
+    let second = owner.home.join("second/config.json");
+    std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+    let token = common::device_token(&team.owner_web, "owner agent too");
+    set_token(owner, &second, &server.url, &token);
+    capture_with(owner, &second, "second", "from the second");
+    let device =
+        format!("{:x}", Sha256::digest(format!("cairn-outbox-v3\0{token}")))[..32].to_owned();
+    std::fs::write(
+        owner.home.join("second/outbox.json"),
+        json!({"version": 3, "origin": server.url, "device": device, "events": [
+            {"event_id": "older", "attempts": 0, "queued_at": 10,
+             "body": {"session_id": "queued", "event_id": "older", "kind": "prompt",
+                      "content": "queued before"}}]})
+        .to_string(),
+    )
+    .unwrap();
+    server.inject(Rule {
+        suffix: "/hook-events",
+        status: 500,
+        after_commit: false,
+        min_entries: 0,
+        needle: Some("never arrives"),
+        times: 1000,
+    });
+    capture_with(owner, &main, "stuck", "never arrives");
+    let drainer = |config: &std::path::Path| {
+        command(&owner.home)
+            .env("CAIRN_CONFIG", config)
+            .env("CAIRN_TEST_OUTBOX_PAUSE_MS", "200")
+            .env("PATH", &path)
+            .args(["outbox", "drain", "--scheduled"])
+            .spawn()
+            .unwrap()
+    };
+    let mut first = drainer(&main);
+    // It is under way, with work of its own left.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let mut other = drainer(&second);
+    let sent = leaves(&mut other);
+    let report = doctor(owner);
+    assert!(
+        sent && contents(&server, "second") == ["from the second"],
+        "the second config's drainer did not send its work: {report}"
+    );
+    assert_eq!(contents(&server, "queued"), ["queued before"], "{report}");
+    assert!(!report.contains("unresolved"), "{report}");
+    // Work of the second, with no drainer of its own, does not keep the first one.
+    capture_with(owner, &second, "later", "for the second to send");
+    server.tap.rules.lock().unwrap().clear();
+    expire_backoff(owner, "stuck");
+    assert!(leaves(&mut first), "{}", doctor(owner));
+    assert_eq!(contents(&server, "stuck"), ["never arrives"]);
+    assert!(contents(&server, "later").is_empty());
+    let report = doctor(owner);
+    assert!(!report.contains("unresolved"), "{report}");
+    drain_with(owner, &second);
+    assert_eq!(contents(&server, "later"), ["for the second to send"]);
 }

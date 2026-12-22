@@ -570,6 +570,10 @@ pub(super) fn import(
             || saved.is_some_and(|saved| {
                 saved == current.owner || super::sender::ours(&saved, current)
             });
+        // Another config file's own queue: its drainer imports it.
+        if !known && spool.other_tokens().contains(&queue.device) {
+            continue;
+        }
         for mut event in queue.events {
             let Some(session) = event.body["session_id"]
                 .as_str()

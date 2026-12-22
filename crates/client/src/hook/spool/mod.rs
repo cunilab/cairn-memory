@@ -13,7 +13,7 @@ use cairn_core::id::{new_id, sha256_hex};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -480,8 +480,13 @@ impl Spool {
     }
 
     /// Whether a drainer was started in the last 15 seconds: hooks then start no other one.
+    /// A file of this token's own: two config files have a drainer each.
+    fn own(&self, stem: &str) -> PathBuf {
+        self.dir.join(format!("{stem}-{}", self.fingerprint))
+    }
+
     fn woken_recently(&self) -> bool {
-        optional::<u64>(&self.dir.join("last-wake"))
+        optional::<u64>(&self.own("last-wake"))
             .ok()
             .flatten()
             .is_some_and(|at| now().saturating_sub(at) < 15)
@@ -520,7 +525,7 @@ impl Spool {
 
     /// Nothing for a drainer to do: nothing waits, nothing is held and no cutover is pending.
     fn idle(&self) -> io::Result<bool> {
-        let depth = self.snapshot();
+        let depth = self.snapshot_without(&self.other_tokens());
         let cutover = optional::<Option<String>>(&self.dir.join("cutover-hold"))?.flatten();
         // A retained fragment is evidence to keep, not work: nothing ever changes it.
         Ok(depth.exact
@@ -537,6 +542,12 @@ impl Spool {
     }
 
     fn snapshot(&self) -> Depth {
+        self.snapshot_without(&BTreeSet::new())
+    }
+
+    /// The backlog, leaving out what waits for the drainer of a token in `others`.
+    fn snapshot_without(&self, others: &BTreeSet<String>) -> Depth {
+        let route = self.route().ok().flatten().filter(|_| !others.is_empty());
         let mut depth = Depth {
             exact: true,
             ..Depth::default()
@@ -582,6 +593,11 @@ impl Spool {
                         continue;
                     }
                 };
+                if route.as_ref().is_some_and(|route| {
+                    sender::theirs(self, &journal, &state, route, others).unwrap_or(false)
+                }) {
+                    continue;
+                }
                 if let Some(reason) = state.reason.as_ref() {
                     depth.held.push(format!("session {locator}: {reason}"));
                 }
@@ -697,7 +713,7 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
     let config = Config::load()?;
     let spool = Spool::open(&config).map_err(spool_error)?;
     create_tree(&spool.dir).map_err(spool_error)?;
-    let lock_path = spool.dir.join("schedule.lock");
+    let mut lock_path = spool.own("schedule");
     let Some(mut schedule) = journal::lock(&lock_path).map_err(spool_error)? else {
         return Ok(());
     };
@@ -717,6 +733,15 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
                 break;
             }
             let spool = Spool::open(&config).map_err(spool_error)?;
+            // The config holds another token now: go on as its drainer, unless it has one.
+            if spool.own("schedule") != lock_path {
+                drop(schedule);
+                lock_path = spool.own("schedule");
+                let Some(next) = journal::lock(&lock_path).map_err(spool_error)? else {
+                    break;
+                };
+                schedule = next;
+            }
             // Read before the pass, so work saved while it runs counts as new.
             let before = spool.journal_lengths();
             let _ = sender::pass(&spool);
@@ -783,7 +808,7 @@ impl Spool {
         if self.woken_recently() || create_tree(&self.dir).is_err() {
             return;
         }
-        let Ok(Some(_guard)) = journal::lock(&self.dir.join("wake.lock")) else {
+        let Ok(Some(_guard)) = journal::lock(&self.own("wake")) else {
             return;
         };
         if self.woken_recently() {
@@ -792,7 +817,7 @@ impl Spool {
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
-        if replace(&self.dir.join("last-wake"), &now()).is_ok() {
+        if replace(&self.own("last-wake"), &now()).is_ok() {
             let mut child = std::process::Command::new(exe);
             #[cfg(unix)]
             std::os::unix::process::CommandExt::process_group(&mut child, 0);
