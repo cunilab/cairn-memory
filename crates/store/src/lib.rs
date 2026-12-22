@@ -215,6 +215,7 @@ pub enum StoreError {
     Forbidden(String),
     DeviceUnauthorized,
     OrderedWriterRequired,
+    OrderedSessionConflict,
     /// An agent save that is too thin to keep (HTTP 400 `quality`, one line).
     Quality(String),
     /// D2: `public.cairn_memories` exists. The operator recreates the database.
@@ -231,6 +232,7 @@ impl std::fmt::Display for StoreError {
             Self::Forbidden(m) => write!(f, "forbidden: {m}"),
             Self::DeviceUnauthorized => f.write_str("device authorization failed"),
             Self::OrderedWriterRequired => f.write_str("ordered writer required"),
+            Self::OrderedSessionConflict => f.write_str("ordered session writer conflict"),
             Self::Quality(m) => f.write_str(m),
             Self::LegacyDatabase => f.write_str("pre-0.1.6 database; recreate it"),
             Self::Database(e) => write!(f, "database error: {e}"),

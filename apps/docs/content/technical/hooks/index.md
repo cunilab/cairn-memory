@@ -184,7 +184,7 @@ A local disk [outbox](../../glossary.md#outbox) queues transient failures of cap
 
 ### Ordered hook protocol
 
-The server supports device-authenticated ordered capture and close. Before enabling it, quiesce the old senders and retire their verified legacy queues. An authenticated legacy capture or close receives HTTP 401 with `ordered_writer_required` if the caller's device is enrolled or the session already has an ordered writer. This status preserves queued work in released clients. Independent legacy writers continue using `observe` and `session/end`.
+The server supports device-authenticated ordered capture and close. Before enabling it, quiesce the old senders and retire their verified legacy queues. An authenticated legacy capture or close receives HTTP 401 with `ordered_writer_required` if the caller's device is enrolled or the session already has an ordered writer. This status preserves queued work in released clients. On ordered routes, once device and installation authentication succeed, an absent stream, stale writer epoch or competing device claim receives HTTP 409 with `ordered_session_conflict` and no owning device or session details, so callers can keep draining unrelated sessions. Invalid or revoked credentials and invalid installation proofs continue returning HTTP 401 with `unauthorized`. Independent legacy writers continue using `observe` and `session/end`.
 
 The following paths are POST requests under `/cairn-memory/`.
 

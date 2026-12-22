@@ -13,6 +13,7 @@ use serde::Serialize;
 pub enum ErrorCode {
     Unauthorized,
     OrderedWriterRequired,
+    OrderedSessionConflict,
     Forbidden,
     Validation,
     SessionRequired,
@@ -96,6 +97,11 @@ impl From<StoreError> for ApiError {
                 StatusCode::UNAUTHORIZED,
                 ErrorCode::OrderedWriterRequired,
                 "ordered writer required",
+            ),
+            StoreError::OrderedSessionConflict => Self::new(
+                StatusCode::CONFLICT,
+                ErrorCode::OrderedSessionConflict,
+                "ordered session writer conflict",
             ),
             StoreError::LegacyDatabase | StoreError::Database(_) => {
                 // The detail can name tables and values; it stays in the server log.

@@ -53,7 +53,7 @@ impl Stream {
         {
             Ok(())
         } else {
-            Err(StoreError::DeviceUnauthorized)
+            Err(StoreError::OrderedSessionConflict)
         }
     }
 }
@@ -285,7 +285,7 @@ async fn locked_stream(
     lock_hook_stream(conn, writer.person, session).await?;
     let stream = stream(conn, writer.person, session)
         .await?
-        .ok_or(StoreError::DeviceUnauthorized)?;
+        .ok_or(StoreError::OrderedSessionConflict)?;
     stream.verify(writer.device, installation, epoch)?;
     Ok(stream)
 }

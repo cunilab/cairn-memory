@@ -569,7 +569,11 @@ async fn concurrent_rebind_preserves_receipts_and_fences_the_old_writer() {
         tokio::join!(attempt, rebind, checked_out.commit());
     if rebind_status == 200 {
         let epoch = &moved["streams"][0]["writer_epoch"];
-        assert_eq!(event_status, 401, "{event}");
+        assert_eq!(
+            (event_status, &event["code"]),
+            (409, &json!("ordered_session_conflict")),
+            "{event}"
+        );
         let after = apply(
             &app,
             &new,
@@ -679,5 +683,198 @@ async fn exact_close_receipts_survive_an_authorized_project_change() {
     .await;
     assert_eq!(denied["blocked"]["reason"], "scope_denied");
     assert_eq!(denied["outcomes"], json!([]));
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn ordered_session_conflict_is_distinct_from_credential_failure() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let source = app.device(&web, "source").await;
+    let destination = app.device(&web, "destination").await;
+    let source_enroll = app
+        .post(
+            "hook-writer/enroll",
+            json!({"installation_proof": PROOF}),
+            &source,
+        )
+        .await;
+    let dest_enroll = app
+        .post(
+            "hook-writer/enroll",
+            json!({"installation_proof": PROOF}),
+            &destination,
+        )
+        .await;
+    let epoch_a = claim(&app, &source, "session-a").await;
+    let epoch_b = claim(&app, &source, "session-b").await;
+    assert_eq!(
+        apply(
+            &app,
+            &source,
+            "session-a",
+            &epoch_a,
+            vec![capture(1, "session-a", "a1")]
+        )
+        .await["committed_through"],
+        1
+    );
+
+    // Absent stream returns a session conflict, not credential failure.
+    let absent = app
+        .send(
+            "POST",
+            "hook-events",
+            json!({
+                "session_id": "never-claimed", "writer_epoch": 1, "installation_proof": PROOF,
+                "entries": [capture(1, "never-claimed", "n1")]
+            }),
+            Some(&source),
+        )
+        .await;
+    assert_eq!(
+        (absent.0, &absent.1["code"]),
+        (409, &json!("ordered_session_conflict")),
+        "{absent:?}"
+    );
+    let absent_ack = app
+        .send(
+            "POST",
+            "hook-events/ack",
+            json!({
+                "session_id": "never-claimed", "writer_epoch": 1, "installation_proof": PROOF,
+                "through": 0
+            }),
+            Some(&source),
+        )
+        .await;
+    assert_eq!(
+        (absent_ack.0, &absent_ack.1["code"]),
+        (409, &json!("ordered_session_conflict")),
+        "{absent_ack:?}"
+    );
+
+    // Rebind session A to destination while source still owns session B.
+    let moved = app
+        .post(
+            "hook-writer/rebind",
+            json!({
+                "source_device_id": source_enroll["device_id"],
+                "destination_device_id": dest_enroll["device_id"],
+                "destination_installation_epoch": dest_enroll["installation_epoch"],
+                "sessions": [{
+                    "session_id": "session-a", "writer_epoch": epoch_a, "committed_through": 1
+                }]
+            }),
+            &web,
+        )
+        .await;
+    let new_epoch_a = &moved["streams"][0]["writer_epoch"];
+
+    // Source retrying A with its stale epoch gets ordered_session_conflict.
+    let stale = app
+        .send(
+            "POST",
+            "hook-events",
+            json!({
+                "session_id": "session-a", "writer_epoch": epoch_a, "installation_proof": PROOF,
+                "entries": [capture(2, "session-a", "a2-stale")]
+            }),
+            Some(&source),
+        )
+        .await;
+    assert_eq!(
+        (stale.0, &stale.1["code"]),
+        (409, &json!("ordered_session_conflict")),
+        "{stale:?}"
+    );
+
+    // Competing claim from source against destination-owned session A gets ordered_session_conflict.
+    let competing = app
+        .send(
+            "POST",
+            "hook-writer/claim",
+            json!({"session_id": "session-a", "installation_proof": PROOF}),
+            Some(&source),
+        )
+        .await;
+    assert_eq!(
+        (competing.0, &competing.1["code"]),
+        (409, &json!("ordered_session_conflict")),
+        "{competing:?}"
+    );
+
+    // Another device with valid auth/proof using destination's epoch also gets ordered_session_conflict.
+    let other_device = app
+        .send(
+            "POST",
+            "hook-events",
+            json!({
+                "session_id": "session-a", "writer_epoch": new_epoch_a, "installation_proof": PROOF,
+                "entries": [capture(2, "session-a", "a2-wrong-dev")]
+            }),
+            Some(&source),
+        )
+        .await;
+    assert_eq!(
+        (other_device.0, &other_device.1["code"]),
+        (409, &json!("ordered_session_conflict")),
+        "{other_device:?}"
+    );
+
+    // Source can still drain its independent session B.
+    let drained_b = apply(
+        &app,
+        &source,
+        "session-b",
+        &epoch_b,
+        vec![capture(1, "session-b", "b1")],
+    )
+    .await;
+    assert_eq!(drained_b["committed_through"], 1, "{drained_b}");
+
+    // Bad installation proof still returns 401 unauthorized.
+    let bad_proof = app
+        .send(
+            "POST",
+            "hook-events",
+            json!({
+                "session_id": "session-b", "writer_epoch": epoch_b,
+                "installation_proof": "wrong-installation-proof-01-wrong-installation-proof-01",
+                "entries": [capture(2, "session-b", "b2")]
+            }),
+            Some(&source),
+        )
+        .await;
+    assert_eq!(
+        (bad_proof.0, &bad_proof.1["code"]),
+        (401, &json!("unauthorized")),
+        "{bad_proof:?}"
+    );
+
+    // Revoked device token still returns 401 unauthorized.
+    app.post(
+        "devices/revoke",
+        json!({"device_id": source_enroll["device_id"]}),
+        &web,
+    )
+    .await;
+    let revoked = app
+        .send(
+            "POST",
+            "hook-events",
+            json!({
+                "session_id": "session-b", "writer_epoch": epoch_b, "installation_proof": PROOF,
+                "entries": [capture(2, "session-b", "b2-revoked")]
+            }),
+            Some(&source),
+        )
+        .await;
+    assert_eq!(
+        (revoked.0, &revoked.1["code"]),
+        (401, &json!("unauthorized")),
+        "{revoked:?}"
+    );
+
     app.finish().await;
 }
