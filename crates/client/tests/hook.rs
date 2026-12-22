@@ -3435,6 +3435,45 @@ fn one_corrupt_journal_holds_only_its_session_until_it_can_be_read() {
     assert!(line.contains("legacy attempt outcome is uncertain"), "{line}");
 }
 
+/// The drainer a hook starts has to run: nothing else delivers for a user who never types
+/// `cairn outbox drain`.
+#[cfg(unix)]
+#[test]
+fn a_hook_starts_a_drainer_that_delivers_by_itself() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (sent, received) = mpsc::channel();
+    let server = fake_with(move |_, request| {
+        if request.path.ends_with("/observe") {
+            let _ = sent.send(());
+        }
+        default_reply(request)
+    });
+    let env = env_without_route("drainer-started", &server.url);
+    // The drainer checks processes; this list keeps the ones of the test machine out of it.
+    let bin = env.home.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let ps = bin.join("ps");
+    std::fs::write(&ps, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut hook = command(&env.home);
+    hook.current_dir(&env.repo)
+        .args(["hook", "UserPromptSubmit", "--agent", "claude", "--config"])
+        .arg(env.config())
+        .env_remove("CAIRN_TEST_OUTBOX_MANUAL")
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        );
+    let payload = env.payload("s1", json!({"prompt": "delivered without a manual drain"}));
+    let output = with_stdin(&mut hook, &payload.to_string());
+    assert!(output.status.success(), "{output:?}");
+    received.recv_timeout(Duration::from_secs(60)).unwrap();
+    // The drainer holds this lock until it exits; the fixture's folder is removed after that.
+    let schedule = std::fs::File::open(spool_of(&env).join("schedule.lock")).unwrap();
+    schedule.lock().unwrap();
+}
+
 /// Ported from the retired queue tests, with the approved design for confirmed older servers: a
 /// capture whose legacy attempt failed is never resent blindly. It stays in the private spool,
 /// `cairn doctor` names the hold without the capture, and an independent session still delivers.

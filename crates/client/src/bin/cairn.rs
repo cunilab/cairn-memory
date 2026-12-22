@@ -78,6 +78,7 @@ fn check_arguments(args: &[String]) -> Result<bool, Error> {
             || (args[0] == "init" && value == "--about")
             || (args[0] == "get" && index + 1 == args.len() && value == "--detail")
             || (index == 2 && args[0] == "import" && value == "--yes")
+            || (index == 2 && args[0] == "outbox" && args[1] == "drain" && value == "--scheduled")
             || (args[0] == "setup"
                 && ((index == 2 && value == "--agent")
                     || (index == 2
