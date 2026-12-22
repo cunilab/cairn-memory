@@ -18,6 +18,11 @@ pub struct SessionRef {
     chat: Option<ChatContext>,
 }
 
+/// The failures a hook reports about itself.
+pub(super) fn health_class(class: &str) -> bool {
+    matches!(class, "network" | "auth" | "server" | "parse")
+}
+
 /// A typed capture. Unknown keys are a 400, so a client learns about a misnamed field.
 pub async fn observe(
     state: State<AppState>,
@@ -37,10 +42,7 @@ pub async fn observe(
         .and_then(|v| v.as_i64())
         .and_then(|n| i32::try_from(n).ok())
         .filter(|n| *n >= 0);
-    if class
-        .as_deref()
-        .is_some_and(|c| !matches!(c, "network" | "auth" | "server" | "parse"))
-    {
+    if class.as_deref().is_some_and(|class| !health_class(class)) {
         return Err(ApiError::invalid("invalid hook error class"));
     }
     let input: ObservationInput = serde_json::from_value(body)

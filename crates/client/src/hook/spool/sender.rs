@@ -932,12 +932,14 @@ fn drain(
                 .min(route.max_entries);
             let mut candidates = Vec::<(Admission, Ticket)>::new();
             let mut entries = Vec::<Value>::new();
+            let mut report = json!({});
+            let health = spool.add_health(&mut report);
             let Some(mut sequence) = ticket.sequence.or(state.next_sequence) else {
                 return Err(invalid());
             };
             ticket.sequence = Some(sequence);
             entries.push(wire_entry(&ticket)?);
-            let mut size = request_size(&journal.session, epoch, proof, &entries)?;
+            let mut size = request_size(&journal.session, epoch, proof, &entries, &report)?;
             if size > route.max_bytes {
                 return hold(
                     journal,
@@ -996,7 +998,7 @@ fn drain(
                 }
             }
             journal.save(&state)?;
-            let request = events_body(&journal.session, epoch, proof, &entries);
+            let request = events_body(&journal.session, epoch, proof, &entries, &report);
             drop(meta);
             let reply = client.post(EVENTS, &request);
             let Some(_meta) = journal.metadata_lock()? else {
@@ -1005,6 +1007,7 @@ fn drain(
             state = journal.checkpoint()?;
             match reply {
                 Ok(answer) => {
+                    spool.clear_health(health);
                     let mut committed = 0;
                     let through = answer["committed_through"].as_i64();
                     for ((admitted, mapped), outcome) in candidates
@@ -1128,7 +1131,7 @@ fn drain(
                     close.remove(field);
                 }
             } else {
-                health = spool.legacy_health(&mut body);
+                health = spool.add_health(&mut body);
             }
             let wire = serde_json::to_string(&body).map_err(io::Error::other)?;
             ticket.attempted = true;
@@ -1226,16 +1229,32 @@ fn drain(
     Ok(())
 }
 
-fn events_body(session: &str, epoch: i64, proof: &str, entries: &[Value]) -> Value {
-    json!({"session_id":session, "writer_epoch":epoch, "installation_proof":proof, "entries":entries})
+/// `health` holds the fields that report this hook's own state.
+fn events_body(
+    session: &str,
+    epoch: i64,
+    proof: &str,
+    entries: &[Value],
+    health: &Value,
+) -> Value {
+    let mut body = health.clone();
+    body["session_id"] = json!(session);
+    body["writer_epoch"] = json!(epoch);
+    body["installation_proof"] = json!(proof);
+    body["entries"] = json!(entries);
+    body
 }
 
-fn request_size(session: &str, epoch: i64, proof: &str, entries: &[Value]) -> io::Result<usize> {
-    Ok(
-        serde_json::to_vec(&events_body(session, epoch, proof, entries))
-            .map_err(io::Error::other)?
-            .len(),
-    )
+fn request_size(
+    session: &str,
+    epoch: i64,
+    proof: &str,
+    entries: &[Value],
+    health: &Value,
+) -> io::Result<usize> {
+    serde_json::to_vec(&events_body(session, epoch, proof, entries, health))
+        .map(|body| body.len())
+        .map_err(io::Error::other)
 }
 
 fn wire_entry(ticket: &Ticket) -> io::Result<Value> {

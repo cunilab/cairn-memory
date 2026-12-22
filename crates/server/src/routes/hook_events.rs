@@ -207,6 +207,13 @@ pub struct Batch {
     writer_epoch: i64,
     installation_proof: String,
     entries: Vec<WireEntry>,
+    // Hook health travels with a batch, as it did with each capture on the old route.
+    #[serde(default)]
+    outbox_depth: Option<i32>,
+    #[serde(default)]
+    hook_error_class: Option<String>,
+    #[serde(default)]
+    hook_error_at: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -313,6 +320,20 @@ pub async fn apply(
         if let Some(outcome) = applied.outcome {
             outcomes.push(outcome);
         }
+    }
+    // Best effort: health never stands in the way of the entries.
+    if let Some(depth) = body.outbox_depth.filter(|depth| *depth >= 0) {
+        let class = body.hook_error_class.as_deref();
+        let _ = state
+            .store
+            .record_hook_health(
+                caller.person,
+                caller.device,
+                class.filter(|class| super::capture::health_class(class)),
+                body.hook_error_at,
+                depth,
+            )
+            .await;
     }
     Ok(Json(
         json!({"committed_through": committed, "outcomes": outcomes, "blocked": blocked}),

@@ -1894,3 +1894,47 @@ fn a_session_that_ends_outside_its_project_still_closes() {
         doctor(owner)
     );
 }
+
+/// The device row is what `cairn doctor` and the fixes page read: it must not stop at the values
+/// of the last capture sent over the old route.
+#[test]
+fn an_ordered_send_reports_hook_health() {
+    use sha2::{Digest, Sha256};
+
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-health");
+    let owner = &team.owner;
+    drain(owner);
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token))
+    );
+    let spool = std::fs::read_dir(owner.home.join("state/cairn/spool"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    std::fs::create_dir_all(spool.join("health")).unwrap();
+    std::fs::write(
+        spool.join("health").join(&fingerprint[..32]),
+        json!({"class": "auth", "at": at, "id": "failure"}).to_string(),
+    )
+    .unwrap();
+    capture(owner, "health", "sent over the ordered route");
+    drain(owner);
+    assert_eq!(receipts(&server, "health"), ["captured"]);
+    let classes: Vec<String> = server
+        .block_on(
+            sqlx::query_scalar(
+                "SELECT hook_error_class FROM devices WHERE hook_error_class IS NOT NULL",
+            )
+            .fetch_all(server.store.pool()),
+        )
+        .unwrap();
+    assert_eq!(classes, ["auth"]);
+    assert!(!spool.join("health").join(&fingerprint[..32]).exists());
+}

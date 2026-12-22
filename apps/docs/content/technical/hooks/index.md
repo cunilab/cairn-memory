@@ -192,7 +192,7 @@ The following paths are POST requests under `/cairn-memory/`.
 | `hook-writer/claim` | Takes `session_id`, `context` and `installation_proof`. Returns the writer epoch and prefix for that session. |
 | `hook-writer/recover-installation` | A signed-in account owner replaces the proof for their `device_id` after quiescing it. The server fences its previous installation and writer epochs. |
 | `hook-writer/rebind` | A signed-in account owner supplies the source and destination device IDs, destination installation epoch and each session's expected writer epoch and committed prefix after a verified handoff. The operation changes all supplied writers in one transaction. |
-| `hook-events` | Takes `session_id`, `writer_epoch`, `installation_proof` and at most 20 `entries` in 2 MiB. Each entry carries a positive consecutive `sequence`, unique `transport_id` and frozen `entry` with `version`, `kind` and `body`. |
+| `hook-events` | Takes `session_id`, `writer_epoch`, `installation_proof` and at most 20 `entries` in 2 MiB. Each entry carries a positive consecutive `sequence`, unique `transport_id` and frozen `entry` with `version`, `kind` and `body`. A request may also report the hook's health (`outbox_depth`, `hook_error_class`, `hook_error_at`), which the server records on the device. |
 | `hook-events/ack` | Takes the session and writer binding, present project or chat scope, and the acknowledged sequence `through`. Send after the local outcome is durable. |
 | `hook-events/reconcile-legacy` | Checks a legacy `capture` body under the current session and writer binding. Returns `duplicate` only while matching retained evidence exists. An `unknown` result leaves the attempt unresolved. |
 

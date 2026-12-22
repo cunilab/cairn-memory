@@ -235,7 +235,7 @@ impl Spool {
         }
     }
 
-    fn legacy_health(&self, body: &mut Value) -> Option<HealthError> {
+    fn add_health(&self, body: &mut Value) -> Option<HealthError> {
         let error = read::<HealthError>(&self.health_path()).ok();
         let count = read::<Depth>(&self.dir.join("depth")).map_or(0, |depth| depth.captures);
         body["outbox_depth"] = json!(count);
