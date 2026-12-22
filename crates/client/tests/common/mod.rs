@@ -147,10 +147,28 @@ impl Drop for Server {
     }
 }
 
+/// The directories this test thread made, removed when the thread ends: a passing test, a
+/// failing one and a panic all end their thread.
+struct Cleanup(std::cell::RefCell<Vec<PathBuf>>);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        for dir in self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+thread_local! {
+    static CLEANUP: Cleanup = const { Cleanup(std::cell::RefCell::new(Vec::new())) };
+}
+
+/// A fresh directory, removed when the calling test thread ends.
 pub fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cairn-agent-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    CLEANUP.with(|cleanup| cleanup.0.borrow_mut().push(dir.clone()));
     dir
 }
 

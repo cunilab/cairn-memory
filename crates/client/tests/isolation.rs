@@ -103,3 +103,30 @@ fn the_harness_refuses_a_config_home_outside_the_temporary_directory() {
     let outside = std::panic::catch_unwind(|| command(Path::new("/var/empty/cairn-outside")));
     assert!(outside.is_err());
 }
+
+#[test]
+fn a_test_removes_its_temporary_directories_when_it_ends_even_by_panic() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let finished = {
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            let dir = temp_dir("cleanup-finished");
+            std::fs::write(dir.join("marker"), "x").unwrap();
+            sender.send(dir).unwrap();
+        })
+        .join()
+    };
+    assert!(finished.is_ok());
+    let panicked = std::thread::spawn(move || {
+        let dir = temp_dir("cleanup-panicked");
+        sender.send(dir).unwrap();
+        panic!("a failing test");
+    })
+    .join();
+    assert!(panicked.is_err());
+    let dirs: Vec<PathBuf> = receiver.try_iter().collect();
+    assert_eq!(dirs.len(), 2);
+    for dir in dirs {
+        assert!(!dir.exists(), "{} outlived its test", dir.display());
+    }
+}
