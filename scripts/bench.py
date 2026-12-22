@@ -81,6 +81,18 @@ def searchable(memory):
     return " ".join(parts)
 
 
+def wait_for_session_end(sql, session_id, limit=90):
+    """A session's close leaves through the drainer its hooks start, after they have returned. Waits
+    until the server has it, never by draining here, and returns the seconds it took."""
+    ended = f"select count(*) from cairn.sessions where session_id = '{session_id}' and ended_at is not null"
+    started = time.monotonic()
+    while int(sql(ended) or 0) == 0:
+        if time.monotonic() - started > limit:
+            raise RuntimeError(f"the end of {session_id} did not reach the server within {limit} s")
+        time.sleep(0.25)
+    return time.monotonic() - started
+
+
 def free_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -944,15 +956,9 @@ def main():
         # notes queue, then count what the scripted session distilled. This runs after the usage delta is
         # taken: the recall searches below count as fetches.
         hook("SessionEnd", reason="other")
-        # The close leaves through the drainer the hook starts, after the hook has returned. Wait for
-        # the server to have it (never by draining here), then for the distill job it queues.
-        ended = "select count(*) from cairn.sessions where session_id = 'bench-session-1' and ended_at is not null"
-        waited = time.monotonic()
-        while int(sql(ended) or 0) == 0:
-            if time.monotonic() - waited > 90:
-                raise RuntimeError("the session's end did not reach the server within 90 s")
-            time.sleep(0.25)
-        print(f"the session's end reached the server after {time.monotonic() - waited:.1f} s", flush=True)
+        # Wait for the server to have the close, then for the distill job it queues.
+        waited = wait_for_session_end(sql, "bench-session-1")
+        print(f"the session's end reached the server after {waited:.1f} s", flush=True)
         for _ in range(120):
             if int(sql("select count(*) from cairn.jobs where kind = 'distill' and status in ('pending','running')") or 0) == 0:
                 break
