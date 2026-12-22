@@ -67,63 +67,73 @@ fn hook_paths(value: &Value, paths: &mut Vec<PathBuf>) -> usize {
     }
 }
 
+/// Records the executables the managed hook commands name. A file that cannot be read is reported
+/// after the other hosts are recorded: it must not lose theirs.
 fn read_launchers(spool: &Spool) -> io::Result<()> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .ok_or_else(invalid)?;
+    let mut unreadable = Ok(());
     for (host, file) in crate::setup::hook_files(Path::new(&home)) {
-        let content = match fs::read_to_string(file) {
-            Ok(content) => content,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        let mut paths = Vec::new();
-        match host {
-            "opencode" => {
-                if let Some(value) = content
-                    .lines()
-                    .find_map(|line| line.strip_prefix("const EXE = "))
-                {
-                    paths.push(serde_json::from_str(value).map_err(io::Error::other)?);
+        match launcher_paths(host, &file) {
+            Ok(paths) => {
+                for path in paths {
+                    let host = host.to_owned();
+                    let version = None;
+                    remember(spool, &Launcher { host, path, version })?;
                 }
             }
-            "hermes" => {
-                if let Some(value) = content
-                    .lines()
-                    .find_map(|line| line.strip_prefix("EXE, CONFIG = "))
-                {
-                    let [exe, _]: [PathBuf; 2] =
-                        serde_json::from_str(value).map_err(io::Error::other)?;
-                    paths.push(exe);
-                }
+            Err(error) => {
+                let what = format!("{} ({error})", file.display());
+                unreadable = Err(io::Error::new(error.kind(), what));
             }
-            _ => {
-                if content.contains(" --cairn-managed") {
-                    let value: Value = serde_json::from_str(&content).map_err(io::Error::other)?;
-                    if hook_paths(&value, &mut paths) > 0 {
-                        return Err(invalid());
-                    }
-                }
-            }
-        }
-        if matches!(host, "opencode" | "hermes")
-            && content.contains(" --cairn-managed")
-            && paths.is_empty()
-        {
-            return Err(invalid());
-        }
-        for path in paths {
-            remember(
-                spool,
-                &Launcher {
-                    host: host.to_owned(),
-                    path,
-                    version: None,
-                },
-            )?;
         }
     }
-    Ok(())
+    unreadable
+}
+
+fn launcher_paths(host: &str, file: &Path) -> io::Result<Vec<PathBuf>> {
+    let content = match fs::read_to_string(file) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut paths = Vec::new();
+    match host {
+        "opencode" => {
+            if let Some(value) = content
+                .lines()
+                .find_map(|line| line.strip_prefix("const EXE = "))
+            {
+                paths.push(serde_json::from_str(value).map_err(io::Error::other)?);
+            }
+        }
+        "hermes" => {
+            if let Some(value) = content
+                .lines()
+                .find_map(|line| line.strip_prefix("EXE, CONFIG = "))
+            {
+                let [exe, _]: [PathBuf; 2] =
+                    serde_json::from_str(value).map_err(io::Error::other)?;
+                paths.push(exe);
+            }
+        }
+        _ => {
+            if content.contains(" --cairn-managed") {
+                let value: Value = serde_json::from_str(&content).map_err(io::Error::other)?;
+                if hook_paths(&value, &mut paths) > 0 {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    if matches!(host, "opencode" | "hermes")
+        && content.contains(" --cairn-managed")
+        && paths.is_empty()
+    {
+        return Err(invalid());
+    }
+    Ok(paths)
 }
 
 pub(super) fn record_paths(spool: &Spool) -> io::Result<()> {
@@ -181,10 +191,10 @@ fn unchecked(what: impl std::fmt::Display) -> impl FnOnce(io::Error) -> io::Erro
 
 pub(super) fn blockers(spool: &Spool) -> io::Result<Option<String>> {
     record_paths(spool).map_err(unchecked("legacy outbox locations cannot be recorded"))?;
-    if read_launchers(spool).is_err() {
-        return Ok(Some(
-            "cutover waits for readable managed hook configuration".to_owned(),
-        ));
+    if let Err(error) = read_launchers(spool) {
+        return Ok(Some(format!(
+            "cutover waits for readable managed hook configuration: {error}"
+        )));
     }
     let current_digest = std::env::current_exe()
         .and_then(|current| executable_digest(&current))

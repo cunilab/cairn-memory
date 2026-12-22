@@ -248,3 +248,54 @@ fn update_points_the_installed_hook_commands_at_the_new_executable() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 0.1.21 warned per agent and went on: one host's broken config must not keep the others on the
+/// old executable, and their old commands are still remembered.
+#[test]
+#[cfg(unix)]
+fn one_host_config_that_is_not_strict_json_does_not_cancel_the_refresh() {
+    let home = common::temp_dir("refresh-bad-config");
+    cairn_client::Config::new("http://127.0.0.1:9", "test-device")
+        .unwrap()
+        .save(&home.join("cairn").join("config.json"))
+        .unwrap();
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(
+        home.join(".claude/settings.json"),
+        "{ // mine\n \"note\": \" --cairn-managed\" }",
+    )
+    .unwrap();
+    let grok = home.join(".grok/hooks/cairn.json");
+    std::fs::create_dir_all(grok.parent().unwrap()).unwrap();
+    let old = "/old/place/cairn hook SessionStart --agent grok --cairn-managed";
+    std::fs::write(
+        &grok,
+        serde_json::json!({"hooks": {"SessionStart": [{"hooks": [
+            {"type": "command", "command": old}
+        ]}]}})
+        .to_string(),
+    )
+    .unwrap();
+    let output = common::command(&home)
+        .args(["update", "--refresh"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        stdout.contains("Cairn grok integration installed"),
+        "{stdout}"
+    );
+    let remembered = std::fs::read_dir(home.join("state/cairn/spool"))
+        .unwrap()
+        .flatten()
+        .flat_map(|origin| std::fs::read_dir(origin.path().join("launchers")))
+        .flatten()
+        .flatten()
+        .any(|record| {
+            std::fs::read_to_string(record.path())
+                .unwrap()
+                .contains("/old/place/cairn")
+        });
+    assert!(remembered);
+}

@@ -528,13 +528,10 @@ fn configure_with(
         .ok_or_else(|| Error::Config("no home directory (set HOME)".to_owned()))?;
     let config = std::path::absolute(config).map_err(|e| Error::Config(e.to_string()))?;
     let exe = exe.to_string_lossy();
-    if let Ok(configuration) = Config::load_from(&config) {
-        crate::hook::spool::register_before_refresh(&configuration).map_err(|error| {
-            Error::Config(format!(
-                "cannot record existing hook paths ({})",
-                error.kind()
-            ))
-        })?;
+    if let Ok(configuration) = Config::load_from(&config)
+        && let Err(error) = crate::hook::spool::register_before_refresh(&configuration)
+    {
+        eprintln!("cairn: warning: cannot record existing hook paths: {error}");
     }
     let ctx = Ctx {
         agent,

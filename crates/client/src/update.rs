@@ -491,13 +491,12 @@ pub fn update(check_only: bool) -> Result<String, Error> {
 /// so hook commands name it. `cairn update` runs it from the newly installed file.
 pub fn refresh() -> Result<(), Error> {
     let exe = this_exe()?;
-    if let Ok(config) = crate::Config::load() {
-        crate::hook::spool::register_before_refresh(&config).map_err(|error| {
-            Error::Config(format!(
-                "cannot record old hook launchers ({})",
-                error.kind()
-            ))
-        })?;
+    // One host's config must not keep every other host on the old executable. The cutover check
+    // still waits for a file that cannot be read.
+    if let Ok(config) = crate::Config::load()
+        && let Err(error) = crate::hook::spool::register_before_refresh(&config)
+    {
+        eprintln!("cairn: warning: cannot record old hook launchers: {error}");
     }
     for line in crate::setup::refresh(&exe) {
         println!("{line}");

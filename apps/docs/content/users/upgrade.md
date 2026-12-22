@@ -14,6 +14,7 @@ Safely upgrade the Cairn server, console, and client devices across release vers
 3. **Upgrade the server, then the web console**: Upgrade the server first so it can run migrations. Then upgrade `cairn-web` to the same release. Restart containers and verify health endpoints.
 4. **Update client devices** after the server and the web console: Preview updates with `cairn update --check`, then run `cairn update` on each machine.
    - The updater verifies binary checksums and refreshes detected agent configurations.
+   - A host configuration that cannot be read, such as a settings file that is not strict JSON, is named in a warning and left as it is. The other hosts are still refreshed, and the [outbox cutover](../technical/hooks/index.md#outbox) waits until the file can be read.
    - When updating from 0.1.9, run `cairn setup <agent>` once.
    - Non-default Hermes profiles must be refreshed with their specific `HERMES_HOME`.
    - A 0.1.12 client needs a 0.1.12 server. Against an older server, agent saves, searches with the new filters, and titles over 80 or summaries over 240 characters are refused. The 0.1.13 client works with a 0.1.12 server; it changes only Hermes client guidance.
