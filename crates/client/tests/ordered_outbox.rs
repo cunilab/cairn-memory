@@ -2195,3 +2195,99 @@ fn a_capture_that_failed_on_an_older_server_is_sent_after_the_upgrade() {
         doctor(owner)
     );
 }
+
+/// A capture by a launcher whose `XDG_STATE_HOME` is `state` below the agent's home. Nothing is
+/// sent until that folder is drained.
+fn capture_in(agent: &Agent, state: &str, session: &str, text: &str) {
+    let mut run = command(&agent.home);
+    run.env("XDG_STATE_HOME", agent.home.join(state))
+        .env("LOCALAPPDATA", agent.home.join(state))
+        .env("CAIRN_TEST_NO_DRAIN", "1")
+        .args(["hook", "UserPromptSubmit", "--agent", "claude"]);
+    let output = with_stdin(&mut run, &prompt_payload(agent, session, text));
+    assert!(output.status.success());
+}
+
+fn doctor_in(agent: &Agent, state: &str) -> String {
+    let output = command(&agent.home)
+        .env("XDG_STATE_HOME", agent.home.join(state))
+        .env("LOCALAPPDATA", agent.home.join(state))
+        .arg("doctor")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Every file below `root` with its bytes.
+fn tree(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(tree(&path));
+        } else {
+            found.insert(path.clone(), std::fs::read(path).unwrap_or_default());
+        }
+    }
+    found
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_names_another_state_folder_with_unsent_work() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-other-folder");
+    let owner = &team.owner;
+    capture(owner, "here", "sent from the usual folder");
+    drain(owner);
+    capture_in(owner, "elsewhere", "there", "waiting in another folder");
+    let other = owner.home.join("elsewhere");
+    let folder = other.join("cairn");
+    let before = tree(&other);
+    let report = doctor(owner);
+    assert!(
+        report.contains(&format!(
+            "state folder {}: 1 unsent capture",
+            folder.display()
+        )),
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!("XDG_STATE_HOME={}", other.display())),
+        "{report}"
+    );
+    assert!(!report.contains("waiting in another folder"), "{report}");
+    assert_eq!(tree(&other), before, "doctor changed the other folder");
+
+    // A record of a folder is private and holds its path only.
+    let records = tree(&owner.home.join("cairn/state-folders"));
+    assert_eq!(records.len(), 2, "{records:?}");
+    for path in records.keys() {
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{}", path.display());
+    }
+
+    let spool = folder.join("spool");
+    std::fs::set_permissions(&spool, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let report = doctor(owner);
+    std::fs::set_permissions(&spool, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        report.contains(&format!(
+            "state folder {}: cannot be read",
+            folder.display()
+        )),
+        "{report}"
+    );
+
+    // From that folder, the usual one has nothing waiting and it is not "another" folder itself.
+    let report = doctor_in(owner, "elsewhere");
+    assert!(!report.contains("state folder"), "{report}");
+
+    // A folder that is gone, or has nothing waiting, says nothing.
+    std::fs::remove_dir_all(&other).unwrap();
+    assert!(!doctor(owner).contains("state folder"));
+}

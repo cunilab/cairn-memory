@@ -278,7 +278,63 @@ impl Spool {
     }
 
     pub fn record_paths(&self) -> io::Result<()> {
+        let _ = self.record_folder();
         transfer::record_paths(self)
+    }
+
+    /// Beside the config file, so it is found whatever `XDG_STATE_HOME` says.
+    fn folder_records(&self) -> Option<PathBuf> {
+        Some(self.config.path()?.parent()?.join("state-folders"))
+    }
+
+    fn record_folder(&self) -> io::Result<()> {
+        let (Some(records), Some(folder)) = (self.folder_records(), self.installation.parent())
+        else {
+            return Ok(());
+        };
+        let record = records.join(sha256_hex(&[&folder.to_string_lossy()]));
+        if !record.exists() {
+            create_tree(&records)?;
+            replace(&record, &folder)?;
+        }
+        Ok(())
+    }
+
+    /// The other state folders this profile has used: only recorded ones, never a disk search.
+    fn other_folders(&self) -> Vec<PathBuf> {
+        let same = |a: &Path, b: &Path| {
+            a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+        };
+        let mut folders: Vec<PathBuf> = self
+            .folder_records()
+            .and_then(|records| fs::read_dir(records).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            // A name with an extension is a record still being written.
+            .filter(|record| record.path().extension().is_none())
+            .filter_map(|record| read::<PathBuf>(&record.path()).ok())
+            .filter(|folder| {
+                !self
+                    .installation
+                    .parent()
+                    .is_some_and(|own| same(own, folder))
+            })
+            .collect();
+        folders.sort();
+        folders
+    }
+
+    /// This server's spool in another state folder.
+    fn at(&self, folder: &Path) -> Self {
+        Self {
+            dir: folder.join("spool").join(sha256_hex(&[self.config.url()])),
+            installation: folder.join("hook-installation"),
+            fingerprint: self.fingerprint.clone(),
+            config: self.config.clone(),
+            warned: std::cell::Cell::new(false),
+            agent: None,
+        }
     }
 
     pub fn admit(
@@ -498,6 +554,33 @@ fn messages(spool: &Spool) -> io::Result<Vec<String>> {
         if depth.captures > MAX_WAITING {
             messages.push("outbox retains more than 256 captures".to_owned());
         }
+    }
+    // Work another launcher queued under its own state directory is only sent from there.
+    for folder in spool.other_folders() {
+        let depth = spool.at(&folder).snapshot();
+        let shown = folder.display();
+        if depth.pending == 0 {
+            if !depth.exact {
+                messages.push(format!("state folder {shown}: cannot be read"));
+            }
+            continue;
+        }
+        let unsent = match depth.captures {
+            0 => "unsent session ends".to_owned(),
+            1 => "1 unsent capture".to_owned(),
+            count => format!("{count} unsent captures"),
+        };
+        let variable = if cfg!(windows) {
+            "LOCALAPPDATA"
+        } else {
+            "XDG_STATE_HOME"
+        };
+        messages.push(format!(
+            "state folder {shown}: {}{unsent}; to send them, run `cairn outbox drain` with \
+             {variable}={}",
+            if depth.exact { "" } else { "at least " },
+            folder.parent().unwrap_or(&folder).display()
+        ));
     }
     Ok(messages)
 }
