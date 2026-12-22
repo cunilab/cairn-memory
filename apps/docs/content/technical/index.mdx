@@ -25,7 +25,7 @@ flowchart TD
 | `cairn-core` | Pure domain library | Data models, quality validation, secret redaction, token budgets. Zero external I/O. |
 | `cairn-store` | Database abstraction | PostgreSQL 17 + pgvector queries, advisory-locked migrations, job transactions. |
 | `cairn-server` | HTTP API service | REST router (`/cairn-memory/*`), authentication, background processing workers. |
-| `cairn-client` | Client binary | `cairn` CLI, `cairn mcp` stdio server, agent hooks, and bounded local [outbox](../glossary.md#outbox). |
+| `cairn-client` | Client binary | `cairn` CLI, `cairn mcp` stdio server, agent hooks, and the local [outbox](../glossary.md#outbox). |
 | `apps/web` | Browser console | Next.js web application for accounts, devices, memories, skills, and admin fixes. |
 
 ## Main flows
