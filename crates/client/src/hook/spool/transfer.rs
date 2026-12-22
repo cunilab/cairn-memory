@@ -214,7 +214,7 @@ fn older_writer(paths: &BTreeSet<PathBuf>) -> io::Result<Option<u32>> {
     let output = if cfg!(windows) {
         std::process::Command::new("powershell").args([
             "-NoProfile", "-NonInteractive", "-Command",
-            "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ExecutablePath)\" }"
+            "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.ExecutablePath)`t$($_.CommandLine)\" }"
         ]).output()?
     } else if user.is_empty() {
         std::process::Command::new("ps")
@@ -229,38 +229,72 @@ fn older_writer(paths: &BTreeSet<PathBuf>) -> io::Result<Option<u32>> {
         return Err(io::Error::other("could not verify legacy processes"));
     }
     for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let Some((pid, program)) = line.trim().split_once(char::is_whitespace) else {
+        let listed = if cfg!(windows) {
+            windows_process(line).map(|(pid, program, command)| (pid, program, Some(command)))
+        } else {
+            line.trim()
+                .split_once(char::is_whitespace)
+                .and_then(|(pid, program)| Some((pid.parse().ok()?, program.trim(), None)))
+        };
+        let Some((pid, program, command_line)) = listed else {
             continue;
         };
-        let Ok(pid) = pid.parse::<u32>() else {
-            continue;
-        };
-        let program = Path::new(program.trim());
+        let path = Path::new(program);
         if pid != std::process::id()
-            && (paths.contains(program)
-                || program
+            && (paths.contains(path)
+                || path
                     .file_name()
                     .is_some_and(|name| name == "cairn" || name == "cairn.exe"))
+            && !runs_mcp(pid, program, command_line)
         {
-            // An MCP process serves tools and never touches the legacy capture queue.
-            if !cfg!(windows)
-                && let Ok(args) = std::process::Command::new("ps")
-                    .args(["-p", &pid.to_string(), "-o", "args="])
-                    .output()
-            {
-                let args = String::from_utf8_lossy(&args.stdout);
-                if args
-                    .trim()
-                    .strip_prefix(program.to_string_lossy().as_ref())
-                    .is_some_and(|rest| rest.split_whitespace().next() == Some("mcp"))
-                {
-                    continue;
-                }
-            }
             return Ok(Some(pid));
         }
     }
     Ok(None)
+}
+
+/// An MCP server serves tools and never touches the legacy capture queue. Only its arguments say
+/// so: the process name does not (Linux `comm` is `cairn`, the arguments hold the whole path).
+fn runs_mcp(pid: u32, program: &str, command_line: Option<&str>) -> bool {
+    if let Some(command_line) = command_line {
+        return line_runs_mcp(command_line, program);
+    }
+    if cfg!(target_os = "linux") {
+        return fs::read(format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|cmdline| cmdline_runs_mcp(&cmdline));
+    }
+    std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "args="])
+        .output()
+        .is_ok_and(|args| line_runs_mcp(&String::from_utf8_lossy(&args.stdout), program))
+}
+
+/// Whether the first argument of a printed command line is `mcp`. The executable is removed
+/// whole where the line starts with it or quotes it, because its path may hold spaces.
+pub(super) fn line_runs_mcp(command_line: &str, program: &str) -> bool {
+    let line = command_line.trim();
+    let arguments = match line.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').map(|(_, rest)| rest),
+        None => line
+            .strip_prefix(program)
+            .or_else(|| line.split_once(char::is_whitespace).map(|(_, rest)| rest)),
+    };
+    arguments.and_then(|arguments| arguments.split_whitespace().next()) == Some("mcp")
+}
+
+/// The same for `/proc/<pid>/cmdline`, whose arguments are separated by NUL bytes.
+pub(super) fn cmdline_runs_mcp(cmdline: &[u8]) -> bool {
+    cmdline.split(|byte| *byte == 0).nth(1) == Some(b"mcp".as_slice())
+}
+
+/// One line of the Windows process listing: ID, executable and command line, tab separated.
+pub(super) fn windows_process(line: &str) -> Option<(u32, &str, &str)> {
+    let mut fields = line.splitn(3, '\t');
+    Some((
+        fields.next()?.trim().parse().ok()?,
+        fields.next()?,
+        fields.next()?.trim(),
+    ))
 }
 
 fn inventory(spool: &Spool) -> io::Result<BTreeSet<PathBuf>> {

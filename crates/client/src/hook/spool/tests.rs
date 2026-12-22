@@ -320,3 +320,43 @@ fn a_conflict_is_not_a_hook_failure_but_other_failures_are_recorded_by_class() {
     }
     fs::remove_dir_all(spool.dir.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn an_mcp_server_is_told_from_a_hook_by_its_arguments() {
+    use transfer::{cmdline_runs_mcp, line_runs_mcp, windows_process};
+    // Linux `/proc/<pid>/cmdline`, and `ps`, whose `comm` is only the program's name.
+    assert!(cmdline_runs_mcp(b"/home/dev/.local/bin/cairn\0mcp\0"));
+    assert!(cmdline_runs_mcp(b"/home/Dev Person/My Tools/cairn\0mcp\0"));
+    assert!(!cmdline_runs_mcp(b"cairn\0hook\0claude-code\0Stop\0"));
+    assert!(!cmdline_runs_mcp(b"/home/dev/mcp tools/cairn\0outbox\0drain\0"));
+    assert!(line_runs_mcp("/home/dev/.local/bin/cairn mcp\n", "cairn"));
+    // macOS `ps -o comm=` and `-o args=`.
+    for program in [
+        "/Users/dev/.local/bin/cairn",
+        "/Users/Dev Person/.local/bin/cairn",
+        "cairn",
+    ] {
+        assert!(line_runs_mcp(&format!("{program} mcp\n"), program), "{program}");
+        let hook = format!("{program} hook codex Stop\n");
+        assert!(!line_runs_mcp(&hook, program), "{program}");
+    }
+    // Windows `ProcessId`, `ExecutablePath` and `CommandLine`.
+    for (line, expected) in [
+        (
+            "4242\tC:\\Users\\Dev Person\\cairn.exe\t\"C:\\Users\\Dev Person\\cairn.exe\" mcp",
+            true,
+        ),
+        (
+            "7\tC:\\Program Files\\cairn.exe\tC:\\Program Files\\cairn.exe mcp",
+            true,
+        ),
+        ("8\tC:\\cairn\\cairn.exe\tcairn  mcp", true),
+        (
+            "9\tC:\\cairn\\cairn.exe\t\"C:\\cairn\\cairn.exe\" hook claude-code Stop",
+            false,
+        ),
+    ] {
+        let (_, program, command_line) = windows_process(line).unwrap();
+        assert_eq!(line_runs_mcp(command_line, program), expected, "{line}");
+    }
+}
