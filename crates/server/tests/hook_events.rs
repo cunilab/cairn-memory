@@ -401,21 +401,80 @@ async fn ordered_brief_cursor_survives_a_delayed_reply_in_both_orders() {
     let Some(app) = App::new().await else { return };
     let web = app.admin("owner").await;
     let token = app.device(&web, "writer").await;
+    let other = app.device(&web, "other").await;
+    let writer_enroll = app
+        .post(
+            "hook-writer/enroll",
+            json!({"installation_proof": PROOF}),
+            &token,
+        )
+        .await;
+    let other_enroll = app
+        .post(
+            "hook-writer/enroll",
+            json!({"installation_proof": PROOF}),
+            &other,
+        )
+        .await;
     let pool = app.db.store.pool();
-    for (session, brief_first) in [("brief-first", true), ("capture-first", false)] {
-        let epoch = writer(&app, &token, session).await;
-        let mut event = capture(1, session, session);
-        event["entry"]["body"]["callback_chain"] = json!("chain");
+    let known_brief_at = "2026-01-01 12:34:56.789123+00";
+    let expected_cursor = "2026-01-01 12:34:46.789123+00";
+    let chat = json!({
+        "platform": "matrix", "kind": "group",
+        "chat_id_hash": "c".repeat(64), "thread_id_hash": "d".repeat(64)
+    });
+
+    for (session, brief_first, session_chat) in [
+        ("brief-first", true, None),
+        ("capture-first", false, None),
+        (
+            "hchat_cccccccccccccccccccccccccccccccc",
+            true,
+            Some(chat.clone()),
+        ),
+    ] {
+        let context = match &session_chat {
+            Some(chat) => json!({"branch": "main", "chat": chat}),
+            None => json!({"branch": "main"}),
+        };
+        let epoch = app
+            .post(
+                "hook-writer/claim",
+                json!({
+                    "session_id": session, "installation_proof": PROOF, "context": context
+                }),
+                &token,
+            )
+            .await["writer_epoch"]
+            .clone();
+        let make_capture = |sequence: i64, event_id: &str, chain: &str, chat_override: Option<Value>| {
+            let mut ev = capture(sequence, session, event_id);
+            ev["entry"]["body"]["callback_chain"] = json!(chain);
+            if let Some(chat) = chat_override.or_else(|| session_chat.clone()) {
+                ev["entry"]["body"]["context"]["chat"] = chat;
+            }
+            ev
+        };
         if !brief_first {
-            apply(&app, &token, session, &epoch, vec![event.clone()]).await;
+            let ev = make_capture(1, session, "chain", None);
+            apply(&app, &token, session, &epoch, vec![ev]).await;
         }
         let (committed, observed) = oneshot::channel();
         let (release, released) = oneshot::channel();
+        let brief_context = context.clone();
         let delayed = async {
-            let reply = app.post("session/brief", json!({
-                "session_id": session, "ordered": {"installation_proof": PROOF, "callback_chain": "chain"},
-                "recent_files": ["src/queue.rs", "token=abc123"], "context": {"branch": "main"}
-            }), &token).await;
+            let reply = app
+                .post(
+                    "session/brief",
+                    json!({
+                        "session_id": session,
+                        "ordered": {"installation_proof": PROOF, "callback_chain": "chain"},
+                        "recent_files": ["src/queue.rs", "token=abc123"],
+                        "context": brief_context
+                    }),
+                    &token,
+                )
+                .await;
             committed.send(()).unwrap();
             released.await.unwrap();
             reply
@@ -434,26 +493,193 @@ async fn ordered_brief_cursor_survives_a_delayed_reply_in_both_orders() {
                     row, None,
                     "the brief must leave session creation to capture"
                 );
-                apply(&app, &token, session, &epoch, vec![event]).await;
+                // Set brief_at to a distinct timestamp so capture time cannot pass this assertion.
+                let updated = sqlx::query(
+                    "UPDATE hook_brief_stages SET brief_at = $2::timestamptz WHERE session_id = $1",
+                )
+                .bind(session)
+                .bind(known_brief_at)
+                .execute(pool)
+                .await
+                .unwrap();
+                assert_eq!(updated.rows_affected(), 1);
+
+                // Mismatched device attempt leaves the stage untouched.
+                let to_other = app
+                    .post(
+                        "hook-writer/rebind",
+                        json!({
+                            "source_device_id": writer_enroll["device_id"],
+                            "destination_device_id": other_enroll["device_id"],
+                            "destination_installation_epoch": other_enroll["installation_epoch"],
+                            "sessions": [{"session_id": session, "writer_epoch": epoch, "committed_through": 0}]
+                        }),
+                        &web,
+                    )
+                    .await;
+                let other_epoch = &to_other["streams"][0]["writer_epoch"];
+                let wrong_device =
+                    make_capture(1, &format!("{session}-wrong-dev"), "chain", None);
+                assert_eq!(
+                    apply(&app, &other, session, other_epoch, vec![wrong_device]).await
+                        ["committed_through"],
+                    1
+                );
+                assert_eq!(
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT count(*) FROM hook_brief_stages WHERE session_id = $1",
+                    )
+                    .bind(session)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap(),
+                    1
+                );
+                assert_eq!(
+                    sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT rule_recall_after::text FROM sessions WHERE session_id = $1",
+                    )
+                    .bind(session)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap(),
+                    None
+                );
+                let back = app
+                    .post(
+                        "hook-writer/rebind",
+                        json!({
+                            "source_device_id": other_enroll["device_id"],
+                            "destination_device_id": writer_enroll["device_id"],
+                            "destination_installation_epoch": writer_enroll["installation_epoch"],
+                            "sessions": [{"session_id": session, "writer_epoch": other_epoch, "committed_through": 1}]
+                        }),
+                        &web,
+                    )
+                    .await;
+                let epoch = &back["streams"][0]["writer_epoch"];
+
+                // Mismatched chat and thread attempts are denied without touching the stage.
+                if let Some(chat) = &session_chat {
+                    for key in ["chat_id_hash", "thread_id_hash"] {
+                        let mut bad_chat = chat.clone();
+                        bad_chat[key] = json!("e".repeat(64));
+                        let bad =
+                            make_capture(2, &format!("{session}-bad-{key}"), "chain", Some(bad_chat));
+                        assert_eq!(
+                            apply(&app, &token, session, epoch, vec![bad]).await["blocked"]["reason"],
+                            "scope_denied"
+                        );
+                    }
+                    assert_eq!(
+                        sqlx::query_scalar::<_, i64>(
+                            "SELECT count(*) FROM hook_brief_stages WHERE session_id = $1",
+                        )
+                        .bind(session)
+                        .fetch_one(pool)
+                        .await
+                        .unwrap(),
+                        1
+                    );
+                }
+
+                // Mismatched callback chain leaves the stage untouched.
+                let wrong_chain =
+                    make_capture(2, &format!("{session}-wrong-chain"), "other-chain", None);
+                assert_eq!(
+                    apply(&app, &token, session, epoch, vec![wrong_chain]).await["committed_through"],
+                    2
+                );
+                assert_eq!(
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT count(*) FROM hook_brief_stages WHERE session_id = $1",
+                    )
+                    .bind(session)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap(),
+                    1
+                );
+
+                // Matching capture consumes and deletes the stage with exact -10s subtraction.
+                let matched = make_capture(3, &format!("{session}-matched"), "chain", None);
+                assert_eq!(
+                    apply(&app, &token, session, epoch, vec![matched]).await["committed_through"],
+                    3
+                );
+                assert_eq!(
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT count(*) FROM hook_brief_stages WHERE session_id = $1",
+                    )
+                    .bind(session)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap(),
+                    0
+                );
+                let (cursor, files): (String, Value) = sqlx::query_as(
+                    "SELECT rule_recall_after::text, context->'recent_files' FROM sessions WHERE session_id = $1",
+                )
+                .bind(session)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                assert_eq!(cursor, expected_cursor);
+                assert_eq!(files[0], "src/queue.rs");
+                assert!(!files[1].as_str().unwrap().contains("abc123"));
+
+                // A second capture cannot reset the cursor.
+                let later = make_capture(4, &format!("{session}-later"), "chain", None);
+                assert_eq!(
+                    apply(&app, &token, session, epoch, vec![later]).await["committed_through"],
+                    4
+                );
+                let after_second: String = sqlx::query_scalar(
+                    "SELECT rule_recall_after::text FROM sessions WHERE session_id = $1",
+                )
+                .bind(session)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                assert_eq!(after_second, expected_cursor);
             } else {
                 assert_eq!(row, Some(true));
-            }
-            let (overlap, files): (f64, Value) = sqlx::query_as(
-                "SELECT extract(epoch FROM clock_timestamp() - rule_recall_after)::float8, context->'recent_files' FROM sessions WHERE session_id = $1"
-            ).bind(session).fetch_one(pool).await.unwrap();
-            assert!((10.0..15.0).contains(&overlap), "{overlap}");
-            assert_eq!(files[0], "src/queue.rs");
-            assert!(!files[1].as_str().unwrap().contains("abc123"));
-            let title = format!("A later eligible rule for {session}");
-            app.save(&token, json!({"kind": "rule", "title": title, "summary": "Use the later rule for this example", "reason": "Verifies first brief cursor"})).await;
-            let poll = app
-                .post(
-                    "session/new-rules",
-                    json!({"session_id": session, "context": {}}),
-                    &token,
+                let (overlap, initial_cursor, files): (f64, String, Value) = sqlx::query_as(
+                    "SELECT extract(epoch FROM clock_timestamp() - rule_recall_after)::float8, rule_recall_after::text, context->'recent_files' FROM sessions WHERE session_id = $1",
                 )
-                .await;
-            assert!(poll["text"].as_str().unwrap().contains(&title), "{poll}");
+                .bind(session)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                assert!((10.0..15.0).contains(&overlap), "{overlap}");
+                assert_eq!(files[0], "src/queue.rs");
+                assert!(!files[1].as_str().unwrap().contains("abc123"));
+                let later = make_capture(2, &format!("{session}-later"), "chain", None);
+                assert_eq!(
+                    apply(&app, &token, session, &epoch, vec![later]).await["committed_through"],
+                    2
+                );
+                let after_second: String = sqlx::query_scalar(
+                    "SELECT rule_recall_after::text FROM sessions WHERE session_id = $1",
+                )
+                .bind(session)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                assert_eq!(after_second, initial_cursor);
+            }
+            if session_chat.is_none() {
+                let title = format!("A later eligible rule for {session}");
+                app.save(&token, json!({"kind": "rule", "title": title, "summary": "Use the later rule for this example", "reason": "Verifies first brief cursor"})).await;
+                let poll = app
+                    .post(
+                        "session/new-rules",
+                        json!({"session_id": session, "context": {}}),
+                        &token,
+                    )
+                    .await;
+                assert!(poll["text"].as_str().unwrap().contains(&title), "{poll}");
+            }
             release.send(()).unwrap();
         };
         let (reply, ()) = tokio::join!(delayed, work);
