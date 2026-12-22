@@ -178,13 +178,12 @@ pub(super) fn hook_pass(spool: &Spool, agent: &str, session: &str) -> io::Result
         let journal = optional::<std::path::PathBuf>(&cursor)?
             .and_then(|path| Journal::open(path).ok())
             .filter(|journal| {
-                journal
-                    .checkpoint()
-                    .and_then(|state| journal.has_pending(&state))
-                    .unwrap_or(false)
+                journal.checkpoint().is_ok_and(|state| {
+                    state.reason.is_none() && journal.has_pending(&state).unwrap_or(false)
+                })
             })
             .unwrap_or_else(|| spool.journal(session));
-        if journal.dir.join("initial").exists() {
+        if journal.dir.join("initial").exists() && !behind_imported_prefix(spool, &journal) {
             drain(spool, &client(spool, agent), &route, &journal, true)?;
         }
     }
@@ -225,17 +224,9 @@ fn scan(spool: &Spool, client: &Client, route: &Route) -> io::Result<()> {
         let Ok(journal) = Journal::open(path) else {
             continue;
         };
-        if journal.dir.parent() != Some(imported_root.as_path()) {
-            let prefix = Journal::new(&imported_root, &journal.session);
-            if prefix.dir.join("initial").exists()
-                && prefix
-                    .checkpoint()
-                    .and_then(|state| prefix.read_from(&state))
-                    .map_or(true, |tail| !tail.is_empty())
-            {
-                record_hold(&journal, "earlier legacy prefix is unresolved");
-                continue;
-            }
+        if behind_imported_prefix(spool, &journal) {
+            record_hold(&journal, "earlier legacy prefix is unresolved");
+            continue;
         }
         if let Err(error) = drain(spool, client, route, &journal, false) {
             let reason = if error.kind() == io::ErrorKind::InvalidData {
@@ -248,6 +239,20 @@ fn scan(spool: &Spool, client: &Client, route: &Route) -> io::Result<()> {
         journal.unmark_if_read();
     }
     Ok(())
+}
+
+/// A session's own journal waits for the captures an older release queued for it.
+fn behind_imported_prefix(spool: &Spool, journal: &Journal) -> bool {
+    let imported = spool.dir.join("imported");
+    if journal.dir.parent() == Some(imported.as_path()) {
+        return false;
+    }
+    let prefix = Journal::new(&imported, &journal.session);
+    prefix.dir.join("initial").exists()
+        && prefix
+            .checkpoint()
+            .and_then(|state| prefix.read_from(&state))
+            .map_or(true, |tail| !tail.is_empty())
 }
 
 /// Records why a session is held where its journal still allows it. A damaged journal is named

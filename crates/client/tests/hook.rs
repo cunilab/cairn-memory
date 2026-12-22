@@ -3610,6 +3610,46 @@ fn a_delivered_session_leaves_the_list_the_backlog_check_reads() {
     assert!(listed.is_empty(), "{listed:?}");
 }
 
+/// The captures an older release queued come first, from a hook as from a drain pass.
+#[test]
+fn a_hook_sends_nothing_ahead_of_its_sessions_imported_captures() {
+    let server = fake();
+    let env = Env::new("prefix-gate", &server.url);
+    write_queue(
+        &env.outbox(),
+        &server.url,
+        3,
+        vec![queued_event("older", "s1", 1, false)],
+    );
+    env.drain();
+    assert!(server.observed().is_empty(), "an old server cannot settle it");
+    std::fs::remove_file(spool_of(&env).join("scan-cursor")).unwrap();
+    env.prompt("s1", "typed after the upgrade");
+    assert!(server.observed().is_empty(), "{:?}", server.observed());
+}
+
+/// Hooks follow the drain pass's rotation, but a session that cannot move must not take their one
+/// request from their own session.
+#[test]
+fn a_held_session_does_not_take_a_hooks_only_request() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/observe") && request.body["session_id"] == "stuck" {
+            return (500, json!({"error": "not now"}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("held-cursor", &server.url);
+    env.prompt("stuck", "never settles");
+    // The pass leaves its cursor on that journal.
+    env.drain();
+    env.prompt("fine", "sent by its own hook");
+    let sent = server.observed();
+    assert!(
+        sent.iter().any(|body| body["content"] == "sent by its own hook"),
+        "{sent:?}"
+    );
+}
+
 /// Ported from the retired queue tests, with the approved design for confirmed older servers: a
 /// capture whose legacy attempt failed is never resent blindly. It stays in the private spool,
 /// `cairn doctor` names the hold without the capture, and an independent session still delivers.
