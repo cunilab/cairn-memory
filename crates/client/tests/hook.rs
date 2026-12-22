@@ -3827,6 +3827,30 @@ fn an_import_keeps_the_queue_time_order_of_both_files_and_their_spills() {
     assert!(!queue.exists() && !closes_of(&queue).exists(), "retired");
 }
 
+/// Not built yet: captures an older release queued stay unsent unless the server already has them.
+/// Doctor has to say so in plain words.
+#[test]
+fn doctor_says_why_captures_an_older_release_queued_stay_unsent() {
+    let server = fake();
+    let env = Env::new("queued-held", &server.url);
+    write_queue(
+        &env.outbox(),
+        &server.url,
+        3,
+        vec![
+            queued_event("first", "s1", 1, false),
+            queued_event("second", "s1", 2, false),
+        ],
+    );
+    env.drain();
+    let line = doctor_outbox_line(&env);
+    assert!(
+        line.contains("2 captures queued by an older release stay unsent"),
+        "{line}"
+    );
+    assert!(line.contains("later captures wait behind them"), "{line}");
+}
+
 /// Ported from the retired queue tests, with the approved design for confirmed older servers: a
 /// capture whose legacy attempt failed is never resent blindly. It stays in the private spool,
 /// `cairn doctor` names the hold without the capture, and an independent session still delivers.

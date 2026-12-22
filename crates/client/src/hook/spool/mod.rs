@@ -428,6 +428,7 @@ impl Spool {
                     depth.held.push(format!("session {locator}: {reason}"));
                 }
                 let mut oldest = None;
+                let mut queued_before = 0;
                 if let Ok(entries) = fs::read_dir(&journal.dir) {
                     for entry in entries.flatten() {
                         if entry.file_name().to_string_lossy().starts_with("fragment-") {
@@ -445,6 +446,7 @@ impl Spool {
                         depth.pending += 1;
                         if admission.kind == Kind::Capture {
                             depth.captures += 1;
+                            queued_before += usize::from(admission.imported);
                             oldest = Some(
                                 oldest.map_or(admission.at, |before: u64| before.min(admission.at)),
                             );
@@ -452,6 +454,18 @@ impl Spool {
                     }
                 });
                 depth.exact &= matches!(result, Ok(true));
+                if queued_before > 0
+                    && state
+                        .reason
+                        .as_deref()
+                        .is_some_and(|reason| reason.ends_with("outcome is uncertain"))
+                {
+                    depth.held.push(format!(
+                        "session {locator}: {queued_before} captures queued by an older release \
+                         stay unsent, because they may already have reached the server and a second \
+                         send could store them twice; this session's later captures wait behind them"
+                    ));
+                }
                 if let Some(at) = oldest
                     && state.reason.is_some()
                 {
