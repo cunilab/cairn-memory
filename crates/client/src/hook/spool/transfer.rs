@@ -173,18 +173,28 @@ fn executable_digest(path: &Path) -> io::Result<[u8; 32]> {
     }
 }
 
+/// Says what could not be checked: a bare I/O error would not tell the user where to look.
+fn unchecked(what: impl std::fmt::Display) -> impl FnOnce(io::Error) -> io::Error {
+    move |error| io::Error::new(error.kind(), format!("{what} ({error})"))
+}
+
 pub(super) fn blockers(spool: &Spool) -> io::Result<Option<String>> {
-    record_paths(spool)?;
+    record_paths(spool).map_err(unchecked("legacy outbox locations cannot be recorded"))?;
     if read_launchers(spool).is_err() {
         return Ok(Some(
             "cutover waits for readable managed hook configuration".to_owned(),
         ));
     }
-    let current = std::env::current_exe()?;
-    let current_digest = executable_digest(&current)?;
+    let current_digest = std::env::current_exe()
+        .and_then(|current| executable_digest(&current))
+        .map_err(unchecked("this executable cannot be read"))?;
     let mut seen = BTreeSet::new();
-    for entry in fs::read_dir(spool.dir.join("launchers"))? {
-        let launcher: Launcher = read(&entry?.path())?;
+    let launchers = spool.dir.join("launchers");
+    let unread = || format!("a launcher record cannot be read in {}", launchers.display());
+    for entry in fs::read_dir(&launchers).map_err(unchecked(unread()))? {
+        let launcher: Launcher = entry
+            .and_then(|entry| read(&entry.path()))
+            .map_err(unchecked(unread()))?;
         if !seen.insert(launcher.path.clone()) {
             continue;
         }
@@ -201,7 +211,10 @@ pub(super) fn blockers(spool: &Spool) -> io::Result<Option<String>> {
         }
     }
     let fixture = cfg!(debug_assertions) && std::env::var_os("CAIRN_TEST_OUTBOX_MANUAL").is_some();
-    if !fixture && let Some(pid) = older_writer(&seen)? {
+    if !fixture
+        && let Some(pid) =
+            older_writer(&seen).map_err(unchecked("running processes cannot be listed"))?
+    {
         return Ok(Some(format!(
             "cutover waits for possible legacy hook process {pid} to exit"
         )));
@@ -297,22 +310,32 @@ pub(super) fn windows_process(line: &str) -> Option<(u32, &str, &str)> {
     ))
 }
 
-fn inventory(spool: &Spool) -> io::Result<BTreeSet<PathBuf>> {
+/// The legacy files at every recorded location, and why one of them could not be searched.
+fn inventory(spool: &Spool) -> io::Result<(BTreeSet<PathBuf>, Option<String>)> {
     let mut files = BTreeSet::new();
+    let mut unsearched = None;
     for entry in fs::read_dir(spool.dir.join("legacy-paths"))? {
-        let main: PathBuf = read(&entry?.path())?;
+        let Ok(main) = entry.and_then(|entry| read::<PathBuf>(&entry.path())) else {
+            unsearched = Some("cutover waits: a legacy location record cannot be read".to_owned());
+            continue;
+        };
         let parent = main.parent().ok_or_else(invalid)?;
         let base = main
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(invalid)?;
-        let listing = match fs::read_dir(parent) {
+        let listing = match fs::read_dir(parent).and_then(Iterator::collect::<io::Result<Vec<_>>>) {
             Ok(listing) => listing,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+            Err(error) => {
+                unsearched = Some(format!(
+                    "cutover waits: cannot list {} ({error})",
+                    parent.display()
+                ));
+                continue;
+            }
         };
         for entry in listing {
-            let entry = entry?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if name.ends_with(".json")
@@ -329,12 +352,12 @@ fn inventory(spool: &Spool) -> io::Result<BTreeSet<PathBuf>> {
             }
         }
     }
-    Ok(files)
+    Ok((files, unsearched))
 }
 
 pub(super) fn unretired_sessions(spool: &Spool) -> io::Result<BTreeSet<String>> {
     let mut sessions = BTreeSet::new();
-    for file in inventory(spool)? {
+    for file in inventory(spool)?.0 {
         if let Ok(queue) = read::<LegacyQueue>(&file)
             && queue.origin == spool.config.url()
         {
@@ -345,7 +368,31 @@ pub(super) fn unretired_sessions(spool: &Spool) -> io::Result<BTreeSet<String>> 
             }
         }
     }
+    // Retired sources whose records have not reached their session's prefix yet.
+    for manifest in unpublished(spool)? {
+        if let Ok(record) = read::<Import>(&manifest) {
+            sessions.insert(sha256_hex(&[&record.session]));
+        }
+    }
     Ok(sessions)
+}
+
+/// The import manifests that are not published yet, in their order.
+fn unpublished(spool: &Spool) -> io::Result<Vec<PathBuf>> {
+    let mut manifests = Vec::new();
+    let entries = match fs::read_dir(spool.dir.join("legacy-imports")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(manifests),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let manifest = entry?.path();
+        if manifest.extension().is_none() && !manifest.with_extension("published").exists() {
+            manifests.push(manifest);
+        }
+    }
+    manifests.sort();
+    Ok(manifests)
 }
 
 fn locks(files: &BTreeSet<PathBuf>) -> io::Result<Option<Vec<File>>> {
@@ -385,14 +432,17 @@ struct Import {
 // Records are kept in the manifest and in the retired private source. Manifest identity
 // survives a crash before retirement and before or during publication of a prefix.
 pub(super) fn import(spool: &Spool, owner: &Owner) -> io::Result<(bool, Option<String>)> {
-    let files = inventory(spool)?;
+    let (files, unsearched) = inventory(spool)?;
+    if unsearched.is_some() {
+        return Ok((false, unsearched));
+    }
     let Some(_legacy_locks) = locks(&files)? else {
         return Ok((
             false,
             Some("cutover waits for a legacy replay or write lock".to_owned()),
         ));
     };
-    if files != inventory(spool)? {
+    if files != inventory(spool)?.0 {
         return Ok((
             false,
             Some("legacy inputs changed during cutover".to_owned()),
@@ -512,14 +562,6 @@ pub(super) fn import(spool: &Spool, owner: &Owner) -> io::Result<(bool, Option<S
                 "independent legacy sources have no proven relative order",
             )?;
         }
-        let live = Journal::new(&spool.sessions(), &record.session);
-        if live.dir.join("initial").exists() && live.checkpoint()?.ticket > 1 {
-            hold_session(
-                spool,
-                &record.session,
-                "legacy input was discovered behind the committed prefix",
-            )?;
-        }
         let path = imports_dir.join(format!("{order:016x}-{}", record.admission.id));
         if !path.exists() {
             replace(&path, &record)?;
@@ -544,40 +586,58 @@ pub(super) fn import(spool: &Spool, owner: &Owner) -> io::Result<(bool, Option<S
         sync_dir(file.parent().ok_or_else(invalid)?)?;
     }
     fault("import-retire");
-    let mut entries = fs::read_dir(imports_dir)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<io::Result<Vec<_>>>()?;
-    entries.sort();
-    for manifest in entries {
-        let done = manifest.with_extension("published");
-        if manifest.extension().is_some() || done.exists() {
+    // A session's records publish in order, so a journal that cannot be read stops only its own:
+    // the session stays held while any record of it is unpublished, and a later pass retries.
+    let mut waiting = BTreeSet::new();
+    for manifest in unpublished(spool)? {
+        let record: Import = read(&manifest).map_err(unchecked("an import record cannot be read"))?;
+        if waiting.contains(&record.session) {
             continue;
         }
-        let record: Import = read(&manifest)?;
-        let root = spool.dir.join("imported");
-        create_tree(&root)?;
-        let journal = Journal::new(&root, &record.session);
-        let mut exists = false;
-        if journal.dir.join("initial").exists() {
-            let state = journal.checkpoint()?;
-            journal.scan(&state, |frame| {
-                if let Record::Admission(admission) = &frame.record {
-                    exists |= admission.id == record.admission.id;
-                }
-            })?;
-        }
-        if !exists {
-            journal.append(&Record::Admission(record.admission))?;
+        let session = record.session.clone();
+        if publish(spool, record).is_err() {
+            waiting.insert(session);
+            continue;
         }
         fault("import-append");
-        replace(&done, &true)?;
+        replace(&manifest.with_extension("published"), &true)?;
     }
-    Ok((
-        true,
-        unseen.then(|| {
-            "legacy inventory contains private unreadable or unattributed input".to_owned()
-        }),
-    ))
+    let note = if !waiting.is_empty() {
+        Some("legacy input waits for a session journal that cannot be read")
+    } else if unseen {
+        Some("legacy inventory contains private unreadable or unattributed input")
+    } else {
+        None
+    };
+    Ok((true, note.map(str::to_owned)))
+}
+
+/// Appends an imported record to its session's imported prefix, once.
+fn publish(spool: &Spool, record: Import) -> io::Result<()> {
+    let live = Journal::new(&spool.sessions(), &record.session);
+    if live.dir.join("initial").exists() && live.checkpoint()?.ticket > 1 {
+        hold_session(
+            spool,
+            &record.session,
+            "legacy input was discovered behind the committed prefix",
+        )?;
+    }
+    let root = spool.dir.join("imported");
+    create_tree(&root)?;
+    let journal = Journal::new(&root, &record.session);
+    let mut exists = false;
+    if journal.dir.join("initial").exists() {
+        let state = journal.checkpoint()?;
+        journal.scan(&state, |frame| {
+            if let Record::Admission(admission) = &frame.record {
+                exists |= admission.id == record.admission.id;
+            }
+        })?;
+    }
+    if !exists {
+        journal.append(&Record::Admission(record.admission))?;
+    }
+    Ok(())
 }
 
 fn hold_session(spool: &Spool, session: &str, reason: &str) -> io::Result<()> {

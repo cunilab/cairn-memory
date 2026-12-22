@@ -128,14 +128,19 @@ pub(super) fn pass(spool: &Spool) -> io::Result<()> {
     };
     let owners = spool.dir.join("owners");
     create_tree(&owners)?;
+    // A check that cannot run proves nothing: cutover waits, and delivery goes on as before.
     let mut blocker = if route.epoch.is_none() {
-        transfer::blockers(spool)?
+        transfer::blockers(spool)
+            .unwrap_or_else(|error| Some(format!("cutover waits: {error}")))
     } else {
         None
     };
     let mut ready = blocker.is_none();
     if ready {
-        (ready, blocker) = transfer::import(spool, &route.owner)?;
+        (ready, blocker) = transfer::import(spool, &route.owner).unwrap_or_else(|error| {
+            let reason = format!("cutover waits: legacy transfer cannot finish: {error}");
+            (false, Some(reason))
+        });
     }
     if route.epoch.is_none() && ordered && ready {
         let proof = spool.proof()?;
@@ -154,9 +159,8 @@ pub(super) fn pass(spool: &Spool) -> io::Result<()> {
         &transfer::unretired_sessions(spool)?,
     )?;
     drop(_activation);
-    if ready || route.epoch.is_none() {
-        scan(spool, &client, &route)?;
-    }
+    // Sessions that legacy input may precede are listed above and held one by one.
+    scan(spool, &client, &route)?;
     let depth = spool.snapshot();
     replace(&spool.dir.join("depth"), &depth)
 }
@@ -229,34 +233,31 @@ fn scan(spool: &Spool, client: &Client, route: &Route) -> io::Result<()> {
                     .and_then(|state| prefix.read_from(&state))
                     .map_or(true, |tail| !tail.is_empty())
             {
-                if let Some(_replay) = journal.replay_lock()?
-                    && let Some(_metadata) = journal.metadata_lock()?
-                {
-                    let mut state = journal.checkpoint()?;
-                    hold(
-                        &journal,
-                        &mut state,
-                        "earlier legacy prefix is unresolved",
-                        false,
-                    )?;
-                }
+                record_hold(&journal, "earlier legacy prefix is unresolved");
                 continue;
             }
         }
-        if let Err(error) = drain(spool, client, route, &journal, false)
-            && let Some(_replay) = journal.replay_lock()?
-            && let Some(_metadata) = journal.metadata_lock()?
-            && let Ok(mut state) = journal.checkpoint()
-        {
+        if let Err(error) = drain(spool, client, route, &journal, false) {
             let reason = if error.kind() == io::ErrorKind::InvalidData {
                 "journal or ticket evidence requires recovery"
             } else {
                 "journal I/O incomplete"
             };
-            hold(&journal, &mut state, reason, false)?;
+            record_hold(&journal, reason);
         }
     }
     Ok(())
+}
+
+/// Records why a session is held where its journal still allows it. A damaged journal is named
+/// by doctor and never stops the other sessions.
+fn record_hold(journal: &Journal, reason: &str) {
+    if let Ok(Some(_replay)) = journal.replay_lock()
+        && let Ok(Some(_metadata)) = journal.metadata_lock()
+        && let Ok(mut state) = journal.checkpoint()
+    {
+        let _ = hold(journal, &mut state, reason, false);
+    }
 }
 
 fn hold(journal: &Journal, state: &mut Checkpoint, reason: &str, backoff: bool) -> io::Result<()> {
@@ -515,8 +516,7 @@ fn drain(
             return Ok(());
         };
         state = journal.checkpoint()?;
-        if route.epoch.is_none()
-            && optional::<std::collections::BTreeSet<String>>(
+        if optional::<std::collections::BTreeSet<String>>(
                 &spool.dir.join("unretired-sessions"),
             )?
             .is_some_and(|sessions| sessions.contains(&sha256_hex(&[&journal.session])))

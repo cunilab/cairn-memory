@@ -421,6 +421,9 @@ impl Spool {
                     Ok(state) => state,
                     Err(_) => {
                         depth.exact = false;
+                        depth.held.push(format!(
+                            "session {locator}: journal evidence requires recovery"
+                        ));
                         continue;
                     }
                 };

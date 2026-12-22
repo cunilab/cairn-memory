@@ -3317,6 +3317,124 @@ fn a_send_the_old_server_denied_is_made_again_once_the_credential_works() {
     assert!(!report.contains("retained capture"), "{report}");
 }
 
+/// The spool of this fixture's one origin.
+fn spool_of(env: &Env) -> PathBuf {
+    let spool = env.home.join("state/cairn/spool");
+    std::fs::read_dir(spool)
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path()
+}
+
+/// A fixture whose hooks send nothing themselves: only a drain pass, which finds the route
+/// again, can deliver.
+fn env_without_route(name: &str, url: &str) -> Env {
+    let env = Env::new(name, url);
+    std::fs::remove_dir_all(spool_of(&env).join("owners")).unwrap();
+    env
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_list_that_cannot_be_read_does_not_stop_delivery() {
+    let server = fake();
+    let env = env_without_route("cutover-no-ps", &server.url);
+    env.prompt("s1", "waiting to be sent");
+    assert!(server.observed().is_empty());
+    let nowhere = env.home.join("no-tools");
+    std::fs::create_dir_all(&nowhere).unwrap();
+    // The real process check runs, and there is no `ps` to run.
+    let output = command(&env.home)
+        .env_remove("CAIRN_TEST_OUTBOX_MANUAL")
+        .env("PATH", &nowhere)
+        .args(["outbox", "drain"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(server.observed().len(), 1);
+    let line = doctor_outbox_line(&env);
+    assert!(line.contains("running processes cannot be listed"), "{line}");
+}
+
+#[test]
+fn an_unreadable_launcher_record_does_not_stop_delivery() {
+    let server = fake();
+    let env = env_without_route("cutover-launcher", &server.url);
+    env.prompt("s1", "waiting to be sent");
+    let launchers = spool_of(&env).join("launchers");
+    std::fs::create_dir_all(&launchers).unwrap();
+    std::fs::write(launchers.join("damaged"), "{").unwrap();
+    env.drain();
+    assert_eq!(server.observed().len(), 1);
+    let line = doctor_outbox_line(&env);
+    assert!(line.contains("launcher record cannot be read"), "{line}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_legacy_folder_that_cannot_be_listed_does_not_stop_delivery() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let server = fake();
+    let env = env_without_route("cutover-folder", &server.url);
+    env.prompt("s1", "waiting to be sent");
+    let former = env.home.join("former");
+    std::fs::create_dir_all(&former).unwrap();
+    std::fs::set_permissions(&former, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let output = command(&env.home)
+        .env("CAIRN_OUTBOX", former.join("outbox.json"))
+        .args(["outbox", "drain"])
+        .output()
+        .unwrap();
+    let line = doctor_outbox_line(&env);
+    std::fs::set_permissions(&former, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(server.observed().len(), 1);
+    assert!(line.contains("cannot list"), "{line}");
+}
+
+#[test]
+fn one_corrupt_journal_holds_only_its_session_until_it_can_be_read() {
+    let server = fake();
+    let env = env_without_route("cutover-corrupt", &server.url);
+    env.prompt("bad", "admitted before the damage");
+    let bad = std::fs::read_dir(spool_of(&env).join("sessions"))
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    let checkpoint = std::fs::read(bad.join("checkpoint")).unwrap();
+    std::fs::write(bad.join("checkpoint"), "not a checkpoint").unwrap();
+    write_queue(
+        &env.outbox(),
+        &server.url,
+        3,
+        vec![queued_event("older", "bad", 1, false)],
+    );
+    env.prompt("good", "delivered despite it");
+    env.drain();
+    let sent = |server: &Fake| -> Vec<Value> {
+        server
+            .observed()
+            .iter()
+            .map(|body| body["content"].clone())
+            .collect()
+    };
+    assert_eq!(sent(&server), ["delivered despite it"]);
+    let line = doctor_outbox_line(&env);
+    assert!(line.contains("journal evidence requires recovery"), "{line}");
+    // Repaired, its imported capture is published first and the live one waits behind it.
+    std::fs::write(bad.join("checkpoint"), checkpoint).unwrap();
+    env.drain();
+    env.drain();
+    assert_eq!(sent(&server), ["delivered despite it"]);
+    let line = doctor_outbox_line(&env);
+    assert!(line.contains("legacy attempt outcome is uncertain"), "{line}");
+}
+
 /// Ported from the retired queue tests, with the approved design for confirmed older servers: a
 /// capture whose legacy attempt failed is never resent blindly. It stays in the private spool,
 /// `cairn doctor` names the hold without the capture, and an independent session still delivers.
