@@ -944,6 +944,15 @@ def main():
         # notes queue, then count what the scripted session distilled. This runs after the usage delta is
         # taken: the recall searches below count as fetches.
         hook("SessionEnd", reason="other")
+        # The close leaves through the drainer the hook starts, after the hook has returned. Wait for
+        # the server to have it (never by draining here), then for the distill job it queues.
+        ended = "select count(*) from cairn.sessions where session_id = 'bench-session-1' and ended_at is not null"
+        waited = time.monotonic()
+        while int(sql(ended) or 0) == 0:
+            if time.monotonic() - waited > 90:
+                raise RuntimeError("the session's end did not reach the server within 90 s")
+            time.sleep(0.25)
+        print(f"the session's end reached the server after {time.monotonic() - waited:.1f} s", flush=True)
         for _ in range(120):
             if int(sql("select count(*) from cairn.jobs where kind = 'distill' and status in ('pending','running')") or 0) == 0:
                 break
