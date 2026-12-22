@@ -711,6 +711,9 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
                 schedule = again;
                 continue;
             }
+        } else if spool.config.path().is_some_and(|path| !path.exists()) {
+            // A removed config: nothing here can send, and the next setup's hooks start anew.
+            break;
         }
         std::thread::sleep(pause);
     }

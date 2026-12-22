@@ -3581,6 +3581,14 @@ fn a_scheduled_drainer_leaves_a_fragment_and_a_server_no_longer_configured() {
         .save(&env.config())
         .unwrap();
     assert!(leaves(drainer), "changed server");
+
+    // A removed config: nothing can be sent until the next setup, whose hooks start a drainer.
+    let env = env_without_route("drainer-removed", &server.url);
+    env.prompt("s1", "held, so the drainer stays");
+    let drainer = scheduled_drainer(&env, cairn);
+    received.recv_timeout(Duration::from_secs(60)).unwrap();
+    std::fs::remove_file(env.config()).unwrap();
+    assert!(leaves(drainer), "removed config");
 }
 
 /// Current Cairn processes write no legacy queue: two configured servers each run a drainer, and
