@@ -3304,8 +3304,16 @@ fn a_send_the_old_server_denied_is_made_again_once_the_credential_works() {
             "{event}: {report}"
         );
         denied.store(false, Ordering::SeqCst);
+        let path = if event == "SessionEnd" {
+            "end"
+        } else {
+            "observe"
+        };
+        let before = server.to(path).len();
         common::expire_backoff(&env.home, "s1");
         env.drain();
+        env.drain();
+        assert_eq!(server.to(path).len(), before + 1, "{event}: accepted once");
     }
     let sent: Vec<_> = server
         .observed()
@@ -3314,7 +3322,6 @@ fn a_send_the_old_server_denied_is_made_again_once_the_credential_works() {
         .collect();
     assert_eq!(sent.first(), Some(&json!("first")));
     assert_eq!(sent.last(), Some(&json!("second")), "{sent:?}");
-    assert!(server.to("end").len() >= 2, "the end was sent again");
     let report = command(&env.home).arg("doctor").output().unwrap();
     let report = String::from_utf8_lossy(&report.stdout);
     assert!(!report.contains("retained capture"), "{report}");
@@ -4172,18 +4179,23 @@ fn shell_hooks_with_slow_git_and_a_slow_server_leave_a_margin_at_both_limits() {
 #[test]
 fn slow_session_end_fits_the_three_second_hosts_and_replays_the_close() {
     let mut overruns = Vec::new();
-    for agent in ["claude", "codex", "grok"] {
+    // The end hook sends the files the session changed before it sends the close, so the server's
+    // delay decides what happens: one reply always beats the hook's timeout, the other never does.
+    for (agent, delay, arrives) in ["claude", "codex", "grok"]
+        .into_iter()
+        .flat_map(|agent| [(agent, 200, true), (agent, 5_000, false)])
+    {
         let slow = Arc::new(AtomicBool::new(false));
         let gate = slow.clone();
         let server = fake_with(move |_, request| {
             if gate.load(Ordering::Relaxed)
                 && (request.path.ends_with("/observe") || request.path.ends_with("/end"))
             {
-                thread::sleep(Duration::from_millis(1750));
+                thread::sleep(Duration::from_millis(delay));
             }
             default_reply(request)
         });
-        let env = Env::new(&format!("slow-end-{agent}"), &server.url);
+        let env = Env::new(&format!("slow-end-{agent}-{delay}"), &server.url);
         let invoke = |event, extra| {
             let mut cmd = command(&env.home);
             cmd.args(["hook", event, "--agent", agent, "--config"])
@@ -4206,21 +4218,36 @@ fn slow_session_end_fits_the_three_second_hosts_and_replays_the_close() {
         let start = Instant::now();
         let reply = invoke("SessionEnd", json!({}));
         let elapsed = start.elapsed();
-        eprintln!("{agent} SessionEnd after two slow requests: {elapsed:?}");
+        eprintln!("{agent} SessionEnd with a {delay} ms server: {elapsed:?}");
         assert!(reply.status.success());
         if !leaves_margin(3, elapsed) {
-            overruns.push((agent, elapsed));
+            overruns.push((agent, delay, elapsed));
             continue;
         }
         assert!(!env.outbox().exists());
         slow.store(false, Ordering::Relaxed);
         env.drain();
-        // A slow old-wire reply leaves an uncertain dispatch and holds the close.
+        common::expire_backoff(&env.home, "slow-end");
+        env.drain();
         let report = doctor_outbox_line(&env);
-        assert!(
-            report.starts_with("warn") || server.to("end").len() == 1,
-            "{report}"
-        );
+        let ends = server.to("end").len();
+        if arrives {
+            // The close that stayed queued arrives exactly once.
+            assert!(report.starts_with("ok"), "{agent}: {report}");
+            assert_eq!(ends, 2, "{agent}: {report}");
+        } else {
+            // What went unanswered may have arrived: it is held, and the close waits behind it.
+            assert!(report.starts_with("warn"), "{agent}: {report}");
+            assert_eq!(ends, 1, "{agent}: {report}");
+        }
+        // An edit and a list of changed files for each of the two rounds, none of them twice.
+        let sent: Vec<_> = server
+            .to("observe")
+            .iter()
+            .map(|request| request.body["event_id"].to_string())
+            .collect();
+        let distinct: std::collections::HashSet<_> = sent.iter().collect();
+        assert_eq!((sent.len(), distinct.len()), (4, 4), "{agent}: {sent:?}");
     }
     assert!(overruns.is_empty(), "{overruns:?}");
 }
