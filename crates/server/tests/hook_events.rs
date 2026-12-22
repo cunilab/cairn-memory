@@ -1573,3 +1573,142 @@ async fn close_binding_requires_a_fresh_same_store_scoped_receipt() {
     );
     app.finish().await;
 }
+
+/// A hook that moves between checkouts keeps one session. Every ordered route takes the move
+/// the way apply does, as long as the chat still matches and the person may use the project it
+/// moves into; bind-close stays strict because it compares the receipt's project.
+#[tokio::test]
+async fn a_session_that_moves_projects_is_served_on_every_ordered_route() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let old = app.project(&device, "github.com/example/move-old").await;
+    let new = app.project(&device, "github.com/example/move-new").await;
+    let other_web = app.member(&web, "other").await;
+    let other_device = app.device(&other_web, "other-writer").await;
+    let hidden = app
+        .project(&other_device, "github.com/example/move-hidden")
+        .await;
+    let chat = |hash: &str| json!({"platform": "matrix", "kind": "group", "chat_id_hash": hash.repeat(64), "thread_id_hash": "b".repeat(64)});
+    let chat_session = "hchat_cccccccccccccccccccccccccccccccc";
+
+    app.post(
+        "hook-writer/enroll",
+        json!({"installation_proof": PROOF}),
+        &device,
+    )
+    .await;
+    let mut epochs = Vec::new();
+    for (session, with_chat) in [("moving", false), (chat_session, true)] {
+        let context = if with_chat {
+            json!({"chat": chat("a")})
+        } else {
+            json!({})
+        };
+        let epoch = app
+            .post(
+                "hook-writer/claim",
+                json!({"session_id": session, "installation_proof": PROOF, "context": context}),
+                &device,
+            )
+            .await["writer_epoch"]
+            .clone();
+        let mut first = capture(1, session, &format!("{session}-first"));
+        if with_chat {
+            first["entry"]["body"]["context"]["chat"] = chat("a");
+        } else {
+            first["entry"]["body"]["context"]["project_id"] = json!(old);
+        }
+        let applied = apply(&app, &device, session, &epoch, vec![first]).await;
+        assert_eq!(applied["committed_through"], 1, "{applied}");
+        epochs.push(epoch);
+    }
+
+    // The request each route takes for a session that now works in `project` with `chat`.
+    let request =
+        |route: &str, session: &str, epoch: &Value, project: Option<&str>, chat: Option<Value>| {
+            let mut context = json!({});
+            if let Some(project) = project {
+                context["project_id"] = json!(project);
+            }
+            if let Some(chat) = chat.clone() {
+                context["chat"] = chat;
+            }
+            match route {
+                "hook-writer/discover" => json!({"session_id": session, "context": context}),
+                "hook-writer/claim" => json!({
+                    "session_id": session, "installation_proof": PROOF, "context": context
+                }),
+                "hook-events/ack" => json!({
+                    "session_id": session, "writer_epoch": epoch, "installation_proof": PROOF,
+                    "through": 1, "project_id": project, "chat": chat
+                }),
+                "session/brief" => json!({
+                    "session_id": session, "context": context,
+                    "ordered": {"installation_proof": PROOF, "callback_chain": "move-chain"}
+                }),
+                _ => {
+                    let mut capture = input(session, &format!("{session}-reconcile"), "legacy");
+                    capture["context"] = context;
+                    json!({
+                        "session_id": session, "writer_epoch": epoch, "installation_proof": PROOF,
+                        "capture": capture
+                    })
+                }
+            }
+        };
+    for route in [
+        "hook-writer/discover",
+        "hook-writer/claim",
+        "hook-events/ack",
+        "session/brief",
+        "hook-events/reconcile-legacy",
+    ] {
+        let (status, body) = app
+            .send(
+                "POST",
+                route,
+                request(route, "moving", &epochs[0], Some(&new), None),
+                Some(&device),
+            )
+            .await;
+        assert!(
+            (200..300).contains(&status),
+            "{route}: a move to a joined project: {status} {body}"
+        );
+        let (status, body) = app
+            .send(
+                "POST",
+                route,
+                request(route, "moving", &epochs[0], Some(&hidden), None),
+                Some(&device),
+            )
+            .await;
+        assert_eq!(
+            status, 403,
+            "{route}: a move into a project the person cannot use: {body}"
+        );
+        let (status, body) = app
+            .send(
+                "POST",
+                route,
+                request(route, chat_session, &epochs[1], None, Some(chat("a"))),
+                Some(&device),
+            )
+            .await;
+        assert!(
+            (200..300).contains(&status),
+            "{route}: the same chat: {status} {body}"
+        );
+        let (status, body) = app
+            .send(
+                "POST",
+                route,
+                request(route, chat_session, &epochs[1], None, Some(chat("c"))),
+                Some(&device),
+            )
+            .await;
+        assert_eq!(status, 403, "{route}: a different chat: {body}");
+    }
+    app.finish().await;
+}

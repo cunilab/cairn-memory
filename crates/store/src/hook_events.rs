@@ -254,9 +254,10 @@ async fn check_scope(
     let project = resolve_project_on(&mut *conn, person, work)
         .await?
         .project_id;
-    if !allow_project_change
-        && (work.project_id.is_some() && project.is_none()
-            || existing.is_some_and(|found| found.project_id != project))
+    // A named project must resolve for this person. Only a request bound to the session's
+    // recorded project, like a close binding, also requires that the project is unchanged.
+    if work.project_id.is_some() && project.is_none()
+        || !allow_project_change && existing.is_some_and(|found| found.project_id != project)
     {
         return Err(denied());
     }
@@ -362,7 +363,7 @@ impl Store {
         let status = if let Some(session) = session {
             lock_hook_stream(&mut tx, writer.person, session).await?;
             let existing = scope(&mut tx, writer.person, session).await?;
-            check_scope(&mut tx, writer.person, existing.as_ref(), work, false).await?;
+            check_scope(&mut tx, writer.person, existing.as_ref(), work, true).await?;
             Some(match stream(&mut tx, writer.person, session).await? {
                 Some(stream) if stream.device_id == writer.device => {
                     json!({"claimed": true, "stream": stream})
@@ -388,7 +389,7 @@ impl Store {
         let installation = writer.lock(&mut tx).await?.verify(proof)?;
         lock_hook_stream(&mut tx, writer.person, session).await?;
         let scoped = scope(&mut tx, writer.person, session).await?;
-        check_scope(&mut tx, writer.person, scoped.as_ref(), work, false).await?;
+        check_scope(&mut tx, writer.person, scoped.as_ref(), work, true).await?;
         let stream = match stream(&mut tx, writer.person, session).await? {
             Some(existing) => {
                 existing.verify(writer.device, installation, existing.writer_epoch)?;
@@ -770,7 +771,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let stream = locked_stream(&mut tx, writer, proof, session, epoch).await?;
         let actual = scope(&mut tx, writer.person, session).await?;
-        check_scope(&mut tx, writer.person, actual.as_ref(), work, false).await?;
+        check_scope(&mut tx, writer.person, actual.as_ref(), work, true).await?;
         if through < 0 || through > stream.committed_through {
             return Err(stream_conflict());
         }
@@ -807,7 +808,7 @@ impl Store {
             writer.person,
             actual.as_ref(),
             &input.context,
-            false,
+            true,
         )
         .await?;
         let known = known_capture(&mut tx, writer.person, &observation)
@@ -947,7 +948,7 @@ impl Store {
         }
         lock_hook_stream(&mut tx, writer.person, session).await?;
         let existing = scope(&mut tx, writer.person, session).await?;
-        let project = check_scope(&mut tx, writer.person, existing.as_ref(), work, false).await?;
+        let project = check_scope(&mut tx, writer.person, existing.as_ref(), work, true).await?;
         let result = if let Some(existing) = existing {
             if let Some(files) = recent_files {
                 update_brief(
