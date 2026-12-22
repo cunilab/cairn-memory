@@ -3218,6 +3218,105 @@ fn an_unclassified_old_wire_rejection_keeps_the_attempt_and_its_suffix() {
     }
 }
 
+/// Serves the fixture on `listener` until the returned closure closes the port, so that a later
+/// connection is refused.
+fn serve_until(listener: TcpListener, seen: Arc<Mutex<Vec<Req>>>) -> impl FnOnce() {
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let server = thread::spawn(move || {
+        let responder: Responder = Arc::new(|_, request, _| default_reply(request));
+        for stream in listener.incoming().flatten() {
+            if stopped.load(Ordering::SeqCst) {
+                break;
+            }
+            serve(stream, &seen, &responder);
+        }
+    });
+    move || {
+        stop.store(true, Ordering::SeqCst);
+        drop(TcpStream::connect(address));
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn a_capture_refused_a_connection_is_sent_once_the_server_is_back() {
+    let seen: Arc<Mutex<Vec<Req>>> = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = serve_until(listener, seen.clone());
+    let env = Env::new("hook-refused", &format!("http://{address}"));
+    env.prompt("s1", "before the restart");
+    env.drain();
+    stop();
+    // The route is still cached, so the hook itself tries to send and is refused.
+    env.prompt("s1", "while the server restarts");
+    env.prompt("s1", "and one more");
+    let stop = serve_until(TcpListener::bind(address).unwrap(), seen.clone());
+    common::expire_backoff(&env.home, "s1");
+    env.drain();
+    let sent: Vec<_> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|request| request.path.ends_with("/observe"))
+        .map(|request| request.body["content"].clone())
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            "before the restart",
+            "while the server restarts",
+            "and one more"
+        ]
+    );
+    stop();
+}
+
+#[test]
+fn a_send_the_old_server_denied_is_made_again_once_the_credential_works() {
+    let denied = Arc::new(AtomicBool::new(false));
+    let gate = denied.clone();
+    let server = fake_with(move |_, request| {
+        let guarded = request.path.ends_with("/observe") || request.path.ends_with("/session/end");
+        if guarded && gate.load(Ordering::SeqCst) {
+            (401, json!({"error": "unauthorized"}).to_string())
+        } else {
+            default_reply(request)
+        }
+    });
+    let env = Env::new("hook-denied", &server.url);
+    env.prompt("s1", "first");
+    env.drain();
+    for (event, text) in [("UserPromptSubmit", "second"), ("SessionEnd", "")] {
+        denied.store(true, Ordering::SeqCst);
+        env.run(event, &env.payload("s1", json!({"prompt": text})));
+        common::expire_backoff(&env.home, "s1");
+        env.drain();
+        let report = command(&env.home).arg("doctor").output().unwrap();
+        let report = String::from_utf8_lossy(&report.stdout);
+        assert!(
+            report.contains("writer authentication needs refresh"),
+            "{event}: {report}"
+        );
+        denied.store(false, Ordering::SeqCst);
+        common::expire_backoff(&env.home, "s1");
+        env.drain();
+    }
+    let sent: Vec<_> = server
+        .observed()
+        .iter()
+        .map(|body| body["content"].clone())
+        .collect();
+    assert_eq!(sent.first(), Some(&json!("first")));
+    assert_eq!(sent.last(), Some(&json!("second")), "{sent:?}");
+    assert!(server.to("end").len() >= 2, "the end was sent again");
+    let report = command(&env.home).arg("doctor").output().unwrap();
+    let report = String::from_utf8_lossy(&report.stdout);
+    assert!(!report.contains("retained capture"), "{report}");
+}
+
 /// Ported from the retired queue tests, with the approved design for confirmed older servers: a
 /// capture whose legacy attempt failed is never resent blindly. It stays in the private spool,
 /// `cairn doctor` names the hold without the capture, and an independent session still delivers.

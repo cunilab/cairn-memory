@@ -1101,7 +1101,7 @@ fn drain(
             state.pending[0] = ticket.clone();
             journal.save(&state)?;
             drop(meta);
-            let (reply, code) = client.post_with_code(path, &body);
+            let (reply, code, unsent) = client.post_with_code(path, &body);
             let Some(_meta) = journal.metadata_lock()? else {
                 return Ok(());
             };
@@ -1141,8 +1141,8 @@ fn drain(
                 Err(Error::Status { status: 401, .. })
                     if code.as_deref() == Some("ordered_writer_required") =>
                 {
+                    state.pending[0].attempted = false;
                     if let Ok((refreshed, true)) = negotiate(spool, client) {
-                        state.pending[0].attempted = false;
                         replace(
                             &spool.dir.join("owners").join(&spool.fingerprint),
                             &refreshed,
@@ -1162,13 +1162,26 @@ fn drain(
                     );
                 }
                 response => {
-                    if let Err(error) = response {
-                        spool.failure(&error);
+                    // Nothing was sent, or every release refuses a bad credential before it
+                    // writes: the same dispatch may be made again. Anything else may have landed.
+                    let reason = match response {
+                        Err(error) => {
+                            spool.failure(&error);
+                            match error {
+                                _ if unsent => Some("the server cannot be reached"),
+                                Error::Status { status: 401, .. } => Some(request_error(error)),
+                                _ => None,
+                            }
+                        }
+                        Ok(_) => None,
+                    };
+                    if reason.is_some() {
+                        state.pending[0].attempted = false;
                     }
                     return hold(
                         journal,
                         &mut state,
-                        "legacy attempt outcome is uncertain",
+                        reason.unwrap_or("legacy attempt outcome is uncertain"),
                         true,
                     );
                 }

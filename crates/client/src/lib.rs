@@ -3,6 +3,7 @@
 //! session and never touches a store file.
 
 pub mod claude_memory;
+mod dial;
 pub mod doctor;
 pub mod fixes;
 pub mod hook;
@@ -331,7 +332,7 @@ impl Client {
             builder = builder.proxy(None);
         }
         Self {
-            agent: builder.build().into(),
+            agent: dial::agent(builder.build()),
             timeout,
             base: config.url,
             token: config.token,
@@ -359,17 +360,19 @@ impl Client {
         self.post_with_code(path, body).0
     }
 
+    /// The reply, the server's error code, and whether the request never left this machine.
     pub(crate) fn post_with_code(
         &self,
         path: &str,
         body: &Value,
-    ) -> (Result<Value, Error>, Option<String>) {
+    ) -> (Result<Value, Error>, Option<String>, bool) {
         let body = match serde_json::to_vec(body) {
             Ok(body) => body,
             Err(_) => {
                 return (
                     Err(Error::Input("cannot encode request body".to_owned())),
                     None,
+                    true,
                 );
             }
         };
@@ -377,21 +380,21 @@ impl Client {
         let request = if hook::budget::active() {
             let timeout = match self.hook_timeout() {
                 Ok(timeout) => timeout,
-                Err(error) => return (Err(error), None),
+                Err(error) => return (Err(error), None, true),
             };
             request.config().timeout_global(Some(timeout)).build()
         } else {
             request
         };
         let mut code = None;
-        let result = self.read(
-            request
-                .header("authorization", self.bearer())
-                .header("content-type", "application/json")
-                .send(body.as_slice()),
-            &mut code,
-        );
-        (result, code)
+        dial::reset();
+        let response = request
+            .header("authorization", self.bearer())
+            .header("content-type", "application/json")
+            .send(body.as_slice());
+        let unsent = response.as_ref().err().is_some_and(dial::unsent);
+        let result = self.read(response, &mut code);
+        (result, code, unsent)
     }
 
     fn hook_timeout(&self) -> Result<Duration, Error> {
@@ -508,6 +511,35 @@ mod tests {
             stream.write_all(response.as_bytes()).unwrap();
         });
         (url, receiver)
+    }
+
+    #[test]
+    fn only_a_request_that_never_left_the_machine_is_reported_unsent() {
+        let unsent = |url: &str| {
+            let client = Client::with_timeout(
+                Config::new(url, TOKEN).unwrap(),
+                Duration::from_secs(10),
+            );
+            client.post_with_code("/x", &json!({})).2
+        };
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let refused = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        assert!(unsent(&refused), "connection refused");
+        // RFC 6761: .invalid never resolves.
+        assert!(unsent("https://cairn.invalid"), "no such host");
+        // The server read the request and hung up, or answered: it may have acted.
+        assert!(!unsent(&serve_once(String::new()).0), "hung up");
+        let failed = "HTTP/1.1 500 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        assert!(!unsent(&serve_once(failed.to_owned()).0), "server error");
+        for (message, expected) in [
+            ("invalid peer certificate: Expired", true),
+            ("received fatal alert: BadRecordMac", false),
+        ] {
+            let error = std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+            dial::reset();
+            assert_eq!(dial::unsent(&ureq::Error::Io(error)), expected, "{message}");
+        }
     }
 
     #[test]
