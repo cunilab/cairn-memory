@@ -1138,7 +1138,15 @@ async fn legacy_end_after_sweep_prevents_a_second_explicit_close() {
         &token,
     )
     .await;
-    let after_legacy: (String, Option<String>, Option<bool>, Option<bool>, Option<bool>, Option<bool>) =
+    type CloseRow = (
+        String,
+        Option<String>,
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+    );
+    let after_legacy: CloseRow =
         sqlx::query_as(
             "SELECT ended_at::text, close_provenance, nudge_asked, nudge_saved, run_nudge_asked, run_nudge_saved
                FROM sessions WHERE session_id = 'swept'",
@@ -1179,7 +1187,7 @@ async fn legacy_end_after_sweep_prevents_a_second_explicit_close() {
     let outcome = apply(&app, &token, "swept", &epoch, vec![close]).await;
     assert_eq!(outcome["outcomes"][0]["result"], "no_op", "{outcome}");
     assert_eq!(outcome["outcomes"][0]["generation"], 1, "{outcome}");
-    let after_ordered: (String, Option<String>, Option<bool>, Option<bool>, Option<bool>, Option<bool>) =
+    let after_ordered: CloseRow =
         sqlx::query_as(
             "SELECT ended_at::text, close_provenance, nudge_asked, nudge_saved, run_nudge_asked, run_nudge_saved
                FROM sessions WHERE session_id = 'swept'",
