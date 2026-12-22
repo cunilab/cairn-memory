@@ -449,6 +449,17 @@ impl Store {
                 transfer.destination_installation_epoch,
             )
             .await?;
+            sqlx::query(
+                "UPDATE hook_brief_stages SET transferred_device_id = $4
+                  WHERE person_id = $1 AND session_id = $2
+                    AND COALESCE(transferred_device_id, device_id) = $3",
+            )
+            .bind(person)
+            .bind(&expected.session_id)
+            .bind(&transfer.source_device_id)
+            .bind(&transfer.destination_device_id)
+            .execute(&mut *tx)
+            .await?;
             changed.push(
                 json!({"session_id": expected.session_id, "writer_epoch": stream.writer_epoch,
                 "committed_through": stream.committed_through}),
@@ -491,6 +502,15 @@ pub struct Entry<'a> {
     pub transport_id: &'a str,
     pub digest: &'a str,
     pub event: Option<HookEvent>,
+}
+
+pub struct CloseBinding<'a> {
+    pub session: &'a str,
+    pub epoch: i64,
+    pub context: &'a WorkContext,
+    pub chain: &'a str,
+    pub transport_id: &'a str,
+    pub digest: &'a str,
 }
 
 #[derive(sqlx::FromRow)]
@@ -602,6 +622,7 @@ impl Store {
             return Ok(blocked("identity_conflict"));
         }
         let mut close_id = None;
+        let mut callback_chain = None;
         let mut receipt_project;
         let mut result = match event {
             HookEvent::Capture(input, chain) => {
@@ -649,6 +670,7 @@ impl Store {
                         )
                         .await?;
                     }
+                    callback_chain = chain;
                     actual.map(|row| row.run_generation)
                 };
                 json!({
@@ -721,10 +743,11 @@ impl Store {
         };
         result["sequence"] = json!(entry.sequence);
         sqlx::query(
-            "INSERT INTO hook_receipts (person_id,session_id,sequence,transport_id,digest,outcome,project_id,close_id)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+            "INSERT INTO hook_receipts (person_id,session_id,sequence,transport_id,digest,outcome,project_id,close_id,callback_chain)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         ).bind(writer.person).bind(session).bind(entry.sequence).bind(entry.transport_id)
-            .bind(entry.digest).bind(&result).bind(receipt_project).bind(close_id).execute(&mut *tx).await?;
+            .bind(entry.digest).bind(&result).bind(receipt_project).bind(close_id)
+            .bind(callback_chain).execute(&mut *tx).await?;
         sqlx::query("UPDATE hook_streams SET committed_through = $3 WHERE person_id = $1 AND session_id = $2")
             .bind(writer.person).bind(session).bind(entry.sequence).execute(&mut *tx).await?;
         tx.commit().await?;
@@ -798,6 +821,47 @@ impl Store {
         tx.commit().await?;
         Ok(known)
     }
+
+    pub async fn bind_hook_close(
+        &self,
+        writer: Writer<'_>,
+        proof: &str,
+        binding: CloseBinding<'_>,
+    ) -> Result<Option<i64>> {
+        let mut tx = self.pool.begin().await?;
+        locked_stream(&mut tx, writer, proof, binding.session, binding.epoch).await?;
+        let Some(actual) = scope(&mut tx, writer.person, binding.session).await? else {
+            return Ok(None);
+        };
+        let project = check_scope(
+            &mut tx,
+            writer.person,
+            Some(&actual),
+            binding.context,
+            false,
+        )
+        .await?;
+        let generation = sqlx::query_scalar::<_, i64>(
+            "SELECT (outcome->>'generation')::bigint FROM hook_receipts
+              WHERE person_id = $1 AND session_id = $2 AND transport_id = $3
+                AND digest = $4 AND callback_chain = $5
+                AND project_id IS NOT DISTINCT FROM $6 AND outcome->>'result' = 'captured'",
+        )
+        .bind(writer.person)
+        .bind(binding.session)
+        .bind(binding.transport_id)
+        .bind(binding.digest)
+        .bind(binding.chain)
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(generation.filter(|&generation| {
+            generation < actual.run_generation
+                || (generation == actual.run_generation
+                    && actual.close_provenance.as_deref() != Some("unknown"))
+        }))
+    }
 }
 
 async fn apply_close(
@@ -813,7 +877,8 @@ async fn apply_close(
         &close.no_session_observation,
     ) {
         let proven: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM hook_brief_stages WHERE person_id = $1 AND device_id = $2
+            "SELECT EXISTS (SELECT 1 FROM hook_brief_stages
+              WHERE person_id = $1 AND COALESCE(transferred_device_id, device_id) = $2
                AND session_id = $3 AND callback_chain = $4 AND scope_key = $5 AND observation_id = $6)",
         ).bind(writer.person).bind(writer.device).bind(&close.session_id).bind(chain)
             .bind(stage_scope(project, close.chat.as_ref())).bind(observation)

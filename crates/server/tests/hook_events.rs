@@ -1452,3 +1452,124 @@ async fn chat_project_retry_and_repeated_close_survive_rename_and_ambiguity() {
 
     app.finish().await;
 }
+
+#[tokio::test]
+async fn pending_no_session_close_keeps_its_body_through_rebind() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let source = app.device(&web, "source").await;
+    let target = app.device(&web, "target").await;
+    let enroll = json!({"installation_proof": PROOF});
+    let a = app
+        .post("hook-writer/enroll", enroll.clone(), &source)
+        .await;
+    let b = app.post("hook-writer/enroll", enroll, &target).await;
+    let brief = json!({
+        "session_id": "moved-empty",
+        "ordered": {"installation_proof": PROOF, "callback_chain": "chain"}
+    });
+    let proof = app.post("session/brief", brief.clone(), &source).await;
+    let old_observation = &proof["run_observation"]["no_session_observation"];
+    assert!(old_observation.is_string(), "{proof}");
+    let competing_brief = app.post("session/brief", brief, &target).await;
+    assert_ne!(
+        &competing_brief["run_observation"]["no_session_observation"],
+        old_observation
+    );
+    let old_epoch = claim(&app, &source, "moved-empty").await;
+    let moved = app.post("hook-writer/rebind", json!({
+        "source_device_id": a["device_id"],
+        "destination_device_id": b["device_id"],
+        "destination_installation_epoch": b["installation_epoch"],
+        "sessions": [{"session_id": "moved-empty", "writer_epoch": old_epoch, "committed_through": 0}]
+    }), &web).await;
+    let new_epoch = &moved["streams"][0]["writer_epoch"];
+    let body = json!({
+        "session_id": "moved-empty", "close_id": "stable-close",
+        "callback_chain": "chain", "no_session_observation": old_observation
+    });
+    let original = entry(1, "stable-ticket", "close", body.clone());
+    let first = apply(
+        &app,
+        &target,
+        "moved-empty",
+        new_epoch,
+        vec![original.clone()],
+    )
+    .await;
+    assert_eq!(first["outcomes"][0]["result"], "no_op", "{first}");
+    assert_eq!(first["committed_through"], 1);
+    let resumed = apply(
+        &app,
+        &target,
+        "moved-empty",
+        new_epoch,
+        vec![
+            original,
+            capture(2, "moved-empty", "resume"),
+            entry(3, "new-ticket", "close", body),
+        ],
+    )
+    .await;
+    assert_eq!(resumed["outcomes"][0], first["outcomes"][0]);
+    assert_eq!(resumed["outcomes"][2]["result"], "no_op");
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT ended_at IS NULL FROM sessions WHERE session_id = 'moved-empty'"
+        )
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap()
+    );
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn close_binding_requires_a_fresh_same_store_scoped_receipt() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let session = "bind-close";
+    let legacy_body = input(session, "legacy", "legacy work");
+    assert_eq!(
+        app.post("observe", legacy_body, &device).await["accepted"],
+        true
+    );
+    let epoch = writer(&app, &device, session).await;
+    let mut fresh = capture(1, session, "ordered");
+    fresh["entry"]["body"]["callback_chain"] = json!("chain");
+    let frozen = serde_json::to_string(&fresh["entry"]).unwrap();
+    let result = apply(&app, &device, session, &epoch, vec![fresh]).await;
+    assert_eq!(result["outcomes"][0]["result"], "captured", "{result}");
+    let request = json!({
+        "session_id": session, "writer_epoch": epoch, "installation_proof": PROOF,
+        "capture_transport_id": "ordered",
+        "capture_digest": cairn_core::id::sha256_hex(&[session, &frozen]),
+        "callback_chain": "chain"
+    });
+    for (changed, value) in [
+        ("capture_transport_id", json!("legacy")),
+        ("capture_digest", json!("0".repeat(64))),
+        ("callback_chain", json!("unrelated")),
+    ] {
+        let mut unproven = request.clone();
+        unproven[changed] = value;
+        let answer = app.post("hook-events/bind-close", unproven, &device).await;
+        assert_eq!(answer["result"], "unknown", "{answer}");
+    }
+    let bound = app.post("hook-events/bind-close", request, &device).await;
+    assert_eq!(bound["generation"], 1, "{bound}");
+    let close = entry(
+        2,
+        "bound-close-ticket",
+        "close",
+        json!({
+            "session_id":session, "close_id":"bound-close", "generation":bound["generation"]
+        }),
+    );
+    assert_eq!(
+        apply(&app, &device, session, &epoch, vec![close]).await["outcomes"][0]["result"],
+        "closed"
+    );
+    app.finish().await;
+}

@@ -44,6 +44,7 @@ flowchart LR
 ## Decisions and why
 
 - **Ordered hook events**. The server commits each session's continuous prefix in the transaction that applies its capture or close. It keeps retry receipts across device handoff and acknowledgement. Device and session fences serialize activation, legacy mutations and writer changes. Legacy fences keep HTTP 401 `ordered_writer_required`, while ordered session-writer conflicts (absent stream, stale epoch or competing device claim) return HTTP 409 `ordered_session_conflict` after device and installation authentication succeed, leaving credential failures as HTTP 401 `unauthorized`. See the [ordered hook protocol](hooks/index.md#ordered-hook-protocol).
+- **Close binding**. A fresh capture receipt can establish the run for a pending close after current writer and scope checks. Verified writer handoff preserves scoped no-session proof and exact close IDs. See the [ordered hook protocol](hooks/index.md#ordered-hook-protocol).
 
 - **Session runs and capture order**. A capture that reopens a session starts a new run. An idle sweep and an explicit end record how the run closed. End times and nudge reports from before the migration are preserved, and an end recorded by an older server has unknown provenance. Distill and compaction read historical observations by timestamp and event ID, followed by new observations in database-assigned order. Idle checks and raw observation retention still use timestamps.
 

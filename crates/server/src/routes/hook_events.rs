@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use cairn_core::capture::{ChatContext, ObservationInput, WorkContext};
 use cairn_core::id::sha256_hex;
 use cairn_store::StoreError;
-use cairn_store::hook_events::{Close, Entry, HookEvent, Transfer, Writer};
+use cairn_store::hook_events::{Close, CloseBinding, Entry, HookEvent, Transfer, Writer};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -390,6 +390,59 @@ pub async fn reconcile(
     Ok(Json(
         json!({"result": if known { "duplicate" } else { "unknown" }}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BindClose {
+    session_id: String,
+    writer_epoch: i64,
+    installation_proof: String,
+    #[serde(default)]
+    context: WorkContext,
+    callback_chain: String,
+    capture_transport_id: String,
+    capture_digest: String,
+}
+
+pub async fn bind_close(
+    State(state): State<AppState>,
+    caller: DeviceCaller,
+    headers: HeaderMap,
+    HookJson(body): HookJson<BindClose>,
+) -> ApiResult<Value> {
+    push_session_id(Some(&body.session_id))?;
+    validate_chat_session(&body.session_id, body.context.chat.as_ref())?;
+    if !opaque(&body.callback_chain)
+        || !opaque(&body.capture_transport_id)
+        || body.capture_digest.len() != 64
+        || !body
+            .capture_digest
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(ApiError::invalid("invalid close binding evidence"));
+    }
+    let generation = state
+        .store
+        .bind_hook_close(
+            writer(&caller, &headers)?,
+            proof(&body.installation_proof)?,
+            CloseBinding {
+                session: &body.session_id,
+                epoch: body.writer_epoch,
+                context: &body.context,
+                chain: &body.callback_chain,
+                transport_id: &body.capture_transport_id,
+                digest: &body.capture_digest,
+            },
+        )
+        .await
+        .map_err(safe_error)?;
+    Ok(Json(match generation {
+        Some(generation) => json!({"result": "bound", "generation": generation}),
+        None => json!({"result": "unknown"}),
+    }))
 }
 
 #[derive(Deserialize)]

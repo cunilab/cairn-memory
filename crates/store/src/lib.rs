@@ -201,6 +201,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0042_hook_streams",
         include_str!("../../../migrations/0042_hook_streams.sql"),
     ),
+    (
+        "0043_hook_close_evidence",
+        include_str!("../../../migrations/0043_hook_close_evidence.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on

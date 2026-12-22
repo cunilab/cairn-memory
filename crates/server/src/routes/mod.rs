@@ -130,6 +130,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/cairn-memory/hook-events/ack", post(hook_events::ack))
         .route(
+            "/cairn-memory/hook-events/bind-close",
+            post(hook_events::bind_close),
+        )
+        .route(
             "/cairn-memory/hook-events/reconcile-legacy",
             post(hook_events::reconcile),
         )
