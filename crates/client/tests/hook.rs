@@ -3195,7 +3195,8 @@ fn offline_repeat_admits_once_without_a_legacy_file() {
 
 #[test]
 fn an_unclassified_old_wire_rejection_keeps_the_attempt_and_its_suffix() {
-    for status in [400, 403, 404, 409, 429, 500] {
+    // 0: the request arrives and the connection closes with no answer.
+    for status in [0, 400, 403, 404, 409, 429, 500] {
         let server = fake_with(move |_, request| {
             if request.path.ends_with("/observe") {
                 (status, json!({"error":"test failure"}).to_string())
@@ -3206,6 +3207,8 @@ fn an_unclassified_old_wire_rejection_keeps_the_attempt_and_its_suffix() {
         let env = Env::new(&format!("hook-held-{status}"), &server.url);
         env.prompt("s1", "first");
         env.prompt("s1", "second");
+        env.drain();
+        common::expire_backoff(&env.home, "s1");
         env.drain();
         assert_eq!(server.observed().len(), 1, "status {status}");
         let report = command(&env.home).arg("doctor").output().unwrap();
@@ -3752,6 +3755,76 @@ fn a_session_keeps_sending_after_its_token_is_rotated_on_an_old_server() {
         .map(|body| body["content"].clone())
         .collect();
     assert_eq!(sent, ["before the rotation", "after the rotation"]);
+}
+
+/// The closes file an older release kept beside its queue.
+fn closes_of(queue: &Path) -> PathBuf {
+    let name = queue.file_name().unwrap().to_str().unwrap();
+    queue.with_file_name(format!("{name}.closes.json"))
+}
+
+/// What an older hook wrote when it could not take the queue's lock.
+fn write_spill(queue: &Path, origin: &str, at: u64, pid: u32, event: Value) {
+    let version = if event.get("path").is_some() { 4 } else { 3 };
+    let name = queue.file_name().unwrap().to_str().unwrap();
+    let path = queue.with_file_name(format!("{name}.spill.{at:020}-{pid}.json"));
+    write_queue(&path, origin, version, vec![event]);
+}
+
+/// Ported from the retired queue tests: the importer keeps the order the old sender would have
+/// replayed, by queue time across the queue, its closes file and the spills of both, and takes a
+/// repeated entry once. No version 4 close went through an import before.
+#[test]
+fn an_import_keeps_the_queue_time_order_of_both_files_and_their_spills() {
+    let server = fake();
+    let env = Env::new("import-merge", &server.url);
+    let queue = env.outbox();
+    let origin = server.url.as_str();
+    // By time: D (0.1.20, no stamp), Z, A, B, K2 (close), K (close). Z, B and the second copy of
+    // A sit in capture spills, K2 in a closes spill.
+    write_queue(
+        &queue,
+        origin,
+        3,
+        vec![
+            queued_event("D", "s0", 0, false),
+            queued_event("A", "s1", 100, false),
+        ],
+    );
+    write_queue(
+        &closes_of(&queue),
+        origin,
+        4,
+        vec![queued_event("K", "s1", 300, true)],
+    );
+    write_spill(&queue, origin, 200, 7, queued_event("B", "s1", 200, false));
+    write_spill(&queue, origin, 50, 8, queued_event("Z", "s2", 50, false));
+    write_spill(&queue, origin, 150, 9, queued_event("A", "s1", 100, false));
+    let close = queued_event("K2", "s3", 250, true);
+    write_spill(&closes_of(&queue), origin, 250, 10, close);
+    env.drain();
+    // The private manifest names are the import order.
+    let mut manifests: Vec<PathBuf> = std::fs::read_dir(spool_of(&env).join("legacy-imports"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_none())
+        .collect();
+    manifests.sort();
+    let order: Vec<String> = manifests
+        .iter()
+        .map(|manifest| {
+            let record: Value =
+                serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+            let admission = &record["admission"];
+            match admission["kind"].as_str().unwrap() {
+                "close" => format!("close {}", record["session"].as_str().unwrap()),
+                _ => admission["body"]["event_id"].as_str().unwrap().to_owned(),
+            }
+        })
+        .collect();
+    assert_eq!(order, ["D", "Z", "A", "B", "close s3", "close s1"]);
+    assert!(!queue.exists() && !closes_of(&queue).exists(), "retired");
 }
 
 /// Ported from the retired queue tests, with the approved design for confirmed older servers: a
