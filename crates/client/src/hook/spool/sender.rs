@@ -219,11 +219,20 @@ fn scan(spool: &Spool, client: &Client, route: &Route) -> io::Result<()> {
             .map_or(0, |index| (index + 1) % paths.len());
         paths.rotate_left(offset);
     }
-    for path in paths.into_iter().take(32) {
-        replace(&cursor, &path)?;
-        let Ok(journal) = Journal::open(path) else {
+    let mut visited = 0;
+    for path in paths {
+        let Ok(journal) = Journal::open(path.clone()) else {
             continue;
         };
+        if !needs_a_visit(&journal, route) {
+            journal.unmark_if_read();
+            continue;
+        }
+        if visited == 32 {
+            break;
+        }
+        visited += 1;
+        replace(&cursor, &path)?;
         if behind_imported_prefix(spool, &journal) {
             record_hold(&journal, "earlier legacy prefix is unresolved");
             continue;
@@ -239,6 +248,24 @@ fn scan(spool: &Spool, client: &Client, route: &Route) -> io::Result<()> {
         journal.unmark_if_read();
     }
     Ok(())
+}
+
+/// Whether a drain pass has something to do here: work, a hold to review, a settled body to retire
+/// or a receipt to acknowledge. A journal that cannot say is visited, to record why.
+fn needs_a_visit(journal: &Journal, route: &Route) -> bool {
+    let Ok(state) = journal.checkpoint() else {
+        return true;
+    };
+    let unacknowledged = route.epoch.is_some()
+        && state.writer_epoch.is_some()
+        && state.acknowledge_scope.is_some()
+        && state
+            .next_sequence
+            .is_some_and(|next| state.acknowledged_through < next - 1);
+    state.reason.is_some()
+        || unacknowledged
+        || journal.has_pending(&state).unwrap_or(true)
+        || journal.has_body(&state).unwrap_or(true)
 }
 
 /// A session's own journal waits for the captures an older release queued for it.

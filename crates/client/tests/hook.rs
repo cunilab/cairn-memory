@@ -3650,6 +3650,40 @@ fn a_held_session_does_not_take_a_hooks_only_request() {
     );
 }
 
+/// A pass visits 32 journals. Finished sessions must not use up that number, or a new one waits
+/// for pass after pass.
+#[test]
+fn finished_sessions_do_not_delay_a_new_one() {
+    let server = fake();
+    let env = Env::new("many-sessions", &server.url);
+    for index in 0..40 {
+        env.prompt(&format!("done-{index}"), &format!("delivered {index}"));
+    }
+    env.drain();
+    env.drain();
+    assert_eq!(server.observed().len(), 40);
+    std::fs::remove_dir_all(spool_of(&env).join("owners")).unwrap();
+    let sessions = spool_of(&env).join("sessions");
+    let listed = || -> std::collections::BTreeSet<PathBuf> {
+        std::fs::read_dir(&sessions)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect()
+    };
+    let before = listed();
+    env.prompt("late", "the only capture waiting");
+    let late = listed().difference(&before).next().unwrap().clone();
+    // The rotation resumes after the new journal, which puts it last.
+    std::fs::write(
+        spool_of(&env).join("scan-cursor"),
+        serde_json::to_string(&late).unwrap(),
+    )
+    .unwrap();
+    env.drain();
+    assert_eq!(server.observed().len(), 41);
+}
+
 /// Ported from the retired queue tests, with the approved design for confirmed older servers: a
 /// capture whose legacy attempt failed is never resent blindly. It stays in the private spool,
 /// `cairn doctor` names the hold without the capture, and an independent session still delivers.
