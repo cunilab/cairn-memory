@@ -878,3 +878,123 @@ async fn ordered_session_conflict_is_distinct_from_credential_failure() {
 
     app.finish().await;
 }
+
+#[tokio::test]
+async fn legacy_end_after_sweep_prevents_a_second_explicit_close() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let token = app.device(&web, "legacy").await;
+    let pool = app.db.store.pool();
+
+    // Unclaimed run captured and swept.
+    app.post("observe", input("swept", "s1", "work done"), &token)
+        .await;
+    sqlx::query(
+        "UPDATE observations SET captured_at = now() - interval '2 hours' WHERE session_id = 'swept'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(app.db.store.sweep().await.unwrap().sessions_closed, 1);
+    let swept_at: String =
+        sqlx::query_scalar("SELECT ended_at::text FROM sessions WHERE session_id = 'swept'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+
+    // First explicit close via legacy route with nudge_saved omitted.
+    app.post(
+        "session/end",
+        json!({"session_id": "swept", "nudge_asked": true}),
+        &token,
+    )
+    .await;
+    let after_legacy: (String, Option<String>, Option<bool>, Option<bool>, Option<bool>, Option<bool>) =
+        sqlx::query_as(
+            "SELECT ended_at::text, close_provenance, nudge_asked, nudge_saved, run_nudge_asked, run_nudge_saved
+               FROM sessions WHERE session_id = 'swept'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        after_legacy,
+        (
+            swept_at.clone(),
+            Some("explicit".into()),
+            Some(true),
+            None,
+            Some(true),
+            None
+        )
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM jobs WHERE kind = 'distill'")
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        1
+    );
+
+    // Enroll, claim and send an ordered close for the same generation with the omitted field filled.
+    let epoch = writer(&app, &token, "swept").await;
+    let close = entry(
+        1,
+        "late-ordered-close",
+        "close",
+        json!({
+            "session_id": "swept", "generation": 1, "close_id": "late-close",
+            "nudge_asked": false, "nudge_saved": true
+        }),
+    );
+    let outcome = apply(&app, &token, "swept", &epoch, vec![close]).await;
+    assert_eq!(outcome["outcomes"][0]["result"], "no_op", "{outcome}");
+    assert_eq!(outcome["outcomes"][0]["generation"], 1, "{outcome}");
+    let after_ordered: (String, Option<String>, Option<bool>, Option<bool>, Option<bool>, Option<bool>) =
+        sqlx::query_as(
+            "SELECT ended_at::text, close_provenance, nudge_asked, nudge_saved, run_nudge_asked, run_nudge_saved
+               FROM sessions WHERE session_id = 'swept'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(after_ordered, after_legacy);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM jobs WHERE kind = 'distill'")
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        1
+    );
+
+    // Historical unknown closure stays separate on a legacy end.
+    let legacy_other = app.device(&web, "legacy-unknown").await;
+    app.post(
+        "observe",
+        input("historical", "h1", "older work"),
+        &legacy_other,
+    )
+    .await;
+    sqlx::query(
+        "UPDATE sessions SET ended_at = now() - interval '3 hours', close_provenance = 'unknown'
+          WHERE session_id = 'historical'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    app.post(
+        "session/end",
+        json!({"session_id": "historical", "nudge_asked": true}),
+        &legacy_other,
+    )
+    .await;
+    let historical_prov: Option<String> = sqlx::query_scalar(
+        "SELECT close_provenance FROM sessions WHERE session_id = 'historical'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(historical_prov.as_deref(), Some("unknown"));
+
+    app.finish().await;
+}

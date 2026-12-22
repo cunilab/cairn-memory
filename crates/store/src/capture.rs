@@ -734,7 +734,7 @@ async fn queue_distill(
 ) -> Result<bool> {
     let res: Option<(bool, bool)> = sqlx::query_as(
             "WITH prev AS (
-                 SELECT person_id, session_id, ended_at, pending_since
+                 SELECT person_id, session_id, ended_at, pending_since, close_provenance
                    FROM sessions
                   WHERE person_id = $1 AND session_id = $2
                     FOR UPDATE
@@ -744,7 +744,7 @@ async fn queue_distill(
                     nudge_asked = COALESCE($4, s.nudge_asked), nudge_saved = COALESCE($5, s.nudge_saved),
                     run_nudge_asked = COALESCE($4, s.run_nudge_asked),
                     run_nudge_saved = COALESCE($5, s.run_nudge_saved),
-                    close_provenance = CASE WHEN $3 AND prev.ended_at IS NULL THEN 'explicit'
+                    close_provenance = CASE WHEN $3 AND (prev.ended_at IS NULL OR prev.close_provenance = 'sweep') THEN 'explicit'
                                             ELSE s.close_provenance END
                FROM prev
               WHERE s.person_id = prev.person_id AND s.session_id = prev.session_id
