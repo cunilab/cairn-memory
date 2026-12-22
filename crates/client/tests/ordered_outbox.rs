@@ -3051,3 +3051,39 @@ fn a_retried_checkpoint_leaves_no_hold_behind() {
     let report = doctor(owner);
     assert!(report.contains("ok    outbox"), "{report}");
 }
+
+/// A server that fails while it is shown another folder's proof has not refused it: no advice to
+/// add a new device, and the next pass sends.
+#[test]
+fn a_server_failure_is_not_a_refused_installation_proof() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-proof-timeout");
+    let owner = &team.owner;
+    std::fs::create_dir_all(owner.home.join("state/cairn")).unwrap();
+    std::fs::write(
+        owner.home.join("state/cairn/hook-installation"),
+        "\"the-usual-folders-installation-proof\"",
+    )
+    .unwrap();
+    capture(owner, "first", "enrolls the usual folder");
+    drain(owner);
+    capture_in(owner, "fresh", "fresh", "from the other folder");
+    server.inject(Rule {
+        suffix: "/hook-writer/enroll",
+        status: 500,
+        after_commit: false,
+        min_entries: 0,
+        needle: Some("the-usual-folders-installation-proof"),
+        times: 1,
+    });
+    drain_in(owner, "fresh");
+    assert!(contents(&server, "fresh").is_empty());
+    let report = doctor_in(owner, "fresh");
+    assert!(!report.contains("new device"), "{report}");
+    // Past the retry pause of the failed pass.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    drain_in(owner, "fresh");
+    assert_eq!(contents(&server, "fresh"), ["from the other folder"]);
+}

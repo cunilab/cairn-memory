@@ -221,20 +221,26 @@ fn enroll(spool: &Spool, client: &Client, device: &str) -> Result<i64, &'static 
     match ask(&proof) {
         Ok(epoch) => confirmed(&proof, epoch),
         Err(Error::Status { status: 401, .. }) => {
+            let mut refusal = PROOF_REFUSED;
             // An accepted proof is never replaced: the server moved on from it on purpose.
             if !spool.was_accepted(&proof) {
                 for folder in spool.other_folders() {
                     let Some(theirs) = spool.at(&folder).accepted_proof(device) else {
                         continue;
                     };
-                    if let Ok(epoch) = ask(&theirs) {
-                        replace(&spool.installation, &theirs)
-                            .map_err(|_| "installation proof cannot be recorded")?;
-                        return confirmed(&theirs, epoch);
+                    match ask(&theirs) {
+                        Ok(epoch) => {
+                            replace(&spool.installation, &theirs)
+                                .map_err(|_| "installation proof cannot be recorded")?;
+                            return confirmed(&theirs, epoch);
+                        }
+                        Err(Error::Status { status: 401, .. }) => {}
+                        // Not an answer about that proof: ask again later.
+                        Err(error) => refusal = request_error(error),
                     }
                 }
             }
-            Err(PROOF_REFUSED)
+            Err(refusal)
         }
         Err(error) => Err(request_error(error)),
     }
