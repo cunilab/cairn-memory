@@ -3513,6 +3513,84 @@ fn a_scheduled_drainer_exits_once_an_update_replaces_it() {
     assert!(status.is_ok_and(|status| status.success()));
 }
 
+/// Current Cairn processes write no legacy queue: two configured servers each run a drainer, and
+/// neither may wait for the other. A process that cannot prove that still blocks.
+#[cfg(unix)]
+#[test]
+fn a_current_cairn_process_does_not_block_the_cutover_but_an_unproven_one_does() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let server = fake();
+    let env = env_without_route("cutover-own", &server.url);
+    // The other server takes no capture until the end, so its drainer stays alive.
+    let (arrived, asked) = mpsc::channel();
+    let (answer, release) = mpsc::channel::<()>();
+    let release = Mutex::new(release);
+    let other = fake_with(move |_, request| {
+        if request.path.ends_with("/observe") {
+            let _ = arrived.send(());
+            let _ = release.lock().unwrap().recv();
+        }
+        default_reply(request)
+    });
+    let other_config = env.home.join("other").join("config.json");
+    Config::new(&other.url, TOKEN)
+        .unwrap()
+        .save(&other_config)
+        .unwrap();
+    let mut hook = command(&env.home);
+    hook.current_dir(&env.repo)
+        .args(["hook", "UserPromptSubmit", "--agent", "claude", "--config"])
+        .arg(&other_config);
+    let payload = env.payload("other", json!({"prompt": "for the other server"}));
+    assert!(with_stdin(&mut hook, &payload.to_string()).status.success());
+    // A process list that holds exactly what the test names.
+    let bin = env.home.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let list = bin.join("list");
+    std::fs::write(&list, "").unwrap();
+    let ps = bin.join("ps");
+    let cairn = env!("CARGO_BIN_EXE_cairn");
+    std::fs::write(
+        &ps,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n*\"-p \"*) echo \"{cairn} outbox drain --scheduled\";;\n*) /bin/cat \"{}\";;\nesac\n",
+            list.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let checked = |args: &[&str]| {
+        let mut command = command(&env.home);
+        command
+            .args(args)
+            .env("PATH", &bin)
+            .env_remove("CAIRN_TEST_OUTBOX_MANUAL");
+        command
+    };
+    let mut drainer = checked(&["outbox", "drain", "--scheduled"])
+        .env("CAIRN_CONFIG", &other_config)
+        .spawn()
+        .unwrap();
+    asked.recv_timeout(Duration::from_secs(60)).unwrap();
+    std::fs::write(&list, format!("{} {cairn}\n", drainer.id())).unwrap();
+    let output = checked(&["outbox", "drain"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let line = doctor_outbox_line(&env);
+    drainer.kill().unwrap();
+    drainer.wait().unwrap();
+    drop(answer);
+    assert!(!line.contains("legacy hook process"), "{line}");
+    // Its record is left behind, and proves nothing about whoever has that process ID now.
+    let output = checked(&["outbox", "drain"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let line = doctor_outbox_line(&env);
+    assert!(
+        line.contains(&format!("legacy hook process {}", drainer.id())),
+        "{line}"
+    );
+}
+
 /// Ported from the retired queue tests, with the approved design for confirmed older servers: a
 /// capture whose legacy attempt failed is never resent blindly. It stays in the private spool,
 /// `cairn doctor` names the hold without the capture, and an independent session still delivers.

@@ -3,6 +3,7 @@
 mod journal;
 mod sender;
 mod transfer;
+pub(crate) use transfer::register_process;
 
 pub(super) use self::journal::Kind;
 use self::journal::{Admission, Journal, Owner, Record, invalid, private_options};

@@ -1,14 +1,15 @@
 use super::journal::{Admission, Journal, Kind, Owner, Record, lock};
-use super::{Spool, create_tree, fault, invalid, optional, read, replace, sync_dir};
+use super::{Spool, create_tree, fault, invalid, optional, read, replace, state_root, sync_dir};
 use crate::hook::outbox::LegacyQueue;
 use cairn_core::id::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 #[derive(Deserialize, Serialize)]
 struct Launcher {
@@ -222,6 +223,49 @@ pub(super) fn blockers(spool: &Spool) -> io::Result<Option<String>> {
     Ok(None)
 }
 
+/// A lock held for this process's life on a file named by its process ID and executable: the
+/// cutover check's proof that the process runs this executable, and is not an older hook.
+pub(crate) struct Running {
+    path: PathBuf,
+    _lock: File,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// The record of process `pid`, if it runs the executable this process was started from.
+fn running_file(pid: u32) -> io::Result<PathBuf> {
+    let file = std::env::current_exe()?.metadata()?;
+    let modified = file.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default();
+    #[cfg(unix)]
+    let replaced = {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}.{}.{}", file.ino(), file.ctime(), file.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let replaced = "";
+    let name = format!("{pid}-{}-{}-{replaced}", file.len(), modified.as_nanos());
+    Ok(state_root()?.join("running").join(name))
+}
+
+/// Without the record this process only counts as possibly old, so a failure is not an error.
+pub(crate) fn register_process() -> Option<Running> {
+    let path = running_file(std::process::id()).ok()?;
+    create_tree(path.parent()?).ok()?;
+    let _lock = lock(&path).ok()??;
+    Some(Running { path, _lock })
+}
+
+/// A record that nothing holds was left by a killed process and proves nothing.
+fn runs_this_executable(pid: u32) -> bool {
+    running_file(pid)
+        .and_then(File::open)
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+}
+
 fn older_writer(paths: &BTreeSet<PathBuf>) -> io::Result<Option<u32>> {
     let user = std::env::var("USER").unwrap_or_default();
     let output = if cfg!(windows) {
@@ -258,6 +302,7 @@ fn older_writer(paths: &BTreeSet<PathBuf>) -> io::Result<Option<u32>> {
                 || path
                     .file_name()
                     .is_some_and(|name| name == "cairn" || name == "cairn.exe"))
+            && !runs_this_executable(pid)
             && !runs_mcp(pid, program, command_line)
         {
             return Ok(Some(pid));

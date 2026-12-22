@@ -11,6 +11,7 @@ mod outbox;
 pub(crate) mod spool;
 
 pub fn drain_outbox(scheduled: bool) -> Result<(), crate::Error> {
+    let _running = spool::register_process();
     if scheduled {
         spool::run_scheduled()
     } else {
@@ -156,6 +157,7 @@ pub fn env_automated() -> bool {
 pub fn run(args: &[String]) -> Result<i32, Error> {
     let options = Options::parse(args)?;
     budget::start(&options.agent, &options.event);
+    let _running = spool::register_process();
     // Grok imports Claude's hooks. Its native Cairn hooks own capture when installed.
     if options.agent == "claude"
         && options.managed
