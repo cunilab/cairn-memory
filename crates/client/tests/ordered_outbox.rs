@@ -3012,3 +3012,42 @@ fn two_tokens_on_one_computer_each_send_their_own_work() {
     drain_with(owner, &second);
     assert_eq!(contents(&server, "later"), ["for the second to send"]);
 }
+
+/// A send that failed and then worked leaves no hold behind, also when it was the session's last
+/// entry.
+#[test]
+fn a_retried_checkpoint_leaves_no_hold_behind() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-checkpoint-retry");
+    let owner = &team.owner;
+    capture(owner, "talk", "before");
+    drain(owner);
+    // A checkpoint is queued only after tool work, behind captures that still wait.
+    offline(owner);
+    capture(owner, "talk", "waiting");
+    let mut tool = command(&owner.home);
+    tool.env("CAIRN_TEST_NO_DRAIN", "1")
+        .args(["hook", "PostToolUse", "--agent", "claude"]);
+    let call = json!({"session_id": "talk", "cwd": owner.home, "tool_name": "Bash",
+        "tool_input": {"command": "cargo test"}, "tool_response": {"exit_code": 0}});
+    assert!(with_stdin(&mut tool, &call.to_string()).status.success());
+    hook(owner, "PreCompact", "talk", "", None);
+    server.inject(Rule {
+        suffix: "/session/checkpoint",
+        status: 500,
+        after_commit: false,
+        min_entries: 0,
+        needle: None,
+        times: 1,
+    });
+    drain(owner);
+    assert_eq!(contents(&server, "talk")[..2], ["before", "waiting"]);
+    let report = doctor(owner);
+    assert!(report.contains("warn  outbox"), "{report}");
+    expire_backoff(owner, "talk");
+    drain(owner);
+    let report = doctor(owner);
+    assert!(report.contains("ok    outbox"), "{report}");
+}

@@ -368,6 +368,14 @@ fn record_hold(journal: &Journal, reason: &str) {
     }
 }
 
+/// The position moved on: whatever held the session is over.
+fn advance(state: &mut Checkpoint, offset: u64) {
+    state.offset = offset;
+    state.reason = None;
+    state.retry_count = 0;
+    state.retry_at = 0;
+}
+
 fn hold(journal: &Journal, state: &mut Checkpoint, reason: &str, backoff: bool) -> io::Result<()> {
     state.reason = Some(reason.to_owned());
     if backoff {
@@ -564,11 +572,8 @@ fn finish(
         state.acknowledge_scope = Some(scoped_context(admission));
     }
     state.pending.remove(0);
-    state.offset = ticket.position.end;
+    advance(state, ticket.position.end);
     state.ticket += 1;
-    state.reason = None;
-    state.retry_count = 0;
-    state.retry_at = 0;
     journal.save(state)?;
     journal.forget_ticket(ticket.number)
 }
@@ -726,7 +731,7 @@ fn drain(
                         .dir
                         .join(format!("fragment-{}-{}", state.incarnation, state.offset));
                     replace(&path, &bytes)?;
-                    state.offset = end;
+                    advance(&mut state, end);
                     journal.save(&state)?;
                     continue;
                 }
@@ -735,6 +740,12 @@ fn drain(
                         return Err(invalid());
                     }
                     if !hook {
+                        // Nothing is left here, so nothing is held.
+                        if state.reason.is_some() {
+                            let end = state.offset;
+                            advance(&mut state, end);
+                            journal.save(&state)?;
+                        }
                         let nonempty = journal.has_body(&state)?;
                         if nonempty || journal.has_prepared_retirement(&state)? {
                             journal.retire(&mut state)?;
@@ -752,7 +763,7 @@ fn drain(
                 }
                 state.fingerprint = Some(boundary.to.clone());
                 state.owner = Some(boundary.owner.clone());
-                state.offset = frame.position.end;
+                advance(&mut state, frame.position.end);
                 journal.save(&state)?;
                 continue;
             }
@@ -837,7 +848,7 @@ fn drain(
             } else {
                 observe(chain, admission);
             }
-            state.offset = frame.position.end;
+            advance(&mut state, frame.position.end);
             journal.save(&state)?;
             continue;
         }
@@ -859,7 +870,7 @@ fn drain(
                         Some("stored" | "unchanged" | "empty")
                     ) =>
                 {
-                    state.offset = frame.position.end;
+                    advance(&mut state, frame.position.end);
                     journal.save(&state)?;
                     continue;
                 }
