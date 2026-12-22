@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_WAITING: usize = 256;
+const SHORT_WRITE: &str = "retained a non-admitted short write";
 
 fn state_root() -> io::Result<PathBuf> {
     let absolute_env = |name: &str| {
@@ -430,9 +431,9 @@ impl Spool {
                 if let Ok(entries) = fs::read_dir(&journal.dir) {
                     for entry in entries.flatten() {
                         if entry.file_name().to_string_lossy().starts_with("fragment-") {
-                            depth.held.push(format!(
-                                "session {locator}: retained a non-admitted short write"
-                            ));
+                            depth
+                                .held
+                                .push(format!("session {locator}: {SHORT_WRITE}"));
                             break;
                         }
                     }
@@ -513,18 +514,24 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
         .and_then(|millis| millis.parse().ok())
         .map_or(Duration::from_secs(30), Duration::from_millis);
     while transfer::executable_digest(&executable).is_ok_and(|current| current == digest) {
-        let next = Config::load();
-        if let Ok(config) = next
-            && config.url() == spool.config.url()
-        {
+        if let Ok(config) = Config::load() {
+            // Another server is configured now, and its hooks start their own drainer.
+            if config.url() != spool.config.url() {
+                break;
+            }
             let spool = Spool::open(&config).map_err(spool_error)?;
             let _ = sender::pass(&spool);
             let depth = spool.snapshot();
             let cutover = optional::<Option<String>>(&spool.dir.join("cutover-hold"))
                 .map_err(spool_error)?
                 .flatten();
-            if depth.exact && depth.pending == 0 && depth.held.is_empty() && cutover.is_none() {
-                return Ok(());
+            // A retained fragment is evidence to keep, not work: nothing ever changes it.
+            if depth.exact
+                && depth.pending == 0
+                && depth.held.iter().all(|line| line.ends_with(SHORT_WRITE))
+                && cutover.is_none()
+            {
+                break;
             }
         }
         std::thread::sleep(pause);

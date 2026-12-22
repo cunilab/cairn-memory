@@ -3490,17 +3490,16 @@ fn a_scheduled_drainer_exits_once_an_update_replaces_it() {
     env.prompt("s1", "held, so the drainer stays");
     let copy = env.home.join("cairn-drainer");
     std::fs::copy(env!("CARGO_BIN_EXE_cairn"), &copy).unwrap();
-    let mut drainer = std::process::Command::new(&copy);
-    isolate(&mut drainer, &env.home);
-    let mut drainer = drainer
-        .env("CAIRN_TEST_OUTBOX_PAUSE_MS", "50")
-        .args(["outbox", "drain", "--scheduled"])
-        .spawn()
-        .unwrap();
+    let drainer = scheduled_drainer(&env, &copy);
     received.recv_timeout(Duration::from_secs(60)).unwrap();
     let update = env.home.join("cairn-update");
     std::fs::write(&update, "the next release").unwrap();
     std::fs::rename(update, &copy).unwrap();
+    assert!(leaves(drainer));
+}
+
+/// Whether the drainer leaves by itself within half a minute; it is killed otherwise.
+fn leaves(mut drainer: std::process::Child) -> bool {
     let process = drainer.id();
     let (finished, exit) = mpsc::channel();
     thread::spawn(move || finished.send(drainer.wait().unwrap()));
@@ -3510,7 +3509,56 @@ fn a_scheduled_drainer_exits_once_an_update_replaces_it() {
             .arg(process.to_string())
             .status();
     }
-    assert!(status.is_ok_and(|status| status.success()));
+    status.is_ok_and(|status| status.success())
+}
+
+fn scheduled_drainer(env: &Env, binary: &Path) -> std::process::Child {
+    let mut drainer = std::process::Command::new(binary);
+    isolate(&mut drainer, &env.home);
+    drainer
+        .env("CAIRN_TEST_OUTBOX_PAUSE_MS", "50")
+        .args(["outbox", "drain", "--scheduled"])
+        .spawn()
+        .unwrap()
+}
+
+/// A retained fragment is evidence that nothing ever changes, and a changed server has a drainer
+/// of its own: neither is a reason to stay.
+#[test]
+fn a_scheduled_drainer_leaves_a_fragment_and_a_server_no_longer_configured() {
+    let server = fake();
+    let env = env_without_route("drainer-fragment", &server.url);
+    env.prompt("s1", "delivered");
+    env.drain();
+    let session = std::fs::read_dir(spool_of(&env).join("sessions"))
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    std::fs::write(session.join("fragment-test"), "torn").unwrap();
+    let cairn = Path::new(env!("CARGO_BIN_EXE_cairn"));
+    assert!(leaves(scheduled_drainer(&env, cairn)), "fragment");
+    let line = doctor_outbox_line(&env);
+    assert!(line.contains("retained a non-admitted short write"), "{line}");
+
+    let (sent, received) = mpsc::channel();
+    let server = fake_with(move |_, request| {
+        if request.path.ends_with("/observe") {
+            let _ = sent.send(());
+            return (500, json!({"error": "not now"}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = env_without_route("drainer-moved", &server.url);
+    env.prompt("s1", "held, so the drainer stays");
+    let drainer = scheduled_drainer(&env, cairn);
+    received.recv_timeout(Duration::from_secs(60)).unwrap();
+    Config::new("http://127.0.0.1:9", TOKEN)
+        .unwrap()
+        .save(&env.config())
+        .unwrap();
+    assert!(leaves(drainer), "changed server");
 }
 
 /// Current Cairn processes write no legacy queue: two configured servers each run a drainer, and
