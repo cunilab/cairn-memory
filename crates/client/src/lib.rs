@@ -516,10 +516,8 @@ mod tests {
     #[test]
     fn only_a_request_that_never_left_the_machine_is_reported_unsent() {
         let unsent = |url: &str| {
-            let client = Client::with_timeout(
-                Config::new(url, TOKEN).unwrap(),
-                Duration::from_secs(10),
-            );
+            let client =
+                Client::with_timeout(Config::new(url, TOKEN).unwrap(), Duration::from_secs(10));
             client.post_with_code("/x", &json!({})).2
         };
         let closed = TcpListener::bind("127.0.0.1:0").unwrap();

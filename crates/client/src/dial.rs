@@ -25,8 +25,7 @@ pub(crate) fn reset() {
 /// Whether nothing of the request can have reached the server: DNS or the connection failed, or
 /// its certificate was rejected, which TLS does before it sends any request byte.
 pub(crate) fn unsent(error: &ureq::Error) -> bool {
-    REFUSED.get()
-        || matches!(error, ureq::Error::Io(error) if certificate(error))
+    REFUSED.get() || matches!(error, ureq::Error::Io(error) if certificate(error))
 }
 
 fn certificate(error: &io::Error) -> bool {

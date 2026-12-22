@@ -225,8 +225,12 @@ async fn discovery_says_whether_a_session_still_has_a_run_to_end() {
     let device = app.device(&web, "writer").await;
     let epoch = writer(&app, &device, "s").await;
     let ended = async |session: &str| {
-        app.post("hook-writer/discover", json!({"session_id": session}), &device)
-            .await["session_claim"]["run_ended"]
+        app.post(
+            "hook-writer/discover",
+            json!({"session_id": session}),
+            &device,
+        )
+        .await["session_claim"]["run_ended"]
             .clone()
     };
     assert_eq!(ended("never-stored").await, true);

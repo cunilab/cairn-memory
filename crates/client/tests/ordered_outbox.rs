@@ -747,10 +747,21 @@ fn a_ticket_left_by_a_killed_hook_does_not_hold_the_session() {
             .success()
     );
     drain(owner);
-    let killed = hook(owner, "UserPromptSubmit", "s", "killed while publishing", Some("ticket"));
+    let killed = hook(
+        owner,
+        "UserPromptSubmit",
+        "s",
+        "killed while publishing",
+        Some("ticket"),
+    );
     assert_eq!(killed.status.code(), Some(86), "{killed:?}");
     drain(owner);
-    assert_eq!(receipts(&server, "s"), ["captured", "captured"], "{}", doctor(owner));
+    assert_eq!(
+        receipts(&server, "s"),
+        ["captured", "captured"],
+        "{}",
+        doctor(owner)
+    );
 }
 
 #[test]
@@ -1691,7 +1702,13 @@ fn a_flapping_server_loses_no_capture_across_many_processes() {
 }
 
 /// As [`hook`], with the session's working folder and `SessionStart` source chosen by the test.
-fn hook_from(agent: &Agent, event: &str, session: &str, cwd: &std::path::Path, extra: serde_json::Value) {
+fn hook_from(
+    agent: &Agent,
+    event: &str,
+    session: &str,
+    cwd: &std::path::Path,
+    extra: serde_json::Value,
+) {
     let mut payload = json!({"session_id": session, "cwd": cwd});
     payload
         .as_object_mut()
@@ -1730,7 +1747,13 @@ fn sweep_idle(server: &Server, session: &str) {
             .execute(server.store.pool()),
         )
         .unwrap();
-    assert_eq!(server.block_on(server.store.sweep()).unwrap().sessions_closed, 1);
+    assert_eq!(
+        server
+            .block_on(server.store.sweep())
+            .unwrap()
+            .sessions_closed,
+        1
+    );
 }
 
 /// The session worked under 0.1.21, so nothing here names the run its end belongs to. Only the
@@ -1827,8 +1850,14 @@ fn an_imported_end_settles_once_the_sweep_ends_its_run() {
     drain(owner);
     assert_eq!(count(&server, session), 1, "the open run settles nothing");
     let held = doctor(owner);
-    assert!(held.contains("legacy attempt outcome is uncertain"), "{held}");
-    assert!(held.contains("earlier legacy prefix is unresolved"), "{held}");
+    assert!(
+        held.contains("legacy attempt outcome is uncertain"),
+        "{held}"
+    );
+    assert!(
+        held.contains("earlier legacy prefix is unresolved"),
+        "{held}"
+    );
     sweep_idle(&server, session);
     expire_backoff(owner, session);
     drain(owner);
@@ -1881,10 +1910,22 @@ fn a_session_that_ends_outside_its_project_still_closes() {
     let (project, _, _) = common::shared_project(&team, "end-elsewhere");
     let session = "moved";
     drain(owner);
-    hook_from(owner, "UserPromptSubmit", session, &project, json!({"prompt": "work in the project"}));
+    hook_from(
+        owner,
+        "UserPromptSubmit",
+        session,
+        &project,
+        json!({"prompt": "work in the project"}),
+    );
     drain(owner);
     hook_from(owner, "SessionEnd", session, &owner.home, json!({}));
-    hook_from(owner, "UserPromptSubmit", session, &owner.home, json!({"prompt": "work after it"}));
+    hook_from(
+        owner,
+        "UserPromptSubmit",
+        session,
+        &owner.home,
+        json!({"prompt": "work after it"}),
+    );
     drain(owner);
     drain(owner);
     assert_eq!(

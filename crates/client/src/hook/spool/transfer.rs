@@ -80,7 +80,14 @@ fn read_launchers(spool: &Spool) -> io::Result<()> {
                 for path in paths {
                     let host = host.to_owned();
                     let version = None;
-                    remember(spool, &Launcher { host, path, version })?;
+                    remember(
+                        spool,
+                        &Launcher {
+                            host,
+                            path,
+                            version,
+                        },
+                    )?;
                 }
             }
             Err(error) => {
@@ -201,7 +208,12 @@ pub(super) fn blockers(spool: &Spool) -> io::Result<Option<String>> {
         .map_err(unchecked("this executable cannot be read"))?;
     let mut seen = BTreeSet::new();
     let launchers = spool.dir.join("launchers");
-    let unread = || format!("a launcher record cannot be read in {}", launchers.display());
+    let unread = || {
+        format!(
+            "a launcher record cannot be read in {}",
+            launchers.display()
+        )
+    };
     for entry in fs::read_dir(&launchers).map_err(unchecked(unread()))? {
         let launcher: Launcher = entry
             .and_then(|entry| read(&entry.path()))
@@ -249,7 +261,10 @@ impl Drop for Running {
 /// The record of process `pid`, if it runs the executable this process was started from.
 fn running_file(pid: u32) -> io::Result<PathBuf> {
     let file = std::env::current_exe()?.metadata()?;
-    let modified = file.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let modified = file
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     #[cfg(unix)]
     let replaced = {
         use std::os::unix::fs::MetadataExt;
@@ -645,7 +660,8 @@ pub(super) fn import(spool: &Spool, owner: &Owner) -> io::Result<(bool, Option<S
     // the session stays held while any record of it is unpublished, and a later pass retries.
     let mut waiting = BTreeSet::new();
     for manifest in unpublished(spool)? {
-        let record: Import = read(&manifest).map_err(unchecked("an import record cannot be read"))?;
+        let record: Import =
+            read(&manifest).map_err(unchecked("an import record cannot be read"))?;
         if waiting.contains(&record.session) {
             continue;
         }

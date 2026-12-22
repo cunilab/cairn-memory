@@ -253,9 +253,7 @@ fn delivered_bytes_do_not_warn_about_a_backlog() {
     admit_captures(&spool, "past", 100);
     let journal = spool.journal("past");
     let mut state = journal.checkpoint().unwrap();
-    state.offset = fs::metadata(journal.log(&state.incarnation))
-        .unwrap()
-        .len();
+    state.offset = fs::metadata(journal.log(&state.incarnation)).unwrap().len();
     journal.save(&state).unwrap();
     assert!(state.offset > (MAX_WAITING as u64 + 1) * 81);
     spool.warned.set(false);
@@ -372,7 +370,9 @@ fn an_mcp_server_is_told_from_a_hook_by_its_arguments() {
     assert!(cmdline_runs_mcp(b"/home/dev/.local/bin/cairn\0mcp\0"));
     assert!(cmdline_runs_mcp(b"/home/Dev Person/My Tools/cairn\0mcp\0"));
     assert!(!cmdline_runs_mcp(b"cairn\0hook\0claude-code\0Stop\0"));
-    assert!(!cmdline_runs_mcp(b"/home/dev/mcp tools/cairn\0outbox\0drain\0"));
+    assert!(!cmdline_runs_mcp(
+        b"/home/dev/mcp tools/cairn\0outbox\0drain\0"
+    ));
     assert!(line_runs_mcp("/home/dev/.local/bin/cairn mcp\n", "cairn"));
     // macOS `ps -o comm=` and `-o args=`.
     for program in [
@@ -380,7 +380,10 @@ fn an_mcp_server_is_told_from_a_hook_by_its_arguments() {
         "/Users/Dev Person/.local/bin/cairn",
         "cairn",
     ] {
-        assert!(line_runs_mcp(&format!("{program} mcp\n"), program), "{program}");
+        assert!(
+            line_runs_mcp(&format!("{program} mcp\n"), program),
+            "{program}"
+        );
         let hook = format!("{program} hook codex Stop\n");
         assert!(!line_runs_mcp(&hook, program), "{program}");
     }
@@ -423,7 +426,13 @@ fn a_ticket_from_a_writer_killed_before_the_checkpoint_is_finished_not_rejected(
             let mut state = journal.checkpoint().unwrap();
             state.pending.clear();
             journal
-                .publish(&mut state, &frame, admission, "test-device".to_owned(), entry)
+                .publish(
+                    &mut state,
+                    &frame,
+                    admission,
+                    "test-device".to_owned(),
+                    entry,
+                )
                 .map(|()| state.pending[0].entry.clone())
         }
     };

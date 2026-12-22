@@ -3358,7 +3358,10 @@ fn a_process_list_that_cannot_be_read_does_not_stop_delivery() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(server.observed().len(), 1);
     let line = doctor_outbox_line(&env);
-    assert!(line.contains("running processes cannot be listed"), "{line}");
+    assert!(
+        line.contains("running processes cannot be listed"),
+        "{line}"
+    );
 }
 
 #[test]
@@ -3428,14 +3431,20 @@ fn one_corrupt_journal_holds_only_its_session_until_it_can_be_read() {
     };
     assert_eq!(sent(&server), ["delivered despite it"]);
     let line = doctor_outbox_line(&env);
-    assert!(line.contains("journal evidence requires recovery"), "{line}");
+    assert!(
+        line.contains("journal evidence requires recovery"),
+        "{line}"
+    );
     // Repaired, its imported capture is published first and the live one waits behind it.
     std::fs::write(bad.join("checkpoint"), checkpoint).unwrap();
     env.drain();
     env.drain();
     assert_eq!(sent(&server), ["delivered despite it"]);
     let line = doctor_outbox_line(&env);
-    assert!(line.contains("legacy attempt outcome is uncertain"), "{line}");
+    assert!(
+        line.contains("legacy attempt outcome is uncertain"),
+        "{line}"
+    );
 }
 
 /// The drainer a hook starts has to run: nothing else delivers for a user who never types
@@ -3543,7 +3552,10 @@ fn a_scheduled_drainer_leaves_a_fragment_and_a_server_no_longer_configured() {
     let cairn = Path::new(env!("CARGO_BIN_EXE_cairn"));
     assert!(leaves(scheduled_drainer(&env, cairn)), "fragment");
     let line = doctor_outbox_line(&env);
-    assert!(line.contains("retained a non-admitted short write"), "{line}");
+    assert!(
+        line.contains("retained a non-admitted short write"),
+        "{line}"
+    );
 
     let (sent, received) = mpsc::channel();
     let server = fake_with(move |_, request| {
@@ -3673,7 +3685,10 @@ fn a_hook_sends_nothing_ahead_of_its_sessions_imported_captures() {
         vec![queued_event("older", "s1", 1, false)],
     );
     env.drain();
-    assert!(server.observed().is_empty(), "an old server cannot settle it");
+    assert!(
+        server.observed().is_empty(),
+        "an old server cannot settle it"
+    );
     std::fs::remove_file(spool_of(&env).join("scan-cursor")).unwrap();
     env.prompt("s1", "typed after the upgrade");
     assert!(server.observed().is_empty(), "{:?}", server.observed());
@@ -3696,7 +3711,8 @@ fn a_held_session_does_not_take_a_hooks_only_request() {
     env.prompt("fine", "sent by its own hook");
     let sent = server.observed();
     assert!(
-        sent.iter().any(|body| body["content"] == "sent by its own hook"),
+        sent.iter()
+            .any(|body| body["content"] == "sent by its own hook"),
         "{sent:?}"
     );
 }
@@ -3814,8 +3830,7 @@ fn an_import_keeps_the_queue_time_order_of_both_files_and_their_spills() {
     let order: Vec<String> = manifests
         .iter()
         .map(|manifest| {
-            let record: Value =
-                serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+            let record: Value = serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
             let admission = &record["admission"];
             match admission["kind"].as_str().unwrap() {
                 "close" => format!("close {}", record["session"].as_str().unwrap()),
@@ -10288,7 +10303,11 @@ fn a_resume_that_did_no_work_admits_no_close() {
         &env.payload("s1", json!({"source": "resume"})),
     );
     env.run("SessionEnd", &env.payload("s1", json!({})));
-    assert_eq!(spooled_closes(&env), closes, "the idle resume admits no close");
+    assert_eq!(
+        spooled_closes(&env),
+        closes,
+        "the idle resume admits no close"
+    );
     env.prompt("s1", "after the resume");
     env.drain();
     assert!(
@@ -10340,7 +10359,11 @@ fn a_close_after_only_repeated_captures_releases_what_follows() {
         "{}",
         doctor_outbox_line(&env)
     );
-    assert_eq!(server.to("end").len(), 1, "the settled run is not ended again");
+    assert_eq!(
+        server.to("end").len(),
+        1,
+        "the settled run is not ended again"
+    );
 }
 
 #[test]

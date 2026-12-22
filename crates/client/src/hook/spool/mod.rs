@@ -432,9 +432,7 @@ impl Spool {
                 if let Ok(entries) = fs::read_dir(&journal.dir) {
                     for entry in entries.flatten() {
                         if entry.file_name().to_string_lossy().starts_with("fragment-") {
-                            depth
-                                .held
-                                .push(format!("session {locator}: {SHORT_WRITE}"));
+                            depth.held.push(format!("session {locator}: {SHORT_WRITE}"));
                             break;
                         }
                     }

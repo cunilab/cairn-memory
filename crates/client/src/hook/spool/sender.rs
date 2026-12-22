@@ -130,8 +130,7 @@ pub(super) fn pass(spool: &Spool) -> io::Result<()> {
     create_tree(&owners)?;
     // A check that cannot run proves nothing: cutover waits, and delivery goes on as before.
     let mut blocker = if route.epoch.is_none() {
-        transfer::blockers(spool)
-            .unwrap_or_else(|error| Some(format!("cutover waits: {error}")))
+        transfer::blockers(spool).unwrap_or_else(|error| Some(format!("cutover waits: {error}")))
     } else {
         None
     };
@@ -468,7 +467,8 @@ fn settle_ended_or_hold(
     reason: &str,
 ) -> io::Result<bool> {
     // The chat must still match; the folder the session ended in may name another project.
-    let query = json!({"session_id":journal.session, "context":{"chat":context(admission)["chat"]}});
+    let query =
+        json!({"session_id":journal.session, "context":{"chat":context(admission)["chat"]}});
     let claim = client
         .post(DISCOVER, &query)
         .ok()
@@ -548,9 +548,7 @@ fn drain(
             return Ok(());
         };
         state = journal.checkpoint()?;
-        if optional::<std::collections::BTreeSet<String>>(
-                &spool.dir.join("unretired-sessions"),
-            )?
+        if optional::<std::collections::BTreeSet<String>>(&spool.dir.join("unretired-sessions"))?
             .is_some_and(|sessions| sessions.contains(&sha256_hex(&[&journal.session])))
         {
             return hold(
@@ -728,13 +726,24 @@ fn drain(
         // A close not yet numbered may need nothing: its chain has had no capture since the last
         // end. One that may already have been sent is never sent again.
         if admission.kind == Kind::Close
-            && state.pending.first().is_none_or(|ticket| ticket.sequence.is_none())
+            && state
+                .pending
+                .first()
+                .is_none_or(|ticket| ticket.sequence.is_none())
         {
-            if state.chains.get(&admission.chain).is_some_and(|chain| chain.closed) {
+            if state
+                .chains
+                .get(&admission.chain)
+                .is_some_and(|chain| chain.closed)
+            {
                 settle_close(journal, &mut state, admission, &frame)?;
                 continue;
             }
-            if state.pending.first().map_or(admission.imported, |ticket| ticket.attempted) {
+            if state
+                .pending
+                .first()
+                .map_or(admission.imported, |ticket| ticket.attempted)
+            {
                 if hook {
                     return Ok(());
                 }
@@ -861,7 +870,8 @@ fn drain(
                             return Ok(());
                         }
                         drop(metadata);
-                        if settle_ended_or_hold(client, route, journal, admission, &frame, reason)? {
+                        if settle_ended_or_hold(client, route, journal, admission, &frame, reason)?
+                        {
                             continue;
                         }
                         return Ok(());
@@ -1045,7 +1055,9 @@ fn drain(
                         {
                             drop(_meta);
                             let reason = reason(&answer);
-                            if settle_ended_or_hold(client, route, journal, admission, &frame, reason)? {
+                            if settle_ended_or_hold(
+                                client, route, journal, admission, &frame, reason,
+                            )? {
                                 continue;
                             }
                             return Ok(());
@@ -1230,13 +1242,7 @@ fn drain(
 }
 
 /// `health` holds the fields that report this hook's own state.
-fn events_body(
-    session: &str,
-    epoch: i64,
-    proof: &str,
-    entries: &[Value],
-    health: &Value,
-) -> Value {
+fn events_body(session: &str, epoch: i64, proof: &str, entries: &[Value], health: &Value) -> Value {
     let mut body = health.clone();
     body["session_id"] = json!(session);
     body["writer_epoch"] = json!(epoch);
