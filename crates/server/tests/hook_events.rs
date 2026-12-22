@@ -528,7 +528,7 @@ async fn ordered_brief_cursor_survives_a_delayed_reply_in_both_orders() {
                 .unwrap();
                 assert_eq!(updated.rows_affected(), 1);
 
-                // Mismatched device attempt leaves the stage untouched.
+                // A transfer to another device and back keeps the stage for the chain that saw it.
                 let to_other = app
                     .post(
                         "hook-writer/rebind",
@@ -542,7 +542,8 @@ async fn ordered_brief_cursor_survives_a_delayed_reply_in_both_orders() {
                     )
                     .await;
                 let other_epoch = &to_other["streams"][0]["writer_epoch"];
-                let wrong_device = make_capture(1, &format!("{session}-wrong-dev"), "chain", None);
+                let wrong_device =
+                    make_capture(1, &format!("{session}-wrong-dev"), "moved-away-chain", None);
                 assert_eq!(
                     apply(&app, &other, session, other_epoch, vec![wrong_device]).await["committed_through"],
                     1
@@ -712,6 +713,57 @@ async fn ordered_brief_cursor_survives_a_delayed_reply_in_both_orders() {
         assert!(reply["run_observation"].is_object());
     }
     app.finish().await;
+}
+
+#[tokio::test]
+async fn a_brief_stage_follows_its_session_to_another_device() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let token = app.device(&web, "writer").await;
+    let other = app.device(&web, "other").await;
+    let proof = json!({"installation_proof": PROOF});
+    let source = app.post("hook-writer/enroll", proof.clone(), &token).await;
+    let destination = app.post("hook-writer/enroll", proof, &other).await;
+    let epoch = claim(&app, &token, "moved").await;
+    // The brief is answered before any capture, so its time waits in a stage.
+    app.post(
+        "session/brief",
+        json!({
+            "session_id": "moved",
+            "ordered": {"installation_proof": PROOF, "callback_chain": "chain"},
+            "recent_files": [], "context": {"branch": "main"}
+        }),
+        &token,
+    )
+    .await;
+    let moved = app
+        .post(
+            "hook-writer/rebind",
+            json!({
+                "source_device_id": source["device_id"],
+                "destination_device_id": destination["device_id"],
+                "destination_installation_epoch": destination["installation_epoch"],
+                "sessions": [{"session_id": "moved", "writer_epoch": epoch, "committed_through": 0}]
+            }),
+            &web,
+        )
+        .await;
+    let mut first = capture(1, "moved", "after-the-move");
+    first["entry"]["body"]["callback_chain"] = json!("chain");
+    let epoch = &moved["streams"][0]["writer_epoch"];
+    assert_eq!(
+        apply(&app, &other, "moved", epoch, vec![first]).await["committed_through"],
+        1
+    );
+    let (stages, cursor): (i64, bool) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM hook_brief_stages WHERE session_id = 'moved'),
+                rule_recall_after IS NOT NULL
+           FROM sessions WHERE session_id = 'moved'",
+    )
+    .fetch_one(app.db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!((stages, cursor), (0, true));
 }
 
 #[tokio::test]

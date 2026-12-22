@@ -995,10 +995,17 @@ async fn consume_brief_stage(
     project: Option<&str>,
     chat: Option<&ChatContext>,
 ) -> Result<()> {
+    // A stage follows its session to another device. Where two devices then hold one, the
+    // earlier brief counts.
     let stage: Option<BriefStage> = sqlx::query_as(
-        "DELETE FROM hook_brief_stages WHERE person_id = $1 AND device_id = $2 AND session_id = $3
-           AND callback_chain = $4 AND scope_key = $5
-           RETURNING brief_at::text, context, recent_files",
+        "WITH seen AS (
+           DELETE FROM hook_brief_stages
+            WHERE person_id = $1 AND COALESCE(transferred_device_id, device_id) = $2
+              AND session_id = $3 AND callback_chain = $4 AND scope_key = $5
+           RETURNING brief_at, context, recent_files
+         )
+         SELECT brief_at::text, context, recent_files FROM seen
+          ORDER BY seen.brief_at LIMIT 1",
     )
     .bind(writer.person)
     .bind(writer.device)
