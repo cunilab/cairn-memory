@@ -17,7 +17,7 @@ cairn doctor
 agy mcp list
 ```
 
-Supply the device token on stdin. On a previously configured device, run `cairn setup antigravity`.
+Supply the device token on stdin. On a previously configured device, run `cairn setup --agent antigravity`.
 
 ## Integration details
 

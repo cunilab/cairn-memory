@@ -4,7 +4,7 @@ use crate::{Client, Config, Error, claude_memory, project, selected_config_path,
 use cairn_core::capture::redact_sensitive_content as redact;
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// Codex stops adding `AGENTS.md` files once their combined size reaches this.
@@ -171,91 +171,28 @@ fn project_check() -> Check {
 
 /// Check MCP and hooks for detected agents, and instruction drift for Cairn-managed installs.
 fn agent_checks(home: &Path, config: &Path) -> Vec<Check> {
-    let dir = |var: &str, default: PathBuf| {
-        env::var_os(var)
-            .filter(|value| !value.is_empty())
-            .map_or(default, PathBuf::from)
-    };
-    let claude = claude_memory::config_dir(home);
-    let claude_json = if env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|dir| !dir.is_empty()) {
-        claude.join(".claude.json")
-    } else {
-        home.join(".claude.json")
-    };
-    let codex = dir("CODEX_HOME", home.join(".codex"));
-    let opencode = dir("XDG_CONFIG_HOME", home.join(".config")).join("opencode");
-    let grok = setup::grok::config_dir(home);
-    let antigravity = setup::antigravity::config_dir(home);
-    let hermes = setup::hermes::config_dir(home);
-    // (agent, config dir, MCP files, hook file, instruction filename)
-    let agents = [
-        (
-            "claude",
-            claude.clone(),
-            vec![claude_json],
-            claude.join("settings.json"),
-            "CLAUDE.md",
-        ),
-        (
-            "codex",
-            codex.clone(),
-            vec![codex.join("config.toml")],
-            codex.join("hooks.json"),
-            "AGENTS.md",
-        ),
-        (
-            "opencode",
-            opencode.clone(),
-            vec![
-                opencode.join("opencode.json"),
-                opencode.join("opencode.jsonc"),
-            ],
-            opencode.join("plugins/cairn/index.js"),
-            "AGENTS.md",
-        ),
-        (
-            "grok",
-            grok.clone(),
-            vec![grok.join("config.toml")],
-            setup::grok::hook_file(home),
-            "AGENTS.md",
-        ),
-        (
-            "antigravity",
-            antigravity.clone(),
-            vec![antigravity.join("mcp_config.json")],
-            setup::antigravity::hook_file(home),
-            "AGENTS.md",
-        ),
-        (
-            "hermes",
-            hermes.clone(),
-            vec![hermes.join("config.yaml")],
-            setup::hermes::hook_file(home),
-            "SOUL.md",
-        ),
-    ];
     let mut checks = Vec::new();
-    for (agent, folder, mcp, hook, instruction_name) in &agents {
+    for paths in &setup::agent_paths(home) {
+        let setup::AgentPaths {
+            agent,
+            folder,
+            mcp,
+            hook,
+            instruction: instruction_name,
+        } = paths;
         if !folder.is_dir() {
             continue;
         }
-        // Hermes uses Cairn's memory provider tools instead of an MCP entry.
-        let managed_mcp = if *agent == "hermes" {
-            setup::hermes::provider_set(&mcp[0])
-        } else {
-            mcp.iter()
-                .any(|file| fs::read_to_string(file).is_ok_and(|text| text.contains(setup::MARKER)))
-        };
+        let managed_mcp = paths.has_mcp();
+        let hook_text = fs::read_to_string(hook);
+        let managed_hook = hook_text
+            .as_ref()
+            .is_ok_and(|text| text.contains(setup::MANAGED_FLAG));
         let tools = if *agent == "hermes" {
             "memory provider"
         } else {
             "MCP entry"
         };
-        let hook_text = fs::read_to_string(hook);
-        let managed_hook = hook_text
-            .as_ref()
-            .is_ok_and(|text| text.contains(setup::MANAGED_FLAG));
         checks.push(if managed_mcp && *agent == "hermes" && setup::hermes::gateway_profile(&mcp[0]) {
             // Doctor reads files: a gateway process that was running during setup still lacks the chat hook.
             check(

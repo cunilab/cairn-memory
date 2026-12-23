@@ -17,7 +17,7 @@ cairn doctor
 grok inspect
 ```
 
-Supply the device token on stdin. On a previously configured device, run `cairn setup grok`.
+Supply the device token on stdin. On a previously configured device, run `cairn setup --agent grok`.
 
 ## Configuration details
 

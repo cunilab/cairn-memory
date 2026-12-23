@@ -19,7 +19,7 @@ cairn doctor
 opencode mcp list
 ```
 
-Supply the device token on stdin. On a previously configured device, run `cairn setup opencode`.
+Supply the device token on stdin. On a previously configured device, run `cairn setup --agent opencode`.
 
 ## Integration details
 

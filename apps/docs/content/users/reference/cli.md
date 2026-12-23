@@ -28,6 +28,9 @@ Cairn stores client configuration and device tokens locally with restricted perm
 
 ```sh
 # Setup & Maintenance
+cairn setup
+cairn setup --agent <name>|--all [--yes]
+cairn setup [--url <url>] [--token <token>] [--agent <name>|--all]
 cairn setup <url> [--agent claude|codex|opencode|grok|antigravity|hermes] [--remove|--keep-native-memory|--gateway]
 cairn setup <agent> [--remove|--gateway]
 cairn init [name] [--yes] [--about <text>]
@@ -48,6 +51,31 @@ cairn mcp
 cairn hook <Event> ...
 cairn --version
 ```
+
+## Setup
+
+| Command | What it does |
+| --- | --- |
+| `cairn setup` | Asks for the server URL and device token if they are not saved (the token is hidden), then shows the agent checklist. Leaving the checklist saves nothing. |
+| `cairn setup --agent --all` | Shows the agent checklist, then applies it. |
+| `cairn setup --agent <name>` | Sets up one agent with the saved server and token. |
+| `cairn setup --url <url>` | Saves the server URL only. A saved token stays, and without one it stays empty. Both cases print a warning. |
+| `cairn setup --token <token>` | Saves the device token only. It needs a saved URL, or `--url`. |
+| `cairn setup <url>` | Saves the URL and reads the token from a hidden prompt, or from standard input. |
+
+`--url` and `--token` can be combined with `--agent`: setup saves first, then sets up the agent. Flags work in any order. `--remove`, `--gateway` (Hermes) and `--keep-native-memory` (Claude Code) apply to one agent. `cairn setup <url> --agent claude` turns the Claude Code memory guard back on unless you pass `--keep-native-memory`; the other forms keep your earlier choice.
+
+A token given with `--token` stays in your shell history and shows in the process list while the command runs. To keep it out, use `cairn setup <url>` and type it at the prompt.
+
+### Agent checklist
+
+The checklist has one row for each supported agent: set up, found, or not found. An agent is found when its command is on `PATH`: `claude`, `codex`, `opencode`, `grok`, `agy` (Antigravity CLI) or `hermes`. On Windows the lookup follows `PATHEXT`.
+
+- Agents already set up and agents found start ticked. An agent that is not found and not set up cannot be ticked.
+- Space ticks, Enter applies, Esc or Ctrl-C changes no agent.
+- Unticking an agent that uses Cairn removes Cairn from it. Setup lists the files first and asks you to confirm.
+- Each agent gets its own result. A failure does not stop the others, and setup exits `1` if any failed.
+- `--yes` skips the list: it sets up every agent found and removes none. Without a terminal, use `--yes` or `--agent <name>`.
 
 ### Diagnostics and execution details
 

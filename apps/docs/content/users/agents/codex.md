@@ -19,7 +19,7 @@ cairn doctor
 codex mcp list
 ```
 
-Supply the device token on stdin. On an existing device, run `cairn setup codex`.
+Supply the device token on stdin. On an existing device, run `cairn setup --agent codex`.
 
 ## Configuration details
 

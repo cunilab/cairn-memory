@@ -3,8 +3,7 @@
 
 use cairn_client::tools::{self, Tool};
 use cairn_client::{
-    Client, Config, Error, claude_memory, doctor, fixes, hook, mcp, project, selected_config_path,
-    setup, update, warn_ignored_legacy_config,
+    Client, Config, Error, claude_memory, doctor, fixes, hook, mcp, project, update,
 };
 use serde_json::{Map, Value, json};
 use std::env;
@@ -12,8 +11,14 @@ use std::io::{self, BufRead, IsTerminal};
 use std::path::PathBuf;
 use std::process;
 
+#[path = "cairn/setup_cli.rs"]
+mod setup_cli;
+
 const USAGE: &str = "Usage:
-  cairn setup <server-url> [--agent claude|codex|opencode|grok|antigravity|hermes] [--remove|--keep-native-memory|--gateway]
+  cairn setup                   (guided: asks for the server and token, then lists the agents)
+  cairn setup --agent <name>|--all [--yes]   (claude|codex|opencode|grok|antigravity|hermes)
+  cairn setup [--url <server-url>] [--token <token>] [--agent ...]
+  cairn setup <server-url> [--agent <name>] [--remove|--keep-native-memory|--gateway]
   cairn setup <agent> [--remove|--gateway]
   cairn init [name] [--yes] [--about <text>]  (create or join; write .cairn/project.json; --yes re-registers an id the server lost; --about sets the one-line project description)
   cairn import claude-memory [--yes]
@@ -69,6 +74,11 @@ fn check_arguments(args: &[String]) -> Result<bool, Error> {
     if matches!(args.first().map(String::as_str), Some("hook" | "search")) {
         return Ok(false);
     }
+    if args.first().is_some_and(|name| name == "setup") {
+        let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
+        setup_cli::parse(&args[1..])?.need_terminal(interactive)?;
+        return Ok(false);
+    }
     for (index, value) in args.iter().enumerate() {
         let allowed = (index == 0 && value == "--version")
             || (index == 1
@@ -78,20 +88,12 @@ fn check_arguments(args: &[String]) -> Result<bool, Error> {
             || (args[0] == "init" && value == "--about")
             || (args[0] == "get" && index + 1 == args.len() && value == "--detail")
             || (index == 2 && args[0] == "import" && value == "--yes")
-            || (index == 2 && args[0] == "outbox" && args[1] == "drain" && value == "--scheduled")
-            || (args[0] == "setup"
-                && ((index == 2 && value == "--agent")
-                    || (index == 2
-                        && matches!(value.as_str(), "--remove" | "--gateway")
-                        && setup::AGENTS.contains(&args[1].as_str()))
-                    || (index == 4
-                        && matches!(
-                            value.as_str(),
-                            "--remove" | "--keep-native-memory" | "--gateway"
-                        ))));
+            || (index == 2 && args[0] == "outbox" && args[1] == "drain" && value == "--scheduled");
         if value.starts_with('-') && value != "-" && !allowed {
+            // `--token=...` typed at another command: the value is never repeated.
+            let name = value.split('=').next().unwrap_or_default();
             return Err(Error::Input(format!(
-                "unexpected option {value:?}; run `cairn --help`"
+                "unexpected option {name:?}; run `cairn --help`"
             )));
         }
     }
@@ -126,7 +128,7 @@ fn main() {
             [apply, id] if apply == "apply" => fixes::apply(Some(id)),
             _ => usage(),
         },
-        Some("setup") => setup(&args[1..]),
+        Some("setup") => setup_cli::run(&args[1..]),
         Some("init") => init(&args[1..]),
         Some("import") => match &args[1..] {
             [source] if source == "claude-memory" => claude_memory::import(false),
@@ -181,82 +183,6 @@ fn main() {
     if failed {
         process::exit(1);
     }
-}
-
-fn setup(args: &[String]) -> Result<(), Error> {
-    let (url, agent, option) = match args {
-        [agent] if setup::AGENTS.contains(&agent.as_str()) => (None, Some(agent.as_str()), None),
-        [agent, flag]
-            if matches!(flag.as_str(), "--remove" | "--gateway")
-                && setup::AGENTS.contains(&agent.as_str()) =>
-        {
-            (None, Some(agent.as_str()), Some(flag.as_str()))
-        }
-        [url] => (Some(url), None, None),
-        [url, flag, agent] if flag == "--agent" => (Some(url), Some(agent.as_str()), None),
-        [url, flag, agent, option]
-            if flag == "--agent"
-                && matches!(
-                    option.as_str(),
-                    "--remove" | "--keep-native-memory" | "--gateway"
-                ) =>
-        {
-            (Some(url), Some(agent.as_str()), Some(option.as_str()))
-        }
-        _ => usage(),
-    };
-    if agent.is_some_and(|a| !setup::AGENTS.contains(&a)) {
-        return Err(Error::Input(format!(
-            "agent must be one of {}",
-            setup::AGENTS.join(", ")
-        )));
-    }
-    let keep_native_memory = option == Some("--keep-native-memory");
-    if keep_native_memory && agent != Some("claude") {
-        return Err(Error::Input(
-            "--keep-native-memory applies only to Claude Code".into(),
-        ));
-    }
-    let gateway = option == Some("--gateway");
-    if gateway && agent != Some("hermes") {
-        return Err(Error::Input(
-            "--gateway applies only to Hermes Agent".into(),
-        ));
-    }
-    if option == Some("--remove") {
-        println!(
-            "{}",
-            setup::configure(agent.expect("remove has an agent"), true)?
-        );
-        return Ok(());
-    }
-    warn_ignored_legacy_config();
-    if let Some(url) = url {
-        let path = selected_config_path()?;
-        let config = Config::new(url, &read_token()?)?.keeping_nudge_of(&path);
-        config.save(&path)?;
-        println!("Cairn configured for {} ({})", config.url(), path.display());
-        setup::retire_python(path.parent().unwrap_or(std::path::Path::new(".")));
-    } else {
-        Config::load()?;
-    }
-    if let Some(agent) = agent {
-        let done = if url.is_some() || gateway {
-            setup::install(agent, keep_native_memory, gateway)?
-        } else {
-            setup::configure(agent, false)?
-        };
-        println!("{done}");
-        if !gateway {
-            println!(
-                "Set CAIRN_SESSION_ORIGIN=automation in dedicated worker launchers. Run cairn doctor in the launcher environment to check it."
-            );
-        }
-        if agent == "codex" {
-            println!("Review and trust the installed hooks with /hooks in Codex before they run.");
-        }
-    }
-    Ok(())
 }
 
 /// Creates (or finds) the caller's project for this folder and writes

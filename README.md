@@ -166,13 +166,16 @@ cairn doctor
 
 Paste the token into standard input when setup asks for it. Use the [agent table](#supported-agents) to choose a different flag. Codex and OpenCode need their native CLIs on `PATH`. Restart the agent after setup. If a check fails, see the [doctor guide](https://cunilab.github.io/cairn-memory/docs/users/help/doctor/).
 
+To be guided instead, run `cairn setup` on its own. It asks for the address and the token, then lists the supported agents with the ones found on this device ticked. Space changes a tick, Enter applies, and Esc leaves everything as it was.
+
 Setup installs the integration and adds a pointer to the agent's global instruction file. Edit the full session instruction in the web console. See [how setup works](https://cunilab.github.io/cairn-memory/docs/users/agents/#instruction-files).
 
 Claude Code setup guards native memory writes by default. To leave them enabled, add `--keep-native-memory` to the Claude Code setup command. To bring over existing notes, run `cairn import claude-memory` in the project. Review the preview before confirming. Cairn backs up `MEMORY.md` before it puts a pointer in that file, and the original notes stay on disk. See [Claude Code memory import](https://cunilab.github.io/cairn-memory/docs/users/agents/claude-code/#import-claude-code-memory).
 
 ### 3. Connect another device or share a project
 
-- **Another agent on this device.** Run `cairn setup <agent>` using a name from the agent table. It uses the saved device configuration.
+- **Another agent on this device.** Run `cairn setup --agent <name>` using a name from the agent table, or `cairn setup --agent --all` to choose from a list. Both use the saved device configuration. Unticking an agent in the list removes Cairn from it after you confirm.
+- **A new server address.** Run `cairn setup --url <server-url>`. The saved token stays.
 - **Another device.** Create a separate token in the console, install the CLI there, and run `cairn setup <server-url> --agent <agent>` with the new token.
 - **A teammate.** Have the administrator create an account for them. They sign in, create their own device token, and configure their agent against the same server.
 
@@ -198,7 +201,7 @@ cairn update
 cairn doctor
 ```
 
-The first command checks for an update. The second installs it and refreshes detected integrations. Run `cairn setup <agent>` to refresh one integration. See [upgrade instructions](https://cunilab.github.io/cairn-memory/docs/users/upgrade/) for version and profile details.
+The first command checks for an update. The second installs it and refreshes detected integrations. Run `cairn setup --agent <name>` to refresh one integration. See [upgrade instructions](https://cunilab.github.io/cairn-memory/docs/users/upgrade/) for version and profile details.
 
 ## Use Cairn
 

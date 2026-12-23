@@ -11,6 +11,7 @@ path = "src/bin/cairn.rs"
 
 [dependencies]
 cairn-core = { path = "../core" }
+console = { version = "0.16", default-features = false, features = ["std"] }
 regex.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -25,3 +26,7 @@ cairn-server = { path = "../server" }
 cairn-store = { path = "../store", features = ["testing"] }
 sqlx.workspace = true
 tokio.workspace = true
+
+# The checklist tests drive the real binary on a pseudo-terminal; `console` already builds `libc`.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
