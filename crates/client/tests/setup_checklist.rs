@@ -466,6 +466,31 @@ fn a_url_without_a_token_stops_before_the_list() {
 }
 
 #[test]
+fn a_hermes_gateway_profile_stays_one() {
+    let home = Home::new("gateway", &["hermes"]).configured();
+    home.ok(&["setup", "--agent", "hermes", "--gateway"]);
+    let gateway = |step: &str| {
+        let read = |file: &str| fs::read_to_string(home.dir.join(".hermes").join(file)).unwrap();
+        assert!(
+            read("config.yaml").contains("cairn_gateway: true")
+                && read("plugins/cairn-memory/__init__.py").contains("\nGATEWAY = True\n"),
+            "not a gateway profile after {step}"
+        );
+    };
+    gateway("--gateway");
+    home.ok(&["setup", "--agent", "hermes"]);
+    gateway("--agent hermes");
+    home.ok(&["setup", "--agent", "--all", "--yes"]);
+    gateway("--yes");
+    let mut terminal = Terminal::start(&home, &["setup", "--agent", "--all"], 100);
+    terminal.keys(&[ENTER]);
+    let (status, out) = terminal.finish();
+    assert!(status.success(), "{out}");
+    assert!(out.contains("Cairn hermes integration installed"), "{out}");
+    gateway("the list");
+}
+
+#[test]
 fn guided_setup_asks_for_url_and_token_and_saves_them_with_the_choice() {
     let home = Home::new("guided", &["grok"]);
     let before = home.snapshot();
