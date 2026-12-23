@@ -216,7 +216,24 @@ fn argument_errors_come_before_any_change() {
         (&["setup", URL, URL], "unexpected argument"),
         (
             &["setup", "--token=SECRET"],
+            "write --token <value>, without =",
+        ),
+        (&["setup", "--url=SECRET"], "write --url <value>, without ="),
+        (
+            &["setup", "--agent=SECRET"],
+            "write --agent <value>, without =",
+        ),
+        (
+            &["setup", "--force=SECRET"],
+            "unexpected option \"--force\"",
+        ),
+        (
+            &["search", "--token=SECRET"],
             "unexpected option \"--token\"",
+        ),
+        (
+            &["hook", "Stop", "--token=SECRET"],
+            "unexpected hook option \"--token\"",
         ),
         (
             &["doctor", "--token=SECRET"],

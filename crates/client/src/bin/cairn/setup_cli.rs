@@ -75,6 +75,9 @@ pub fn parse(args: &[String]) -> Result<Options, Error> {
         // `--token=...` carries a secret: only the name of a flag is ever repeated.
         let name = arg.split('=').next().unwrap_or_default();
         if !FLAGS.contains(&arg.as_str()) {
+            if name.len() < arg.len() && matches!(name, "--url" | "--token" | "--agent") {
+                return Err(bad(&format!("write {name} <value>, without =")));
+            }
             return Err(bad(&format!("unexpected option {name:?}")));
         }
         if given.contains(&arg) {

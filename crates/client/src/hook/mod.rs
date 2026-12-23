@@ -133,7 +133,11 @@ impl Options {
                 {
                     options.keep_native_memory = true;
                 }
-                other => return Err(Error::Input(format!("unexpected hook option {other:?}"))),
+                other => {
+                    // `--token=...` typed here: the value is never repeated.
+                    let name = other.split('=').next().unwrap_or_default();
+                    return Err(Error::Input(format!("unexpected hook option {name:?}")));
+                }
             }
         }
         Ok(options)

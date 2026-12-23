@@ -418,8 +418,10 @@ fn tool_arguments(tool: &Tool, args: &[String]) -> Result<Map<String, Value>, Er
                         arguments.insert("limit".to_owned(), json!(limit));
                     }
                     flag if flag.starts_with("--") => {
+                        // `--token=...` typed here: the value is never repeated.
+                        let name = flag.split('=').next().unwrap_or_default();
                         return Err(Error::Input(format!(
-                            "unexpected option {flag:?}; run `cairn --help`"
+                            "unexpected option {name:?}; run `cairn --help`"
                         )));
                     }
                     word => words.push(word),
