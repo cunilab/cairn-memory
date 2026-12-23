@@ -1106,6 +1106,10 @@ impl Store {
             context: Some(context.clone()),
             ..Filter::default()
         };
+        // The ranking below reads each note's text, before the ledger lock.
+        let read_at: String = sqlx::query_scalar("SELECT clock_timestamp()::text")
+            .fetch_one(&self.pool)
+            .await?;
         let pool = self
             .candidate_pool(
                 person_id,
@@ -1272,7 +1276,7 @@ impl Store {
             .take(count - usize::from(skill_shown))
             .map(|(memory, ..)| memory.id.clone())
             .collect();
-        finish_push(tx, person_id, session, "prompt", &ids).await?;
+        finish_push(tx, person_id, session, "prompt", &ids, &read_at).await?;
         Ok((text, count == remaining))
     }
 
@@ -1333,6 +1337,7 @@ impl Store {
         let SessionShown {
             ids: shown,
             withheld,
+            at,
             ..
         } = already_shown(&mut tx, person_id, session_id).await?;
         if !matches!(from, BriefFrom::OrderedHook | BriefFrom::OrderedHookRetry)
@@ -1489,6 +1494,7 @@ impl Store {
                 Lookup::Brief.as_str()
             },
             record_ids,
+            &at,
         )
         .await?;
         Ok(brief)
@@ -1815,7 +1821,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
-        finish_push(tx, person_id, session, &source, &fresh).await?;
+        finish_push(tx, person_id, session, &source, &fresh, &shown.at).await?;
         Ok(text)
     }
 
@@ -1963,6 +1969,7 @@ impl Store {
             session_id,
             Lookup::Topic.as_str(),
             &memory_ids,
+            &shown.at,
         )
         .await?;
         if card.is_some() {

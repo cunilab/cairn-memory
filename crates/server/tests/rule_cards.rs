@@ -4,6 +4,7 @@ mod common;
 
 use common::App;
 use serde_json::{Value, json};
+use sqlx::{Postgres, Transaction};
 use std::time::Duration;
 
 const PROOF: &str = "test-installation-proof-01-test-installation-proof-01";
@@ -115,6 +116,44 @@ impl Env {
             "UPDATE memories SET created_at = now() - $2::interval WHERE memory_id = $1",
             &[memory, ago],
         )
+        .await;
+    }
+
+    /// The person's push ledger lock, as another request of theirs holds it.
+    async fn hold_ledger(&self) -> Transaction<'static, Postgres> {
+        let mut held = self.app.db.store.pool().begin().await.unwrap();
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':session_shown'), hashtext($1))",
+        )
+        .bind(&self.person)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+        held
+    }
+
+    /// Waits until a request waits for the lock named by `lock`, a condition on `pg_locks`.
+    async fn until_waiting(&self, lock: &str) {
+        let statement =
+            format!("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND {lock})");
+        for _ in 0..500 {
+            let waiting: bool = sqlx::query_scalar(&statement)
+                .fetch_one(self.app.db.store.pool())
+                .await
+                .unwrap();
+            if waiting {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("nothing waits for {lock}");
+    }
+
+    async fn until_waiting_for_ledger(&self) {
+        self.until_waiting(&format!(
+            "locktype = 'advisory' AND objid = hashtext('{}')::oid",
+            self.person
+        ))
         .await;
     }
 
@@ -1240,4 +1279,80 @@ async fn env_in_projects() -> Option<(Env, Value, Value)> {
     let p = env.app.project(&env.token, "github.com/example/p").await;
     let q = env.app.project(&env.token, "github.com/example/q").await;
     Some((env, json!({"project_id": p}), json!({"project_id": q})))
+}
+
+/// A brief that waited for the ledger shows a rule saved meanwhile: the poll does not repeat it.
+#[tokio::test]
+async fn a_rule_saved_while_a_brief_waits_is_shown_once() {
+    let Some(env) = env().await else { return };
+    env.brief("s1", json!({})).await;
+    let held = env.hold_ledger().await;
+    let save = async {
+        env.until_waiting_for_ledger().await;
+        let id = env.rule("Ember lattice rule").await;
+        held.commit().await.unwrap();
+        id
+    };
+    let (brief, id) = tokio::join!(env.brief("s1", json!({})), save);
+    assert!(brief["brief"].as_str().unwrap().contains(&id), "{brief}");
+    assert_eq!(env.cards(&env.token, "s1", json!({})).await.0, "");
+    assert_eq!(env.push_usage(&id).await, (1, 0));
+    env.app.finish().await;
+}
+
+/// The brief read the old wording, so its ledger row does not cover the new one.
+#[tokio::test]
+async fn a_rule_edited_between_a_briefs_read_and_write_is_offered_again() {
+    let Some(env) = env().await else { return };
+    env.brief("s1", json!({})).await;
+    let id = env.rule("Fern gauge rule").await;
+    // Reads pass; the brief's ledger write waits.
+    let mut held = env.app.db.store.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE session_shown IN EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let edit = async {
+        env.until_waiting("relation = to_regclass('session_shown')")
+            .await;
+        env.reword(&id, "Read the fern gauge twice").await;
+        held.commit().await.unwrap();
+    };
+    let (brief, ()) = tokio::join!(env.brief("s1", json!({})), edit);
+    let brief = brief["brief"].as_str().unwrap();
+    assert!(
+        brief.contains(&id) && !brief.contains("gauge twice"),
+        "{brief}"
+    );
+    let (text, _) = env.cards(&env.token, "s1", json!({})).await;
+    assert!(text.contains("gauge twice"), "{text}");
+    env.app.finish().await;
+}
+
+/// Prompt recall reads its notes before it waits for the ledger: an edit in between is not lost.
+#[tokio::test]
+async fn a_rule_edited_while_a_prompt_recall_waits_is_offered_again() {
+    let Some(env) = env().await else { return };
+    env.brief("s1", json!({})).await;
+    let id = env.rule("Harbour gate lantern rule").await;
+    let held = env.hold_ledger().await;
+    let edit = async {
+        env.until_waiting_for_ledger().await;
+        env.reword(&id, "Close the harbour gate at dusk").await;
+        held.commit().await.unwrap();
+    };
+    let prompt = json!({"session_id": "s1", "context": {},
+                        "prompt": "What is the harbour gate lantern rule?"});
+    let (recall, ()) = tokio::join!(
+        env.app.post("session/prompt-recall", prompt, &env.token),
+        edit
+    );
+    let recall = recall["text"].as_str().unwrap();
+    assert!(
+        recall.contains(&id) && !recall.contains("at dusk"),
+        "{recall}"
+    );
+    let (text, _) = env.cards(&env.token, "s1", json!({})).await;
+    assert!(text.contains("at dusk"), "{text}");
+    env.app.finish().await;
 }

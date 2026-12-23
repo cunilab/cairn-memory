@@ -424,7 +424,7 @@ impl Store {
             .into_iter()
             .map(|card| card.memory_id)
             .collect();
-        finish_push(tx, person_id, session, "new-rules", &ids).await?;
+        finish_push(tx, person_id, session, "new-rules", &ids, &shown.at).await?;
         Ok(text)
     }
 
@@ -587,7 +587,7 @@ impl Store {
     ) -> Result<Vec<Receipt>> {
         let chat = context.chat.as_ref();
         let mut tx = self.pool.begin().await?;
-        lock_push_ledger(&mut tx, person_id).await?;
+        let read_at = lock_push_ledger(&mut tx, person_id).await?;
         let mine: Vec<String> = sqlx::query_scalar(
             "SELECT receipt_id FROM rule_deliveries
               WHERE person_id = $1 AND session_id = $2 AND receipt_id = ANY($3)
@@ -622,7 +622,8 @@ impl Store {
         .bind(&mine)
         .fetch_all(&mut *tx)
         .await?;
-        finish_push(tx, person_id, Some(session_id), "new-rules", &confirmed).await?;
+        let session = Some(session_id);
+        finish_push(tx, person_id, session, "new-rules", &confirmed, &read_at).await?;
         Ok(receipts
             .iter()
             .filter_map(|receipt| {

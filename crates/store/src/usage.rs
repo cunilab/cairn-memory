@@ -47,6 +47,8 @@ pub(crate) struct SessionShown {
     /// IDs charged against `SESSION_PUSH_LIMIT`; see `SESSION_RECALL_BUDGET`.
     pub charged: Vec<String>,
     pub recall_count: usize,
+    /// When the ledger lock was taken. Empty without a session, which records no ledger row.
+    pub at: String,
 }
 
 impl SessionShown {
@@ -352,18 +354,18 @@ async fn card_use(
 }
 
 /// The lock that serializes everything that reads and writes one person's push ledgers. Take it
-/// before a session row.
+/// before a session row. Returns the time it was taken, for `finish_push`.
 pub(crate) async fn lock_push_ledger(
     tx: &mut Transaction<'_, Postgres>,
     person_id: &str,
-) -> Result<()> {
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':session_shown'), hashtext($1))",
+) -> Result<String> {
+    Ok(sqlx::query_scalar(
+        "SELECT clock_timestamp()::text
+           FROM pg_advisory_xact_lock(hashtext(current_schema() || ':session_shown'), hashtext($1))",
     )
     .bind(person_id)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 pub(crate) async fn already_shown(
@@ -374,7 +376,7 @@ pub(crate) async fn already_shown(
     let Some(session_id) = session_id else {
         return Ok(SessionShown::default());
     };
-    lock_push_ledger(tx, person_id).await?;
+    let at = lock_push_ledger(tx, person_id).await?;
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT memory_id FROM session_shown WHERE person_id = $1 AND session_id = $2
          UNION ALL
@@ -399,26 +401,29 @@ pub(crate) async fn already_shown(
         withheld,
         recall_count: charged.len(),
         charged,
+        at,
     })
 }
 
-/// Commit both the reservation and its usage counter for exactly the cards that fit.
+/// Commit both the reservation and its usage counter for exactly the cards that fit. `read_at` is a
+/// time from before the cards were read: a rule text published after it counts as not seen.
 pub(crate) async fn finish_push(
     mut tx: Transaction<'_, Postgres>,
     person_id: &str,
     session_id: Option<&str>,
     source: &str,
     ids: &[String],
+    read_at: &str,
 ) -> Result<()> {
     if !ids.is_empty() {
         if let Some(session_id) = session_id {
             let counts = sqlx::query_as(
                 // Only a new wording of a rule comes back for a memory already in the ledger.
                 "WITH shown AS (
-                     INSERT INTO session_shown (person_id, session_id, memory_id, source)
-                     SELECT $1, $2, id, $4 FROM unnest($3::text[]) AS id ORDER BY id
+                     INSERT INTO session_shown (person_id, session_id, memory_id, source, shown_at)
+                     SELECT $1, $2, id, $4, $5::timestamptz FROM unnest($3::text[]) AS id ORDER BY id
                      ON CONFLICT (person_id, session_id, memory_id)
-                     DO UPDATE SET shown_at = now(), source = EXCLUDED.source
+                     DO UPDATE SET shown_at = EXCLUDED.shown_at, source = EXCLUDED.source
                      RETURNING memory_id
                  )
                  INSERT INTO push_usage (person_id, memory_id, pushed)
@@ -432,6 +437,7 @@ pub(crate) async fn finish_push(
             .bind(session_id)
             .bind(ids)
             .bind(source)
+            .bind(read_at)
             .fetch_all(&mut *tx)
             .await?;
             refresh_mutes(&mut tx, person_id, counts).await?;
