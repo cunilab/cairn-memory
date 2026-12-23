@@ -714,14 +714,18 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
     let config = Config::load()?;
     let spool = Spool::open(&config).map_err(spool_error)?;
     create_tree(&spool.dir).map_err(spool_error)?;
-    let mut lock_path = spool.own("schedule");
-    let Some(mut schedule) = journal::lock(&lock_path).map_err(spool_error)? else {
-        return Ok(());
-    };
     // This process stays the binary it started as. Once an update replaced or removed it, it
     // leaves, releasing the lock, and the next hook starts the new drainer.
     let executable = std::env::current_exe().map_err(spool_error)?;
     let digest = transfer::executable_digest(&executable).map_err(spool_error)?;
+    // Each binary has a lock of its own: the drainer an update left at work, for up to one retry
+    // pause, does not keep the new one out.
+    let build: String = digest[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+    let schedule_name = format!("schedule-{build}");
+    let mut lock_path = spool.own(&schedule_name);
+    let Some(mut schedule) = journal::lock(&lock_path).map_err(spool_error)? else {
+        return Ok(());
+    };
     let pause = std::env::var("CAIRN_TEST_OUTBOX_PAUSE_MS")
         .ok()
         .filter(|_| cfg!(debug_assertions))
@@ -735,9 +739,9 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
             }
             let spool = Spool::open(&config).map_err(spool_error)?;
             // The config holds another token now: go on as its drainer, unless it has one.
-            if spool.own("schedule") != lock_path {
+            if spool.own(&schedule_name) != lock_path {
                 drop(schedule);
-                lock_path = spool.own("schedule");
+                lock_path = spool.own(&schedule_name);
                 let Some(next) = journal::lock(&lock_path).map_err(spool_error)? else {
                     break;
                 };

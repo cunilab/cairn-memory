@@ -86,12 +86,22 @@ fn paused(
     stdin: Option<String>,
     point: &str,
 ) -> (std::process::Child, std::fs::File) {
+    paused_in(command(&owner.home), owner, args, stdin, point)
+}
+
+/// Like [`paused`], with `run` as the program.
+fn paused_in(
+    mut run: std::process::Command,
+    owner: &Agent,
+    args: &[&str],
+    stdin: Option<String>,
+    point: &str,
+) -> (std::process::Child, std::fs::File) {
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;
     let path = owner.home.join(format!("{point}.lock"));
     let gate = std::fs::File::create(&path).unwrap();
     gate.lock().unwrap();
-    let mut run = command(&owner.home);
     run.args(args)
         .env("XDG_STATE_HOME", owner.home.join("state"))
         .env("LOCALAPPDATA", owner.home.join("state"))
@@ -3194,4 +3204,45 @@ fn a_proof_one_server_accepted_is_not_replaced_by_another_servers_drainer() {
         doctor(owner)
     );
     assert_eq!(contents(&server, "here"), ["for the first server"]);
+}
+
+/// An update leaves the replaced binary's drainer at work for up to a retry pause: the new binary's
+/// drainer does not wait for it.
+#[test]
+fn a_drainer_of_a_replaced_binary_does_not_keep_the_new_one_out() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-update-lock");
+    let owner = &team.owner;
+    drain(owner);
+    // The binary from before the update: the same program in other bytes.
+    let previous = owner
+        .home
+        .join(format!("previous-cairn{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_cairn"), &previous).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&previous)
+        .unwrap();
+    std::io::Write::write_all(&mut file, b"\0").unwrap();
+    drop(file);
+    capture(owner, "first", "delivered before the update");
+    drain(owner);
+    // The old drainer stays at its work, holding its lock.
+    let mut run = std::process::Command::new(&previous);
+    common::isolate(&mut run, &owner.home);
+    let args = ["outbox", "drain", "--scheduled"];
+    let (mut old, gate) = paused_in(run, owner, &args, None, "ack-floor-pause");
+    capture(owner, "second", "saved after the update");
+    let mut new = command(&owner.home).args(args).spawn().unwrap();
+    assert!(leaves(&mut new), "{}", doctor(owner));
+    assert_eq!(
+        contents(&server, "second"),
+        ["saved after the update"],
+        "{}",
+        doctor(owner)
+    );
+    drop(gate);
+    assert!(leaves(&mut old), "{}", doctor(owner));
 }
