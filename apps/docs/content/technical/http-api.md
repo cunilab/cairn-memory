@@ -71,7 +71,7 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 | `/session/rule-cards` | POST | Device | `session_id`, `context` | The same block with `receipts`, one ID per card. The cards are reserved, not yet shown. |
 | `/session/rule-cards/ack` | POST | Device | `session_id`, `context`, `receipts` (1 to 20 IDs) | Counts the printed cards once. Returns `receipts`, each with `id` and `status`. |
 
-Both polls pick from the same rules: active rules the person can see in the session's scope, created or given a new title or summary after the session's cursor. They share the eight-entry session budget, and `text` is empty when nothing is due or the server cannot answer within 400 ms.
+Both polls pick from the same rules: active rules the person can see in the session's scope, created or given a new title or summary after the session's cursor, plus those whose card the session had cancelled and never confirmed. They share the eight-entry session budget, and `text` is empty when nothing is due or the server cannot answer within 400 ms.
 
 A confirmed poll reserves at most two cards, and a session has one outstanding update: until its cards are acknowledged or cancelled, another poll returns the same cards under the same receipt IDs, to any device of the person. A reservation does not expire when the session ends or is swept. The server cancels it when the session moves to another project, the person leaves its project, the memory stops being visible or the rule's text changes. A cancelled card is kept out of briefs, recall and use counts in the project, chat and thread it was offered in until that rule text is delivered there, by either poll.
 

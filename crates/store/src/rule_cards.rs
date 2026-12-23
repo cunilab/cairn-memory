@@ -73,6 +73,16 @@ fn notes(cards: &[Card], total: i64) -> String {
     new_rule_notes(&rules, total)
 }
 
+/// The conversation's cards that were cancelled, with that rule text confirmed nowhere: they never
+/// arrived, so the cursor that moved past them does not hold them back. `$1` is the person, `$2`
+/// the session.
+const UNDELIVERED: &str = "SELECT c.memory_id FROM rule_deliveries c
+       JOIN memories r ON r.memory_id = c.memory_id AND r.rule_revision = c.revision
+      WHERE c.person_id = $1 AND c.session_id = $2 AND c.state = 'cancelled'
+        AND NOT EXISTS (SELECT 1 FROM rule_deliveries done
+              WHERE done.person_id = $1 AND done.session_id = $2 AND done.memory_id = c.memory_id
+                AND done.revision = c.revision AND done.state = 'confirmed')";
+
 /// A cheap superset of what `fresh` can pick, read without the person lock: a stale read at worst
 /// sends a poll to the locked path. `session_project` names the project the session is bound to
 /// in place of `project`. `memories_rule_published_idx` serves the range.
@@ -83,23 +93,25 @@ async fn may_have_fresh(
     project: Option<&str>,
     session_project: bool,
 ) -> Result<bool> {
-    Ok(sqlx::query_scalar(
+    const OFFERABLE: &str = "m.kind = 'rule' AND m.status = 'active'
+        AND m.rank <> 'candidate' AND m.stale_cause IS NULL
+        AND (m.scope = 'global' OR m.owner_id = $1
+             OR (m.scope = 'project'
+                 AND m.project_id = CASE WHEN $4 THEN s.project_id ELSE $3 END))
+        AND NOT EXISTS (SELECT 1 FROM session_shown sh
+              WHERE sh.person_id = $1 AND sh.session_id = $2 AND sh.memory_id = m.memory_id
+                AND sh.shown_at >= coalesce(m.rule_published_at, m.created_at))
+        AND NOT EXISTS (SELECT 1 FROM memory_sessions ms
+              WHERE ms.memory_id = m.memory_id AND ms.person_id = $1 AND ms.session_id = $2)";
+    Ok(sqlx::query_scalar(&format!(
         "SELECT EXISTS (SELECT 1 FROM sessions s
           WHERE s.person_id = $1 AND s.session_id = $2 AND s.rule_recall_after IS NOT NULL
-            AND EXISTS (SELECT 1 FROM memories m
-                  WHERE m.kind = 'rule' AND m.status = 'active'
-                    AND coalesce(m.rule_published_at, m.created_at) > s.rule_recall_after
-                    AND m.rank <> 'candidate' AND m.stale_cause IS NULL
-                    AND (m.scope = 'global' OR m.owner_id = $1
-                         OR (m.scope = 'project'
-                             AND m.project_id = CASE WHEN $4 THEN s.project_id ELSE $3 END))
-                    AND NOT EXISTS (SELECT 1 FROM session_shown sh
-                          WHERE sh.person_id = $1 AND sh.session_id = $2 AND sh.memory_id = m.memory_id
-                            AND sh.shown_at >= coalesce(m.rule_published_at, m.created_at))
-                    AND NOT EXISTS (SELECT 1 FROM memory_sessions ms
-                          WHERE ms.memory_id = m.memory_id
-                            AND ms.person_id = $1 AND ms.session_id = $2)))",
-    )
+            AND (EXISTS (SELECT 1 FROM memories m
+                   WHERE coalesce(m.rule_published_at, m.created_at) > s.rule_recall_after
+                     AND {OFFERABLE})
+              OR EXISTS (SELECT 1 FROM memories m
+                   WHERE m.memory_id = ANY(ARRAY({UNDELIVERED})) AND {OFFERABLE})))"
+    ))
     .bind(person_id)
     .bind(session_id)
     .bind(project)
@@ -130,7 +142,12 @@ async fn fresh(
         rule_revision: Option<i64>,
     }
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "WITH eligible AS (
+        "WITH seen AS (
+             SELECT rule_recall_after AS up_to FROM sessions
+              WHERE person_id = $1 AND session_id = $2
+                AND context->'chat'->>'chat_id_hash' IS NOT DISTINCT FROM $4::text
+                AND context->'chat'->>'thread_id_hash' IS NOT DISTINCT FROM $5::text
+         ), eligible AS (
              SELECT m.memory_id, m.title, m.summary, m.rule_revision,
                     coalesce(m.rule_published_at, m.created_at) AS published,
                     m.memory_id = ANY($6) AS charged
@@ -138,10 +155,10 @@ async fn fresh(
               WHERE {} AND {PUSH_TRUST} AND m.status = 'active' AND m.kind = 'rule'
                 AND (m.scope <> 'project' OR m.project_id = $3)
                 AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $3)
-                AND coalesce(m.rule_published_at, m.created_at) > (SELECT rule_recall_after FROM sessions
-                      WHERE person_id = $1 AND session_id = $2
-                        AND context->'chat'->>'chat_id_hash' IS NOT DISTINCT FROM $4::text
-                        AND context->'chat'->>'thread_id_hash' IS NOT DISTINCT FROM $5::text)
+                -- Past the cursor, or never delivered.
+                AND (coalesce(m.rule_published_at, m.created_at) > (SELECT up_to FROM seen)
+                     OR (SELECT up_to FROM seen) IS NOT NULL
+                        AND m.memory_id = ANY(ARRAY({UNDELIVERED})))
                 -- A ledger row written before this wording was published showed an older one.
                 AND NOT EXISTS (SELECT 1 FROM session_shown sh
                       WHERE sh.person_id = $1 AND sh.session_id = $2 AND sh.memory_id = m.memory_id
@@ -209,7 +226,8 @@ async fn fresh(
 }
 
 /// Moves the cursor after an update: ten seconds behind the newest eligible rule, because a save
-/// that began earlier can commit later with an older time, and never past a rule left out.
+/// that began earlier can commit later with an older time, never past a rule left out, and never
+/// back.
 async fn advance_cursor(
     tx: &mut Transaction<'_, Postgres>,
     person_id: &str,
@@ -217,8 +235,9 @@ async fn advance_cursor(
     picked: &Fresh,
 ) -> Result<()> {
     sqlx::query(
-        "UPDATE sessions SET rule_recall_after = least($3::timestamptz - interval '10 seconds',
-                $4::timestamptz - interval '1 microsecond')
+        "UPDATE sessions SET rule_recall_after = greatest(rule_recall_after,
+                least($3::timestamptz - interval '10 seconds',
+                      $4::timestamptz - interval '1 microsecond'))
           WHERE person_id = $1 AND session_id = $2",
     )
     .bind(person_id)

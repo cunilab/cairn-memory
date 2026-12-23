@@ -101,6 +101,23 @@ impl Env {
         id
     }
 
+    /// Sets the session's rule cursor two hours back, so the test can date rules after it.
+    async fn cursor_back(&self, session: &str) {
+        self.sql(
+            "UPDATE sessions SET rule_recall_after = now() - interval '2 hours' WHERE session_id = $1",
+            &[session],
+        )
+        .await;
+    }
+
+    async fn age(&self, memory: &str, ago: &str) {
+        self.sql(
+            "UPDATE memories SET created_at = now() - $2::interval WHERE memory_id = $1",
+            &[memory, ago],
+        )
+        .await;
+    }
+
     async fn poll(&self, token: &str, session: &str, context: Value) -> (u16, Value) {
         self.app
             .send(
@@ -1133,4 +1150,94 @@ async fn a_folder_without_a_project_polls_for_the_sessions_project() {
     let (status, reply) = env.poll(&env.token, "s3", json!({})).await;
     assert_eq!(status, 403, "{reply}");
     env.app.finish().await;
+}
+
+/// A card that was cancelled before its delivery comes back, although a newer rule shown in
+/// another project moved the cursor past it.
+#[tokio::test]
+async fn a_cancelled_card_that_was_not_delivered_comes_back_behind_the_cursor() {
+    let Some((env, in_p, in_q)) = env_in_projects().await else {
+        return;
+    };
+    env.brief("s1", in_p.clone()).await;
+    env.cursor_back("s1").await;
+    let lost = env
+        .project_rule("Vetch lost rule", in_p["project_id"].as_str().unwrap())
+        .await;
+    env.age(&lost, "1 hour").await;
+    // Its reply is lost.
+    let (text, _) = env.cards(&env.token, "s1", in_p.clone()).await;
+    assert!(text.contains(&lost), "{text}");
+    env.capture("s1", in_q.clone()).await;
+    let newer = env.rule("Willow newer rule").await;
+    let (text, receipts) = env.cards(&env.token, "s1", in_q.clone()).await;
+    assert!(text.contains(&newer) && !text.contains(&lost), "{text}");
+    env.acked(&env.token, "s1", in_q.clone(), &receipts).await;
+    env.capture("s1", in_p.clone()).await;
+    let (text, receipts) = env.cards(&env.token, "s1", in_p.clone()).await;
+    assert!(text.contains(&lost), "{text}");
+    assert_eq!(
+        env.acked(&env.token, "s1", in_p.clone(), &receipts).await,
+        ["confirmed"]
+    );
+    assert_eq!(env.push_usage(&lost).await, (1, 0));
+    assert_eq!(env.cards(&env.token, "s1", in_p.clone()).await.0, "");
+    env.app.finish().await;
+}
+
+/// Of two cards in one update, the older one is behind the cursor their reservation set.
+#[tokio::test]
+async fn the_older_of_two_cancelled_cards_comes_back_too() {
+    let Some((env, in_p, in_q)) = env_in_projects().await else {
+        return;
+    };
+    env.brief("s1", in_p.clone()).await;
+    env.cursor_back("s1").await;
+    let older = env.rule("Xylem older rule").await;
+    env.age(&older, "1 hour").await;
+    let newer = env.rule("Yarrow newer rule").await;
+    env.age(&newer, "30 minutes").await;
+    assert_eq!(env.cards(&env.token, "s1", in_p.clone()).await.1.len(), 2);
+    env.capture("s1", in_q.clone()).await;
+    let (text, receipts) = env.cards(&env.token, "s1", in_q.clone()).await;
+    assert!(text.contains(&older) && text.contains(&newer), "{text}");
+    assert_eq!(
+        env.acked(&env.token, "s1", in_q.clone(), &receipts).await,
+        ["confirmed", "confirmed"]
+    );
+    env.app.finish().await;
+}
+
+/// A card confirmed in another project stays behind the cursor once the ledger row is swept.
+#[tokio::test]
+async fn a_card_confirmed_in_another_project_does_not_come_back() {
+    let Some((env, in_p, in_q)) = env_in_projects().await else {
+        return;
+    };
+    env.brief("s1", in_p.clone()).await;
+    env.cursor_back("s1").await;
+    let moved = env.rule("Zinnia moved rule").await;
+    env.age(&moved, "1 hour").await;
+    env.cards(&env.token, "s1", in_p.clone()).await;
+    env.capture("s1", in_q.clone()).await;
+    let (text, receipts) = env.cards(&env.token, "s1", in_q.clone()).await;
+    assert!(text.contains(&moved), "{text}");
+    env.acked(&env.token, "s1", in_q.clone(), &receipts).await;
+    env.rule("Aster newer rule").await;
+    let (_, receipts) = env.cards(&env.token, "s1", in_q.clone()).await;
+    env.acked(&env.token, "s1", in_q.clone(), &receipts).await;
+    env.sql("DELETE FROM session_shown WHERE session_id = $1", &["s1"])
+        .await;
+    env.capture("s1", in_p.clone()).await;
+    let (text, _) = env.cards(&env.token, "s1", in_p.clone()).await;
+    assert!(!text.contains(&moved), "{text}");
+    env.app.finish().await;
+}
+
+/// `env` with two projects and the contexts that name them.
+async fn env_in_projects() -> Option<(Env, Value, Value)> {
+    let env = env().await?;
+    let p = env.app.project(&env.token, "github.com/example/p").await;
+    let q = env.app.project(&env.token, "github.com/example/q").await;
+    Some((env, json!({"project_id": p}), json!({"project_id": q})))
 }
