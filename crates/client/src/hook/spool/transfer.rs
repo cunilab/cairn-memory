@@ -630,6 +630,13 @@ pub(super) fn import(
                 chat.remove("sender_id_hash");
                 chat.remove("owner");
             }
+            // Older releases queue a capture with its delivery report inside. Only `/observe` takes
+            // that: an ordered request reports for itself and refuses the capture otherwise.
+            if let Some(body) = event.body.as_object_mut() {
+                for field in ["outbox_depth", "hook_error_class", "hook_error_at"] {
+                    body.remove(field);
+                }
+            }
             let canonical = file.parent().ok_or_else(invalid)?;
             let sources = paths_by_session.entry(session.clone()).or_default();
             sources.insert(canonical.to_path_buf());

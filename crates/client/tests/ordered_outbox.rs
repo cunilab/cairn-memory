@@ -1994,7 +1994,7 @@ fn an_ordered_send_reports_hook_health() {
 }
 
 /// What 0.1.21 left queued: captures `(session, text, at)` in one file, session ends
-/// `(session, at)` in another.
+/// `(session, at)` in another. A queued capture carries the delivery report it was sent with.
 fn queued_by_an_older_release(
     server: &Server,
     owner: &Agent,
@@ -2027,7 +2027,8 @@ fn queued_by_an_older_release(
             .map(|(session, text, at)| {
                 json!({"event_id": text, "attempts": 0, "queued_at": at,
                        "body": {"session_id": session, "event_id": text, "kind": "prompt",
-                                "content": text}})
+                                "content": text, "outbox_depth": 1,
+                                "hook_error_class": "network", "hook_error_at": at}})
             })
             .collect(),
     );
