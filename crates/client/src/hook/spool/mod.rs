@@ -832,8 +832,10 @@ impl Spool {
         let mut child = std::process::Command::new(executable);
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut child, 0);
+        // CREATE_NO_WINDOW: a console without a window. With none at all, every PowerShell the
+        // drainer runs for the switch-over opens one of its own, which flashes on screen.
         #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut child, 0x00000008);
+        std::os::windows::process::CommandExt::creation_flags(&mut child, 0x08000000);
         // It outlives the hook, so it does not stay in the hook's folder, which could then not be
         // deleted or its drive ejected: it runs in its spool, with full paths for what it inherits.
         let full = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
