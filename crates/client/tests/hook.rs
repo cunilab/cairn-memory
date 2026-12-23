@@ -7601,6 +7601,8 @@ fn prompt_hook_skips_noise_and_spent_budget_and_fails_silently_on_timeout() {
     let calls = server.to("prompt-recall");
     assert_eq!(calls.len(), 4);
     assert!(!calls.last().unwrap().body.to_string().contains(&secret));
+    // A hook on a busy machine can leave its capture to the drainer: one pass sends them all.
+    env.drain();
     assert_eq!(server.observed().len(), 7);
 }
 
