@@ -166,7 +166,7 @@ cairn doctor
 
 Paste the token into standard input when setup asks for it. Use the [agent table](#supported-agents) to choose a different flag. Codex and OpenCode need their native CLIs on `PATH`. Restart the agent after setup. If a check fails, see the [doctor guide](https://cunilab.github.io/cairn-memory/docs/users/help/doctor/).
 
-To be guided instead, run `cairn setup` on its own. It asks for the address and the token, then lists the supported agents with the ones found on this device ticked. Space changes a tick, Enter applies, and Esc leaves everything as it was.
+To be guided instead, run `cairn setup` on its own. It asks for the address and the token, then lists the supported agents with the ones found on this device ticked. Space changes a tick, Enter applies, and Esc leaves everything as it was. `cairn setup --help` explains every option, and every command has `--help`.
 
 Setup installs the integration and adds a pointer to the agent's global instruction file. Edit the full session instruction in the web console. See [how setup works](https://cunilab.github.io/cairn-memory/docs/users/agents/#instruction-files).
 

@@ -11,6 +11,8 @@ use std::io::{self, BufRead, IsTerminal};
 use std::path::PathBuf;
 use std::process;
 
+#[path = "cairn/help.rs"]
+mod help;
 #[path = "cairn/setup_cli.rs"]
 mod setup_cli;
 
@@ -33,8 +35,9 @@ const USAGE: &str = "Usage:
   cairn save [JSON-record|-]    (SaveInput JSON; stdin when absent or -)
   cairn feedback <id> helpful|wrong
   cairn forget <id>
-Create the device token in the web console; it is an agent credential. Account and device
-management stay in the web console.";
+Run `cairn help <command>`, or add --help to a command or to one of its options, for details
+and examples. Create the device token in the web console; it is an agent credential. Account and
+device management stay in the web console.";
 
 fn print_usage() {
     println!("{USAGE}");
@@ -45,39 +48,28 @@ fn usage() -> ! {
     process::exit(2);
 }
 
-/// Help and option errors are handled before config, stdin, requests or update checks.
-fn check_arguments(args: &[String]) -> Result<bool, Error> {
-    let known = |name: &str| {
-        matches!(
-            name,
-            "init"
-                | "setup"
-                | "import"
-                | "mcp"
-                | "update"
-                | "version"
-                | "--version"
-                | "doctor"
-                | "hook"
-                | "outbox"
-                | "fixes"
-        ) || tools::find(name).is_some()
+/// Help and argument errors are handled before config, stdin, requests or update checks.
+/// `Some` is the help page asked for.
+fn check_arguments(args: &[String]) -> Result<Option<String>, Error> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let asked = match words.as_slice() {
+        ["help" | "--help" | "-h"] => Some(USAGE.to_owned()),
+        ["help", rest @ ..] => help::page(rest),
+        _ if words.iter().any(|word| matches!(*word, "--help" | "-h")) => help::page(&words),
+        _ => None,
     };
-    if matches!(args, [flag] if flag == "--help" || flag == "-h")
-        || matches!(args, [help] if help == "help")
-        || matches!(args, [help, name] if help == "help" && known(name))
-        || matches!(args, [name, flag] if known(name) && (flag == "--help" || flag == "-h"))
-    {
-        return Ok(true);
+    if asked.is_some() {
+        return Ok(asked);
     }
-    // `hook` parses its own options (they come from the host config); so does `search`.
-    if matches!(args.first().map(String::as_str), Some("hook" | "search")) {
-        return Ok(false);
-    }
-    if args.first().is_some_and(|name| name == "setup") {
-        let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
-        setup_cli::parse(&args[1..])?.need_terminal(interactive)?;
-        return Ok(false);
+    match words.first() {
+        // `hook` parses its own options (they come from the host config); so does `search`.
+        Some(&("hook" | "search")) => return Ok(None),
+        Some(&"setup") => {
+            let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
+            setup_cli::parse(&args[1..])?.need_terminal(interactive)?;
+            return Ok(None);
+        }
+        _ => {}
     }
     for (index, value) in args.iter().enumerate() {
         let allowed = (index == 0 && value == "--version")
@@ -97,17 +89,17 @@ fn check_arguments(args: &[String]) -> Result<bool, Error> {
             )));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match check_arguments(&args) {
-        Ok(true) => {
-            print_usage();
+        Ok(Some(page)) => {
+            println!("{page}");
             return;
         }
-        Ok(false) => {}
+        Ok(None) => {}
         Err(error) => {
             eprintln!("cairn: {error}");
             process::exit(1);

@@ -459,3 +459,97 @@ fn doctor_asks_for_setup_only_where_the_agent_cli_is_found() {
     assert!(out.contains("grok MCP entry present"), "{out}");
 }
 
+const COMMANDS: [&str; 15] = [
+    "setup", "init", "import", "fixes", "doctor", "mcp", "outbox", "hook", "update", "version",
+    "search", "get", "save", "feedback", "forget",
+];
+
+#[test]
+fn every_command_has_a_help_page() {
+    let home = Home::new("help", &[]);
+    let main = home.ok(&["--help"]);
+    assert!(
+        main.contains("Usage:") && main.contains("cairn help <command>"),
+        "{main}"
+    );
+    assert_eq!(home.ok(&["-h"]), main);
+    assert_eq!(home.ok(&["help"]), main);
+    for name in COMMANDS {
+        let page = home.ok(&[name, "--help"]);
+        assert!(page.contains(&format!("cairn {name}")), "{name}: {page}");
+        assert!(page.contains("Examples:"), "{name}: {page}");
+        assert!(
+            !page.contains("cairn help <command>"),
+            "{name} shows the main page: {page}"
+        );
+        assert_eq!(home.ok(&[name, "-h"]), page, "{name} -h");
+        assert_eq!(home.ok(&["help", name]), page, "help {name}");
+    }
+    assert_eq!(
+        home.ok(&["--version", "--help"]),
+        home.ok(&["version", "--help"])
+    );
+    // A command page says what each of its options does.
+    let setup = home.ok(&["setup", "--help"]);
+    assert!(
+        setup.contains("--url <server-url>") && setup.contains("Save the server URL only."),
+        "{setup}"
+    );
+    assert!(!setup.contains("The token is not asked for"), "{setup}");
+}
+
+#[test]
+fn option_help_describes_that_option() {
+    let home = Home::new("option-help", &[]);
+    for (command, option) in [
+        ("setup", "--agent"),
+        ("setup", "--all"),
+        ("setup", "--url"),
+        ("setup", "--token"),
+        ("setup", "--remove"),
+        ("setup", "--gateway"),
+        ("setup", "--keep-native-memory"),
+        ("setup", "--yes"),
+        ("init", "--yes"),
+        ("init", "--about"),
+        ("import", "--yes"),
+        ("update", "--check"),
+        ("search", "--kind"),
+        ("search", "--limit"),
+        ("get", "--detail"),
+    ] {
+        let page = home.ok(&[command, option, "--help"]);
+        assert!(
+            page.starts_with(&format!("cairn {command} {option}")),
+            "{command} {option}: {page}"
+        );
+        assert_eq!(home.ok(&["help", command, option]), page);
+    }
+    let token = home.ok(&["setup", "--token", "--help"]);
+    assert!(
+        token.contains("shell history") && token.contains("hidden"),
+        "{token}"
+    );
+    // The value given to a flag does not change which page is shown, and is not printed.
+    assert_eq!(home.ok(&["setup", "--token", "SECRET", "--help"]), token);
+    assert_eq!(
+        home.ok(&["setup", "--agent", "codex", "-h"]),
+        home.ok(&["setup", "--agent", "--help"])
+    );
+}
+
+#[test]
+fn help_changes_nothing_and_asks_nothing() {
+    let home = Home::new("help-quiet", &["grok"]).configured();
+    let before = home.snapshot();
+    for args in [
+        &["setup", "--url", OTHER_URL, "--token", "SECRET", "--help"][..],
+        &["setup", OTHER_URL, "--agent", "grok", "--help"],
+        &["setup", "--agent", "--all", "--yes", "-h"],
+        &["init", "--about", "text", "--help"],
+        &["save", "--help"],
+    ] {
+        home.ok(args);
+        assert_eq!(home.snapshot(), before, "{args:?}");
+    }
+}

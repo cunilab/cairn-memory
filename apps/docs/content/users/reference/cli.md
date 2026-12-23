@@ -50,7 +50,15 @@ cairn forget <id>
 cairn mcp
 cairn hook <Event> ...
 cairn --version
+
+# Help
+cairn --help
+cairn help <command>
+cairn <command> --help
+cairn <command> <option> --help
 ```
+
+Each command has a help page with examples, and so does each of its options. `-h` works like `--help`. Asking for help reads no config and changes nothing.
 
 ## Setup
 
