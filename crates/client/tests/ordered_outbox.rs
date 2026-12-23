@@ -2711,6 +2711,46 @@ fn a_replaced_device_token_hands_over_its_waiting_work_and_conversations() {
     }
 }
 
+/// The token is replaced while the switch-over still waits: the old device is known but never
+/// registered a proof, so the new one takes over what waited under it and its conversations.
+#[test]
+fn a_device_replaced_before_it_registered_a_proof_hands_over_too() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-replaced-early");
+    let owner = &team.owner;
+    server.inject(Rule {
+        suffix: "/hook-writer/enroll",
+        status: 500,
+        after_commit: false,
+        min_entries: 0,
+        needle: None,
+        times: 100,
+    });
+    capture(owner, "talk", "before");
+    drain(owner);
+    offline(owner);
+    capture(owner, "talk", "waiting");
+    server.tap.rules.lock().unwrap().clear();
+    let token = common::device_token(&team.owner_web, "owner agent again");
+    set_token(owner, &main_config(owner), &server.url, &token);
+    capture(owner, "talk", "after");
+    drain(owner);
+    drain(owner);
+    assert_eq!(
+        contents(&server, "talk"),
+        ["before", "waiting", "after"],
+        "{}",
+        doctor(owner)
+    );
+    assert!(
+        !doctor(owner).contains("retained capture"),
+        "{}",
+        doctor(owner)
+    );
+}
+
 /// The server committed a send of the old device and its reply was lost: the new device neither
 /// loses that capture nor stores it twice.
 #[test]

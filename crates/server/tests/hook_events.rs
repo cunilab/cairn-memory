@@ -838,6 +838,58 @@ async fn a_replaced_device_is_taken_over_only_with_its_installation_proof() {
     app.finish().await;
 }
 
+/// A device that never registered a proof has claimed no conversation, so there is nothing a proof
+/// would protect: any active device of the same person takes its place. What the old device still
+/// sends from another computer, as an older release does, is untouched.
+#[tokio::test]
+async fn a_replaced_device_without_a_proof_is_taken_over() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let early = app.device(&web, "early").await;
+    let new = app.device(&web, "new").await;
+    let stranger = app.member(&web, "stranger").await;
+    let theirs = app.device(&stranger, "theirs").await;
+    let proof = json!({"installation_proof": PROOF});
+    app.post("hook-writer/enroll", proof.clone(), &new).await;
+    app.post("hook-writer/enroll", proof, &theirs).await;
+    let source = app.post("hook-writer/discover", json!({}), &early).await["device_id"].clone();
+    app.post("observe", input("elsewhere", "one", "one"), &early)
+        .await;
+    let take_over = async |session: &str, token: &str| {
+        let body = json!({"installation_proof": PROOF, "source_device_id": source,
+                          "session_id": session});
+        app.send("POST", "hook-writer/take-over", body, Some(token))
+            .await
+            .0
+    };
+    assert_eq!(take_over("talk", &theirs).await, 401);
+    // Repeated after a crash, and for the session the other computer works in.
+    for session in ["talk", "talk", "elsewhere"] {
+        assert_eq!(take_over(session, &new).await, 200);
+    }
+    // The new device claims a conversation through the normal checks.
+    let epoch = claim(&app, &new, "talk").await;
+    let applied = apply(
+        &app,
+        &new,
+        "talk",
+        &epoch,
+        vec![capture(1, "talk", "moved")],
+    )
+    .await;
+    assert_eq!(applied["committed_through"], 1, "{applied}");
+    let streams: Vec<String> = sqlx::query_scalar("SELECT session_id FROM hook_streams")
+        .fetch_all(app.db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(streams, ["talk"]);
+    let still = app
+        .post("observe", input("elsewhere", "two", "two"), &early)
+        .await;
+    assert_eq!(still["accepted"], true, "{still}");
+    app.finish().await;
+}
+
 /// A brief alone makes the session row. Where that row shows no capture ever arrived, an earlier
 /// send of a capture cannot have; with any sign of one it stays held.
 #[tokio::test]

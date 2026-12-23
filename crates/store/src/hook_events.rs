@@ -410,7 +410,9 @@ impl Store {
 
     /// Hands what `source` holds to the writer's device, which replaced it on one computer. The
     /// evidence is the installation proof the server accepted for `source`, revoked or not, shown
-    /// by an active device of the same person. Without a session this only checks that evidence.
+    /// by an active device of the same person. A source that never registered a proof and writes
+    /// no conversation has nothing a proof would protect. Without a session this only checks that
+    /// evidence.
     /// With one, its stream and brief stages move; repeating it changes nothing more.
     pub async fn take_over_hook_writer(
         &self,
@@ -430,9 +432,18 @@ impl Store {
             if device == writer.device {
                 destination = Some(writer.lock(&mut tx).await?);
             } else {
-                lock_device(&mut tx, writer.person, device, None, false)
-                    .await?
-                    .verify(proof)?;
+                let held = lock_device(&mut tx, writer.person, device, None, false).await?;
+                // Under this row lock the device can neither register a proof nor claim.
+                let claimed: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM hook_streams WHERE person_id = $1 AND device_id = $2)",
+                )
+                .bind(writer.person)
+                .bind(device)
+                .fetch_one(&mut *tx)
+                .await?;
+                if held.hook_installation_hash.is_some() || claimed {
+                    held.verify(proof)?;
+                }
             }
         }
         if let Some(session) = session {
