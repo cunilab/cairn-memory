@@ -1,11 +1,30 @@
 //! Starting a process that outlives this one and holds nothing of it.
 
+#[cfg(any(windows, test))]
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::process::Command;
 
 #[cfg(not(windows))]
 pub(super) fn start(command: &mut Command) -> io::Result<()> {
     command.spawn().map(drop)
+}
+
+/// A child's environment: this process's `variables` with a `Command`'s `changes`, sorted by name
+/// ignoring case as `CreateProcessW` requires.
+#[cfg(any(windows, test))]
+fn environment<'a>(
+    mut variables: Vec<(OsString, OsString)>,
+    changes: impl Iterator<Item = (&'a OsStr, Option<&'a OsStr>)>,
+) -> Vec<(OsString, OsString)> {
+    for (name, value) in changes {
+        variables.retain(|(known, _)| !known.eq_ignore_ascii_case(name));
+        if let Some(value) = value {
+            variables.push((name.to_owned(), value.to_owned()));
+        }
+    }
+    variables.sort_by_key(|(name, _)| name.to_ascii_uppercase());
+    variables
 }
 
 /// `Command` hands a Windows child every inheritable handle: this process's own output, and any
@@ -16,7 +35,7 @@ pub(super) fn start(command: &mut Command) -> io::Result<()> {
 /// every PowerShell it runs would open one of its own, which flashes on screen.
 #[cfg(windows)]
 pub(super) fn start(command: &mut Command) -> io::Result<()> {
-    use std::ffi::{OsStr, c_void};
+    use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr::{null, null_mut};
 
@@ -79,15 +98,8 @@ pub(super) fn start(command: &mut Command) -> io::Result<()> {
     }
     line.push(0);
 
-    let mut environment: Vec<_> = std::env::vars_os().collect();
-    for (name, value) in command.get_envs() {
-        environment.retain(|(known, _)| !known.eq_ignore_ascii_case(name));
-        if let Some(value) = value {
-            environment.push((name.to_owned(), value.to_owned()));
-        }
-    }
     let mut block = Vec::new();
-    for (name, value) in environment {
+    for (name, value) in environment(std::env::vars_os().collect(), command.get_envs()) {
         block.extend(name.encode_wide());
         block.push(u16::from(b'='));
         block.extend(value.encode_wide());
@@ -138,4 +150,38 @@ pub(super) fn start(command: &mut Command) -> io::Result<()> {
         CloseHandle(child.thread);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Upper case decides: "AB" comes before "A_B", which lower case would turn around.
+    #[test]
+    fn the_windows_environment_is_sorted_by_name_ignoring_case() {
+        let own = [
+            ("b", "1"),
+            ("Path", "p"),
+            ("A_b", "2"),
+            ("ab", "3"),
+            ("TEMP", "t"),
+        ]
+        .map(|(name, value)| (name.into(), value.into()));
+        let changes = [
+            ("CAIRN_CONFIG", Some("c")),
+            ("path", None),
+            ("Temp", Some("u")),
+        ]
+        .map(|(name, value)| (OsStr::new(name), value.map(OsStr::new)));
+        let made = environment(own.into(), changes.into_iter());
+        let expected = [
+            ("ab", "3"),
+            ("A_b", "2"),
+            ("b", "1"),
+            ("CAIRN_CONFIG", "c"),
+            ("Temp", "u"),
+        ]
+        .map(|(name, value)| (name.into(), value.into()));
+        assert_eq!(made, expected);
+    }
 }
