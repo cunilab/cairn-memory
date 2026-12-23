@@ -480,29 +480,61 @@ fn a_clock_set_back_does_not_stop_wake_ups() {
     fs::remove_dir_all(spool.dir.parent().unwrap()).unwrap();
 }
 
-#[test]
-fn a_journal_that_lost_its_writers_folder_does_not_make_an_append_spin() {
-    let journal = test_journal();
-    journal.append(&capture("first")).unwrap();
-    // Cairn removes this folder only during a retirement: a cleaner of empty folders could at
-    // any time.
+/// Cairn removes this folder only during a retirement: a cleaner of empty folders could at any
+/// time.
+fn remove_writers_folder(journal: &Journal) {
     let writers = fs::read_dir(&journal.dir)
         .unwrap()
         .flatten()
         .find(|entry| entry.path().extension().is_some_and(|end| end == "writers"))
         .unwrap();
     fs::remove_dir(writers.path()).unwrap();
+}
+
+#[test]
+fn a_journal_that_lost_its_writers_folder_does_not_make_an_append_spin() {
+    let journal = test_journal();
+    journal.append(&capture("first")).unwrap();
+    remove_writers_folder(&journal);
     let (done, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         // Under a drainer's replay lock the append fails; without one it repairs the folder.
         let drainer = journal.replay_lock().unwrap();
+        // A hook with 100 ms of its budget left waits no longer than that.
+        crate::hook::budget::shorten(Duration::from_millis(1150));
+        let started = Instant::now();
         let busy = journal.append(&capture("while-draining")).is_ok();
+        let in_budget = started.elapsed() < Duration::from_secs(1);
         drop(drainer);
         let idle = journal.append(&capture("after")).is_ok();
-        done.send((busy, idle))
+        done.send((busy, in_budget, idle))
     });
     assert_eq!(
         ended.recv_timeout(Duration::from_secs(20)),
-        Ok((false, true))
+        Ok((false, true, true))
     );
+}
+
+#[test]
+fn an_append_waits_for_a_drainer_before_it_repairs_a_lost_writers_folder() {
+    let journal = test_journal();
+    journal.append(&capture("first")).unwrap();
+    remove_writers_folder(&journal);
+    // Its own handle: a lock held here keeps out the append as another process's does.
+    let drainer = journal.replay_lock().unwrap().unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(drainer);
+    });
+    journal.append(&capture("while-draining")).unwrap();
+    release.join().unwrap();
+    let mut seen = Vec::new();
+    journal
+        .scan(&journal.checkpoint().unwrap(), |frame| {
+            if let Record::Admission(admission) = &frame.record {
+                seen.push(admission.id.clone());
+            }
+        })
+        .unwrap();
+    assert_eq!(seen, ["first", "while-draining"]);
 }

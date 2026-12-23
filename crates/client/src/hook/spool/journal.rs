@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const START: u8 = 0x1e;
 const END: u8 = 0x1f;
@@ -453,6 +453,8 @@ impl Journal {
 
     pub fn append(&self, record: &Record) -> io::Result<()> {
         let bytes = encode(record)?;
+        // How long a drainer is waited for where only the replay lock lets the append go on.
+        let patience = Instant::now() + super::super::budget::local(Duration::from_secs(1));
         loop {
             let current = match super::optional::<Checkpoint>(&self.dir.join("checkpoint"))? {
                 Some(state) => state.incarnation,
@@ -480,6 +482,10 @@ impl Journal {
                     let replay = self.replay_lock()?;
                     if !self.retired(&incarnation)? {
                         // The folder was removed from outside, so a retry alone never ends.
+                        if replay.is_none() && Instant::now() < patience {
+                            std::thread::sleep(Duration::from_millis(10));
+                            continue;
+                        }
                         if replay.is_none() || !self.log(&incarnation).try_exists()? {
                             return Err(error);
                         }
