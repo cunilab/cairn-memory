@@ -2354,12 +2354,17 @@ async fn a_legacy_write_falls_on_one_side_of_the_writer_or_the_other() {
         .execute(&mut *barrier)
         .await
         .unwrap();
-    let waiting = async |locks: i64| {
-        let query = "SELECT count(*) >= $1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
-                        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    // Only this test's two waits are looked at: every other test's migration also waits for an
+    // advisory lock in this database.
+    let paused = "SELECT EXISTS (SELECT 1 FROM pg_locks
+                    WHERE locktype = 'advisory' AND objid = 41220010 AND NOT granted)";
+    let behind_it = "SELECT EXISTS (SELECT 1 FROM pg_locks write, pg_locks next
+                       WHERE write.locktype = 'advisory' AND write.objid = 41220010
+                         AND NOT write.granted AND NOT next.granted
+                         AND write.pid = ANY(pg_blocking_pids(next.pid)))";
+    let waiting = async |query: &'static str| {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while !sqlx::query_scalar::<_, bool>(query)
-                .bind(locks)
                 .fetch_one(pool)
                 .await
                 .unwrap()
@@ -2372,11 +2377,11 @@ async fn a_legacy_write_falls_on_one_side_of_the_writer_or_the_other() {
     };
     let legacy = app.post("observe", input("fence", "in-flight", "in-flight"), &older);
     let claimed = async {
-        waiting(1).await;
+        waiting(paused).await;
         claim(&app, &device, "fence").await
     };
     let release = async {
-        waiting(2).await;
+        waiting(behind_it).await;
         barrier.commit().await.unwrap();
     };
     let (accepted, epoch, ()) = tokio::join!(legacy, claimed, release);
