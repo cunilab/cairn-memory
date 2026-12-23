@@ -2761,7 +2761,6 @@ fn deliver_with_hooks_alone(label: &str, waiting: bool) {
     // With work left it exits once its config file is gone.
     if waiting {
         std::fs::remove_file(agent.home.join("cairn/config.json")).unwrap();
-        return;
     }
     let spool = std::fs::read_dir(agent.home.join("state/cairn/spool"))
         .unwrap()
