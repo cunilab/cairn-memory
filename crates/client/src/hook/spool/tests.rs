@@ -451,3 +451,17 @@ fn a_ticket_from_a_writer_killed_before_the_checkpoint_is_finished_not_rejected(
         fs::remove_dir_all(journal.dir.parent().unwrap()).unwrap();
     }
 }
+
+/// The drainer outlives its hook: it must not hold the folder the hook ran in.
+#[test]
+fn a_drainer_runs_in_its_spool_and_still_finds_its_config() {
+    let spool = test_spool();
+    let child = spool.drainer(PathBuf::from("cairn"), Path::new("relative/config.json"));
+    assert_eq!(child.get_current_dir(), Some(spool.dir.as_path()));
+    let config = child
+        .get_envs()
+        .find_map(|(name, value)| (name == "CAIRN_CONFIG").then_some(value).flatten());
+    let here = std::env::current_dir().unwrap();
+    assert_eq!(config.map(PathBuf::from), Some(here.join("relative/config.json")));
+    fs::remove_dir_all(spool.dir.parent().unwrap()).unwrap();
+}

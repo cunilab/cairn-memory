@@ -818,19 +818,31 @@ impl Spool {
             return;
         };
         if replace(&self.own("last-wake"), &now()).is_ok() {
-            let mut child = std::process::Command::new(exe);
-            #[cfg(unix)]
-            std::os::unix::process::CommandExt::process_group(&mut child, 0);
-            #[cfg(windows)]
-            std::os::windows::process::CommandExt::creation_flags(&mut child, 0x00000008);
-            let _ = child
-                .args(["outbox", "drain", "--scheduled"])
-                .env("CAIRN_CONFIG", config)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+            let _ = self.drainer(exe, config).spawn();
         }
+    }
+
+    /// The detached drainer of `config`.
+    fn drainer(&self, executable: PathBuf, config: &Path) -> std::process::Command {
+        let mut child = std::process::Command::new(executable);
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut child, 0);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut child, 0x00000008);
+        // It outlives the hook, so it does not stay in the hook's folder, which could then not be
+        // deleted or its drive ejected: it runs in its spool, with full paths for what it inherits.
+        let full = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        if let Some(outbox) = std::env::var_os("CAIRN_OUTBOX").filter(|path| !path.is_empty()) {
+            child.env("CAIRN_OUTBOX", full(Path::new(&outbox)));
+        }
+        child
+            .args(["outbox", "drain", "--scheduled"])
+            .env("CAIRN_CONFIG", full(config))
+            .current_dir(&self.dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        child
     }
 }
 
