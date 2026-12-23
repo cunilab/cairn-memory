@@ -283,13 +283,28 @@ async fn lock_binding(
     Ok(Some((binding, member)))
 }
 
-/// Ends every reserved card that the conversation's scope or the memory no longer supports.
+/// Ends every reserved card that was shown without its receipt, or that the conversation's scope or
+/// the memory no longer supports.
 async fn reconcile(
     tx: &mut Transaction<'_, Postgres>,
     person_id: &str,
     session_id: &str,
     chat_hash: Option<&str>,
 ) -> Result<()> {
+    // Only a server from before receipts, after a rollback, records a reserved card as shown. It
+    // counted it, and may have recorded a use.
+    sqlx::query(
+        "UPDATE rule_deliveries d SET state = 'confirmed', settled_at = now(), used_at = s.used_at
+           FROM session_shown s, memories m
+          WHERE d.person_id = $1 AND d.session_id = $2 AND d.state = 'pending'
+            AND s.person_id = $1 AND s.session_id = $2 AND s.memory_id = d.memory_id
+            AND s.shown_at >= d.offered_at
+            AND m.memory_id = d.memory_id AND m.rule_revision = d.revision",
+    )
+    .bind(person_id)
+    .bind(session_id)
+    .execute(&mut **tx)
+    .await?;
     sqlx::query(&format!(
         "UPDATE rule_deliveries d SET state = 'cancelled', settled_at = now()
           WHERE d.person_id = $1 AND d.session_id = $2 AND d.state = 'pending'
@@ -552,8 +567,8 @@ impl Store {
             let receipt = new_id("rcpt");
             sqlx::query(
                 "INSERT INTO rule_deliveries (receipt_id, person_id, session_id, memory_id,
-                        revision, project_id, chat_hash, thread_hash, device_ids)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,ARRAY[$9])",
+                        revision, project_id, chat_hash, thread_hash, device_ids, offered_at)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,ARRAY[$9],$10::timestamptz)",
             )
             .bind(&receipt)
             .bind(person_id)
@@ -564,6 +579,8 @@ impl Store {
             .bind(chat_key(chat))
             .bind(thread_key(chat))
             .bind(device_id)
+            // Not the transaction's start: a push that held the lock since then is not later.
+            .bind(&shown.at)
             .execute(&mut *tx)
             .await?;
             receipts.push(receipt);

@@ -157,6 +157,28 @@ impl Env {
         .await;
     }
 
+    /// What a 0.1.21 server writes when a brief of its shows a memory: the ledger row and a count.
+    async fn shown_by_an_older_server(&self, session: &str, memory: &str) {
+        self.sql(
+            "INSERT INTO session_shown (person_id, session_id, memory_id, source)
+             VALUES ($1, $2, $3, 'brief')",
+            &[&self.person, session, memory],
+        )
+        .await;
+        self.sql(
+            "INSERT INTO push_usage (person_id, memory_id, pushed) VALUES ($1, $2, 1)
+             ON CONFLICT (person_id, memory_id) DO UPDATE SET pushed = push_usage.pushed + 1",
+            &[&self.person, memory],
+        )
+        .await;
+        self.sql(
+            "INSERT INTO usage (memory_id, shown, last_shown_at) VALUES ($1, 1, now())
+             ON CONFLICT (memory_id) DO UPDATE SET shown = usage.shown + 1",
+            &[memory],
+        )
+        .await;
+    }
+
     async fn poll(&self, token: &str, session: &str, context: Value) -> (u16, Value) {
         self.app
             .send(
@@ -1354,5 +1376,91 @@ async fn a_rule_edited_while_a_prompt_recall_waits_is_offered_again() {
     );
     let (text, _) = env.cards(&env.token, "s1", json!({})).await;
     assert!(text.contains("at dusk"), "{text}");
+    env.app.finish().await;
+}
+
+/// A push that held the ledger while the poll waited wrote its row after the poll began. It showed
+/// the older wording, so it settles nothing.
+#[tokio::test]
+async fn a_ledger_row_written_before_the_card_was_reserved_does_not_settle_it() {
+    let Some(env) = env().await else { return };
+    env.brief("s1", json!({})).await;
+    let id = env.rule("Ivy capstan rule").await;
+    let mut held = env.hold_ledger().await;
+    let push = async {
+        env.until_waiting_for_ledger().await;
+        sqlx::query(
+            "INSERT INTO session_shown (person_id, session_id, memory_id, source, shown_at)
+             VALUES ($1, 's1', $2, 'brief', clock_timestamp())",
+        )
+        .bind(&env.person)
+        .bind(&id)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+        env.reword(&id, "Turn the ivy capstan slowly").await;
+        held.commit().await.unwrap();
+    };
+    let ((text, receipts), ()) = tokio::join!(env.cards(&env.token, "s1", json!({})), push);
+    assert!(text.contains("capstan slowly"), "{text}");
+    // The reply is lost: the card is still due, under the same receipt.
+    assert_eq!(env.cards(&env.token, "s1", json!({})).await.1, receipts);
+    env.app.finish().await;
+}
+
+/// After a rollback the older server shows a reserved rule and counts it. The upgraded one settles
+/// the card without a second count.
+#[tokio::test]
+async fn a_card_an_older_server_showed_is_confirmed_without_a_second_count() {
+    let Some(env) = env().await else { return };
+    // The client's waiting record is acknowledged first, or a poll comes first.
+    for (session, poll_first) in [("s1", false), ("s2", true)] {
+        env.brief(session, json!({})).await;
+        let id = env.rule(&format!("Juniper {session} lathe rule")).await;
+        let (_, receipts) = env.cards(&env.token, session, json!({})).await;
+        assert_eq!(receipts.len(), 1, "{session}");
+        env.shown_by_an_older_server(session, &id).await;
+        // The session used the rule there, too.
+        env.sql(
+            "UPDATE session_shown SET used_at = now() WHERE session_id = $1 AND memory_id = $2",
+            &[session, &id],
+        )
+        .await;
+        env.sql(
+            "UPDATE push_usage SET used = used + 1 WHERE memory_id = $1",
+            &[&id],
+        )
+        .await;
+        if poll_first {
+            assert_eq!(env.cards(&env.token, session, json!({})).await.0, "");
+        }
+        assert_eq!(
+            env.acked(&env.token, session, json!({}), &receipts).await,
+            ["confirmed"],
+            "{session}"
+        );
+        env.app
+            .post(
+                "get",
+                json!({"ids": [id], "session_id": session}),
+                &env.token,
+            )
+            .await;
+        assert_eq!(
+            (env.push_usage(&id).await, env.shown(&id).await),
+            ((1, 1), 1),
+            "{session}"
+        );
+    }
+    // A new wording since the offer is cancelled, whatever the older server showed.
+    env.brief("s3", json!({})).await;
+    let id = env.rule("Kelp mortar rule").await;
+    let (_, receipts) = env.cards(&env.token, "s3", json!({})).await;
+    env.shown_by_an_older_server("s3", &id).await;
+    env.reword(&id, "Mix the kelp mortar wet").await;
+    assert_eq!(
+        env.acked(&env.token, "s3", json!({}), &receipts).await,
+        ["cancelled"]
+    );
     env.app.finish().await;
 }
