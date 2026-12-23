@@ -70,7 +70,12 @@ const PATTERNS: &[(&str, &str)] = &[
         r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
         REDACTED,
     ),
-    (r"\bcdt_[A-Za-z0-9_-]{16,}\b", REDACTED),
+    // Cairn's own: today's `random_token` forms, without word boundaries because escaped text can
+    // glue a letter to the front, and the older `cdt_`.
+    (
+        r"cairn-(?:device|web)-[0-9a-fA-F]{32,}|\bcdt_[A-Za-z0-9_-]{16,}\b",
+        REDACTED,
+    ),
     (
         r#"(?i)(--owner(?:=|\s+)["']?(?:telegram|discord):)[0-9]+"#,
         "${1}[REDACTED]",
@@ -353,6 +358,47 @@ mod tests {
     }
 
     #[test]
+    fn cairns_own_tokens_are_redacted_by_their_shape() {
+        // Made-up values in the shape `random_token` gives: a prefix and 64 hex characters.
+        let device = format!("cairn-device-{}", "0123456789abcdef".repeat(4));
+        let web = format!("cairn-web-{}", "fedcba9876543210".repeat(4));
+        let shortest = format!("cairn-device-{}", "a1".repeat(16));
+        let piped = format!("echo {device} | cairn setup https://cairn.example.test");
+        assert_eq!(
+            redact_sensitive_content(&piped),
+            "echo [REDACTED] | cairn setup https://cairn.example.test"
+        );
+        assert_eq!(
+            redact_sensitive_content(&format!("{device} then {web}.")),
+            "[REDACTED] then [REDACTED]."
+        );
+        for input in [
+            piped,
+            format!("Device created.\n{device}\n"),
+            format!("printf '%s' \"{web}\""),
+            // Escaped text leaves a letter right before the prefix.
+            format!(r#"{{"stdout":"ok\n{device}"}}"#),
+            format!("{web}_old"),
+            shortest.clone(),
+        ] {
+            let out = redact_sensitive_content(&input);
+            for token in [&device, &web, &shortest] {
+                assert!(!out.contains(token.as_str()), "{input} -> {out}");
+            }
+            assert!(out.contains(REDACTED), "{input} -> {out}");
+            assert_eq!(redact_sensitive_content(&out), out, "idempotent: {input}");
+        }
+        for plain in [
+            "cairn-device-list".to_owned(),
+            "the cairn-web app".to_owned(),
+            "cairn-web-deadbeef".to_owned(),
+            format!("cairn-device-{}", "a".repeat(31)),
+        ] {
+            assert_eq!(redact_sensitive_content(&plain), plain);
+        }
+    }
+
+    #[test]
     fn redaction_is_idempotent_on_random_joins_of_the_spec_tokens() {
         // The review's counterexample first, then a deterministic random walk over the tokens
         // the table reacts to.
@@ -394,6 +440,9 @@ mod tests {
             "}",
             "_",
             "-",
+            "cairn-device-",
+            "cairn-web-",
+            "0123456789abcdef0123456789abcdef",
         ];
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;
         let mut next = move |bound: usize| {

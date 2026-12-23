@@ -125,7 +125,7 @@ The hook and server execute 19 ordered regex patterns replacing secrets with `[R
 15. GitLab tokens (`glpat-`)
 16. Google API keys (`AIza...`)
 17. JSON Web Tokens (`eyJ...`)
-18. Cairn device tokens (`cdt_...`)
+18. Cairn device and web tokens (`cairn-device-` or `cairn-web-` with at least 32 hex characters, and the older `cdt_...`)
 19. Legacy Hermes owner IDs
 
 ## Outbox
