@@ -581,7 +581,13 @@ pub struct Entry<'a> {
     /// A capture sent once before by a writer that kept no receipt, applied only when it cannot
     /// have arrived.
     pub unproven: bool,
+    /// Seconds since an unproven capture was first sent, as its writer counts them.
+    pub first_send_age: Option<i64>,
 }
+
+/// An unproven capture first sent less than this long ago, with no copy here, never arrived: a
+/// capture is kept for at least seven days after it arrives.
+const NEVER_ARRIVED_SECONDS: i64 = 24 * 60 * 60;
 
 /// Whether a capture sent once before still is here (`true`) or cannot have arrived (`false`);
 /// the error is why neither can be said. A capture and its session row are written together and
@@ -741,20 +747,28 @@ impl Store {
         if transport_used {
             return Ok(blocked("identity_conflict"));
         }
+        let recent = entry
+            .first_send_age
+            .is_some_and(|age| (0..NEVER_ARRIVED_SECONDS).contains(&age));
         let mut close_id = None;
         let mut callback_chain = None;
         let mut receipt_project;
         let mut result = match event {
             HookEvent::Capture(input, chain) => 'capture: {
+                // The session's record shows that nothing of it sent before this writer arrived.
+                let mut session_absent = false;
                 if entry.unproven {
                     let has_row = session_scope.is_some();
                     match prior_send(&mut tx, writer.person, session, has_row, &input).await? {
-                        Ok(false) => {}
+                        Ok(false) => session_absent = true,
                         // Still here: settled without touching the session.
                         Ok(true) => {
                             receipt_project = session_scope.and_then(|row| row.project_id);
                             break 'capture json!({"result": "duplicate", "generation": null});
                         }
+                        // The age speaks for this capture alone, so it leaves no mark that
+                        // would speak for the session's older ones.
+                        Err("uncertain") if recent => {}
                         Err(reason) => return Ok(blocked(reason)),
                     }
                 }
@@ -811,7 +825,7 @@ impl Store {
                     "project_attachment": {"status": if attachment.by_repository { "attached_by_repository" }
                         else if attachment.project_id.is_some() { "attached" } else { "personal" }}
                 });
-                if entry.unproven {
+                if session_absent {
                     result["session_absent"] = json!(true);
                 }
                 result

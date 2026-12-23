@@ -250,6 +250,9 @@ struct WireEntry {
     sequence: i64,
     transport_id: String,
     entry: Box<RawValue>,
+    /// For `apply-legacy`: see [`Entry::first_send_age`].
+    #[serde(default)]
+    first_send_age: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -358,6 +361,7 @@ async fn frame(
                     event: decode(&body.session_id, &wire.entry)
                         .filter(|event| !unproven || matches!(event, HookEvent::Capture(..))),
                     unproven,
+                    first_send_age: wire.first_send_age,
                 },
             )
             .await

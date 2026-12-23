@@ -4357,6 +4357,105 @@ fn an_unconfirmed_session_end_is_not_sent_again() {
     );
 }
 
+/// An older release queued a capture right after the send that failed, so its queue time bounds
+/// that send: within the day an old server gets the capture once more.
+#[test]
+fn a_capture_an_older_release_queued_within_a_day_is_sent_to_an_old_server() {
+    let now = unix_now();
+    let nanos = |seconds: u64| seconds * 1_000_000_000;
+    let (young, old) = (nanos(now - 86_000), nanos(now - 86_460));
+    for (case, queue, sent) in [
+        // Behind it: what was typed since the upgrade.
+        ("missing", vec![("queued", young)], vec!["queued", "after"]),
+        ("arrived", vec![("queued", young)], vec!["queued", "after"]),
+        ("older", vec![("queued", old)], vec![]),
+        ("ahead", vec![("queued", nanos(now + 3_600))], vec![]),
+        // 0.1.20 recorded no time.
+        ("unknown", vec![("queued", 0)], vec![]),
+        // The one older than a day is held, and holds what is behind it.
+        ("old-first", vec![("old", old), ("young", young)], vec![]),
+        (
+            "young-first",
+            vec![("young", young), ("old", old)],
+            vec!["young"],
+        ),
+    ] {
+        let stored: Arc<Mutex<Vec<String>>> = Arc::default();
+        if case == "arrived" {
+            stored.lock().unwrap().push("queued".to_owned());
+        }
+        let keep = stored.clone();
+        let server = fake_with(move |_, request| {
+            if !request.path.ends_with("/observe") {
+                return default_reply(request);
+            }
+            let id = request.body["event_id"].as_str().unwrap().to_owned();
+            let mut stored = keep.lock().unwrap();
+            let duplicate = stored.contains(&id);
+            if !duplicate {
+                stored.push(id.clone());
+            }
+            (
+                200,
+                json!({"accepted": true, "duplicate": duplicate, "event_id": id,
+                       "project_attachment": {"status": "personal"}})
+                .to_string(),
+            )
+        });
+        let env = Env::new(&format!("hook-queued-{case}"), &server.url);
+        let captures = queue
+            .iter()
+            .map(|(id, at)| queued_event(id, "s1", *at, false))
+            .collect();
+        write_queue(&env.outbox(), &server.url, 3, captures);
+        // A session end is never sent a second time, however recently it was queued.
+        write_queue(
+            &closes_of(&env.outbox()),
+            &server.url,
+            4,
+            vec![queued_event("end", "s2", young, true)],
+        );
+        env.drain();
+        env.prompt("s1", "after");
+        env.drain();
+        common::expire_backoff(&env.home, "s1");
+        env.drain();
+        let line = doctor_outbox_line(&env);
+        let observed: Vec<String> = server
+            .observed()
+            .iter()
+            .map(|body| body["content"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(observed, sent, "{case}: {line}");
+        assert_eq!(
+            stored.lock().unwrap().len(),
+            sent.len(),
+            "{case}: each stored once"
+        );
+        assert!(server.to("end").is_empty(), "{case}: {line}");
+    }
+    // One whose send fails is tried again within the day, so doctor does not call it unsent.
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/observe") {
+            (503, json!({"error": "not now"}).to_string())
+        } else {
+            default_reply(request)
+        }
+    });
+    let env = Env::new("hook-queued-failing", &server.url);
+    let queued = vec![queued_event("queued", "s1", young, false)];
+    write_queue(&env.outbox(), &server.url, 3, queued);
+    env.drain();
+    common::expire_backoff(&env.home, "s1");
+    env.drain();
+    let line = doctor_outbox_line(&env);
+    assert_eq!(server.observed().len(), 2, "{line}");
+    assert!(
+        line.contains("legacy attempt outcome is uncertain") && !line.contains("stay unsent"),
+        "{line}"
+    );
+}
+
 // ---- the drainer and stored times ----
 
 /// A hook stopped during its later requests, as by a closed terminal, has already started the

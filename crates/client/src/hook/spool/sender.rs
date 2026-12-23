@@ -24,8 +24,8 @@ const CACHE_SECONDS: u64 = 60;
 const MAX_RETRY_SHIFT: u8 = 6;
 /// The outcome of a send that never counted: it did not leave, or was refused before any write.
 const UNSENT: &str = "unsent";
-/// How long after its first send an unconfirmed capture is sent to an old server again: well
-/// inside the seven days a server keeps what it compares a repeat with.
+/// How long after its first send an unconfirmed capture is sent again: well inside the seven days
+/// a server keeps what it compares a repeat with, so one it has no copy of never arrived.
 const RESEND_SECONDS: u64 = 24 * 60 * 60;
 /// How far ahead of this clock that first send may lie and still be believed.
 const CLOCK_SLACK_SECONDS: u64 = 5 * 60;
@@ -50,11 +50,23 @@ fn request_error(error: Error) -> &'static str {
 
 /// Whether an unconfirmed send may be made again. Every release answers a repeat of a capture's
 /// event and content before it writes. A second session end could close the work of a later run.
-fn may_resend(kind: Kind, first_send: Option<u64>) -> bool {
+pub(super) fn may_resend(kind: Kind, first_send: Option<u64>) -> bool {
     kind == Kind::Capture
         && first_send.is_some_and(|at| {
             at <= now() + CLOCK_SLACK_SECONDS && now().saturating_sub(at) < RESEND_SECONDS
         })
+}
+
+/// How long ago a capture sent before was first sent, while that still allows another send. An
+/// older release queued a capture right after the send that failed, so for an imported one the
+/// queue time stands for it (0.1.20 recorded none, which reads as far too old).
+fn resend_age(admission: &Admission, ticket: &Ticket) -> Option<u64> {
+    let first_send = ticket
+        .attempted_at
+        .or(admission.imported.then_some(admission.at));
+    first_send
+        .filter(|_| may_resend(admission.kind, first_send))
+        .map(|at| now().saturating_sub(at))
 }
 
 fn request_timeout() -> Duration {
@@ -1202,7 +1214,13 @@ fn drain(
                 return Err(invalid());
             };
             ticket.sequence = Some(sequence);
-            entries.push(wire_entry(&ticket)?);
+            let mut wire = wire_entry(&ticket)?;
+            // Beside the entry, not in it: the receipt digest covers the entry, and a later try
+            // with another age must still match it.
+            if unproven && let Some(age) = resend_age(admission, &ticket) {
+                wire["first_send_age"] = json!(age);
+            }
+            entries.push(wire);
             let mut size = request_size(&journal.session, epoch, proof, &entries, &report)?;
             if size > route.max_bytes {
                 return hold(
@@ -1388,7 +1406,7 @@ fn drain(
             let mut ticket = state.pending[0].clone();
             // Unconfirmed: an earlier try may have arrived.
             let first = !ticket.attempted;
-            if !first && !may_resend(admission.kind, ticket.attempted_at) {
+            if !first && resend_age(admission, &ticket).is_none() {
                 return hold(
                     journal,
                     &mut state,

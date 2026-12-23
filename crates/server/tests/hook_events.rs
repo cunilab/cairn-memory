@@ -2164,6 +2164,122 @@ async fn a_possibly_sent_capture_is_applied_only_when_it_cannot_have_arrived() {
     app.finish().await;
 }
 
+/// A server keeps a capture for days after it arrives, so one whose first send is younger than a
+/// day and which is not here never arrived. That says nothing about the captures sent before it.
+#[tokio::test]
+async fn a_capture_first_sent_within_a_day_is_applied_when_no_copy_is_here() {
+    let Some(app) = App::new().await else { return };
+    let web = app.admin("owner").await;
+    let device = app.device(&web, "writer").await;
+    let older = app.device(&web, "older").await;
+    for session in ["young-first", "old-first"] {
+        let kept = input(session, &format!("{session}-kept"), "kept");
+        app.post("observe", kept, &older).await;
+    }
+    let aged = |sequence, session: &str, name: &str, age: Option<i64>| {
+        let mut wire = capture(sequence, session, &format!("{session}-{name}"));
+        if let Some(age) = age {
+            wire["first_send_age"] = json!(age);
+        }
+        wire
+    };
+
+    let epoch = writer(&app, &device, "young-first").await;
+    let session = "young-first";
+    // No age, one that cannot be, and a day or more: nothing says the capture never arrived.
+    for age in [None, Some(-1), Some(86_400), Some(i64::MAX)] {
+        let held = resend(
+            &app,
+            &device,
+            session,
+            &epoch,
+            aged(1, session, "young", age),
+        )
+        .await;
+        assert_eq!(held["blocked"]["reason"], "uncertain", "{age:?}: {held}");
+    }
+    let young = resend(
+        &app,
+        &device,
+        session,
+        &epoch,
+        aged(1, session, "young", Some(86_399)),
+    )
+    .await;
+    assert_eq!(young["outcomes"][0]["result"], "captured", "{young}");
+    // The age speaks for this capture alone, so it leaves no mark on the session.
+    assert!(
+        young["outcomes"][0].get("session_absent").is_none(),
+        "{young}"
+    );
+    // A lost answer is asked again with another age, or with none once the day is over.
+    for age in [Some(5), Some(90_000), None] {
+        let again = resend(
+            &app,
+            &device,
+            session,
+            &epoch,
+            aged(1, session, "young", age),
+        )
+        .await;
+        assert_eq!(again["outcomes"], young["outcomes"], "{age:?}: {again}");
+    }
+    let old = resend(
+        &app,
+        &device,
+        session,
+        &epoch,
+        aged(2, session, "old", None),
+    )
+    .await;
+    assert_eq!(old["blocked"]["reason"], "uncertain", "{old}");
+    assert_eq!(
+        observations(&app, session).await,
+        ["kept", "young-first-young"]
+    );
+
+    let session = "old-first";
+    let epoch = claim(&app, &device, session).await;
+    let old = resend(
+        &app,
+        &device,
+        session,
+        &epoch,
+        aged(1, session, "old", None),
+    )
+    .await;
+    assert_eq!(old["blocked"]["reason"], "uncertain", "{old}");
+    let young = resend(
+        &app,
+        &device,
+        session,
+        &epoch,
+        aged(1, session, "young", Some(60)),
+    )
+    .await;
+    assert_eq!(young["outcomes"][0]["result"], "captured", "{young}");
+    let old = resend(
+        &app,
+        &device,
+        session,
+        &epoch,
+        aged(2, session, "old", None),
+    )
+    .await;
+    assert_eq!(old["blocked"]["reason"], "uncertain", "{old}");
+    // One that did arrive is settled without a second copy, at any age.
+    let there = input(session, &format!("{session}-kept"), "kept");
+    let mut there = entry(2, "kept-again", "capture", there);
+    there["first_send_age"] = json!(60);
+    let there = resend(&app, &device, session, &epoch, there).await;
+    assert_eq!(there["outcomes"][0]["result"], "duplicate", "{there}");
+    assert_eq!(
+        observations(&app, session).await,
+        ["kept", "old-first-young"]
+    );
+    app.finish().await;
+}
+
 /// What the server no longer holds it cannot rule out: cleanup removes captures, never sessions.
 #[tokio::test]
 async fn a_cleaned_up_capture_is_not_applied_again() {

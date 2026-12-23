@@ -655,6 +655,8 @@ impl Spool {
                         .reason
                         .as_deref()
                         .is_some_and(|reason| reason.ends_with("outcome is uncertain"))
+                    // One queued less than a day ago is still being sent.
+                    && !sender::may_resend(Kind::Capture, oldest)
                 {
                     depth.held.push(format!(
                         "session {locator}: {queued_before} captures queued by an older release \

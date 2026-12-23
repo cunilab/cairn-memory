@@ -2098,6 +2098,151 @@ fn queued_captures_that_never_arrived_are_sent_in_order_then_the_end_and_new_wor
     assert!(!doctor(owner).contains("uncertain"), "{}", doctor(owner));
 }
 
+/// The server has each of these sessions, so their records cannot show that a queued capture never
+/// arrived. One queued less than a day ago did not arrive if the server has no copy of it.
+#[test]
+fn a_capture_queued_within_a_day_is_sent_to_a_session_the_server_has() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-queued-day");
+    let owner = &team.owner;
+    let device = common::web(&server.url, &owner.token);
+    let observe = |session: &str, text: String| {
+        let body =
+            json!({"session_id": session, "event_id": text, "kind": "prompt", "content": text});
+        device.post("/cairn-memory/observe", &body).unwrap();
+    };
+    let sessions = [
+        "missing",
+        "arrived",
+        "older",
+        "unknown",
+        "ahead",
+        "old-first",
+        "young-first",
+    ];
+    for session in sessions {
+        observe(session, format!("{session}: delivered"));
+    }
+    observe("arrived", "arrived: queued".to_owned());
+    let now = cairn_core::id::now_seconds() as u64;
+    let nanos = |seconds: u64| seconds * 1_000_000_000;
+    let (young, old) = (nanos(now - 86_000), nanos(now - 86_460));
+    queued_by_an_older_release(
+        &server,
+        owner,
+        &[
+            ("missing", "missing: queued", young),
+            ("arrived", "arrived: queued", young),
+            ("older", "older: queued", old),
+            ("unknown", "unknown: queued", 0),
+            ("ahead", "ahead: queued", nanos(now + 3_600)),
+            ("old-first", "old-first: old", old),
+            ("old-first", "old-first: young", young),
+            ("young-first", "young-first: young", young),
+            ("young-first", "young-first: old", old),
+        ],
+        &[],
+    );
+    // One answer is lost after the server applied the capture.
+    server.inject(common::Rule {
+        suffix: "hook-events/apply-legacy",
+        status: 500,
+        after_commit: true,
+        min_entries: 0,
+        needle: Some("missing: queued"),
+        times: 1,
+    });
+    drain(owner);
+    let lost = server.seen("/apply-legacy");
+    assert!(lost.iter().any(|(status, _)| *status == 500), "{lost:?}");
+    for session in sessions {
+        capture(owner, session, &format!("{session}: after"));
+        expire_backoff(owner, session);
+    }
+    drain(owner);
+    drain(owner);
+    for (session, then) in [
+        ("missing", &["queued", "after"][..]),
+        ("arrived", &["queued", "after"]),
+        ("older", &[]),
+        ("unknown", &[]),
+        ("ahead", &[]),
+        ("old-first", &[]),
+        ("young-first", &["young"]),
+    ] {
+        let expected: Vec<String> = std::iter::once(&"delivered")
+            .chain(then)
+            .map(|text| format!("{session}: {text}"))
+            .collect();
+        assert_eq!(
+            contents(&server, session),
+            expected,
+            "{session}: {}",
+            doctor(owner)
+        );
+    }
+}
+
+/// This release's own unconfirmed send to an old server, which is then upgraded.
+#[test]
+fn an_unconfirmed_capture_is_settled_when_the_server_is_upgraded_within_the_day() {
+    for (case, arrived, sent_again) in [
+        ("missing", false, true),
+        ("arrived", true, true),
+        ("older", false, false),
+    ] {
+        let Some(server) = Server::start() else {
+            return;
+        };
+        let team = common::team(&server.url, &format!("ordered-upgrade-{case}"));
+        let owner = &team.owner;
+        let rule = |suffix, status, after_commit, times| common::Rule {
+            suffix,
+            status,
+            after_commit,
+            min_entries: 0,
+            needle: None,
+            times,
+        };
+        // An old server has no ordered route.
+        server.inject(rule("/hook-writer/discover", 404, false, usize::MAX));
+        capture(owner, "s", "delivered to the old server");
+        drain(owner);
+        server.inject(rule("/observe", 500, arrived, 1));
+        capture(owner, "s", "its answer was lost");
+        drain(owner);
+        assert_eq!(
+            server.seen("/observe").len(),
+            2,
+            "{case}: {}",
+            doctor(owner)
+        );
+        // The server is updated.
+        server.tap.rules.lock().unwrap().clear();
+        if case == "older" {
+            common::edit_checkpoint(&owner.home, "s", |state| {
+                state["pending"][0]["attempted_at"] = json!(cairn_core::id::now_seconds() - 86_460);
+            });
+        }
+        expire_backoff(owner, "s");
+        drain(owner);
+        capture(owner, "s", "typed after the upgrade");
+        drain(owner);
+        let mut expected = vec!["delivered to the old server"];
+        if sent_again {
+            expected.extend(["its answer was lost", "typed after the upgrade"]);
+        }
+        assert_eq!(
+            contents(&server, "s"),
+            expected,
+            "{case}: {}",
+            doctor(owner)
+        );
+    }
+}
+
 #[test]
 fn a_lost_reply_or_a_crash_does_not_send_a_queued_capture_twice() {
     let Some(server) = Server::start() else {
