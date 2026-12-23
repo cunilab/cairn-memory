@@ -1,5 +1,6 @@
 //! The hook admits into a fixed private journal. The drainer owns delivery and retirement.
 
+mod detach;
 mod handover;
 mod journal;
 mod sender;
@@ -803,28 +804,6 @@ pub(crate) fn register_before_refresh(config: &Config) -> io::Result<()> {
     transfer::register_before_refresh(&Spool::open(config)?)
 }
 
-/// A child inherits every inheritable handle on Windows, its parent's standard handles among them,
-/// whatever its own ones are: a process that outlives this one would hold the output an agent reads
-/// to its end.
-pub(crate) fn keep_std_handles() {
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::{AsRawHandle, RawHandle};
-        const HANDLE_FLAG_INHERIT: u32 = 1;
-        unsafe extern "system" {
-            fn SetHandleInformation(handle: RawHandle, mask: u32, flags: u32) -> i32;
-        }
-        for handle in [
-            io::stdin().as_raw_handle(),
-            io::stdout().as_raw_handle(),
-            io::stderr().as_raw_handle(),
-        ] {
-            // SAFETY: the call only changes a flag, and fails on a handle that is none.
-            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
-        }
-    }
-}
-
 impl Spool {
     pub fn kick(&self) {
         if cfg!(debug_assertions) && std::env::var_os("CAIRN_TEST_OUTBOX_MANUAL").is_some() {
@@ -848,8 +827,7 @@ impl Spool {
             return;
         };
         if replace(&self.own("last-wake"), &now()).is_ok() {
-            keep_std_handles();
-            let _ = self.drainer(exe, config).spawn();
+            let _ = detach::start(&mut self.drainer(exe, config));
         }
     }
 
@@ -858,10 +836,6 @@ impl Spool {
         let mut child = std::process::Command::new(executable);
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut child, 0);
-        // CREATE_NO_WINDOW: a console without a window. With none at all, every PowerShell the
-        // drainer runs for the switch-over opens one of its own, which flashes on screen.
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut child, 0x08000000);
         // It outlives the hook, so it does not stay in the hook's folder, which could then not be
         // deleted or its drive ejected: it runs in its spool, with full paths for what it inherits.
         let full = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());

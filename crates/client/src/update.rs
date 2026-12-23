@@ -473,8 +473,6 @@ pub fn update(check_only: bool) -> Result<String, Error> {
     println!("{message}");
     if !check_only {
         // This process still runs the old code; the installed file refreshes with its own setup.
-        // The drainer that setup starts must not get this process's output through it.
-        crate::hook::spool::keep_std_handles();
         let refreshed = Command::new(&exe)
             .args(["update", "--refresh"])
             .stdin(Stdio::null())
