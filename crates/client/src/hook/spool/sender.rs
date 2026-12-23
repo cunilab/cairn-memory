@@ -107,7 +107,7 @@ fn negotiate(spool: &Spool, client: &Client) -> Result<(Route, bool), &'static s
             status: 404 | 405, ..
         }) => {
             if previous.as_ref().is_some_and(|route| route.epoch.is_some()) {
-                return Err("ordered server unavailable after activation");
+                return Err(SERVER_ROLLED_BACK);
             }
             let health = client.get("/cairn-memory/health").map_err(request_error)?;
             if health["service"] != "cairn-server"
@@ -160,6 +160,9 @@ fn text(value: &Value) -> Result<&str, &'static str> {
         .filter(|value| !value.is_empty())
         .ok_or("authenticated evidence is missing")
 }
+
+/// The hold for a device that sends in order, on a server from before that.
+pub(super) const SERVER_ROLLED_BACK: &str = "ordered server unavailable after activation";
 
 pub(super) fn pass(spool: &Spool) -> io::Result<()> {
     create_tree(&spool.dir)?;

@@ -560,12 +560,14 @@ impl Spool {
         let others = self.other_tokens();
         let depth = self.snapshot_without(&others);
         let cutover = optional::<Option<String>>(&self.dir.join("cutover-hold"))?.flatten();
+        // A rolled back server takes nothing in order, card records included: with no capture
+        // waiting there is nothing to stay for, and the next hook's drainer asks again.
+        let rolled_back = cutover.as_deref() == Some(sender::SERVER_ROLLED_BACK);
         // A retained fragment is evidence to keep, not work: nothing ever changes it.
         Ok(depth.exact
             && depth.pending == 0
             && depth.held.iter().all(|line| line.ends_with(SHORT_WRITE))
-            && cutover.is_none()
-            && !cards::waiting(self, &others))
+            && (rolled_back || cutover.is_none() && !cards::waiting(self, &others)))
     }
 
     pub fn drain_hook(&self, agent: &str, session: &str) {

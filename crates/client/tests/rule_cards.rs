@@ -842,6 +842,48 @@ fn the_sender_stays_for_a_failure_and_leaves_when_only_refused_cards_wait() {
 }
 
 #[test]
+fn the_sender_leaves_a_rolled_back_server_and_confirms_the_card_after_the_upgrade() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "cards-rolled-back");
+    let agent = &team.owner;
+    begin(agent, "s1");
+    let id = rule(&server, &team, "Vetch anvil rule");
+    server.inject(fault(ACK, 503, false, 1));
+    assert!(prompt(agent, "s1", "one").contains(&id));
+    // A release before 0.1.22 has none of these routes. A device that already sends in order can
+    // send it nothing, so with only a card record left a sender has nothing to wait for.
+    clear_faults(&server);
+    for route in [
+        "/hook-writer/discover",
+        "/hook-events",
+        "/session/rule-cards",
+        ACK,
+    ] {
+        server.inject(fault(route, 404, false, 1000));
+    }
+    assert!(
+        left(sender(agent), Duration::from_secs(20)),
+        "{}",
+        doctor(agent)
+    );
+    assert_eq!(markers(agent).len(), 1);
+    // A capture waits for the upgrade, and its sender waits with it.
+    prompt(agent, "s1", "two");
+    assert!(!left(sender(agent), Duration::from_secs(3)));
+    clear_faults(&server);
+    assert!(
+        left(sender(agent), Duration::from_secs(60)),
+        "{}",
+        doctor(agent)
+    );
+    assert!(markers(agent).is_empty(), "{}", doctor(agent));
+    assert_eq!(states(&server, "s1"), ["confirmed"]);
+    assert_eq!(pushed(&server, &id), 1);
+}
+
+#[test]
 fn the_sender_stays_for_a_hand_over_only_while_one_may_still_happen() {
     const TAKE_OVER: &str = "/hook-writer/take-over";
     let Some((server, team)) = start("cards-hand-over") else {
