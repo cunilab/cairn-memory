@@ -3334,7 +3334,6 @@ fn a_send_the_old_server_denied_is_made_again_once_the_credential_works() {
     assert!(!report.contains("retained capture"), "{report}");
 }
 
-/// The spool of this fixture's one origin.
 /// The drainer's lock, named for the token it sends with.
 fn schedule_lock(spool: &Path) -> PathBuf {
     std::fs::read_dir(spool)
@@ -3345,6 +3344,7 @@ fn schedule_lock(spool: &Path) -> PathBuf {
         .path()
 }
 
+/// The spool of this fixture's one origin.
 fn spool_of(env: &Env) -> PathBuf {
     let spool = env.home.join("state/cairn/spool");
     std::fs::read_dir(spool)

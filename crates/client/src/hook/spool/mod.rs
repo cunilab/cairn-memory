@@ -516,7 +516,6 @@ impl Spool {
             .is_some_and(|at| now().abs_diff(at) < 15)
     }
 
-    /// Whether some journal may hold a frame no pass has read: every append marks its journal.
     /// The length of each journal that may hold unread frames: only saved work makes one longer.
     fn journal_lengths(&self) -> BTreeMap<PathBuf, u64> {
         let mut lengths = BTreeMap::new();
@@ -543,6 +542,7 @@ impl Spool {
         lengths
     }
 
+    /// Whether some journal may hold a frame no pass has read: every append marks its journal.
     fn has_unread(&self) -> bool {
         fs::read_dir(self.dir.join("unread")).is_ok_and(|mut marks| marks.next().is_some())
     }
