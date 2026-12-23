@@ -20,6 +20,8 @@ const ENROLL: &str = "/cairn-memory/hook-writer/enroll";
 const EVENTS: &str = "/cairn-memory/hook-events";
 const APPLY_LEGACY: &str = "/cairn-memory/hook-events/apply-legacy";
 const CACHE_SECONDS: u64 = 60;
+/// The retry pause doubles up to two to this power, in seconds.
+const MAX_RETRY_SHIFT: u8 = 6;
 /// The outcome of a send that never counted: it did not leave, or was refused before any write.
 const UNSENT: &str = "unsent";
 /// How long after its first send an unconfirmed capture is sent to an old server again: well
@@ -287,7 +289,7 @@ fn enroll(spool: &Spool, client: &Client, device: &str) -> Result<i64, &'static 
 pub(super) fn hook_pass(spool: &Spool, agent: &str, session: &str) -> io::Result<()> {
     let Some(route) = spool
         .route()?
-        .filter(|route| now().saturating_sub(route.observed_at) < CACHE_SECONDS)
+        .filter(|route| now().abs_diff(route.observed_at) < CACHE_SECONDS)
     else {
         return Ok(());
     };
@@ -423,7 +425,7 @@ fn advance(state: &mut Checkpoint, offset: u64) {
 fn hold(journal: &Journal, state: &mut Checkpoint, reason: &str, backoff: bool) -> io::Result<()> {
     state.reason = Some(reason.to_owned());
     if backoff {
-        state.retry_count = state.retry_count.saturating_add(1).min(6);
+        state.retry_count = state.retry_count.saturating_add(1).min(MAX_RETRY_SHIFT);
         state.retry_at = now() + (1 << state.retry_count);
     }
     journal.save(state)
@@ -688,7 +690,8 @@ fn drain(
         return Ok(());
     };
     let mut state = journal.checkpoint()?;
-    if state.retry_at > now() {
+    // A time further off than any pause was set by a clock since turned back.
+    if (1..=1 << MAX_RETRY_SHIFT).contains(&state.retry_at.saturating_sub(now())) {
         return Ok(());
     }
     // The writer of a replaced device is dead: the next send moves the session and claims it again.

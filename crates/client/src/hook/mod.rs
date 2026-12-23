@@ -664,7 +664,7 @@ impl Hook<'_> {
                 && state
                     .state
                     .new_rules_asked_at
-                    .is_some_and(|at| now - at < NEW_RULES_EVERY))
+                    .is_some_and(|at| (0..NEW_RULES_EVERY).contains(&(now - at))))
         {
             return None;
         }
@@ -993,7 +993,11 @@ impl Hook<'_> {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        down["origin"] == self.config.url.as_str() && down["until"].as_i64() > Some(now_seconds())
+        // A time further off than the window was set by a clock since turned back.
+        down["origin"] == self.config.url.as_str()
+            && down["until"]
+                .as_i64()
+                .is_some_and(|until| (1..=DOWN_SECONDS).contains(&(until - now_seconds())))
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Value, Error> {

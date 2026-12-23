@@ -529,7 +529,7 @@ fn daily_check(cache: &Path, now: u64, fetch: impl FnOnce() -> Option<Version>) 
         .get("latest")
         .and_then(Value::as_str)
         .and_then(parse_version);
-    if now.saturating_sub(checked_at) >= NOTICE_INTERVAL_SECS {
+    if now.abs_diff(checked_at) >= NOTICE_INTERVAL_SECS {
         let store = |latest: Option<Version>| {
             let body = json!({ "checkedAt": now, "latest": latest.map(show) });
             let dir = cache
@@ -980,6 +980,12 @@ mod tests {
             Some(newer)
         );
         assert_eq!(calls.get(), 2);
+        // A check recorded by a clock since turned back holds for a day at most.
+        assert_eq!(
+            daily_check(&cache, later - 2 * NOTICE_INTERVAL_SECS, || fetching(None)),
+            Some(newer)
+        );
+        assert_eq!(calls.get(), 3);
         // Nothing newer than this build: no notice.
         let cache = dir.join("other.json");
         assert_eq!(

@@ -4347,6 +4347,44 @@ fn an_unconfirmed_session_end_is_not_sent_again() {
     );
 }
 
+// ---- stored times ----
+
+/// A pause is at most about a minute: a time further off was set by a clock since turned back.
+#[test]
+fn a_retry_pause_set_by_a_faster_clock_is_ignored() {
+    let refuse = Arc::new(AtomicBool::new(true));
+    let refusing = refuse.clone();
+    let server = fake_with(move |_, request| {
+        if request.path.ends_with("/observe") && refusing.load(Ordering::SeqCst) {
+            return (401, json!({"error": "unauthorized"}).to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("hook-clock-back", &server.url);
+    env.prompt("s1", "first prompt");
+    env.drain();
+    let before = server.to("observe").len();
+    refuse.store(false, Ordering::SeqCst);
+    common::edit_checkpoint(&env.home, "s1", |state| {
+        state["retry_at"] = json!(unix_now() + 7 * 3600);
+    });
+    env.drain();
+    let line = doctor_outbox_line(&env);
+    assert!(server.to("observe").len() > before, "{line}");
+    assert!(line.starts_with("ok"), "{line}");
+}
+
+/// The same for the pause after a request that got no answer.
+#[test]
+fn a_server_down_note_from_a_faster_clock_is_ignored() {
+    let server = fake();
+    let env = Env::new("hook-down-clock", &server.url);
+    let note = json!({"origin": server.url, "until": unix_now() + 7 * 3600});
+    std::fs::write(env.home.join("cairn/server-down.json"), note.to_string()).unwrap();
+    env.prompt("s1", "hello");
+    assert!(!server.to("brief").is_empty());
+}
+
 // ---- review findings -----------------------------------------------------------------------
 
 /// A hook that ends within half a second of its host limit is one cold launch from being killed.
