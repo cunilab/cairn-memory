@@ -803,6 +803,28 @@ pub(crate) fn register_before_refresh(config: &Config) -> io::Result<()> {
     transfer::register_before_refresh(&Spool::open(config)?)
 }
 
+/// A child inherits every inheritable handle on Windows, its parent's standard handles among them,
+/// whatever its own ones are: a process that outlives this one would hold the output an agent reads
+/// to its end.
+pub(crate) fn keep_std_handles() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsRawHandle, RawHandle};
+        const HANDLE_FLAG_INHERIT: u32 = 1;
+        unsafe extern "system" {
+            fn SetHandleInformation(handle: RawHandle, mask: u32, flags: u32) -> i32;
+        }
+        for handle in [
+            io::stdin().as_raw_handle(),
+            io::stdout().as_raw_handle(),
+            io::stderr().as_raw_handle(),
+        ] {
+            // SAFETY: the call only changes a flag, and fails on a handle that is none.
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+}
+
 impl Spool {
     pub fn kick(&self) {
         if cfg!(debug_assertions) && std::env::var_os("CAIRN_TEST_OUTBOX_MANUAL").is_some() {
@@ -826,6 +848,7 @@ impl Spool {
             return;
         };
         if replace(&self.own("last-wake"), &now()).is_ok() {
+            keep_std_handles();
             let _ = self.drainer(exe, config).spawn();
         }
     }
