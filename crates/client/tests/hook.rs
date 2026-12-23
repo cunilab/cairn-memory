@@ -10313,7 +10313,8 @@ fn run_parallel_slow_sessions(sessions: usize) {
         }
         default_reply(request)
     });
-    let env = Arc::new(Env::new("parallel-slow", &server.url));
+    // A folder of its own: both sizes run at once in this process.
+    let env = Arc::new(Env::new(&format!("parallel-slow-{sessions}"), &server.url));
     let handles: Vec<_> = (0..sessions)
         .map(|i| {
             let env = env.clone();
