@@ -31,7 +31,7 @@ const RESEND_SECONDS: u64 = 24 * 60 * 60;
 const CLOCK_SLACK_SECONDS: u64 = 5 * 60;
 const PROOF_REFUSED: &str = "this device token only sends from another state folder, which Cairn \
      cannot find, so nothing here is sent. Rotate token keeps the same device and does not help: \
-     add a new device in the web console and run `cairn setup` with its token. New conversations \
+     add a new device in the web console and run `cairn setup <server-url>` with its token. New conversations \
      are then sent, and work already waiting here stays unsent";
 
 fn request_error(error: Error) -> &'static str {

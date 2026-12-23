@@ -312,9 +312,9 @@ fn acknowledge(
 
 fn actionable(error: &Error) -> Option<&'static str> {
     match error {
-        Error::Status { status: 401, .. } => {
-            Some("the server refused this device token; run `cairn setup` with a new one")
-        }
+        Error::Status { status: 401, .. } => Some(
+            "the server refused this device token; run `cairn setup <server-url>` with a new one",
+        ),
         Error::Status {
             status: 404 | 405, ..
         } => Some("the server cannot confirm rule cards; update the server"),

@@ -2649,7 +2649,8 @@ fn a_copied_spool_and_token_are_refused_and_a_new_token_sends_again() {
     assert!(contents(&server, "waiting").is_empty(), "the copy was sent");
     let report = doctor(&copy);
     assert!(
-        report.contains("add a new device in the web console"),
+        report.contains("add a new device in the web console")
+            && report.contains("cairn setup <server-url>"),
         "{report}"
     );
 

@@ -98,7 +98,7 @@ fn outbox_check(config: &Config) -> Check {
 }
 
 fn server_checks(config: Config) -> Vec<Check> {
-    let path = config.path().map(|path| path.display().to_string());
+    let path = config.path().map(std::path::Path::to_path_buf);
     let client = Client::with_timeout(config, Duration::from_secs(3));
     let health = match client.get("/cairn-memory/health") {
         Ok(health) => health,
@@ -116,8 +116,8 @@ fn server_checks(config: Config) -> Vec<Check> {
             "fail",
             "device",
             format!(
-                "device token rejected (HTTP 401); check {}, run cairn setup",
-                path.as_deref().unwrap_or("the selected config")
+                "device token rejected (HTTP 401); {}",
+                crate::auth_hint(path.as_deref())
             ),
         ),
         Err(error) => check("fail", "device", error.to_string()),

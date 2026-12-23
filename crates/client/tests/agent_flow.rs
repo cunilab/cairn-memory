@@ -750,6 +750,7 @@ fn doctor_reports_each_check_and_fails_when_the_server_is_unreachable() {
     assert!(device.starts_with("fail  device"), "{text}");
     assert!(device.contains("401"), "{text}");
     assert!(device.contains("config.json"), "{text}");
-    assert!(device.contains("run cairn setup"), "{text}");
+    assert!(device.contains("Rotate token"), "{text}");
+    assert!(device.contains("cairn setup <server-url>"), "{text}");
     assert!(!text.contains("cdt_not_a_real_device_token"), "{text}");
 }
