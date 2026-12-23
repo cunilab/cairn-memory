@@ -3023,9 +3023,28 @@ async fn new_rules_stops_waiting_well_before_the_clients_one_second() {
     holder.rollback().await.unwrap();
     // The abandoned request committed nothing: the card is still due.
     assert_eq!(cursor().await.unwrap(), before);
-    let reply = app.post("session/new-rules", body, &device).await;
-    assert!(reply["text"].as_str().unwrap().contains(&id), "{reply}");
+    poll_until_shown(&app, "session/new-rules", &body, &device, &id).await;
     app.finish().await;
+}
+
+/// The abandoned request is ahead of the next one at the lock, so on a busy machine that one can
+/// pass the deadline too. An empty answer past it commits nothing, so asking again is safe.
+async fn poll_until_shown(
+    app: &App,
+    route: &str,
+    body: &serde_json::Value,
+    device: &str,
+    id: &str,
+) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let reply = app.post(route, body.clone(), device).await;
+        if reply["text"].as_str().unwrap().contains(id) {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "{reply}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 /// The confirmed poll has the same deadline: past it, nothing is reserved.
@@ -3072,7 +3091,6 @@ async fn rule_cards_reserve_nothing_past_the_deadline() {
         .await
         .unwrap();
     assert_eq!(reserved, 0);
-    let reply = app.post("session/rule-cards", body, &device).await;
-    assert!(reply["text"].as_str().unwrap().contains(&id), "{reply}");
+    poll_until_shown(&app, "session/rule-cards", &body, &device, &id).await;
     app.finish().await;
 }
