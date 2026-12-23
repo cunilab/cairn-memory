@@ -422,6 +422,40 @@ fn unticking_codex_without_its_command_removes_cairn_from_it() {
 }
 
 #[test]
+fn the_removal_list_names_every_file_that_changes() {
+    let unticked = |home: &Home| {
+        // Antigravity and Hermes are the two that can be ticked.
+        let mut terminal = Terminal::start(home, &["setup", "--agent", "--all"], 120);
+        terminal.keys(&[SPACE, DOWN, SPACE, ENTER]);
+        terminal.see("[y/N]");
+        terminal.line("n");
+        terminal.finish().1
+    };
+    let home = Home::new("listed", &[]).configured();
+    for agent in ["antigravity", "hermes"] {
+        home.ok(&["setup", "--agent", agent]);
+    }
+    let out = unticked(&home);
+    for file in [
+        "antigravity-cli/settings.json",
+        "plugins/cairn-memory/plugin.yaml",
+    ] {
+        assert!(out.contains(file), "{file} is missing:\n{out}");
+    }
+
+    // A permission the user added stays on removal, so it is not listed.
+    let own = Home::new("listed-own-rule", &[]).configured();
+    let settings = own.dir.join(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, r#"{"permissions":{"allow":["mcp(cairn/*)"]}}"#).unwrap();
+    for agent in ["antigravity", "hermes"] {
+        own.ok(&["setup", "--agent", agent]);
+    }
+    let out = unticked(&own);
+    assert!(!out.contains("antigravity-cli/settings.json"), "{out}");
+}
+
+#[test]
 fn guided_setup_asks_for_url_and_token_and_saves_them_with_the_choice() {
     let home = Home::new("guided", &["grok"]);
     let before = home.snapshot();

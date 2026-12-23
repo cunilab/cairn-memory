@@ -6,10 +6,15 @@ use super::{
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const RULE: &str = "mcp(cairn/*)";
+pub(super) const RULE: &str = "mcp(cairn/*)";
 
 pub(crate) fn config_dir(home: &Path) -> PathBuf {
     home.join(".gemini/config")
+}
+
+/// Where the permission for Cairn's tools is kept.
+pub(super) fn settings_file(home: &Path) -> PathBuf {
+    home.join(".gemini/antigravity-cli/settings.json")
 }
 
 pub(crate) fn hook_file(home: &Path) -> PathBuf {
@@ -28,7 +33,7 @@ pub(super) fn plan(ctx: &Ctx) -> R<Plan> {
             .is_some_and(|entry| super::owned(entry) && entry["env"][APPROVAL_MARKER] == "1");
         Ok(text.to_owned())
     })?;
-    let settings = ctx.home.join(".gemini/antigravity-cli/settings.json");
+    let settings = settings_file(&ctx.home);
     let (settings_text, added) = permissions_text(&settings, ctx.remove, owned_approval)?;
     if added || owned_approval {
         env.insert(APPROVAL_MARKER.into(), json!("1"));

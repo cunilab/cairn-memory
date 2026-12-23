@@ -511,6 +511,19 @@ pub fn detect(home: &Path) -> [Detected; AGENTS.len()] {
                     .cloned(),
             );
             files.extend(holds(&paths.hook, MANAGED_FLAG).then(|| paths.hook.clone()));
+            match paths.agent {
+                // Removal takes the permission back only where Cairn added it, which its MCP
+                // entry records.
+                "antigravity" if paths.mcp.iter().any(|file| holds(file, APPROVAL_MARKER)) => {
+                    let settings = antigravity::settings_file(home);
+                    files.extend(holds(&settings, antigravity::RULE).then_some(settings));
+                }
+                "hermes" => {
+                    let manifest = paths.hook.with_file_name("plugin.yaml");
+                    files.extend(holds(&manifest, MARKER).then_some(manifest));
+                }
+                _ => {}
+            }
             let instruction = paths.folder.join(paths.instruction);
             files.extend(holds(&instruction, INSTRUCTION_BEGIN).then_some(instruction));
         }
