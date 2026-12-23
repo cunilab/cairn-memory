@@ -159,7 +159,7 @@ struct Depth {
     held: Vec<String>,
 }
 
-/// The installation proof the server last accepted from a folder, by its digest only.
+/// The installation proof a server accepted from a folder, or may have, by its digest only.
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 struct Accepted {
     device: String,
@@ -309,7 +309,25 @@ impl Spool {
         Ok(())
     }
 
-    /// Whether any server accepted `proof` here: one proof serves every server of a folder.
+    /// Records that `proof` goes to the server now. The server may accept it and its reply be
+    /// lost, so it counts as accepted until the server refuses it.
+    fn offer(&self, device: &str, proof: &str) -> io::Result<()> {
+        let offered = Accepted {
+            device: device.to_owned(),
+            proof: sha256_hex(&[proof]),
+        };
+        replace(&self.dir.join("offered"), &offered)
+    }
+
+    fn withdraw_offer(&self) -> io::Result<()> {
+        match fs::remove_file(self.dir.join("offered")) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether any server accepted `proof` here, or may have: one proof serves every server of a
+    /// folder.
     fn was_accepted(&self, proof: &str) -> bool {
         let digest = sha256_hex(&[proof]);
         self.dir
@@ -318,7 +336,11 @@ impl Spool {
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|server| read::<Accepted>(&server.path().join("accepted")).ok())
+            .flat_map(|server| {
+                ["accepted", "offered"]
+                    .map(|record| read::<Accepted>(&server.path().join(record)).ok())
+            })
+            .flatten()
             .any(|accepted| accepted.proof == digest)
     }
 

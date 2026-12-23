@@ -2407,6 +2407,43 @@ fn another_state_folder_sends_with_the_proof_the_server_accepted() {
     );
 }
 
+/// The server accepted the usual folder's proof and the reply was lost. A drainer of that folder
+/// for another server, which knows another folder's proof, leaves the proof in place.
+#[test]
+fn a_proof_the_server_may_have_accepted_is_not_replaced() {
+    let (Some(first), Some(second)) = (Server::start(), Server::start()) else {
+        return;
+    };
+    let here = common::team(&first.url, "ordered-offered-first");
+    let there = common::team(&second.url, "ordered-offered-second");
+    let owner = &here.owner;
+    let config = main_config(owner);
+    let use_second = || set_token(owner, &config, &second.url, &there.owner.token);
+    let use_first = || set_token(owner, &config, &first.url, &here.owner.token);
+    use_second();
+    capture_in(owner, "other", "theirs", "from the other folder");
+    drain_in(owner, "other");
+    use_first();
+    first.inject(Rule {
+        suffix: "/hook-writer/enroll",
+        status: 500,
+        after_commit: true,
+        min_entries: 0,
+        needle: None,
+        times: 1,
+    });
+    capture(owner, "talk", "before");
+    drain(owner);
+    use_second();
+    capture(owner, "moved", "for the second server");
+    drain(owner);
+    use_first();
+    expire_backoff(owner, "talk");
+    drain(owner);
+    drain(owner);
+    assert_eq!(contents(&first, "talk"), ["before"], "{}", doctor(owner));
+}
+
 /// Two folders, one session: the server keeps each sequence's sender, so neither folder's capture
 /// is dropped or counted as received because of the other's.
 #[test]

@@ -248,9 +248,15 @@ fn enroll(spool: &Spool, client: &Client, device: &str) -> Result<i64, &'static 
     let proof = spool
         .proof()
         .map_err(|_| "installation proof is unreadable")?;
+    spool
+        .offer(device, &proof)
+        .map_err(|_| "installation proof cannot be recorded")?;
     match ask(&proof) {
         Ok(epoch) => confirmed(&proof, epoch),
         Err(Error::Status { status: 401, .. }) => {
+            spool
+                .withdraw_offer()
+                .map_err(|_| "installation proof cannot be recorded")?;
             let mut refusal = PROOF_REFUSED;
             // An accepted proof is never replaced: the server moved on from it on purpose.
             if !spool.was_accepted(&proof) {
