@@ -299,7 +299,12 @@ pub(crate) fn forget_killed_processes() {
         .flatten()
         .flatten()
     {
-        if File::open(record.path()).is_ok_and(|file| file.try_lock_shared().is_ok()) {
+        // A new process creates its record a moment before it locks it.
+        let new = record
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() < 60));
+        if !new && File::open(record.path()).is_ok_and(|file| file.try_lock_shared().is_ok()) {
             let _ = fs::remove_file(record.path());
         }
     }

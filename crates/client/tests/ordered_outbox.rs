@@ -3332,7 +3332,13 @@ fn a_drain_forgets_the_records_of_killed_processes() {
     let running = home.join("state/cairn/running");
     std::fs::create_dir_all(&running).unwrap();
     let left = running.join("4194001-left-by-a-killed-process");
-    std::fs::write(&left, "").unwrap();
+    std::fs::File::create(&left)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
+        .unwrap();
+    // A process creates its record a moment before it locks it.
+    let starting = running.join("4194003-made-a-moment-ago");
+    std::fs::write(&starting, "").unwrap();
     let held = running.join("4194002-held-by-a-running-one");
     let record = std::fs::File::create(&held).unwrap();
     record.lock().unwrap();
@@ -3340,4 +3346,5 @@ fn a_drain_forgets_the_records_of_killed_processes() {
     command(&home).args(["outbox", "drain"]).output().unwrap();
     assert!(!left.exists(), "the dead record stayed");
     assert!(held.exists(), "a held record was removed");
+    assert!(starting.exists(), "a record not yet locked was removed");
 }
