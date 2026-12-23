@@ -3246,3 +3246,21 @@ fn a_drainer_of_a_replaced_binary_does_not_keep_the_new_one_out() {
     drop(gate);
     assert!(leaves(&mut old), "{}", doctor(owner));
 }
+
+/// A killed process leaves its record behind: a drain removes it, and keeps the records that
+/// running processes hold.
+#[test]
+fn a_drain_forgets_the_records_of_killed_processes() {
+    let home = temp_dir("dead-records");
+    let running = home.join("state/cairn/running");
+    std::fs::create_dir_all(&running).unwrap();
+    let left = running.join("4194001-left-by-a-killed-process");
+    std::fs::write(&left, "").unwrap();
+    let held = running.join("4194002-held-by-a-running-one");
+    let record = std::fs::File::create(&held).unwrap();
+    record.lock().unwrap();
+    // It has no config, so it sends nothing.
+    command(&home).args(["outbox", "drain"]).output().unwrap();
+    assert!(!left.exists(), "the dead record stayed");
+    assert!(held.exists(), "a held record was removed");
+}

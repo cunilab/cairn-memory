@@ -288,6 +288,23 @@ pub(crate) fn register_process() -> Option<Running> {
     Some(Running { path, _lock })
 }
 
+/// Removes the records killed processes left. The lock is shared, so a cutover check that looks at
+/// one meanwhile still sees that nothing runs.
+pub(crate) fn forget_killed_processes() {
+    let Ok(folder) = state_root() else {
+        return;
+    };
+    for record in fs::read_dir(folder.join("running"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if File::open(record.path()).is_ok_and(|file| file.try_lock_shared().is_ok()) {
+            let _ = fs::remove_file(record.path());
+        }
+    }
+}
+
 /// A record that nothing holds was left by a killed process and proves nothing.
 fn runs_this_executable(folders: &[PathBuf], pid: u32) -> bool {
     folders.iter().any(|folder| {

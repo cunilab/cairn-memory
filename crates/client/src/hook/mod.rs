@@ -12,6 +12,7 @@ pub(crate) mod spool;
 
 pub fn drain_outbox(scheduled: bool) -> Result<(), crate::Error> {
     let _running = spool::register_process();
+    spool::forget_killed_processes();
     if scheduled {
         spool::run_scheduled()
     } else {

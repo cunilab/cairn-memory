@@ -3867,8 +3867,8 @@ fn an_import_keeps_the_queue_time_order_of_both_files_and_their_spills() {
     assert!(!queue.exists() && !closes_of(&queue).exists(), "retired");
 }
 
-/// Not built yet: captures an older release queued stay unsent unless the server already has them.
-/// Doctor has to say so in plain words.
+/// Captures an older release queued stay unsent when the server cannot show that they never
+/// arrived, as this fake one cannot. Doctor has to say so in plain words.
 #[test]
 fn doctor_says_why_captures_an_older_release_queued_stay_unsent() {
     let server = fake();

@@ -4,7 +4,7 @@ mod handover;
 mod journal;
 mod sender;
 mod transfer;
-pub(crate) use transfer::register_process;
+pub(crate) use transfer::{forget_killed_processes, register_process};
 
 pub(super) use self::journal::Kind;
 use self::journal::{Admission, Journal, Owner, Record, invalid, private_options};
