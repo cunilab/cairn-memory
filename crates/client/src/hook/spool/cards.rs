@@ -49,6 +49,9 @@ struct Marker {
     /// Why it is held, when a person can act on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held: Option<String>,
+    /// The last try was refused, or no try can be made: not work a drainer stays for.
+    #[serde(default)]
+    refused: bool,
 }
 
 fn markers(dir: &Path) -> Vec<(PathBuf, Marker)> {
@@ -112,6 +115,7 @@ impl Spool {
                 retry_count: 0,
                 retry_at: 0,
                 held: None,
+                refused: false,
             },
         )?;
         fault("card-marked");
@@ -137,11 +141,12 @@ impl Spool {
     }
 }
 
-/// Whether a record waits that no other config file's drainer sends.
+/// Whether a record waits that this drainer may still send and no other config file's does. A
+/// refused one stays, and the drainers later hooks start try it again.
 pub(super) fn waiting(spool: &Spool, others: &BTreeSet<String>) -> bool {
     markers(&spool.dir)
         .iter()
-        .any(|(_, marker)| !others.contains(&marker.fingerprint))
+        .any(|(_, marker)| !marker.refused && !others.contains(&marker.fingerprint))
 }
 
 pub(super) fn count(spool: &Spool) -> usize {
@@ -198,14 +203,16 @@ pub(super) fn send(spool: &Spool, client: &Client, route: &Route, only: Option<&
         if !same_person || marker.device != device && !route.replaced.contains(&marker.device) {
             // Another config file's own are sent by its drainer.
             if !others.contains(&marker.fingerprint) {
-                let reason = if same_person {
+                let (held, refused) = if same_person {
                     let reason = route.unmoved.get(&marker.device);
-                    reason.filter(|reason| *reason != NOT_YET).cloned()
+                    let refused = reason.is_some() && !route.pending.contains(&marker.device);
+                    (reason.filter(|reason| *reason != NOT_YET).cloned(), refused)
                 } else {
-                    Some("they were shown under another account's device token".to_owned())
+                    let reason = "they were shown under another account's device token";
+                    (Some(reason.to_owned()), true)
                 };
-                if reason != marker.held {
-                    marker.held = reason;
+                if (&held, refused) != (&marker.held, marker.refused) {
+                    (marker.held, marker.refused) = (held, refused);
                     let _ = replace(&path, &marker);
                 }
             }
@@ -219,6 +226,16 @@ pub(super) fn send(spool: &Spool, client: &Client, route: &Route, only: Option<&
     for ((session, _), group) in groups {
         let (settled, error) = acknowledge(spool, client, device, &session, &group);
         let held = error.as_ref().and_then(actionable);
+        // Without an error the server answered and left these receipts out.
+        let refused = error.as_ref().is_none_or(|error| {
+            matches!(
+                error,
+                Error::Status {
+                    status: 401 | 403 | 404 | 405,
+                    ..
+                }
+            )
+        });
         for (path, mut marker) in group {
             marker.receipts.retain(|id| !settled.contains(id));
             if marker.receipts.is_empty() {
@@ -227,6 +244,7 @@ pub(super) fn send(spool: &Spool, client: &Client, route: &Route, only: Option<&
                 marker.retry_count = marker.retry_count.saturating_add(1).min(MAX_RETRY_SHIFT);
                 marker.retry_at = now() + (1 << marker.retry_count);
                 marker.held = held.map(str::to_owned);
+                marker.refused = refused;
                 let _ = replace(&path, &marker);
             }
         }
@@ -249,8 +267,9 @@ fn acknowledge(
         .collect();
     // A replaced device's cards move to this one first.
     if !replaced.is_empty() {
-        let Ok(proof) = spool.proof() else {
-            return (settled, None);
+        let proof = match spool.proof() {
+            Ok(proof) => proof,
+            Err(error) => return (settled, Some(super::spool_error(error))),
         };
         for source in replaced {
             let body = json!({"session_id": session, "installation_proof": proof,

@@ -6,7 +6,7 @@ use common::{Agent, Rule, Server, Stall, command, with_stdin};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const POLL: &str = "/session/rule-cards";
@@ -757,4 +757,118 @@ fn a_refused_card_does_not_stop_the_others_or_count_as_a_capture() {
     assert_eq!(markers(agent).len(), 1);
     let report = doctor(agent);
     assert!(!report.contains("retained capture"), "{report}");
+}
+
+/// A background sender as a hook starts it, with the product's own request timeout, retrying
+/// quickly, every record due now.
+fn sender(agent: &Agent) -> Child {
+    retry_now(&agent.home.join("state"));
+    command(&agent.home)
+        .env_remove("CAIRN_TEST_RECALL_TIMEOUT_MS")
+        .env("CAIRN_TEST_OUTBOX_PAUSE_MS", "200")
+        .args(["outbox", "drain", "--scheduled"])
+        .spawn()
+        .unwrap()
+}
+
+/// Whether the sender ends by itself within `wait`. One that does not is stopped.
+fn left(mut sender: Child, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline {
+        if sender.try_wait().unwrap().is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    sender.kill().unwrap();
+    sender.wait().unwrap();
+    false
+}
+
+#[test]
+fn the_sender_stays_for_a_failure_and_leaves_when_only_refused_cards_wait() {
+    let stall = Stall::default();
+    let Some(server) = Server::start_with(stall.clone()) else {
+        return;
+    };
+    let team = common::team(&server.url, "cards-sender");
+    let agent = &team.owner;
+    begin(agent, "s1");
+    // A reply that does not arrive in time is a network failure: the sender stays for one that does.
+    let lost = rule(&server, &team, "Vetch anvil rule");
+    server.inject(fault(ACK, 503, false, 1));
+    assert!(prompt(agent, "s1", "one").contains(&lost));
+    *stall.lock().unwrap() = Some((ACK.to_owned(), Duration::from_secs(10)));
+    let mut running = sender(agent);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(running.try_wait().unwrap().is_none(), "{}", doctor(agent));
+    *stall.lock().unwrap() = None;
+    assert!(left(running, Duration::from_secs(60)), "{}", doctor(agent));
+    assert!(markers(agent).is_empty());
+
+    let id = rule(&server, &team, "Willow bellows rule");
+    server.inject(fault(ACK, 503, false, 100));
+    assert!(prompt(agent, "s1", "two").contains(&id));
+    for status in [503, 429] {
+        clear_faults(&server);
+        server.inject(fault(ACK, status, false, 100));
+        assert!(!left(sender(agent), Duration::from_secs(3)), "{status}");
+    }
+    for status in [401, 404, 405, 403] {
+        clear_faults(&server);
+        server.inject(fault(ACK, status, false, 100));
+        assert!(left(sender(agent), Duration::from_secs(20)), "{status}");
+        assert_eq!(markers(agent).len(), 1, "{status}");
+    }
+    // Nobody can act on the last refusal.
+    let report = doctor(agent);
+    assert!(!report.contains("rule card"), "{report}");
+    // A later hook starts a sender, which tries the record again.
+    clear_faults(&server);
+    retry_now(&agent.home.join("state"));
+    let mut hook = command(&agent.home);
+    hook.env("CAIRN_TEST_NO_DRAIN", "1")
+        .env_remove("CAIRN_TEST_OUTBOX_MANUAL")
+        .env("CAIRN_TEST_OUTBOX_PAUSE_MS", "200")
+        .args(["hook", "SessionEnd", "--agent", "claude"]);
+    printed(&with_stdin(&mut hook, &payload(agent, "s1", "")));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !markers(agent).is_empty() {
+        assert!(Instant::now() < deadline, "{}", doctor(agent));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(states(&server, "s1"), ["confirmed", "confirmed"]);
+    assert_eq!(pushed(&server, &id), 1);
+}
+
+#[test]
+fn the_sender_stays_for_a_hand_over_only_while_one_may_still_happen() {
+    const TAKE_OVER: &str = "/hook-writer/take-over";
+    let Some((server, team)) = start("cards-hand-over") else {
+        return;
+    };
+    let agent = &team.owner;
+    let config = agent.home.join("cairn/config.json");
+    begin(agent, "s1");
+    let id = rule(&server, &team, "Yarrow bobbin rule");
+    server.inject(fault(ACK, 503, false, 100));
+    assert!(prompt(agent, "s1", "one").contains(&id));
+    // No capture stays behind: only the card record belongs to the old token.
+    drain(agent);
+    let token = common::device_token(&team.owner_web, "owner agent again");
+    set_token(agent, &config, &server.url, &token);
+    clear_faults(&server);
+    server.inject(fault(TAKE_OVER, 503, false, 100));
+    assert!(!left(sender(agent), Duration::from_secs(3)), "not yet");
+    clear_faults(&server);
+    server.inject(fault(TAKE_OVER, 403, false, 100));
+    assert!(left(sender(agent), Duration::from_secs(20)), "refused");
+    assert_eq!(markers(agent).len(), 1);
+    clear_faults(&server);
+    set_token(agent, &config, &server.url, &team.member.token);
+    assert!(
+        left(sender(agent), Duration::from_secs(20)),
+        "another account"
+    );
+    assert_eq!(markers(agent).len(), 1);
 }

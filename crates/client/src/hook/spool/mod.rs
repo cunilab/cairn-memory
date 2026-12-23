@@ -141,6 +141,9 @@ struct Route {
     /// Why another device's work cannot move here, by device.
     #[serde(default)]
     unmoved: BTreeMap<String, String>,
+    /// Those of them that a later try may still move.
+    #[serde(default)]
+    pending: BTreeSet<String>,
     /// The server offers confirmed rule cards.
     #[serde(default)]
     rule_cards: bool,

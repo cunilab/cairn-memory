@@ -99,6 +99,7 @@ fn negotiate(spool: &Spool, client: &Client) -> Result<(Route, bool), &'static s
             observed_at: now(),
             replaced: Vec::new(),
             unmoved: Default::default(),
+            pending: Default::default(),
             rule_cards: reply["rule_cards"] == true,
         },
         Ok(_) => return Err("ordered origin or protocol is unverified"),
@@ -132,6 +133,7 @@ fn negotiate(spool: &Spool, client: &Client) -> Result<(Route, bool), &'static s
                     observed_at: now(),
                     replaced: Vec::new(),
                     unmoved: Default::default(),
+                    pending: Default::default(),
                     rule_cards: false,
                 },
                 false,
@@ -191,6 +193,7 @@ pub(super) fn pass(spool: &Spool) -> io::Result<()> {
     };
     route.replaced.clone_from(&handover.replaced);
     route.unmoved = handover.unmoved;
+    route.pending.clone_from(&handover.pending);
     if ready {
         (ready, blocker) =
             transfer::import(spool, &route, &handover.pending).unwrap_or_else(|error| {
