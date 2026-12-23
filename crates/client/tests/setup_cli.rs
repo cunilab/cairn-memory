@@ -438,3 +438,24 @@ fn a_machine_with_no_agent_says_so() {
     assert!(out.contains("No supported agent found"), "{out}");
     assert!(out.contains("--agent <name>"), "{out}");
 }
+
+#[test]
+fn doctor_asks_for_setup_only_where_the_agent_cli_is_found() {
+    let home = Home::new("doctor", &[]).configured();
+    for folder in [".grok", ".claude", ".codex"] {
+        fs::create_dir_all(home.dir.join(folder)).unwrap();
+    }
+    let report = |home: &Home| text(&home.run(&["doctor"]));
+    let out = report(&home);
+    assert!(!out.contains("has no Cairn"), "{out}");
+    home.cli("grok", b"#!/bin/sh\n");
+    let out = report(&home);
+    assert!(out.contains("grok has no Cairn MCP entry"), "{out}");
+    assert!(!out.contains("claude has no"), "{out}");
+    // Set up, then the CLI is gone: what is installed is still checked.
+    home.ok(&["setup", "--agent", "grok"]);
+    fs::remove_file(home.dir.join("bin/grok")).unwrap();
+    let out = report(&home);
+    assert!(out.contains("grok MCP entry present"), "{out}");
+}
+
