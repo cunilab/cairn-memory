@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const START: u8 = 0x1e;
 const END: u8 = 0x1f;
@@ -434,22 +434,6 @@ impl Journal {
 
     pub fn metadata_lock(&self) -> io::Result<Option<File>> {
         lock(&self.dir.join("metadata.lock"))
-    }
-
-    /// The metadata lock for recording the answer to a send, waited for within the hook's budget.
-    /// Another hook holds it for a moment to publish its capture, and an answer that is not
-    /// recorded leaves the send unconfirmed: an older server is never sent it again.
-    pub fn metadata_lock_after_send(&self) -> io::Result<Option<File>> {
-        let wait = crate::hook::budget::local(Duration::from_secs(2));
-        let deadline = Instant::now() + wait;
-        loop {
-            match self.metadata_lock()? {
-                None if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                held => return Ok(held),
-            }
-        }
     }
 
     pub fn append(&self, record: &Record) -> io::Result<()> {

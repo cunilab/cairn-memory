@@ -20,6 +20,8 @@ const ENROLL: &str = "/cairn-memory/hook-writer/enroll";
 const EVENTS: &str = "/cairn-memory/hook-events";
 const APPLY_LEGACY: &str = "/cairn-memory/hook-events/apply-legacy";
 const CACHE_SECONDS: u64 = 60;
+/// The outcome of a send that never counted: it did not leave, or was refused before any write.
+const UNSENT: &str = "unsent";
 const PROOF_REFUSED: &str = "this device token only sends from another state folder, which Cairn \
      cannot find, so nothing here is sent. Rotate token keeps the same device and does not help: \
      add a new device in the web console and run `cairn setup` with its token. New conversations \
@@ -39,10 +41,14 @@ fn request_error(error: Error) -> &'static str {
     }
 }
 
+fn request_timeout() -> Duration {
+    super::super::deadline(Duration::from_secs(2))
+}
+
 fn client(spool: &Spool, agent: &str) -> Client {
     Client::identified(
         spool.config.clone(),
-        super::super::deadline(Duration::from_secs(2)),
+        request_timeout(),
         agent,
         ClientKind::Hook,
     )
@@ -809,8 +815,15 @@ fn drain(
                     if stored.sequence != ticket.sequence || stored.entry != ticket.entry {
                         return Err(invalid());
                     }
-                    finish(journal, &mut state, admission, &ticket, outcome)?;
-                    continue;
+                    if outcome["result"] == UNSENT {
+                        // The send never counted, so it may be made again.
+                        state.pending[0].attempted = false;
+                        journal.save(&state)?;
+                        journal.sync_ticket(&state.pending[0])?;
+                    } else {
+                        finish(journal, &mut state, admission, &ticket, outcome)?;
+                        continue;
+                    }
                 }
             } else {
                 journal.sync_ticket(&ticket)?;
@@ -1357,6 +1370,11 @@ fn drain(
                     false,
                 );
             }
+            // An answer that does not come leaves the send unconfirmed: a hook sends only what it
+            // can wait for, and leaves the rest to the drainer.
+            if hook && !super::super::budget::fits(request_timeout()) {
+                return Ok(());
+            }
             let path = if admission.kind == Kind::Capture {
                 super::super::OBSERVE
             } else {
@@ -1380,90 +1398,85 @@ fn drain(
             journal.save(&state)?;
             drop(meta);
             let (reply, code, unsent) = client.post_with_code(path, &body);
-            let Some(_meta) = journal.metadata_lock_after_send()? else {
-                return Ok(());
-            };
-            state = journal.checkpoint()?;
-            match reply {
+            // Nothing was sent, or every release refuses a bad credential before it writes.
+            let uncounted = unsent || matches!(reply, Err(Error::Status { status: 401, .. }));
+            let settled = match &reply {
                 Ok(answer)
                     if path == super::super::SESSION_END
                         && matches!(answer["status"].as_str(), Some("queued" | "empty")) =>
                 {
-                    finish(
-                        journal,
-                        &mut state,
-                        admission,
-                        &ticket,
-                        json!({"result":"closed"}),
-                    )?;
+                    Some("closed")
                 }
                 Ok(answer)
                     if answer["event_id"] == admission.body["event_id"]
-                        && answer["accepted"] == true
-                        && answer["duplicate"].is_boolean() =>
+                        && answer["accepted"] == true =>
                 {
-                    let result = if answer["duplicate"] == true {
-                        "duplicate"
-                    } else {
-                        "captured"
-                    };
-                    finish(
-                        journal,
-                        &mut state,
-                        admission,
-                        &ticket,
-                        json!({"result":result}),
-                    )?;
-                    spool.clear_health(health);
+                    answer["duplicate"]
+                        .as_bool()
+                        .map(|seen| if seen { "duplicate" } else { "captured" })
                 }
-                Err(Error::Status { status: 401, .. })
-                    if code.as_deref() == Some("ordered_writer_required") =>
-                {
-                    state.pending[0].attempted = false;
-                    if let Ok((refreshed, true)) = negotiate(spool, client) {
-                        replace(
-                            &spool.dir.join("owners").join(&spool.fingerprint),
-                            &refreshed,
-                        )?;
-                        return hold(
-                            journal,
-                            &mut state,
-                            "legacy writer is fenced; ordered binding required",
-                            false,
-                        );
-                    }
-                    return hold(
-                        journal,
-                        &mut state,
-                        "legacy fence evidence needs authenticated refresh",
-                        true,
-                    );
-                }
-                response => {
-                    // Nothing was sent, or every release refuses a bad credential before it
-                    // writes: the same dispatch may be made again. Anything else may have landed.
-                    let reason = match response {
-                        Err(error) => {
-                            spool.failure(&error);
-                            match error {
-                                _ if unsent => Some("the server cannot be reached"),
-                                Error::Status { status: 401, .. } => Some(request_error(error)),
-                                _ => None,
-                            }
-                        }
-                        Ok(_) => None,
-                    };
-                    if reason.is_some() {
-                        state.pending[0].attempted = false;
-                    }
-                    return hold(
-                        journal,
-                        &mut state,
-                        reason.unwrap_or("legacy attempt outcome is uncertain"),
-                        true,
-                    );
-                }
+                _ => None,
+            };
+            // What the answer says goes into the ticket before the lock is asked for, which another
+            // hook of this session may hold: whoever comes next then acts on it.
+            if let Some(result) = settled.or(uncounted.then_some(UNSENT)) {
+                let mut answered = ticket.clone();
+                answered.outcome = Some(json!({"result":result}));
+                journal.sync_ticket(&answered)?;
             }
+            if let Some(result) = settled {
+                spool.clear_health(health);
+                let Some(_meta) = journal.metadata_lock()? else {
+                    return Ok(());
+                };
+                state = journal.checkpoint()?;
+                finish(
+                    journal,
+                    &mut state,
+                    admission,
+                    &ticket,
+                    json!({"result":result}),
+                )?;
+                continue;
+            }
+            let Some(_meta) = journal.metadata_lock()? else {
+                return Ok(());
+            };
+            state = journal.checkpoint()?;
+            if uncounted {
+                state.pending[0].attempted = false;
+            }
+            if matches!(reply, Err(Error::Status { status: 401, .. }))
+                && code.as_deref() == Some("ordered_writer_required")
+            {
+                if let Ok((refreshed, true)) = negotiate(spool, client) {
+                    replace(
+                        &spool.dir.join("owners").join(&spool.fingerprint),
+                        &refreshed,
+                    )?;
+                    return hold(
+                        journal,
+                        &mut state,
+                        "legacy writer is fenced; ordered binding required",
+                        false,
+                    );
+                }
+                return hold(
+                    journal,
+                    &mut state,
+                    "legacy fence evidence needs authenticated refresh",
+                    true,
+                );
+            }
+            if let Err(error) = &reply {
+                spool.failure(error);
+            }
+            let reason = match reply {
+                _ if unsent => "the server cannot be reached",
+                Err(error) if uncounted => request_error(error),
+                _ => "legacy attempt outcome is uncertain",
+            };
+            return hold(journal, &mut state, reason, true);
         }
     }
     Ok(())

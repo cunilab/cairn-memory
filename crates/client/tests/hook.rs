@@ -527,6 +527,8 @@ fn grok_hooks_capture_native_payloads_and_deliver_one_deferred_brief() {
     invoke("PreCompact", json!({}));
     assert_eq!(fake.to("checkpoint").len(), 1);
     invoke("SessionEnd", json!({}));
+    // An end hook cannot wait for an old server's answer: the drainer sends the close.
+    env.drain();
     assert!(!fake.to("end").is_empty());
 }
 
@@ -1709,6 +1711,7 @@ fn first_prompt_injects_brief_and_session_end_cleans_up() {
     // A prompt but no work: SessionEnd closes the session without nudge fields (reminder stats
     // count worked sessions only) and retains only the conversation marker.
     env.run("SessionEnd", &env.payload("s1", json!({})));
+    env.drain();
     assert_eq!(server.to("end").len(), 1);
     assert_eq!(server.to("end")[0].body, json!({"session_id": "s1"}));
 
@@ -4113,50 +4116,83 @@ fn concurrent_hooks_keep_every_id() {
     assert_eq!(server.observed().len(), 8);
 }
 
-/// The answer to a send arrives while another hook holds the session's metadata lock: it is still
-/// recorded. Unrecorded, that capture counts as unconfirmed for good on an older server, and the
-/// session's later captures wait behind it.
+/// Takes the metadata lock of the one session this fixture saved, as another hook does while it
+/// publishes its own capture.
+fn lock_the_session(home: &Path) -> std::fs::File {
+    let lock = std::fs::read_dir(home.join("state/cairn/spool"))
+        .unwrap()
+        .flatten()
+        .flat_map(|origin| std::fs::read_dir(origin.path().join("sessions")))
+        .flatten()
+        .flatten()
+        .map(|session| session.path().join("metadata.lock"))
+        .next()
+        .unwrap();
+    let held = std::fs::File::options().write(true).open(lock).unwrap();
+    held.lock().unwrap();
+    held
+}
+
+/// The answer to a send arrives while another hook holds the session's metadata lock, and holds it
+/// past the end of the hook that sent: the answer is kept all the same. A send that never counted
+/// is made again, an accepted one is not, and what waits behind it follows.
 #[test]
 fn an_answer_that_arrives_under_a_held_lock_is_still_recorded() {
-    let home = Arc::new(std::sync::OnceLock::<PathBuf>::new());
-    let held_in = home.clone();
-    let server = fake_with(move |_, request| {
-        if request.path.ends_with("/observe") && request.body["content"] == "first prompt" {
-            let spool = held_in.get().unwrap().join("state/cairn/spool");
-            let lock = std::fs::read_dir(spool)
-                .unwrap()
-                .flatten()
-                .flat_map(|origin| std::fs::read_dir(origin.path().join("sessions")))
-                .flatten()
-                .flatten()
-                .map(|session| session.path().join("metadata.lock"))
-                .next()
-                .unwrap();
-            let held = std::fs::File::options().write(true).open(lock).unwrap();
-            held.lock().unwrap();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(300));
-                drop(held);
-            });
-        }
-        default_reply(request)
-    });
-    let env = Env::new("hook-held-answer", &server.url);
-    home.set(env.home.clone()).unwrap();
-    env.prompt("s1", "first prompt");
-    env.prompt("s1", "second prompt");
-    env.drain();
-    let sent: Vec<String> = server
-        .observed()
-        .iter()
-        .map(|body| body["content"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        sent,
-        ["first prompt", "second prompt"],
-        "{}",
-        doctor_outbox_line(&env)
+    for (status, expected) in [
+        (200, vec!["first prompt", "second prompt"]),
+        (401, vec!["first prompt", "first prompt", "second prompt"]),
+    ] {
+        let home = Arc::new(std::sync::OnceLock::<PathBuf>::new());
+        let held_in = home.clone();
+        let (held, lock) = mpsc::channel();
+        let first = AtomicBool::new(true);
+        let server = fake_with(move |_, request| {
+            if request.path.ends_with("/observe") && first.swap(false, Ordering::SeqCst) {
+                held.send(lock_the_session(held_in.get().unwrap())).unwrap();
+                if status != 200 {
+                    return (status, json!({"error": "unauthorized"}).to_string());
+                }
+            }
+            default_reply(request)
+        });
+        let env = Env::new(&format!("hook-held-answer-{status}"), &server.url);
+        home.set(env.home.clone()).unwrap();
+        env.prompt("s1", "first prompt");
+        env.prompt("s1", "second prompt");
+        drop(lock.recv_timeout(Duration::from_secs(30)).unwrap());
+        env.drain();
+        common::expire_backoff(&env.home, "s1");
+        env.drain();
+        let sent: Vec<String> = server
+            .observed()
+            .iter()
+            .map(|body| body["content"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(sent, expected, "{status}: {}", doctor_outbox_line(&env));
+        let line = doctor_outbox_line(&env);
+        assert!(line.starts_with("ok"), "{status}: {line}");
+    }
+}
+
+/// On a server without ordered delivery an answer that does not come leaves the send unconfirmed,
+/// so a hook sends only when it can wait for the whole request. An end hook never can.
+#[test]
+fn a_hook_leaves_a_send_it_cannot_wait_for_to_the_drainer() {
+    let server = fake();
+    let env = Env::new("hook-no-time", &server.url);
+    env.edit("s1", "src/a.rs", "one");
+    let before = server.observed().len();
+    assert!(
+        env.run("SessionEnd", &env.payload("s1", json!({})))
+            .status
+            .success()
     );
+    assert_eq!(
+        (server.observed().len(), server.to("end").len()),
+        (before, 0)
+    );
+    env.drain();
+    assert_eq!(server.to("end").len(), 1);
 }
 
 // ---- review findings -----------------------------------------------------------------------
@@ -4243,8 +4279,8 @@ fn shell_hooks_with_slow_git_and_a_slow_server_leave_a_margin_at_both_limits() {
 #[test]
 fn slow_session_end_fits_the_three_second_hosts_and_replays_the_close() {
     let mut overruns = Vec::new();
-    // The end hook sends the files the session changed before it sends the close, so the server's
-    // delay decides what happens: one reply always beats the hook's timeout, the other never does.
+    // The files the session changed go out before the close, so the server's delay decides what
+    // happens: one reply always beats the drainer's timeout, the other never does.
     for (agent, delay, arrives) in ["claude", "codex", "grok"]
         .into_iter()
         .flat_map(|agent| [(agent, 200, true), (agent, 5_000, false)])
@@ -4289,6 +4325,10 @@ fn slow_session_end_fits_the_three_second_hosts_and_replays_the_close() {
             continue;
         }
         assert!(!env.outbox().exists());
+        // On an old server the end hook cannot wait long enough for an answer: the drainer sends,
+        // and here meets the same slow server.
+        assert_eq!(server.to("end").len(), 1);
+        env.drain();
         slow.store(false, Ordering::Relaxed);
         env.drain();
         common::expire_backoff(&env.home, "slow-end");
