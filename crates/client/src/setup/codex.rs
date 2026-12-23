@@ -1,4 +1,4 @@
-//! Codex: hook commands in `hooks.json`; the MCP entry goes through `codex mcp add/remove`.
+//! Codex: hook commands in `hooks.json`; the MCP entry goes through `codex mcp add/remove`, and\n//! comes out of `config.toml` directly when the CLI is gone.
 
 use super::{
     After, Ctx, MARKER, Plan, R, add_args, hooks_text, instruction_file, native, owned, read, which,
@@ -23,13 +23,14 @@ pub(super) fn plan(ctx: &Ctx) -> R<Plan> {
         .unwrap_or_else(|| ctx.home.join(".codex"));
     let path = folder.join("hooks.json");
     let text = hooks_text(&path, ctx, &EVENTS)?;
-    let files = vec![
+    let mut files = vec![
         (path, text),
         instruction_file(folder.join("AGENTS.md"), ctx.remove)?,
     ];
     if ctx.remove && which("codex").is_none() {
-        // The CLI is gone: the hook file is still cleaned, its MCP entry is not ours to reach.
-        eprintln!("cairn: note: the codex CLI is not installed; its MCP entry was not removed");
+        let config = folder.join("config.toml");
+        let without = without_entry(&config)?;
+        files.push((config, without));
         return Ok(Plan {
             files,
             native: None,
@@ -81,6 +82,44 @@ pub(super) fn plan(ctx: &Ctx) -> R<Plan> {
         native: command,
         after,
     })
+}
+
+/// `config.toml` without Cairn's MCP entry. An entry that is not Cairn's is refused, as elsewhere.
+fn without_entry(path: &Path) -> R<String> {
+    let text = read(path)?;
+    let mut config = text
+        .parse::<DocumentMut>()
+        .map_err(|_| "cannot parse Codex config.toml")?;
+    let Some(servers) = config
+        .get_mut("mcp_servers")
+        .and_then(Item::as_table_like_mut)
+    else {
+        return Ok(text);
+    };
+    let Some(server) = servers.get("cairn") else {
+        return Ok(text);
+    };
+    if server
+        .get("env")
+        .and_then(|env| env.get(MARKER))
+        .and_then(Item::as_str)
+        != Some("1")
+    {
+        return Err(super::UNMARKED.into());
+    }
+    // Comments above its header are the user's, and `remove` would take them along.
+    let above = server
+        .as_table()
+        .and_then(|table| table.decor().prefix())
+        .and_then(|prefix| prefix.as_str())
+        .filter(|prefix| prefix.contains('#'))
+        .map(str::to_owned);
+    servers.remove("cairn");
+    if let Some(above) = above {
+        let trailing = format!("{above}{}", config.trailing().as_str().unwrap_or_default());
+        config.set_trailing(trailing);
+    }
+    Ok(config.to_string())
 }
 
 fn approve_tools(path: &Path) -> R<String> {

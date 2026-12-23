@@ -399,6 +399,29 @@ fn a_terminal_that_cannot_hide_input_still_asks_for_the_token() {
 }
 
 #[test]
+fn unticking_codex_without_its_command_removes_cairn_from_it() {
+    let home = Home::new("codex-unticked", &["codex"]).configured();
+    home.ok(&["setup", "--agent", "codex"]);
+    fs::remove_file(home.dir.join("bin/codex")).unwrap();
+    // Codex is the only agent that can be ticked, so the list starts on it.
+    let mut terminal = Terminal::start(&home, &["setup", "--agent", "--all"], 100);
+    terminal.keys(&[SPACE, ENTER]);
+    terminal.see("[y/N]");
+    terminal.line("y");
+    let (status, out) = terminal.finish();
+    assert!(status.success(), "{out}");
+    assert!(out.contains("set up; no codex on PATH"), "{out}");
+    assert!(!out.contains("not removed"), "{out}");
+    assert!(!home.dir.join(".codex/config.toml").exists(), "{out}");
+    // With another agent to list, Codex now shows as not there at all.
+    home.cli("grok", b"#!/bin/sh\n");
+    let mut again = Terminal::start(&home, &["setup", "--agent", "--all"], 100);
+    again.key(ESC);
+    let (_, out) = again.finish();
+    assert!(out.contains("not found: no codex on PATH"), "{out}");
+}
+
+#[test]
 fn guided_setup_asks_for_url_and_token_and_saves_them_with_the_choice() {
     let home = Home::new("guided", &["grok"]);
     let before = home.snapshot();

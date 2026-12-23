@@ -320,6 +320,74 @@ fn doctor_asks_for_setup_only_where_the_agent_cli_is_found() {
     assert!(out.contains("grok MCP entry present"), "{out}");
 }
 
+/// Codex set up, then its command uninstalled; `config.toml` replaced with `config`.
+fn codex_without_its_command(name: &str, config: &str) -> Home {
+    let home = Home::new(name, &["codex"]).configured();
+    home.ok(&["setup", "--agent", "codex"]);
+    fs::remove_file(home.dir.join("bin/codex")).unwrap();
+    fs::write(home.dir.join(".codex/config.toml"), config).unwrap();
+    home
+}
+
+const CODEX_ENTRY: &str = r#"[mcp_servers.cairn]
+command = "/old/cairn"
+args = ["mcp"]
+default_tools_approval_mode = "approve"
+
+[mcp_servers.cairn.env]
+CAIRN_SETUP_MANAGED = "1"
+"#;
+
+#[test]
+fn removing_codex_without_its_command_takes_out_only_cairns_entry() {
+    let kept = [
+        "# my settings",
+        "model = \"x\"",
+        "# model = \"old\"",
+        "# above the cairn entry",
+        "# another server",
+        "[mcp_servers.other]",
+        "command = \"other\" # stays",
+    ];
+    let config = format!(
+        "{}\n{}\n{}\n\n{}\n{CODEX_ENTRY}\n{}\n{}\n{}\n",
+        kept[0], kept[1], kept[2], kept[3], kept[4], kept[5], kept[6]
+    );
+    let home = codex_without_its_command("codex-gone", &config);
+    let out = home.ok(&["setup", "--agent", "codex", "--remove"]);
+    assert!(!out.contains("not removed"), "{out}");
+    assert!(!home.installed("codex"), "{out}");
+    let after = fs::read_to_string(home.dir.join(".codex/config.toml")).unwrap();
+    assert!(!after.contains("mcp_servers.cairn"), "{after}");
+    assert!(!after.contains("CAIRN_SETUP_MANAGED"), "{after}");
+    for line in kept {
+        assert!(after.contains(line), "{line:?} is gone:\n{after}");
+    }
+
+    // Nothing but Cairn's entry: the file goes, as after `codex mcp remove`.
+    let only = codex_without_its_command("codex-gone-only", CODEX_ENTRY);
+    only.ok(&["setup", "--agent", "codex", "--remove"]);
+    assert!(!only.dir.join(".codex/config.toml").exists());
+}
+
+#[test]
+fn removing_codex_without_its_command_leaves_an_entry_that_is_not_cairns() {
+    let mine = "[mcp_servers.cairn]\ncommand = \"mine\"\n";
+    let home = codex_without_its_command("codex-gone-mine", mine);
+    // Setup also records the hook paths under the state folder; only Codex's files matter here.
+    let codex_files = || {
+        let mut files = home.snapshot();
+        files.retain(|(path, _)| path.starts_with(home.dir.join(".codex")));
+        files
+    };
+    let before = codex_files();
+    home.fails(
+        &["setup", "--agent", "codex", "--remove"],
+        "an unmarked cairn MCP entry exists",
+    );
+    assert_eq!(codex_files(), before);
+}
+
 const COMMANDS: [&str; 15] = [
     "setup", "init", "import", "fixes", "doctor", "mcp", "outbox", "hook", "update", "version",
     "search", "get", "save", "feedback", "forget",
