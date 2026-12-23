@@ -153,7 +153,9 @@ pub async fn discover(
     Ok(Json(json!({
         "version": 1, "max_entries": MAX_ENTRIES, "max_bytes": MAX_BYTES,
         "origin": state.public_url(&headers), "person_id": caller.person, "device_id": caller.device,
-        "installation_epoch": enrollment, "session_claim": claim
+        "installation_epoch": enrollment, "session_claim": claim,
+        // The confirmed rule card routes, `session/rule-cards` and its `ack`.
+        "rule_cards": true
     })))
 }
 

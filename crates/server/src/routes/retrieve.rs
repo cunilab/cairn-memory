@@ -527,6 +527,7 @@ pub async fn brief(
 
     if session_id.is_some() {
         reply["new_rules"] = json!(true);
+        reply["rule_cards"] = json!(true);
     }
     let client = super::instructions::client_info(&headers);
     let kind = client.as_ref().and_then(|info| info.kind);

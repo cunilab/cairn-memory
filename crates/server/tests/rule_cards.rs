@@ -964,3 +964,16 @@ async fn a_cancelled_card_holds_one_cap_slot_for_seven_days() {
     assert!(!env.cap_reached("s1").await);
     env.app.finish().await;
 }
+
+#[tokio::test]
+async fn discovery_and_the_brief_advertise_rule_cards() {
+    let Some(env) = env().await else { return };
+    let discovery = env
+        .app
+        .post("hook-writer/discover", json!({}), &env.token)
+        .await;
+    assert_eq!(discovery["rule_cards"], true, "{discovery}");
+    let brief = env.brief("s1", json!({})).await;
+    assert_eq!(brief["rule_cards"], true, "{brief}");
+    env.app.finish().await;
+}
