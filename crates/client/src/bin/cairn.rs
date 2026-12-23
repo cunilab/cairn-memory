@@ -7,7 +7,7 @@ use cairn_client::{
 };
 use serde_json::{Map, Value, json};
 use std::env;
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead, IsTerminal, Read};
 use std::path::PathBuf;
 use std::process;
 
@@ -293,31 +293,80 @@ fn token_input(interactive: bool, hide: impl FnOnce() -> bool) -> TokenInput {
 /// echo on a unix terminal. Elsewhere (or without `stty`) it is typed visibly, with a warning.
 fn read_token() -> Result<String, Error> {
     let stdin = io::stdin();
-    let mode = token_input(stdin.is_terminal(), || set_echo(false));
+    let mut shown = None;
+    let mode = token_input(stdin.is_terminal(), || {
+        shown = hide_input();
+        shown.is_some()
+    });
     match mode {
         TokenInput::Piped => {}
         TokenInput::Hidden => eprint!("Device token (input hidden): "),
-        TokenInput::Visible => eprintln!(
-            "cairn: warning: token input is visible on this terminal; piping it on stdin is recommended"
-        ),
+        TokenInput::Visible => {
+            eprintln!(
+                "cairn: warning: token input is visible on this terminal; piping it on stdin is recommended"
+            );
+            eprint!("Device token: ");
+        }
+    }
+    let failed = |error: io::Error| Error::Input(format!("cannot read the device token: {error}"));
+    if let Some(shown) = shown {
+        let typed = read_hidden(stdin.lock());
+        stty(&[&shown]);
+        eprintln!();
+        return typed.map_err(failed)?.ok_or_else(|| {
+            Error::Input("cancelled at the token prompt; nothing was saved".to_owned())
+        });
     }
     let mut line = String::new();
-    let read = stdin.lock().read_line(&mut line);
-    if mode == TokenInput::Hidden {
-        set_echo(true);
-        eprintln!();
-    }
-    read.map_err(|error| Error::Input(format!("cannot read the device token: {error}")))?;
+    stdin.lock().read_line(&mut line).map_err(failed)?;
     Ok(line)
 }
 
+/// One line typed with echo off, or `None` when it was cancelled: Ctrl-C, end of input, or any
+/// other control character, which would otherwise be saved as part of the token.
+fn read_hidden(input: impl BufRead) -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    // Byte by byte: Ctrl-C ends the terminal's line without a newline to wait for.
+    for byte in input.bytes() {
+        match byte? {
+            b'\n' => {
+                let token = String::from_utf8(line).ok();
+                return Ok(token
+                    .map(|token| token.trim().to_owned())
+                    .filter(|token| !token.chars().any(char::is_control)));
+            }
+            3 => break,
+            byte => line.push(byte),
+        }
+    }
+    Ok(None)
+}
+
+/// Turns echo off and returns what `stty -g` printed before, to put back exactly.
+fn hide_input() -> Option<String> {
+    let shown = stty(&["-g"])?;
+    // `-isig`: Ctrl-C, Ctrl-Z and Ctrl-\\ arrive as characters instead of ending or stopping the
+    // program with echo off. `eol ^C`: Ctrl-C ends the line, so the read returns.
+    if stty(&["-echo", "-isig", "eol", "^C"]).is_none() {
+        stty(&[&shown]);
+        return None;
+    }
+    Some(shown)
+}
+
 /// shortcut: `stty` is unix only and may be missing; the caller falls back to visible input.
-fn set_echo(on: bool) -> bool {
-    cfg!(unix)
-        && process::Command::new("stty")
-            .arg(if on { "echo" } else { "-echo" })
-            .status()
-            .is_ok_and(|status| status.success())
+fn stty(args: &[&str]) -> Option<String> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let output = process::Command::new("stty")
+        .args(args)
+        // `output` would give it no terminal to work on.
+        .stdin(process::Stdio::inherit())
+        .output()
+        .ok()?;
+    let printed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    output.status.success().then_some(printed)
 }
 
 fn doctor_command() -> Result<(), Error> {

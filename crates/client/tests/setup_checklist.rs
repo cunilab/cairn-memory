@@ -40,6 +40,20 @@ fn modes(fd: &OwnedFd) -> [libc::tcflag_t; 3] {
     ]
 }
 
+/// The pty's far end, so a plain `sh` can be the one that owns it, as on a real terminal.
+fn own_the_terminal(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    };
+}
+
 struct Terminal {
     child: Child,
     master: File,
@@ -52,6 +66,10 @@ struct Terminal {
 
 impl Terminal {
     fn start(home: &Home, args: &[&str], columns: u16) -> Self {
+        Self::spawn(home.command(args), columns)
+    }
+
+    fn spawn(mut command: std::process::Command, columns: u16) -> Self {
         let (mut master, mut slave) = (0, 0);
         let mut size = libc::winsize {
             ws_row: 40,
@@ -76,8 +94,7 @@ impl Terminal {
         let slave = unsafe { OwnedFd::from_raw_fd(slave) };
         let before = modes(&slave);
         let stdio = || Stdio::from(slave.try_clone().unwrap());
-        let child = home
-            .command(args)
+        let child = command
             .stdin(stdio())
             .stdout(stdio())
             .stderr(stdio())
@@ -280,6 +297,105 @@ fn a_narrow_window_keeps_one_line_for_each_row() {
     {
         assert!(line.chars().count() <= 19, "{line:?}");
     }
+}
+
+/// What a plain `sh` sees: `stty -a`, the command, its exit status, `stty -a` again. It has job
+/// control, so the keys that signal reach the command; `trap` keeps the shell going after it, as
+/// an interactive one does.
+const SHELL: &str = r#"trap : INT; echo __before__; stty -a; echo __run__; "$0" "$@"
+echo "__status=$?"; echo __after__; stty -a; echo __done__
+while read -r line; do [ "$line" = go ] && break; done"#;
+
+/// Sends `keys` at the token prompt and returns the exit status and everything on the screen.
+fn at_token_prompt(home: &Home, args: &[&str], keys: &str) -> (i32, String) {
+    let cairn = home.command(args);
+    // dash does not put the terminal back itself, as zsh and bash would.
+    let shell = ["/bin/dash", "/bin/sh"]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .unwrap();
+    let mut command = std::process::Command::new(shell);
+    command
+        .args(["-mc", SHELL])
+        .arg(cairn.get_program())
+        .args(cairn.get_args())
+        .current_dir(&home.dir);
+    for (name, value) in cairn.get_envs() {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    own_the_terminal(&mut command);
+    let mut terminal = Terminal::spawn(command, 100);
+    terminal.see("(input hidden): ");
+    terminal.master.write_all(keys.as_bytes()).unwrap();
+    terminal.see("__done__");
+    let out = terminal.text();
+    terminal.line("go");
+    let part = |from: &str, to: &str| {
+        let rest = out.split_once(from).unwrap().1;
+        // `pendin` is the kernel noting input it still has to show, not a mode anyone set.
+        let part = rest.split_once(to).unwrap().0;
+        part.replace("-pendin", "").replace("pendin", "")
+    };
+    assert_eq!(
+        part("__before__\n", "__run__"),
+        part("__after__\n", "__done__"),
+        "terminal left changed:\n{out}"
+    );
+    let status = out.split_once("__status=").unwrap().1;
+    (status.lines().next().unwrap().parse().unwrap(), out)
+}
+
+#[test]
+fn the_hidden_token_prompt_can_be_cancelled() {
+    for (name, keys) in [
+        ("ctrl-c", "\x03"),
+        ("ctrl-c-typed", "abc\x03"),
+        ("ctrl-z", "\x1a\r"),
+        ("ctrl-backslash", "\x1c\r"),
+        ("arrow", "\x1b[A\r"),
+        ("end-of-input", "\x04"),
+    ] {
+        let home = Home::new(&format!("prompt-{name}"), &["grok"]);
+        let (status, out) = at_token_prompt(&home, &["setup", URL], keys);
+        assert_ne!(status, 0, "{name}: {out}");
+        assert_eq!(home.saved(), None, "{name}: {out}");
+        assert!(!home.installed("grok"), "{name}: {out}");
+    }
+    // The guided run stops before the list, with the URL still to be saved.
+    let home = Home::new("prompt-guided", &["grok"]);
+    home.write_config(json!({"url": URL}));
+    let (status, out) = at_token_prompt(&home, &["setup"], "\x03");
+    assert!(status != 0 && !out.contains(TITLE), "{out}");
+    assert_eq!(home.saved(), Some(json!({"url": URL})), "{out}");
+}
+
+#[test]
+fn a_pasted_token_is_saved_and_not_shown() {
+    let home = Home::new("prompt-paste", &[]);
+    let (status, out) = at_token_prompt(&home, &["setup", URL], &format!("{TOKEN}\r"));
+    assert_eq!(status, 0, "{out}");
+    assert_eq!(home.saved(), Some(json!({"url": URL, "token": TOKEN})));
+    assert!(!out.contains(TOKEN), "echoed:\n{out}");
+}
+
+#[test]
+fn a_terminal_that_cannot_hide_input_still_asks_for_the_token() {
+    // No `stty`, as on Windows: what is typed shows, and the prompt names it.
+    let home = Home::new("prompt-visible", &[]);
+    fs::remove_file(home.dir.join("bin/stty")).unwrap();
+    let mut terminal = Terminal::start(&home, &["setup", URL], 100);
+    terminal.see("Device token: ");
+    terminal.line("visible-value");
+    let (status, out) = terminal.finish();
+    assert!(status.success(), "{out}");
+    assert!(out.contains("token input is visible"), "{out}");
+    assert_eq!(
+        home.saved(),
+        Some(json!({"url": URL, "token": "visible-value"}))
+    );
 }
 
 #[test]

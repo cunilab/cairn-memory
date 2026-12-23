@@ -387,8 +387,10 @@ fn option_help_describes_that_option() {
         assert_eq!(home.ok(&["help", command, option]), page);
     }
     let token = home.ok(&["setup", "--token", "--help"]);
+    let token_text = token.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        token.contains("shell history") && token.contains("hidden"),
+        token_text.contains("shell history")
+            && token_text.contains("hidden input on macOS and Linux"),
         "{token}"
     );
     // The value given to a flag does not change which page is shown, and is not printed.

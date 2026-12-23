@@ -65,7 +65,7 @@ const PAGES: &[Page] = &[
                 about: "Save the device token. It needs a saved server URL, or --url. A token typed \
                         here stays in your shell history and shows in the process list while the \
                         command runs. To keep it out, leave --token off and run \
-                        `cairn setup <server-url>`, which asks for it with hidden input.",
+                        `cairn setup <server-url>`, which asks for it, with hidden input on macOS and Linux.",
                 examples: &[
                     "cairn setup --token <token>",
                     "cairn setup https://cairn.example.com",

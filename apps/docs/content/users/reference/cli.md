@@ -64,16 +64,16 @@ Each command has a help page with examples, and so does each of its options. `-h
 
 | Command | What it does |
 | --- | --- |
-| `cairn setup` | Asks for the server URL and device token if they are not saved (the token is hidden), then shows the agent checklist. Leaving the checklist saves nothing. |
+| `cairn setup` | Asks for the server URL and device token if they are not saved (the token is hidden on macOS and Linux), then shows the agent checklist. Leaving the checklist saves nothing. |
 | `cairn setup --agent --all` | Shows the agent checklist, then applies it. |
 | `cairn setup --agent <name>` | Sets up one agent with the saved server and token. |
 | `cairn setup --url <url>` | Saves the server URL only. A saved token stays, and without one it stays empty. Both cases print a warning. |
 | `cairn setup --token <token>` | Saves the device token only. It needs a saved URL, or `--url`. |
-| `cairn setup <url>` | Saves the URL and reads the token from a hidden prompt, or from standard input. |
+| `cairn setup <url>` | Saves the URL and reads the token from a prompt (hidden on macOS and Linux), or from standard input. |
 
 `--url` and `--token` can be combined with `--agent`: setup saves first, then sets up the agent. Flags work in any order. `--remove`, `--gateway` (Hermes) and `--keep-native-memory` (Claude Code) apply to one agent. `cairn setup <url> --agent claude` turns the Claude Code memory guard back on unless you pass `--keep-native-memory`; the other forms keep your earlier choice.
 
-A token given with `--token` stays in your shell history and shows in the process list while the command runs. To keep it out, use `cairn setup <url>` and type it at the prompt.
+A token given with `--token` stays in your shell history and shows in the process list while the command runs. To keep it out, use `cairn setup <url>` and type it at the prompt. Ctrl-C there cancels, and nothing is saved.
 
 ### Agent checklist
 
