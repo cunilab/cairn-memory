@@ -126,14 +126,40 @@ fn a_hook_run_by_a_shell_ends_its_output_while_its_drainer_runs() {
     } else {
         "sh".into()
     };
-    let line = fixture
-        .hook()
+    let mut command = fixture.command(shell);
+    command.args(["-c", &posix_line(&fixture.hook())]);
+    fixture.output_ends_while_the_drainer_runs(command);
+}
+
+fn posix_line(words: &[String]) -> String {
+    words
         .iter()
         .map(|word| format!("'{}'", word.replace('\'', r#"'\''"#)))
         .collect::<Vec<_>>()
-        .join(" ");
-    let mut command = fixture.command(shell);
-    command.args(["-c", &line]);
+        .join(" ")
+}
+
+/// A caller that sends the hook's output elsewhere may keep the agent's pipe open as a handle of
+/// its own, which the hook inherits without using. `cmd` does, and so does an older `cairn update`
+/// that runs the new file's refresh.
+#[test]
+fn a_hook_with_redirected_output_leaves_its_callers_output_free() {
+    let fixture = Fixture::new("detached-redirect");
+    let hook = fixture.hook();
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        let words: Vec<_> = hook.iter().map(|word| format!("\"{word}\"")).collect();
+        let mut command = fixture.command("cmd");
+        command.raw_arg(format!("/d /s /c \"{} > NUL\"", words.join(" ")));
+        command
+    };
+    #[cfg(not(windows))]
+    let command = {
+        let mut command = fixture.command("sh");
+        command.args(["-c", &format!("{} >/dev/null", posix_line(&hook))]);
+        command
+    };
     fixture.output_ends_while_the_drainer_runs(command);
 }
 
