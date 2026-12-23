@@ -1,4 +1,5 @@
-//! Codex: hook commands in `hooks.json`; the MCP entry goes through `codex mcp add/remove`, and\n//! comes out of `config.toml` directly when the CLI is gone.
+//! Codex: hook commands in `hooks.json`; the MCP entry goes through `codex mcp add/remove`, and
+//! comes out of `config.toml` directly when the CLI is gone.
 
 use super::{
     After, Ctx, MARKER, Plan, R, add_args, hooks_text, instruction_file, native, owned, read, which,

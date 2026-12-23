@@ -40,9 +40,9 @@ const PAGES: &[Page] = &[
                 value: "",
                 about: "After --agent: choose from a checklist of every supported agent. Agents \
                         already set up and agents found start ticked. An agent that is not found \
-                        and not set up cannot be ticked. Space ticks, Enter applies, Esc or Ctrl-C changes \
-                        nothing. Unticking an agent that uses Cairn removes Cairn from it, after you \
-                        confirm.",
+                        and not set up cannot be ticked. Space ticks, Enter applies, Esc or Ctrl-C \
+                        changes nothing. Unticking an agent that uses Cairn removes Cairn from it, \
+                        after you confirm.",
                 examples: &[
                     "cairn setup --agent --all",
                     "cairn setup --agent --all --yes",
@@ -65,7 +65,8 @@ const PAGES: &[Page] = &[
                 about: "Save the device token. It needs a saved server URL, or --url. A token typed \
                         here stays in your shell history and shows in the process list while the \
                         command runs. To keep it out, leave --token off and run \
-                        `cairn setup <server-url>`, which asks for it, with hidden input on macOS and Linux.",
+                        `cairn setup <server-url>`, which asks for it, with hidden input on \
+                        macOS and Linux.",
                 examples: &[
                     "cairn setup --token <token>",
                     "cairn setup https://cairn.example.com",

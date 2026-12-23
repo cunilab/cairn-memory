@@ -138,7 +138,7 @@ impl Config {
         self.nudge && std::env::var("CAIRN_NO_NUDGE").as_deref() != Ok("1")
     }
 
-    /// Writes the file with this URL, token and reminder choice, see [`write_config`].
+    /// Writes the file with this URL, token and reminder choice, see `write_config`.
     pub fn save(&self, path: &Path) -> Result<(), Error> {
         let mut body = json!({ "url": self.url, "token": self.token });
         if !self.nudge {

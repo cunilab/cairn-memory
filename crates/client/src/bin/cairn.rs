@@ -7,7 +7,7 @@ use cairn_client::{
 };
 use serde_json::{Map, Value, json};
 use std::env;
-use std::io::{self, BufRead, IsTerminal, Read};
+use std::io::{self, BufRead, IsTerminal};
 use std::path::PathBuf;
 use std::process;
 
@@ -345,7 +345,7 @@ fn read_hidden(input: impl BufRead) -> io::Result<Option<String>> {
 /// Turns echo off and returns what `stty -g` printed before, to put back exactly.
 fn hide_input() -> Option<String> {
     let shown = stty(&["-g"])?;
-    // `-isig`: Ctrl-C, Ctrl-Z and Ctrl-\\ arrive as characters instead of ending or stopping the
+    // `-isig`: Ctrl-C, Ctrl-Z and Ctrl-\ arrive as characters instead of ending or stopping the
     // program with echo off. `eol ^C`: Ctrl-C ends the line, so the read returns.
     if stty(&["-echo", "-isig", "eol", "^C"]).is_none() {
         stty(&[&shown]);
