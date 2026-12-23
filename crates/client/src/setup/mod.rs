@@ -14,6 +14,7 @@ mod opencode;
 use crate::{Config, Error, create_private_dir, selected_config_path, write_private};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::ffi::OsStr;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -353,10 +354,22 @@ fn instruction_file(path: PathBuf, remove: bool) -> R<(PathBuf, String)> {
 
 /// The executable of a native agent CLI on `PATH`.
 fn which(name: &str) -> Option<PathBuf> {
-    let path = env::var_os("PATH")?;
-    env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|file| file.is_file())
+    // Windows runs `codex` as `codex.exe` or `codex.cmd`; a bare `codex` there is a shell script.
+    let extensions = cfg!(windows)
+        .then(|| env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned()));
+    find_program(&env::var_os("PATH")?, extensions.as_deref(), name)
+}
+
+/// The first folder of `path` that has `name`, under one of `extensions` when there are any.
+fn find_program(path: &OsStr, extensions: Option<&str>, name: &str) -> Option<PathBuf> {
+    env::split_paths(path).find_map(|dir| match extensions {
+        None => Some(dir.join(name)).filter(|file| file.is_file()),
+        Some(list) => list
+            .split(';')
+            .filter(|extension| !extension.is_empty())
+            .map(|extension| dir.join(format!("{name}{extension}")))
+            .find(|file| file.is_file()),
+    })
 }
 
 pub(crate) fn require_cli(agent: &str) -> R<PathBuf> {
@@ -699,3 +712,6 @@ pub fn retire_python(config_dir: &Path) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests;
