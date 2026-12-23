@@ -3149,3 +3149,49 @@ fn a_process_of_another_state_folder_does_not_hold_the_switch_over() {
     assert!(!report.contains("legacy hook process"), "{report}");
     assert_eq!(contents(&server, "s"), ["waiting for the switch-over"]);
 }
+
+/// One proof serves every server of a state folder, so the drainers of two servers change it one at
+/// a time: a proof the second server accepted is not replaced under it.
+#[test]
+fn a_proof_one_server_accepted_is_not_replaced_by_another_servers_drainer() {
+    let (Some(server), Some(other)) = (Server::start(), Server::start()) else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-proof-race");
+    let elsewhere = common::team(&other.url, "ordered-proof-race-other");
+    let owner = &team.owner;
+    let second = owner.home.join("second/config.json");
+    std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+    let token = common::device_token(&elsewhere.owner_web, "owner agent there");
+    set_token(owner, &second, &other.url, &token);
+    // The first server accepted the proof of another folder; the usual one has its own.
+    capture_in(owner, "moved", "moved", "from the other folder");
+    drain_in(owner, "moved");
+    std::fs::create_dir_all(owner.home.join("state/cairn")).unwrap();
+    std::fs::write(
+        owner.home.join("state/cairn/hook-installation"),
+        "\"the-usual-folders-installation-proof\"",
+    )
+    .unwrap();
+    capture(owner, "here", "for the first server");
+    capture_with(owner, &second, "there", "for the second server");
+    let (mut first, gate) = paused(owner, &["outbox", "drain"], None, "proof-replace");
+    let mut meanwhile = command(&owner.home)
+        .env("CAIRN_CONFIG", &second)
+        .args(["outbox", "drain"])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    drop(gate);
+    assert!(first.wait().unwrap().success());
+    assert!(meanwhile.wait().unwrap().success());
+    capture_with(owner, &second, "there", "and one more");
+    drain_with(owner, &second);
+    assert_eq!(
+        contents(&other, "there"),
+        ["for the second server", "and one more"],
+        "{}",
+        doctor(owner)
+    );
+    assert_eq!(contents(&server, "here"), ["for the first server"]);
+}

@@ -3,7 +3,7 @@ use super::journal::{
     Admission, Boundary, Checkpoint, Frame, Journal, Kind, Next, Owner, Record, Ticket, Witness,
     invalid, lock,
 };
-use super::{Route, Spool, create_tree, fault, now, optional, replace, transfer};
+use super::{Route, Spool, create_tree, fault, now, optional, private_options, replace, transfer};
 use crate::{Client, Error};
 use cairn_core::account::ClientKind;
 use cairn_core::id::sha256_hex;
@@ -199,6 +199,16 @@ pub(super) fn pass(spool: &Spool) -> io::Result<()> {
 /// that was never accepted gives way to one the server accepted from another recorded folder, so a
 /// moved `XDG_STATE_HOME` still sends. The proof stays out of the spool and the config folder.
 fn enroll(spool: &Spool, client: &Client, device: &str) -> Result<i64, &'static str> {
+    // One proof serves every server of this folder, so their drainers enroll one at a time. Only
+    // drainers come here: no hook waits on this lock.
+    let _one_at_a_time = private_options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(spool.installation.with_extension("lock"))
+        .and_then(|file| file.lock().map(|()| file))
+        .map_err(|_| "installation proof cannot be recorded")?;
     let ask = |proof: &str| {
         client
             .post(ENROLL, &json!({"installation_proof": proof}))
@@ -230,6 +240,8 @@ fn enroll(spool: &Spool, client: &Client, device: &str) -> Result<i64, &'static 
                     };
                     match ask(&theirs) {
                         Ok(epoch) => {
+                            super::barrier("proof-replace")
+                                .map_err(|_| "installation proof cannot be recorded")?;
                             replace(&spool.installation, &theirs)
                                 .map_err(|_| "installation proof cannot be recorded")?;
                             return confirmed(&theirs, epoch);
