@@ -119,6 +119,9 @@ jobs:
       # --version and update --check of the real binary against a local release listing (no network).
       - if: runner.os == 'Windows'
         run: cargo test --locked -p cairn-client --test update
+      # A real hook with piped output, which starts a drainer: the output must end while it runs.
+      - if: runner.os == 'Windows'
+        run: cargo test --locked -p cairn-client --test detached
       - name: cairn doctor runs on Windows without a server
         if: runner.os == 'Windows'
         shell: pwsh
