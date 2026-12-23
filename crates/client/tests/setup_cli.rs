@@ -489,6 +489,14 @@ fn option_help_describes_that_option() {
             && token_text.contains("hidden input on macOS and Linux"),
         "{token}"
     );
+    let all = home.ok(&["setup", "--all", "--help"]);
+    assert!(
+        all.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("An agent that is not found and not set up cannot be ticked."),
+        "{all}"
+    );
     // The value given to a flag does not change which page is shown, and is not printed.
     assert_eq!(home.ok(&["setup", "--token", "SECRET", "--help"]), token);
     assert_eq!(

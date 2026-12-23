@@ -39,8 +39,8 @@ const PAGES: &[Page] = &[
                 flag: "--all",
                 value: "",
                 about: "After --agent: choose from a checklist of every supported agent. Agents \
-                        already set up and agents found start ticked; an agent whose command is not \
-                        on PATH cannot be ticked. Space ticks, Enter applies, Esc or Ctrl-C changes \
+                        already set up and agents found start ticked. An agent that is not found \
+                        and not set up cannot be ticked. Space ticks, Enter applies, Esc or Ctrl-C changes \
                         nothing. Unticking an agent that uses Cairn removes Cairn from it, after you \
                         confirm.",
                 examples: &[
