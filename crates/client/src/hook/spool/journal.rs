@@ -439,6 +439,18 @@ impl Journal {
         lock(&self.dir.join("metadata.lock"))
     }
 
+    /// Whether a retirement explains that `incarnation` has no writers folder: the redirect names
+    /// it as the old one, or the checkpoint moved past it.
+    fn retired(&self, incarnation: &str) -> io::Result<bool> {
+        if let Some(redirect) = super::optional::<Redirect>(&self.dir.join("redirect"))?
+            && (redirect.old == incarnation || redirect.new == incarnation)
+        {
+            return Ok(redirect.old == incarnation);
+        }
+        Ok(super::optional::<Checkpoint>(&self.dir.join("checkpoint"))?
+            .is_some_and(|state| state.incarnation != incarnation))
+    }
+
     pub fn append(&self, record: &Record) -> io::Result<()> {
         let bytes = encode(record)?;
         loop {
@@ -464,12 +476,15 @@ impl Journal {
             {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    if !self.log(&incarnation).try_exists()?
-                        && !self.dir.join("redirect").try_exists()?
-                        && super::optional::<Checkpoint>(&self.dir.join("checkpoint"))?
-                            .is_none_or(|state| state.incarnation == incarnation)
-                    {
-                        return Err(error);
+                    // Taken before the look: a retirement runs under this lock.
+                    let replay = self.replay_lock()?;
+                    if !self.retired(&incarnation)? {
+                        // The folder was removed from outside, so a retry alone never ends.
+                        if replay.is_none() || !self.log(&incarnation).try_exists()? {
+                            return Err(error);
+                        }
+                        create_private_dir(&self.pins(&incarnation))?;
+                        sync_dir(&self.dir)?;
                     }
                     continue;
                 }

@@ -479,3 +479,30 @@ fn a_clock_set_back_does_not_stop_wake_ups() {
     assert!(!spool.woken_recently());
     fs::remove_dir_all(spool.dir.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn a_journal_that_lost_its_writers_folder_does_not_make_an_append_spin() {
+    let journal = test_journal();
+    journal.append(&capture("first")).unwrap();
+    // Cairn removes this folder only during a retirement: a cleaner of empty folders could at
+    // any time.
+    let writers = fs::read_dir(&journal.dir)
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.path().extension().is_some_and(|end| end == "writers"))
+        .unwrap();
+    fs::remove_dir(writers.path()).unwrap();
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // Under a drainer's replay lock the append fails; without one it repairs the folder.
+        let drainer = journal.replay_lock().unwrap();
+        let busy = journal.append(&capture("while-draining")).is_ok();
+        drop(drainer);
+        let idle = journal.append(&capture("after")).is_ok();
+        done.send((busy, idle))
+    });
+    assert_eq!(
+        ended.recv_timeout(Duration::from_secs(20)),
+        Ok((false, true))
+    );
+}
