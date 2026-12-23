@@ -513,6 +513,7 @@ fn grok_hooks_capture_native_payloads_and_deliver_one_deferred_brief() {
         Some(brief_and_hint().as_str())
     );
     assert!(invoke("PostToolUse", tool).stdout.is_empty());
+    env.drain();
     let observed = fake.observed();
     assert_eq!(observed.len(), 2);
     assert_eq!(observed[0]["content"], "Run the tests");
@@ -690,6 +691,7 @@ fn antigravity_hooks_capture_native_payloads_and_checkpoint_on_stop() {
 fn overlapping_sessions_report_only_observed_file_edits() {
     let server = fake();
     let env = Env::new("overlapping-file-edits", &server.url);
+    env.drains_after_hooks();
     std::fs::write(env.repo.join("pre-dirty.rs"), "already changed").unwrap();
     for session in ["left", "right"] {
         env.run(
@@ -1966,6 +1968,7 @@ fn stop_sends_only_next_and_open_lines_of_the_final_message() {
         "Stop",
         &env.payload("s1", json!({"last_assistant_message": message})),
     );
+    env.drain();
     let observed = server.observed();
     assert_eq!(observed.len(), 1);
     assert_eq!(observed[0]["kind"], "assistant");
@@ -1989,6 +1992,7 @@ fn stop_sends_only_next_and_open_lines_of_the_final_message() {
 fn stop_keeps_assistant_opt_in() {
     let server = fake();
     let env = Env::new("hook-assistant", &server.url);
+    env.drains_after_hooks();
     let stop = env.payload(
         "s1",
         json!({"last_assistant_message": "I changed the lock order."}),
@@ -2168,6 +2172,7 @@ fn cairnignore_keeps_only_the_first_prompt_claim() {
     std::fs::remove_file(env.repo.join(".cairnignore")).unwrap();
     std::fs::write(env.repo.parent().unwrap().join(".cairnignore"), "").unwrap();
     env.prompt("s1", "hello");
+    env.drain();
     assert_eq!(server.observed().len(), 1);
 }
 
@@ -2192,6 +2197,7 @@ fn readonly_shell_is_dropped_and_stop_silent() {
         "{paths:?}"
     );
     env.bash("s1", "cargo test", json!({"exit_code": 0}));
+    env.drain();
     assert_eq!(server.observed().len(), 1);
     env.run("Stop", &env.payload("s1", json!({})));
     assert_eq!(server.to("checkpoint").len(), 1);
@@ -2201,6 +2207,7 @@ fn readonly_shell_is_dropped_and_stop_silent() {
 fn compact_reinjects_brief_and_precompact_checkpoints() {
     let server = fake();
     let env = Env::new("hook-compact", &server.url);
+    env.drains_after_hooks();
     let compact = env.run(
         "SessionStart",
         &env.payload("s1", json!({"source": "compact"})),
@@ -2900,6 +2907,7 @@ pub struct Queue;
         server.to("topic")[0].body["context"]["symbols"],
         json!(["queue_claim", "Queue"])
     );
+    env.drain();
     assert_eq!(server.to("observe").len(), 1, "only the edit is captured");
 }
 
@@ -3039,6 +3047,7 @@ fn checkpoint_keeps_work_during_request() {
     });
     let env = Env::new("hook-checkpoint", &server.url);
     env.bash("s1", "make one", json!({"exit_code": 0}));
+    env.drain();
     let stop = {
         let (home, repo, config) = (env.home.clone(), env.repo.clone(), env.config());
         let payload = env.payload("s1", json!({})).to_string();
@@ -3058,6 +3067,7 @@ fn checkpoint_keeps_work_during_request() {
     release.send(()).unwrap();
     assert!(stop.join().unwrap().status.success());
     assert_eq!(server.to("checkpoint").len(), 1);
+    env.drain();
     // The work that arrived during the request is still pending.
     env.run("Stop", &env.payload("s1", json!({})));
     assert_eq!(server.to("checkpoint").len(), 2);
@@ -3069,6 +3079,7 @@ fn checkpoint_keeps_work_during_request() {
 fn worktree_context_inside_one_checkout() {
     let server = fake();
     let env = Env::new("hook-context", &server.url);
+    env.drains_after_hooks();
     let sub = env.repo.join("pkg");
     std::fs::create_dir_all(&sub).unwrap();
     std::fs::create_dir_all(env.repo.join(".cairn")).unwrap();
@@ -3135,6 +3146,7 @@ fn payload_maps_to_typed_capture() {
     env.edit("s1", "src/queue.rs", "fn lock() {}");
     env.bash("s1", "cargo test -q", json!({"exit_code": 101, "stderr": "\nerror[E0432]: unresolved import\nnote", "stdout": ""}));
     env.bash("s1", "cargo build", json!({"exit_code": 0}));
+    env.drain();
     let bodies = server.observed();
     assert_eq!(bodies.len(), 4);
     for body in &bodies {
@@ -3195,6 +3207,7 @@ fn capture_is_redacted_then_clipped() {
         &format!("curl -H 'Authorization: Bearer {secret}' https://x.test --password hunter2"),
         json!({"exit_code": 0}),
     );
+    env.drain();
     let bodies = server.observed();
     let prompt = bodies[0]["content"].as_str().unwrap();
     assert!(!prompt.contains(&secret) && !prompt.contains("hunter2"));
@@ -3269,6 +3282,7 @@ fn transport_rules() {
     let server = fake();
     let env = Env::new("hook-base", &format!("{}/agent", server.url));
     env.prompt("s1", "hello");
+    env.drain();
     assert!(
         server
             .requests()
@@ -3912,6 +3926,7 @@ fn a_session_keeps_sending_after_its_token_is_rotated_on_an_old_server() {
     let server = fake();
     let env = Env::new("rotated-old", &server.url);
     env.prompt("s1", "before the rotation");
+    env.drain();
     Config::new(&server.url, "cd_test_rotated")
         .unwrap()
         .save(&env.config())
@@ -5050,6 +5065,7 @@ fn an_edit_with_a_topic_note_runs_three_git_calls() {
         &[],
         &[("PATH", &path)],
     );
+    env.drain();
     assert_eq!(server.to("observe").len() + server.to("topic").len(), 2);
     let calls = std::fs::read_to_string(&log).unwrap().lines().count();
     assert_eq!(calls, 3, "git ran {calls} times");
@@ -7047,6 +7063,7 @@ fn automated_mark_survives_session_end() {
         claude,
         json!({"prompt": later}),
     );
+    env.drain();
     let origins = origins_for(&server, claude);
     assert!(
         origins.len() >= 2 && origins.iter().all(|origin| origin == &json!("automation")),
@@ -7079,6 +7096,7 @@ fn automated_mark_survives_session_end() {
         restored.contains("Restored after compaction."),
         "{restored}"
     );
+    env.drain();
     let origins = origins_for(&server, grok);
     assert!(
         origins.last() == Some(&json!("automation"))
@@ -7110,6 +7128,7 @@ fn automated_mark_survives_session_end() {
         hermes,
         json!({"user_message": later}),
     );
+    env.drain();
     let origins = origins_for(&server, hermes);
     assert!(
         origins.last() == Some(&json!("automation"))
@@ -7152,11 +7171,13 @@ fn failure_health_arrives_on_next_observe() {
     })));
     assert!(output.stdout.is_empty());
     env.prompt("s", "a prompt");
+    env.drain();
     let seen = server.observed();
     assert_eq!(seen[0]["hook_error_class"], "auth");
     assert!(seen[0]["hook_error_at"].is_i64());
     assert_eq!(seen[0]["outbox_depth"], 0);
     env.prompt("s", "another prompt");
+    env.drain();
     assert!(server.observed()[1].get("hook_error_class").is_none());
 }
 
@@ -7188,7 +7209,10 @@ fn newer_hook_failure_survives_inflight_observe() {
     };
     lookup();
     thread::scope(|scope| {
-        let send = scope.spawn(|| env.prompt("race", "first prompt"));
+        let send = scope.spawn(|| {
+            env.prompt("race", "first prompt");
+            env.drain();
+        });
         let ready = started.0.lock().unwrap();
         let (ready, _) = started
             .1
@@ -7207,6 +7231,7 @@ fn newer_hook_failure_survives_inflight_observe() {
         send.join().unwrap();
     });
     env.prompt("race", "second prompt");
+    env.drain();
     let seen = server.observed();
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[1]["hook_error_class"], "auth");
@@ -9170,6 +9195,7 @@ fn a_worker_that_started_in_an_ignored_folder_cannot_save_from_another_folder() 
         ),
         Err(IGNORED_SAVE.to_owned())
     );
+    env.drain();
     // The normal folder's capture knows the session is automated.
     assert_eq!(
         origins_for(&server, "moved"),
