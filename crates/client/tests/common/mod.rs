@@ -604,6 +604,14 @@ pub fn shared_project(team: &Team, label: &str) -> (PathBuf, PathBuf, String) {
 /// Lets the next drain retry `session` now: the checkpoint's backoff is a wall-clock time, and a
 /// test does not sleep.
 pub fn expire_backoff(home: &Path, session: &str) {
+    edit_checkpoint(home, session, |state| {
+        state["retry_at"] = json!(0);
+        state["retry_count"] = json!(0);
+    });
+}
+
+/// Rewrites the saved position of `session`, to move a stored time.
+pub fn edit_checkpoint(home: &Path, session: &str, edit: impl Fn(&mut Value)) {
     let name = cairn_core::id::sha256_hex(&[session]);
     for origin in std::fs::read_dir(home.join("state/cairn/spool"))
         .unwrap()
@@ -615,8 +623,7 @@ pub fn expire_backoff(home: &Path, session: &str) {
                 continue;
             };
             let mut state: Value = serde_json::from_str(&text).unwrap();
-            state["retry_at"] = json!(0);
-            state["retry_count"] = json!(0);
+            edit(&mut state);
             std::fs::write(&path, state.to_string()).unwrap();
         }
     }

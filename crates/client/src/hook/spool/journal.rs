@@ -231,6 +231,9 @@ pub(super) struct Ticket {
     pub entry: Option<Value>,
     pub entry_digest: Option<String>,
     pub attempted: bool,
+    /// When an old server was first sent this, while that send is unconfirmed.
+    #[serde(default)]
+    pub attempted_at: Option<u64>,
     pub legacy_digest: Option<String>,
     pub outcome: Option<Value>,
 }
@@ -616,6 +619,7 @@ impl Journal {
             entry: None,
             entry_digest: None,
             attempted: admission.imported,
+            attempted_at: None,
             legacy_digest: None,
             outcome: None,
         };

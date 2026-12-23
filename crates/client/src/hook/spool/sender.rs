@@ -22,6 +22,11 @@ const APPLY_LEGACY: &str = "/cairn-memory/hook-events/apply-legacy";
 const CACHE_SECONDS: u64 = 60;
 /// The outcome of a send that never counted: it did not leave, or was refused before any write.
 const UNSENT: &str = "unsent";
+/// How long after its first send an unconfirmed capture is sent to an old server again: well
+/// inside the seven days a server keeps what it compares a repeat with.
+const RESEND_SECONDS: u64 = 24 * 60 * 60;
+/// How far ahead of this clock that first send may lie and still be believed.
+const CLOCK_SLACK_SECONDS: u64 = 5 * 60;
 const PROOF_REFUSED: &str = "this device token only sends from another state folder, which Cairn \
      cannot find, so nothing here is sent. Rotate token keeps the same device and does not help: \
      add a new device in the web console and run `cairn setup` with its token. New conversations \
@@ -39,6 +44,15 @@ fn request_error(error: Error) -> &'static str {
         } => "request frame rejected",
         _ => "requested route unavailable",
     }
+}
+
+/// Whether an unconfirmed send may be made again. Every release answers a repeat of a capture's
+/// event and content before it writes. A second session end could close the work of a later run.
+fn may_resend(kind: Kind, first_send: Option<u64>) -> bool {
+    kind == Kind::Capture
+        && first_send.is_some_and(|at| {
+            at <= now() + CLOCK_SLACK_SECONDS && now().saturating_sub(at) < RESEND_SECONDS
+        })
 }
 
 fn request_timeout() -> Duration {
@@ -818,6 +832,7 @@ fn drain(
                     if outcome["result"] == UNSENT {
                         // The send never counted, so it may be made again.
                         state.pending[0].attempted = false;
+                        state.pending[0].attempted_at = None;
                         journal.save(&state)?;
                         journal.sync_ticket(&state.pending[0])?;
                     } else {
@@ -1362,7 +1377,9 @@ fn drain(
                 )?;
             }
             let mut ticket = state.pending[0].clone();
-            if ticket.attempted {
+            // Unconfirmed: an earlier try may have arrived.
+            let first = !ticket.attempted;
+            if !first && !may_resend(admission.kind, ticket.attempted_at) {
                 return hold(
                     journal,
                     &mut state,
@@ -1393,13 +1410,19 @@ fn drain(
             }
             let wire = serde_json::to_string(&body).map_err(io::Error::other)?;
             ticket.attempted = true;
+            if first {
+                ticket.attempted_at = Some(now());
+            }
             ticket.legacy_digest = Some(sha256_hex(&[&journal.session, &wire]));
             state.pending[0] = ticket.clone();
             journal.save(&state)?;
             drop(meta);
             let (reply, code, unsent) = client.post_with_code(path, &body);
-            // Nothing was sent, or every release refuses a bad credential before it writes.
-            let uncounted = unsent || matches!(reply, Err(Error::Status { status: 401, .. }));
+            super::fault("legacy-sent");
+            // Nothing was sent, or every release refuses a bad credential before it writes. After
+            // an earlier try neither says whether that one arrived.
+            let refused = matches!(reply, Err(Error::Status { status: 401, .. }));
+            let uncounted = first && (unsent || refused);
             let settled = match &reply {
                 Ok(answer)
                     if path == super::super::SESSION_END
@@ -1445,10 +1468,9 @@ fn drain(
             state = journal.checkpoint()?;
             if uncounted {
                 state.pending[0].attempted = false;
+                state.pending[0].attempted_at = None;
             }
-            if matches!(reply, Err(Error::Status { status: 401, .. }))
-                && code.as_deref() == Some("ordered_writer_required")
-            {
+            if refused && code.as_deref() == Some("ordered_writer_required") {
                 if let Ok((refreshed, true)) = negotiate(spool, client) {
                     replace(
                         &spool.dir.join("owners").join(&spool.fingerprint),
@@ -1473,7 +1495,7 @@ fn drain(
             }
             let reason = match reply {
                 _ if unsent => "the server cannot be reached",
-                Err(error) if uncounted => request_error(error),
+                Err(error) if refused => request_error(error),
                 _ => "legacy attempt outcome is uncertain",
             };
             return hold(journal, &mut state, reason, true);

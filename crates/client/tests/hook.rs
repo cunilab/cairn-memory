@@ -3197,7 +3197,7 @@ fn offline_repeat_admits_once_without_a_legacy_file() {
 }
 
 #[test]
-fn an_unclassified_old_wire_rejection_keeps_the_attempt_and_its_suffix() {
+fn an_unclassified_old_wire_rejection_keeps_the_capture_and_its_suffix() {
     // 0: the request arrives and the connection closes with no answer.
     for status in [0, 400, 403, 404, 409, 429, 500] {
         let server = fake_with(move |_, request| {
@@ -3213,7 +3213,11 @@ fn an_unclassified_old_wire_rejection_keeps_the_attempt_and_its_suffix() {
         env.drain();
         common::expire_backoff(&env.home, "s1");
         env.drain();
-        assert_eq!(server.observed().len(), 1, "status {status}");
+        let sent = server.observed();
+        assert!(
+            sent.len() > 1 && sent.iter().all(|body| body["content"] == "first"),
+            "status {status}: only the held capture is sent again: {sent:?}"
+        );
         let report = command(&env.home).arg("doctor").output().unwrap();
         let report = String::from_utf8_lossy(&report.stdout);
         assert!(
@@ -3898,7 +3902,7 @@ fn doctor_says_why_captures_an_older_release_queued_stay_unsent() {
 /// capture whose legacy attempt failed is never resent blindly. It stays in the private spool,
 /// `cairn doctor` names the hold without the capture, and an independent session still delivers.
 #[test]
-fn a_failed_legacy_attempt_is_held_as_uncertain_and_never_sent_twice() {
+fn a_failed_legacy_attempt_is_held_as_uncertain_and_only_that_capture_is_sent_again() {
     let server = fake_with(|_, request| {
         if request.path.ends_with("/observe") && request.body["session_id"] == "failing" {
             (503, json!({"error": "not now"}).to_string())
@@ -3918,14 +3922,19 @@ fn a_failed_legacy_attempt_is_held_as_uncertain_and_never_sent_twice() {
         common::expire_backoff(&env.home, "failing");
         env.drain();
     }
-    assert_eq!(
-        server
-            .to("observe")
-            .iter()
-            .filter(|request| request.body["session_id"] == "failing")
-            .count(),
-        1,
-        "a failing server is asked once for the session, not once per capture or pass"
+    let failing: Vec<Value> = server
+        .to("observe")
+        .into_iter()
+        .filter(|request| request.body["session_id"] == "failing")
+        .map(|request| request.body)
+        .collect();
+    assert!(
+        failing.len() > 1
+            && failing
+                .iter()
+                .all(|body| body["event_id"] == failing[0]["event_id"]
+                    && body["content"] == failing[0]["content"]),
+        "the first capture is sent again as it was, and nothing behind it: {failing:?}"
     );
     env.prompt("independent", "an unrelated capture that still delivers");
     env.drain();
@@ -4195,6 +4204,149 @@ fn a_hook_leaves_a_send_it_cannot_wait_for_to_the_drainer() {
     assert_eq!(server.to("end").len(), 1);
 }
 
+// ---- unconfirmed captures on a server without ordered delivery ----
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// A capture whose answer was lost goes out again as it was, so a server that has it says so and
+/// one that does not stores it. What was saved behind it follows.
+#[test]
+fn an_unconfirmed_capture_is_sent_again_to_an_old_server() {
+    for arrived in [true, false] {
+        let lost = AtomicBool::new(true);
+        let stored: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let keep = stored.clone();
+        let server = fake_with(move |_, request| {
+            if !request.path.ends_with("/observe") {
+                return default_reply(request);
+            }
+            let id = request.body["event_id"].clone();
+            let first = lost.swap(false, Ordering::SeqCst);
+            let duplicate = keep.lock().unwrap().contains(&id);
+            if !duplicate && (arrived || !first) {
+                keep.lock().unwrap().push(id.clone());
+            }
+            // Past the client's two seconds: it has given up on this answer.
+            if first {
+                thread::sleep(Duration::from_millis(2600));
+            }
+            (
+                200,
+                json!({"accepted": true, "duplicate": duplicate, "event_id": id,
+                       "project_attachment": {"status": "personal"}})
+                .to_string(),
+            )
+        });
+        let env = Env::new(&format!("hook-resend-{arrived}"), &server.url);
+        env.prompt("s1", "first prompt");
+        env.prompt("s1", "second prompt");
+        env.drain();
+        common::expire_backoff(&env.home, "s1");
+        env.drain();
+        let sent = server.to("observe");
+        let line = doctor_outbox_line(&env);
+        assert_eq!(sent.len(), 3, "{arrived}: {line}");
+        assert_eq!(sent[0].body["event_id"], sent[1].body["event_id"]);
+        assert_eq!(sent[0].body["content"], sent[1].body["content"]);
+        assert_eq!(sent[2].body["content"], "second prompt", "{arrived}");
+        assert_eq!(
+            stored.lock().unwrap().len(),
+            2,
+            "{arrived}: each stored once"
+        );
+        assert!(line.starts_with("ok"), "{arrived}: {line}");
+    }
+}
+
+/// A hook killed between a send and its record leaves an unconfirmed capture: it goes out again.
+#[test]
+fn a_capture_whose_hook_died_after_sending_is_sent_again() {
+    let server = fake();
+    let env = Env::new("hook-resend-killed", &server.url);
+    let mut hook = command(&env.home);
+    hook.current_dir(&env.repo)
+        .args(["hook", "UserPromptSubmit", "--agent", "claude", "--config"])
+        .arg(env.config())
+        .env("CAIRN_TEST_OUTBOX_FAULT", "legacy-sent");
+    let payload = env.payload("s1", json!({"prompt": "first prompt"}));
+    let killed = with_stdin(&mut hook, &payload.to_string());
+    assert_eq!(killed.status.code(), Some(86), "{}", stderr(&killed));
+    env.drain();
+    let sent = server.to("observe");
+    let line = doctor_outbox_line(&env);
+    assert_eq!(sent.len(), 2, "{line}");
+    assert_eq!(sent[0].body["event_id"], sent[1].body["event_id"]);
+    assert_eq!(sent[0].body["content"], sent[1].body["content"]);
+    assert!(line.starts_with("ok"), "{line}");
+}
+
+/// The resend window is one day from the first send, by a time that can be believed.
+#[test]
+fn an_unconfirmed_capture_is_sent_again_for_one_day_only() {
+    let now = unix_now();
+    for (case, first_send, again) in [
+        ("inside", Some(now - 86_000), true),
+        ("older", Some(now - 86_460), false),
+        ("ahead", Some(now + 3_600), false),
+        ("unknown", None, false),
+    ] {
+        let server = fake_with(|_, request| {
+            if request.path.ends_with("/observe") {
+                (0, String::new())
+            } else {
+                default_reply(request)
+            }
+        });
+        let env = Env::new(&format!("hook-resend-{case}"), &server.url);
+        env.prompt("s1", "first prompt");
+        env.drain();
+        let before = server.to("observe").len();
+        assert!(before >= 1, "{case}: {}", doctor_outbox_line(&env));
+        common::edit_checkpoint(&env.home, "s1", |state| {
+            state["pending"][0]["attempted_at"] = json!(first_send);
+        });
+        common::expire_backoff(&env.home, "s1");
+        env.drain();
+        let line = doctor_outbox_line(&env);
+        assert_eq!(server.to("observe").len() > before, again, "{case}: {line}");
+        assert!(
+            line.contains("legacy attempt outcome is uncertain"),
+            "{case}: {line}"
+        );
+    }
+}
+
+/// A session end whose answer was lost is never sent again: a second one could close the work of a
+/// later run.
+#[test]
+fn an_unconfirmed_session_end_is_not_sent_again() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/end") {
+            (0, String::new())
+        } else {
+            default_reply(request)
+        }
+    });
+    let env = Env::new("hook-resend-end", &server.url);
+    env.edit("s1", "src/a.rs", "one");
+    env.run("SessionEnd", &env.payload("s1", json!({})));
+    env.drain();
+    assert_eq!(server.to("end").len(), 1, "{}", doctor_outbox_line(&env));
+    common::expire_backoff(&env.home, "s1");
+    env.drain();
+    let line = doctor_outbox_line(&env);
+    assert_eq!(server.to("end").len(), 1, "{line}");
+    assert!(
+        line.contains("legacy attempt outcome is uncertain"),
+        "{line}"
+    );
+}
+
 // ---- review findings -----------------------------------------------------------------------
 
 /// A hook that ends within half a second of its host limit is one cold launch from being killed.
@@ -4335,23 +4487,24 @@ fn slow_session_end_fits_the_three_second_hosts_and_replays_the_close() {
         env.drain();
         let report = doctor_outbox_line(&env);
         let ends = server.to("end").len();
-        if arrives {
-            // The close that stayed queued arrives exactly once.
-            assert!(report.starts_with("ok"), "{agent}: {report}");
-            assert_eq!(ends, 2, "{agent}: {report}");
-        } else {
-            // What went unanswered may have arrived: it is held, and the close waits behind it.
-            assert!(report.starts_with("warn"), "{agent}: {report}");
-            assert_eq!(ends, 1, "{agent}: {report}");
-        }
-        // An edit and a list of changed files for each of the two rounds, none of them twice.
+        // The close that stayed queued arrives exactly once. A capture that went unanswered goes
+        // out again first.
+        assert!(report.starts_with("ok"), "{agent}: {report}");
+        assert_eq!(ends, 2, "{agent}: {report}");
+        // An edit and a list of changed files for each of the two rounds; only an unanswered one
+        // twice.
         let sent: Vec<_> = server
             .to("observe")
             .iter()
             .map(|request| request.body["event_id"].to_string())
             .collect();
         let distinct: std::collections::HashSet<_> = sent.iter().collect();
-        assert_eq!((sent.len(), distinct.len()), (4, 4), "{agent}: {sent:?}");
+        let requests = if arrives { 4 } else { 5 };
+        assert_eq!(
+            (sent.len(), distinct.len()),
+            (requests, 4),
+            "{agent}: {sent:?}"
+        );
     }
     assert!(overruns.is_empty(), "{overruns:?}");
 }
