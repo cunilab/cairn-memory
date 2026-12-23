@@ -4347,7 +4347,69 @@ fn an_unconfirmed_session_end_is_not_sent_again() {
     );
 }
 
-// ---- stored times ----
+// ---- the drainer and stored times ----
+
+/// A hook stopped during its later requests, as by a closed terminal, has already started the
+/// drainer for what it saved.
+#[test]
+fn a_drainer_is_started_before_the_hooks_later_requests() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            let check = json!({"project_id": "prj_demo", "branch": "main",
+                               "files": [], "symbols": []});
+            return (200, json!({"brief": "BRIEF", "check": check}).to_string());
+        }
+        if request.path.ends_with("/repo-state") {
+            thread::sleep(Duration::from_secs(30));
+        }
+        default_reply(request)
+    });
+    let env = Env::new("hook-kick-first", &server.url);
+    std::fs::create_dir_all(env.repo.join(".cairn")).unwrap();
+    std::fs::write(
+        env.repo.join(".cairn/project.json"),
+        r#"{"project_id":"prj_demo"}"#,
+    )
+    .unwrap();
+    git(&env.repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    let mut hook = command(&env.home);
+    hook.current_dir(&env.repo)
+        .args(["hook", "UserPromptSubmit", "--agent", "claude", "--config"])
+        .arg(env.config())
+        .env_remove("CAIRN_TEST_OUTBOX_MANUAL")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = hook.spawn().unwrap();
+    let payload = env.payload("s1", json!({"prompt": "kept for the drainer"}));
+    writeln!(child.stdin.take().unwrap(), "{payload}").unwrap();
+    let within = |mut done: Box<dyn FnMut() -> bool + '_>| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(20));
+        }
+        done()
+    };
+    let reached = within(Box::new(|| !server.to("repo-state").is_empty()));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // Each Cairn process holds a lock on its record, and the hook is gone.
+    let running = env.home.join("state/cairn/running");
+    let drainer_runs = || {
+        std::fs::read_dir(&running)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|record| {
+                std::fs::File::open(record.path()).is_ok_and(|file| file.try_lock_shared().is_err())
+            })
+    };
+    let runs = within(Box::new(drainer_runs));
+    // Without a config nothing can be sent, and the drainer leaves.
+    std::fs::remove_file(env.config()).unwrap();
+    assert!(reached, "the hook did not get to its repo-state request");
+    assert!(runs, "no drainer was started");
+}
 
 /// A pause is at most about a minute: a time further off was set by a clock since turned back.
 #[test]

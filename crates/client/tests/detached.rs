@@ -5,13 +5,14 @@ mod common;
 
 use cairn_client::Config;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct Fixture {
     home: PathBuf,
@@ -67,6 +68,25 @@ impl Fixture {
             .any(|record| {
                 std::fs::File::open(record.path()).is_ok_and(|file| file.try_lock_shared().is_err())
             })
+    }
+
+    /// Saves a capture through a hook that starts no drainer itself.
+    fn queue(&self) {
+        let hook = self.hook();
+        let mut queue = common::command(&self.home);
+        queue.current_dir(&self.repo).args(&hook[1..]);
+        let queued = common::with_stdin(&mut queue, &self.payload());
+        assert!(queued.status.success(), "{queued:?}");
+        assert!(!self.drainer_runs());
+    }
+
+    /// `cairn update` to the version that runs, which installs nothing and refreshes.
+    fn update(&self) -> Command {
+        let mut command = self.command(env!("CARGO_BIN_EXE_cairn"));
+        command
+            .arg("update")
+            .env("CAIRN_UPDATE_URL", same_release());
+        command
     }
 
     /// Runs `command` with both outputs piped and reads them to their end, as an agent does, then
@@ -167,19 +187,37 @@ fn a_hook_with_redirected_output_leaves_its_callers_output_free() {
 #[test]
 fn update_output_ends_while_its_drainer_runs() {
     let fixture = Fixture::new("detached-update");
-    // Queued by a hook that starts no drainer itself.
-    let hook = fixture.hook();
-    let mut queue = common::command(&fixture.home);
-    queue.current_dir(&fixture.repo).args(&hook[1..]);
-    let queued = common::with_stdin(&mut queue, &fixture.payload());
-    assert!(queued.status.success(), "{queued:?}");
-    assert!(!fixture.drainer_runs());
+    fixture.queue();
+    fixture.output_ends_while_the_drainer_runs(fixture.update());
+}
 
-    let mut command = fixture.command(env!("CARGO_BIN_EXE_cairn"));
-    command
-        .arg("update")
-        .env("CAIRN_UPDATE_URL", same_release());
-    fixture.output_ends_while_the_drainer_runs(command);
+/// A drainer at work during an update leaves without sending once its binary is replaced, so the
+/// update starts the new one however recently a drainer was started.
+#[test]
+fn an_update_starts_a_drainer_right_after_another_was_started() {
+    let fixture = Fixture::new("detached-update-again");
+    fixture.queue();
+    // As a hook leaves it that started a drainer a moment ago.
+    let spool = std::fs::read_dir(fixture.home.join("state/cairn/spool"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let token = format!(
+        "{:x}",
+        Sha256::digest("cairn-outbox-v3\0cm_device_detached")
+    );
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        spool.join(format!("last-wake-{}", &token[..32])),
+        now.to_string(),
+    )
+    .unwrap();
+    fixture.output_ends_while_the_drainer_runs(fixture.update());
 }
 
 /// A release listing for this very version, so `cairn update` installs nothing.

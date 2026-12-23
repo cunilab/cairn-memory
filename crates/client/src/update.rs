@@ -504,6 +504,7 @@ pub fn refresh() -> Result<(), Error> {
     if let Ok(config) = crate::Config::load()
         && let Ok(spool) = crate::hook::spool::Spool::open(&config)
     {
+        spool.forget_wake();
         spool.kick();
     }
     Ok(())

@@ -425,12 +425,15 @@ fn session(options: &Options) -> Result<(), String> {
     if let Some(reply) = inject::output(hook.agent, hook.event, text.as_deref()) {
         println!("{reply}");
     }
+    // Before the requests below: a hook stopped during them still leaves a drainer.
+    if let Some(spool) = &hook.spool {
+        let _ = spool.record_paths();
+        spool.kick();
+    }
     hook.confirm_brief();
     hook.report_repo_state();
     if let Some(spool) = &hook.spool {
-        let _ = spool.record_paths();
         spool.drain_hook(hook.agent, &hook.session_id);
-        spool.kick();
     }
     Ok(())
 }

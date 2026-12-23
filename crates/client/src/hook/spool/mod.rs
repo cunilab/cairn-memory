@@ -827,6 +827,12 @@ pub(crate) fn register_before_refresh(config: &Config) -> io::Result<()> {
 }
 
 impl Spool {
+    /// Lets the next `kick` start a drainer however recently one was started. A drainer at work
+    /// during an update leaves without sending once its binary is replaced.
+    pub fn forget_wake(&self) {
+        let _ = fs::remove_file(self.own("last-wake"));
+    }
+
     pub fn kick(&self) {
         if cfg!(debug_assertions) && std::env::var_os("CAIRN_TEST_OUTBOX_MANUAL").is_some() {
             return;
