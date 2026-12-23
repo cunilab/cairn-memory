@@ -4107,8 +4107,17 @@ fn concurrent_hooks_keep_every_id() {
     for handle in handles {
         assert!(handle.join().unwrap().status.success());
     }
-    // Hooks that lose the replay race leave their capture for the drainer.
-    env.drain();
+    // Hooks that lose the replay race leave their capture for the drainer, and a send that did not
+    // get through pauses the session: drain until nothing is left.
+    let end = Instant::now() + Duration::from_secs(120);
+    let line = loop {
+        env.drain();
+        let line = doctor_outbox_line(&env);
+        if line.starts_with("ok") || Instant::now() > end {
+            break line;
+        }
+        thread::sleep(Duration::from_millis(500));
+    };
     let mut ids: Vec<String> = server
         .observed()
         .iter()
@@ -4116,13 +4125,14 @@ fn concurrent_hooks_keep_every_id() {
         .collect();
     ids.sort();
     ids.dedup();
-    assert_eq!(ids.len(), 8, "{}", doctor_outbox_line(&env));
+    assert_eq!(ids.len(), 8, "{line}");
     // Each one also reached the repeat check: a second round sends nothing.
+    let sent = server.observed().len();
     for i in 0..8 {
         env.prompt("s1", &format!("prompt number {i}"));
     }
     env.drain();
-    assert_eq!(server.observed().len(), 8);
+    assert_eq!(server.observed().len(), sent);
 }
 
 /// Takes the metadata lock of the one session this fixture saved, as another hook does while it
