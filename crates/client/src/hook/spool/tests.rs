@@ -465,3 +465,14 @@ fn a_drainer_runs_in_its_spool_and_still_finds_its_config() {
     assert_eq!(config.map(PathBuf::from), Some(here.join("relative/config.json")));
     fs::remove_dir_all(spool.dir.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn a_clock_set_back_does_not_stop_wake_ups() {
+    let spool = test_spool();
+    create_tree(&spool.dir).unwrap();
+    replace(&spool.own("last-wake"), &now()).unwrap();
+    assert!(spool.woken_recently());
+    replace(&spool.own("last-wake"), &(now() + 3600)).unwrap();
+    assert!(!spool.woken_recently());
+    fs::remove_dir_all(spool.dir.parent().unwrap()).unwrap();
+}

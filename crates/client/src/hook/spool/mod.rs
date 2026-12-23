@@ -479,17 +479,18 @@ impl Spool {
         }
     }
 
-    /// Whether a drainer was started in the last 15 seconds: hooks then start no other one.
     /// A file of this token's own: two config files have a drainer each.
     fn own(&self, stem: &str) -> PathBuf {
         self.dir.join(format!("{stem}-{}", self.fingerprint))
     }
 
+    /// Whether a drainer was started in the last 15 seconds: hooks then start no other one. A wake
+    /// that far in the future is not recent either: the clock was set back.
     fn woken_recently(&self) -> bool {
         optional::<u64>(&self.own("last-wake"))
             .ok()
             .flatten()
-            .is_some_and(|at| now().saturating_sub(at) < 15)
+            .is_some_and(|at| now().abs_diff(at) < 15)
     }
 
     /// Whether some journal may hold a frame no pass has read: every append marks its journal.
