@@ -93,12 +93,17 @@ fn token_only_needs_a_saved_url() {
     home.write_config(json!({"url": URL}));
     home.ok(&["setup", "--token", TOKEN]);
     assert_eq!(home.saved(), Some(json!({"url": URL, "token": TOKEN})));
-    home.write_config(json!({"url": URL, "token": "old", "nudge": false}));
+    home.write_config(json!({"url": URL, "token": "old", "nudge": false, "note": "mine"}));
     home.ok(&["setup", "--token", TOKEN]);
-    assert_eq!(
-        home.saved(),
-        Some(json!({"url": URL, "token": TOKEN, "nudge": false}))
-    );
+    let kept = json!({"url": URL, "token": TOKEN, "nudge": false, "note": "mine"});
+    assert_eq!(home.saved(), Some(kept.clone()));
+    home.fails(&["setup", "--token", "  "], "device token is empty");
+    assert_eq!(home.saved(), Some(kept));
+    // A file that holds no object is replaced when both are given.
+    home.write_config(json!(["not", "a", "config"]));
+    home.fails(&["setup", "--token", TOKEN], "--url");
+    home.ok(&["setup", "--url", URL, "--token", TOKEN]);
+    assert_eq!(home.saved(), Some(json!({"url": URL, "token": TOKEN})));
 }
 
 #[test]

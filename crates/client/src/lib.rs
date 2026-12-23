@@ -132,38 +132,32 @@ impl Config {
         Ok(config)
     }
 
-    /// Keeps the opt-out of the config file already at `path`, so a new `cairn setup` does not
-    /// turn reminders back on.
-    pub fn keeping_nudge_of(mut self, path: &Path) -> Self {
-        if let Ok(old) = Self::load_from(path) {
-            self.nudge = old.nudge;
-        }
-        self
-    }
-
     /// Whether the hook may remind the agent to search and save: on unless the config file says
     /// `"nudge": false` or `CAIRN_NO_NUDGE=1` is set.
     pub fn nudge(&self) -> bool {
         self.nudge && std::env::var("CAIRN_NO_NUDGE").as_deref() != Ok("1")
     }
 
-    /// Writes the file with mode 0600 from the start, replacing it atomically. A directory
-    /// this call creates gets mode 0700.
+    /// Writes the file with this URL, token and reminder choice, see [`write_config`].
     pub fn save(&self, path: &Path) -> Result<(), Error> {
-        let io = |error: std::io::Error| {
-            Error::Config(format!("cannot write {}: {error}", path.display()))
-        };
-        let dir = path
-            .parent()
-            .ok_or_else(|| Error::Config("config path has no directory".to_owned()))?;
-        create_private_dir(dir).map_err(io)?;
         let mut body = json!({ "url": self.url, "token": self.token });
         if !self.nudge {
             body["nudge"] = json!(false);
         }
-        let body = body.to_string();
-        write_private(path, body.as_bytes()).map_err(io)
+        write_config(path, &body)
     }
+}
+
+/// The one way the config file is written: mode 0600 from the start, replaced atomically. A
+/// directory this call creates gets mode 0700.
+pub(crate) fn write_config(path: &Path, body: &Value) -> Result<(), Error> {
+    let io =
+        |error: std::io::Error| Error::Config(format!("cannot write {}: {error}", path.display()));
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::Config("config path has no directory".to_owned()))?;
+    create_private_dir(dir).map_err(io)?;
+    write_private(path, body.to_string().as_bytes()).map_err(io)
 }
 
 /// What to do about a 401: give the config file in use a working token. A rotated token keeps the
@@ -545,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn the_nudge_opt_out_survives_a_new_setup() {
+    fn the_nudge_opt_out_is_read_from_the_file() {
         let path = temp_dir("nudge").join("cairn").join("config.json");
         let new = || Config::new("https://cairn.example.test", TOKEN).unwrap();
         new().save(&path).unwrap();
@@ -555,10 +549,6 @@ mod tests {
             format!(r#"{{"url":"https://cairn.example.test","token":"{TOKEN}","nudge":false}}"#),
         )
         .unwrap();
-        assert!(!Config::load_from(&path).unwrap().nudge);
-        // Setup builds a fresh config, then keeps the choice already in the file.
-        let again = new().keeping_nudge_of(&path);
-        again.save(&path).unwrap();
         assert!(!Config::load_from(&path).unwrap().nudge);
         assert!(new().nudge && Config::load_from(&temp_dir("nudge-none").join("x")).is_err());
     }

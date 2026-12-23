@@ -584,42 +584,38 @@ pub struct Saved {
     pub has_token: bool,
 }
 
-/// Saves what was given and keeps the rest. A URL on its own keeps a saved token, and never
-/// asks for one.
+/// Saves what was given and keeps the rest of the file. A URL on its own keeps a saved token,
+/// and never asks for one.
 pub fn save_server(url: Option<&str>, token: Option<&str>) -> Result<Saved, Error> {
     let path = selected_config_path()?;
-    let stored = match stored(&path) {
+    let mut body = match stored(&path) {
         // Both replace all that matters, so a broken file is overwritten.
         Err(_) if url.is_some() && token.is_some() => Value::Null,
         read => read?,
     };
-    let url = url.or_else(|| field(&stored, "url")).ok_or_else(|| {
+    let url = url.or_else(|| field(&body, "url")).ok_or_else(|| {
         Error::Config("no server URL is saved; pass --url <server-url> with --token".to_owned())
     })?;
-    let nudge = stored.get("nudge").and_then(Value::as_bool) != Some(false);
-    let (url, has_token) = match token.or_else(|| field(&stored, "token")) {
+    // `Config::new` checks both; without a token there is only the URL to check.
+    let (url, token) = match token.or_else(|| field(&body, "token")) {
         Some(token) => {
-            let mut config = Config::new(url, token)?;
-            config.nudge = nudge;
-            config.save(&path)?;
-            (config.url, true)
+            let config = Config::new(url, token)?;
+            (config.url, Some(config.token))
         }
-        None => {
-            // A `Config` always has a token, so a URL on its own is written here.
-            let url = crate::normalize_url(url)?;
-            let mut body = json!({ "url": url });
-            if !nudge {
-                body["nudge"] = json!(false);
-            }
-            path.parent()
-                .map_or(Ok(()), create_private_dir)
-                .and_then(|()| write_private(&path, body.to_string().as_bytes()))
-                .map_err(|error| {
-                    Error::Config(format!("cannot write {}: {error}", path.display()))
-                })?;
-            (url, false)
-        }
+        None => (crate::normalize_url(url)?, None),
     };
+    if !body.is_object() {
+        body = json!({});
+    }
+    body["url"] = json!(url);
+    let has_token = token.is_some();
+    if let Some(token) = token {
+        body["token"] = json!(token);
+    } else if let Some(fields) = body.as_object_mut() {
+        // A blank one would read as a configuration with an empty token.
+        fields.remove("token");
+    }
+    crate::write_config(&path, &body)?;
     retire_python(path.parent().unwrap_or(Path::new(".")));
     Ok(Saved {
         url,
@@ -836,28 +832,7 @@ pub fn install(agent: &str, keep_native_memory: bool, gateway: bool) -> Result<S
 
 /// Where each agent keeps the file that proves a Cairn hook is installed.
 pub fn hook_files(home: &Path) -> [(&'static str, PathBuf); AGENTS.len()] {
-    let dir = |var: &str, default: PathBuf| {
-        env::var_os(var)
-            .filter(|v| !v.is_empty())
-            .map_or(default, PathBuf::from)
-    };
-    [
-        (
-            "claude",
-            crate::claude_memory::config_dir(home).join("settings.json"),
-        ),
-        (
-            "codex",
-            dir("CODEX_HOME", home.join(".codex")).join("hooks.json"),
-        ),
-        (
-            "opencode",
-            dir("XDG_CONFIG_HOME", home.join(".config")).join("opencode/plugins/cairn/index.js"),
-        ),
-        ("grok", grok::hook_file(home)),
-        ("antigravity", antigravity::hook_file(home)),
-        ("hermes", hermes::hook_file(home)),
-    ]
+    agent_paths(home).map(|paths| (paths.agent, paths.hook))
 }
 
 /// `cairn update`: rewrites the managed entries of every agent that already has one, so the

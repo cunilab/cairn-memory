@@ -207,8 +207,8 @@ impl Drop for Terminal {
 fn space_unticks_and_enter_applies() {
     let home = Home::new("apply", &["claude", "codex", "grok"]).configured();
     let mut terminal = Terminal::start(&home, &["setup", "--agent", "--all"], 100);
-    // Found agents start ticked: untick Codex, the second row.
-    terminal.keys(&[DOWN, SPACE, ENTER]);
+    // Found agents start ticked: untick Codex, the second row. Letters do not move.
+    terminal.keys(&[DOWN, "j", SPACE, ENTER]);
     let (status, out) = terminal.finish();
     assert!(status.success(), "{out}");
     assert!(home.installed("claude") && home.installed("grok"), "{out}");

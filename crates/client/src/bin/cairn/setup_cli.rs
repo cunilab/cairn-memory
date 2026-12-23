@@ -403,8 +403,8 @@ fn choose(rows: &mut [Row]) -> io::Result<bool> {
         // A key that arrived between two reads was echoed here, on the line under the list.
         term.clear_line()?;
         match key {
-            Key::ArrowUp | Key::Char('k') => cursor = (cursor + rows.len() - 1) % rows.len(),
-            Key::ArrowDown | Key::Char('j') => cursor = (cursor + 1) % rows.len(),
+            Key::ArrowUp => cursor = (cursor + rows.len() - 1) % rows.len(),
+            Key::ArrowDown => cursor = (cursor + 1) % rows.len(),
             Key::Char(' ') if rows[cursor].can_tick() => rows[cursor].ticked ^= true,
             Key::Enter => return Ok(true),
             Key::Escape | Key::CtrlC => return Ok(false),
