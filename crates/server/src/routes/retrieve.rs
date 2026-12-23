@@ -1,6 +1,6 @@
 use super::hook_events::OrderedIntent;
 use crate::AppState;
-use crate::auth::{Agent, Caller, token};
+use crate::auth::{Agent, Caller, DeviceCaller, token};
 use crate::error::{ApiError, ApiResult};
 use axum::Json;
 use axum::extract::{Query, State};
@@ -18,8 +18,9 @@ use cairn_core::retrieve::pack::{BUDGET_DEFAULT, Cards};
 use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, sentences, should_recall};
 use cairn_store::hook_events::Writer;
 use cairn_store::retrieve::{BriefFrom, RecallFacts};
+use cairn_store::rule_cards::{Receipt, RuleCards};
 use cairn_store::usage::Lookup;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const MAX_LIMIT: usize = 20;
@@ -666,6 +667,72 @@ pub async fn new_rules(
         Err(_) => String::new(),
     };
     Ok(Json(json!({"text": text})))
+}
+
+/// `new_rules` for clients that acknowledge what they printed: the cards are reserved, and count
+/// as shown only through `acknowledge_rule_cards`. Past the deadline nothing is reserved.
+pub async fn rule_cards(
+    State(state): State<AppState>,
+    DeviceCaller { account, device_id }: DeviceCaller,
+    Json(body): Json<NewRules>,
+) -> ApiResult<RuleCards> {
+    push_session_id(Some(&body.session_id))?;
+    validate_chat_session(&body.session_id, body.context.chat.as_ref())?;
+    let offer = state.store.rule_cards(
+        &account.person_id,
+        &device_id,
+        &body.session_id,
+        &body.context,
+    );
+    let cards = match tokio::time::timeout(new_rules_deadline(), offer).await {
+        Ok(result) => result?,
+        Err(_) => RuleCards::default(),
+    };
+    Ok(Json(cards))
+}
+
+/// Receipts one request can carry. One update holds two; a client can have several waiting.
+const MAX_RECEIPTS: usize = 20;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Acknowledge {
+    session_id: String,
+    context: WorkContext,
+    receipts: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct Acknowledged {
+    receipts: Vec<Receipt>,
+}
+
+pub async fn acknowledge_rule_cards(
+    State(state): State<AppState>,
+    DeviceCaller { account, device_id }: DeviceCaller,
+    Json(body): Json<Acknowledge>,
+) -> ApiResult<Acknowledged> {
+    push_session_id(Some(&body.session_id))?;
+    validate_chat_session(&body.session_id, body.context.chat.as_ref())?;
+    if !(1..=MAX_RECEIPTS).contains(&body.receipts.len())
+        || body
+            .receipts
+            .iter()
+            .any(|id| id.len() > 128 || id.contains('\0'))
+    {
+        return Err(ApiError::invalid("receipts must be 1 to 20 receipt IDs"));
+    }
+    let receipts = state
+        .store
+        .acknowledge_rule_cards(
+            &account.person_id,
+            &device_id,
+            &body.session_id,
+            &body.context,
+            &body.receipts,
+        )
+        .await?;
+    Ok(Json(Acknowledged { receipts }))
 }
 
 /// Notes matching a file, its module or a touched symbol. Never counted as a fetch.

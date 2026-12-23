@@ -18,6 +18,7 @@ pub mod project;
 pub mod provenance;
 pub mod repo;
 pub mod retrieve;
+pub mod rule_cards;
 pub mod skill;
 pub mod stats;
 #[cfg(feature = "testing")]

@@ -2,6 +2,7 @@ use crate::capture::{
     SessionTouch, capture_in_tx, clipped_recent_files, known_capture, upsert_session,
 };
 use crate::memory::resolve_project_on;
+use crate::rule_cards::move_rule_cards;
 use crate::{Result, Store, StoreError};
 use cairn_core::account::hash_token;
 use cairn_core::capture::observation::OBSERVATION_TTL_SECONDS;
@@ -413,7 +414,8 @@ impl Store {
     /// by an active device of the same person. A source that never registered a proof and writes
     /// no conversation has nothing a proof would protect. Without a session this only checks that
     /// evidence.
-    /// With one, its stream and brief stages move; repeating it changes nothing more.
+    /// With one, its stream, brief stages and the right to acknowledge its rule cards move;
+    /// repeating it changes nothing more.
     pub async fn take_over_hook_writer(
         &self,
         writer: Writer<'_>,
@@ -458,6 +460,7 @@ impl Store {
                 change_writer(&mut tx, writer.person, session, writer.device, installation).await?;
             }
             move_brief_stages(&mut tx, writer.person, session, source, writer.device).await?;
+            move_rule_cards(&mut tx, writer.person, session, source, writer.device).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -508,6 +511,14 @@ impl Store {
             )
             .await?;
             move_brief_stages(
+                &mut tx,
+                person,
+                &expected.session_id,
+                &transfer.source_device_id,
+                &transfer.destination_device_id,
+            )
+            .await?;
+            move_rule_cards(
                 &mut tx,
                 person,
                 &expected.session_id,

@@ -63,6 +63,20 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 | `/feedback` | POST | Device | `id`, `vote` (`helpful` \| `wrong`) | Adjust confidence rating |
 | `/forget` | POST | Device | `id` | Hide an owned memory from normal retrieval. The row keeps its title and embedding. A version it replaced stays replaced while a newer one remains |
 
+## Rule updates
+
+| Endpoint | Method | Auth | Parameters | Description |
+| --- | --- | --- | --- | --- |
+| `/session/new-rules` | POST | Device | `session_id`, `context` | Rules the conversation has not seen, as `text` of at most 300 bytes. They count as shown when the server answers. |
+| `/session/rule-cards` | POST | Device | `session_id`, `context` | The same block with `receipts`, one ID per card. The cards are reserved, not yet shown. |
+| `/session/rule-cards/ack` | POST | Device | `session_id`, `context`, `receipts` (1 to 20 IDs) | Counts the printed cards once. Returns `receipts`, each with `id` and `status`. |
+
+Both polls pick from the same rules: active rules the person can see in the session's scope, created or given a new title or summary after the session's cursor. They share the eight-entry session budget, and `text` is empty when nothing is due or the server cannot answer within 400 ms.
+
+A confirmed poll reserves at most two cards, and a session has one outstanding update: until its cards are acknowledged or cancelled, another poll returns the same cards under the same receipt IDs, to any device of the person. A reservation does not expire when the session ends or is swept. The server cancels it when the session moves to another project, the person leaves its project, the memory stops being visible or the rule's text changes.
+
+`ack` answers a device the card was offered to, or one that replaced such a device through `hook-writer/take-over` with the `session_id`, or through `hook-writer/rebind`. The status is `confirmed` or `cancelled` and never changes, so a repeated or late acknowledgement is safe. Receipts the caller may not act on are left out of the reply. When none may be acted on, the reply is `403` `forbidden`. A poll whose chat or thread is not the session's, or whose `context` does not name the session's project, also gets `403`; neither reply holds rule text or receipts.
+
 ## Skills
 
 | Endpoint | Method | Auth | Parameters | Description |

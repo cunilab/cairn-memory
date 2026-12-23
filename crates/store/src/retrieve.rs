@@ -5,8 +5,8 @@ use crate::memory::{
 };
 use crate::skill::prompt_skill;
 use crate::usage::{
-    Lookup, SESSION_PUSH_LIMIT, SESSION_RECALL_BUDGET, already_shown, finish_push, repeat_error,
-    unmuted,
+    Lookup, SESSION_PUSH_LIMIT, SESSION_RECALL_BUDGET, SessionShown, already_shown, finish_push,
+    repeat_error, unmuted,
 };
 use crate::view::PinSummary;
 use crate::{Result, Store, StoreError};
@@ -20,7 +20,7 @@ use cairn_core::process::entities;
 use cairn_core::process::entities::module_of;
 use cairn_core::retrieve::brief::{
     BriefBudget, PERSONAL_PIN_QUOTA, PROJECT_PIN_QUOTA, SessionBrief, card_age, l0_pin_fit,
-    new_rule_notes, session_brief, topic_card, topic_notes,
+    session_brief, topic_card, topic_notes,
 };
 use cairn_core::retrieve::command::{error_tail, first_error_line};
 use cairn_core::retrieve::filter::{Filter, matches};
@@ -46,7 +46,7 @@ const PROMPT_RELEVANCE_MIN: f32 = 0.60;
 const PARAPHRASE_COSINE_MIN: f32 = 0.41;
 const PARAPHRASE_TITLE_LIMIT: usize = 3;
 /// The proven and normal cases of Memory::trust, applied before any SQL limit.
-const PUSH_TRUST: &str =
+pub(crate) const PUSH_TRUST: &str =
     "m.stale_cause IS NULL AND m.rank <> 'candidate' AND coalesce(u.wrong, 0) = 0";
 
 /// L1 order: kind (rule, then preference, then the rest), then proven, then newest.
@@ -108,7 +108,7 @@ pub struct Trace {
 pub const LEXICAL_MATCH_CAP: i64 = 2000;
 
 /// Web reads use their own owner visibility. Agent reads also apply this chat boundary.
-fn chat_visibility(alias: &str, parameter: usize) -> String {
+pub(crate) fn chat_visibility(alias: &str, parameter: usize) -> String {
     format!(
         " AND (CASE WHEN ${parameter}::text IS NULL THEN {alias}.chat_id_hash IS NULL
                  ELSE ({alias}.scope <> 'personal' OR {alias}.chat_id_hash = ${parameter})
@@ -118,7 +118,7 @@ fn chat_visibility(alias: &str, parameter: usize) -> String {
     )
 }
 
-fn chat_key(chat: Option<&ChatContext>) -> Option<&str> {
+pub(crate) fn chat_key(chat: Option<&ChatContext>) -> Option<&str> {
     chat.map(|chat| chat.chat_id_hash.as_str())
 }
 
@@ -1229,7 +1229,9 @@ impl Store {
             .collect::<std::result::Result<_, sqlx::Error>>()?;
         let chosen: Vec<_> = ranked
             .into_iter()
-            .filter(|(_, memory)| eligible.contains(&memory.id))
+            .filter(|(_, memory)| {
+                eligible.contains(&memory.id) && !shown.withheld.contains(&memory.id)
+            })
             .take(2.min(remaining - usize::from(skill.is_some())))
             .map(|(_, memory)| (memory, card_age(memory.created_at, now)))
             .collect();
@@ -1328,7 +1330,11 @@ impl Store {
             None
         };
         let mut tx = self.pool.begin().await?;
-        let shown = already_shown(&mut tx, person_id, session_id).await?.ids;
+        let SessionShown {
+            ids: shown,
+            withheld,
+            ..
+        } = already_shown(&mut tx, person_id, session_id).await?;
         if !matches!(from, BriefFrom::OrderedHook | BriefFrom::OrderedHookRetry)
             && let Some(session_id) = session_id
         {
@@ -1362,6 +1368,7 @@ impl Store {
         } else {
             (shown, Vec::new())
         };
+        excluded.extend(withheld);
 
         let visible = visible("m", "$1");
         let project = "(m.scope = 'project' AND m.project_id = $2 AND EXISTS (
@@ -1485,99 +1492,6 @@ impl Store {
         )
         .await?;
         Ok(brief)
-    }
-
-    pub async fn new_rules(
-        &self,
-        person_id: &str,
-        session_id: &str,
-        context: &WorkContext,
-    ) -> Result<String> {
-        // Nothing can be pending without a cursor, or without a newer rule this session could be
-        // shown: answer before the transaction and the per-person lock. The filters are a superset
-        // of what the locked path shows, so a stale read at worst sends it to the locked path.
-        // `memories_active_rule_created_idx` serves the range.
-        let pending: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM sessions s
-                             WHERE s.person_id = $1 AND s.session_id = $2
-                               AND s.rule_recall_after IS NOT NULL
-                               AND EXISTS (SELECT 1 FROM memories m
-                                            WHERE m.kind = 'rule' AND m.status = 'active'
-                                              AND m.created_at > s.rule_recall_after
-                                              AND m.rank <> 'candidate' AND m.stale_cause IS NULL
-                                              AND (m.scope = 'global' OR m.owner_id = $1
-                                                   OR (m.scope = 'project' AND m.project_id = $3))
-                                              AND NOT EXISTS (SELECT 1 FROM session_shown sh
-                                                               WHERE sh.person_id = $1 AND sh.session_id = $2
-                                                                 AND sh.memory_id = m.memory_id)
-                                              AND NOT EXISTS (SELECT 1 FROM memory_sessions ms
-                                                               WHERE ms.memory_id = m.memory_id
-                                                                 AND ms.person_id = $1 AND ms.session_id = $2)))",
-        )
-        .bind(person_id)
-        .bind(session_id)
-        .bind(&context.project_id)
-        .fetch_one(&self.pool)
-        .await?;
-        if !pending {
-            return Ok(String::new());
-        }
-        let mut tx = self.pool.begin().await?;
-        let session = Some(session_id);
-        let shown = already_shown(&mut tx, person_id, session).await?;
-        let limit = SESSION_PUSH_LIMIT.saturating_sub(shown.recall_count).min(2);
-        if limit == 0 {
-            return Ok(String::new());
-        }
-        let rows: Vec<(String, String, String, i64, String)> = sqlx::query_as(&format!(
-            "SELECT m.memory_id, m.title, m.summary, count(*) OVER (), m.created_at::text
-               FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
-              WHERE {} AND {PUSH_TRUST} AND m.status = 'active' AND m.kind = 'rule'
-                AND (m.scope <> 'project' OR m.project_id = $3)
-                AND (m.scope <> 'personal' OR NOT m.applies_here OR m.project_id IS NOT DISTINCT FROM $3)
-                AND m.created_at > (SELECT rule_recall_after FROM sessions
-                  WHERE person_id = $1 AND session_id = $2
-                    AND context->'chat'->>'chat_id_hash' IS NOT DISTINCT FROM $5::text
-                    AND context->'chat'->>'thread_id_hash' IS NOT DISTINCT FROM $6::text)
-                AND m.memory_id <> ALL($4)
-                AND NOT EXISTS (SELECT 1 FROM memory_sessions ms WHERE ms.memory_id = m.memory_id
-                    AND ms.person_id = $1 AND ms.session_id = $2)
-                {}
-              ORDER BY m.created_at DESC, m.memory_id
-              LIMIT $7",
-            visible("m", "$1"), chat_visibility("m", 5)
-        ))
-        .bind(person_id)
-        .bind(session_id)
-        .bind(&context.project_id)
-        .bind(&shown.ids)
-        .bind(chat_key(context.chat.as_ref()))
-        .bind(context.chat.as_ref().and_then(|chat| chat.thread_id_hash.as_ref()).map(|hash| hash.as_str()))
-        .bind(limit as i64)
-        .fetch_all(&mut *tx)
-        .await?;
-        let Some((_, _, _, total, newest)) = rows.first() else {
-            return Ok(String::new());
-        };
-        let rules: Vec<_> = rows
-            .iter()
-            .map(|(id, title, summary, ..)| (id.as_str(), title.as_str(), summary.as_str()))
-            .collect();
-        let text = new_rule_notes(&rules, *total);
-        sqlx::query(
-            // Ten seconds back, as the brief sets it: a save that began earlier can commit after
-            // this poll with an older `created_at`. The session ledger drops any repeat.
-            "UPDATE sessions SET rule_recall_after = $3::text::timestamptz - interval '10 seconds'
-             WHERE person_id = $1 AND session_id = $2",
-        )
-        .bind(person_id)
-        .bind(session_id)
-        .bind(newest)
-        .execute(&mut *tx)
-        .await?;
-        let ids: Vec<_> = rows.into_iter().map(|(id, ..)| id).collect();
-        finish_push(tx, person_id, session, "new-rules", &ids).await?;
-        Ok(text)
     }
 
     /// Pin quota usage and how many active/stale pins currently fit in L0 for the console.
@@ -1746,10 +1660,9 @@ impl Store {
             HashSet::new()
         };
         let exclude: Vec<String> = shown
-            .ids
-            .iter()
-            .filter(|id| !command_warned.contains(*id))
-            .cloned()
+            .blocked()
+            .into_iter()
+            .filter(|id| !command_warned.contains(id))
             .collect();
 
         let terms = "phraseto_tsquery('english', $7)";
@@ -1856,7 +1769,7 @@ impl Store {
             .bind(facts.agent.as_deref())
             .bind(pairs)
             .bind(names)
-            .bind(shown.ids.into_iter().collect::<Vec<_>>())
+            .bind(shown.blocked())
             .bind(entities::command_files(&command))
             .bind(session_id)
             .fetch_all(&mut *tx)
@@ -1981,7 +1894,7 @@ impl Store {
         .bind(&context.project_id)
         .bind(module_of(path))
         .bind(&symbols)
-        .bind(&shown.ids)
+        .bind(shown.blocked())
         .bind(limit as i64)
         .bind(chat_key(context.chat.as_ref()))
         .bind(path)

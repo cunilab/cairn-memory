@@ -223,6 +223,14 @@ pub fn router() -> Router<AppState> {
         .route("/cairn-memory/session/topic", post(retrieve::topic))
         .route("/cairn-memory/session/new-rules", post(retrieve::new_rules))
         .route(
+            "/cairn-memory/session/rule-cards",
+            post(retrieve::rule_cards),
+        )
+        .route(
+            "/cairn-memory/session/rule-cards/ack",
+            post(retrieve::acknowledge_rule_cards),
+        )
+        .route(
             "/cairn-memory/session/command-recall",
             post(retrieve::command_recall),
         )
