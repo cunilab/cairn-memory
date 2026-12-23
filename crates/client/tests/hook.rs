@@ -6878,21 +6878,27 @@ fn orca_worker_first_prompt_is_automated_and_still_gets_the_brief() {
                 "{agent} lost recall: {shown}"
             );
         }
-        assert_eq!(
-            origins_for(&server, &session),
-            vec![json!("automation")],
-            "{agent}"
-        );
         let later = match agent {
             "hermes" => json!({"user_message": "Please review the harbor notes again"}),
             "antigravity" => json!({"lastUserInput": "Please review the harbor notes again"}),
             _ => json!({"prompt": "Please review the harbor notes again"}),
         };
         host_prompt(&env, agent, event, &session, later);
+    }
+    // A hook on a busy machine can leave its capture to the drainer: one pass sends them all.
+    env.drain();
+    for agent in [
+        "claude",
+        "codex",
+        "opencode",
+        "hermes",
+        "grok",
+        "antigravity",
+    ] {
         assert_eq!(
-            origins_for(&server, &session),
+            origins_for(&server, &format!("{agent}-marked")),
             vec![json!("automation"), json!("automation")],
-            "{agent} dropped the mark"
+            "{agent} lost the mark"
         );
     }
     let grok = host_prompt(
@@ -6936,12 +6942,6 @@ fn orca_worker_marker_is_only_the_first_prompt() {
             &ordinary,
             text(agent, "Please review the harbor notes today"),
         );
-        assert_eq!(
-            origins_for(&server, &ordinary),
-            vec![Value::Null],
-            "{agent}"
-        );
-
         let later = format!("{agent}-later");
         host_prompt(
             &env,
@@ -6951,13 +6951,6 @@ fn orca_worker_marker_is_only_the_first_prompt() {
             text(agent, "Please review the harbor notes today"),
         );
         host_prompt(&env, agent, event, &later, text(agent, ORCA_WORKER_PROMPT));
-        assert!(
-            origins_for(&server, &later)
-                .iter()
-                .all(|origin| origin.is_null()),
-            "{agent} marked a later prompt: {:?}",
-            origins_for(&server, &later)
-        );
 
         let quoted = format!("{agent}-quoted");
         host_prompt(
@@ -6972,7 +6965,6 @@ fn orca_worker_marker_is_only_the_first_prompt() {
                 ),
             ),
         );
-        assert_eq!(origins_for(&server, &quoted), vec![Value::Null], "{agent}");
 
         let similar = format!("{agent}-similar");
         host_prompt(
@@ -6985,7 +6977,18 @@ fn orca_worker_marker_is_only_the_first_prompt() {
                 "You are working inside Orca, a multi-agent IDE. You are a dispatched helper.",
             ),
         );
-        assert_eq!(origins_for(&server, &similar), vec![Value::Null], "{agent}");
+    }
+    // A hook on a busy machine can leave its capture to the drainer: one pass sends them all.
+    env.drain();
+    for (agent, _) in hosts {
+        for (kind, prompts) in [("plain", 1), ("later", 2), ("quoted", 1), ("similar", 1)] {
+            let session = format!("{agent}-{kind}");
+            assert_eq!(
+                origins_for(&server, &session),
+                vec![Value::Null; prompts],
+                "{session}"
+            );
+        }
     }
 }
 
