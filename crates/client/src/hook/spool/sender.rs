@@ -1380,7 +1380,7 @@ fn drain(
             journal.save(&state)?;
             drop(meta);
             let (reply, code, unsent) = client.post_with_code(path, &body);
-            let Some(_meta) = journal.metadata_lock()? else {
+            let Some(_meta) = journal.metadata_lock_after_send()? else {
                 return Ok(());
             };
             state = journal.checkpoint()?;

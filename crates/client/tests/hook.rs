@@ -4104,13 +4104,59 @@ fn concurrent_hooks_keep_every_id() {
         .collect();
     ids.sort();
     ids.dedup();
-    assert_eq!(ids.len(), 8);
+    assert_eq!(ids.len(), 8, "{}", doctor_outbox_line(&env));
     // Each one also reached the repeat check: a second round sends nothing.
     for i in 0..8 {
         env.prompt("s1", &format!("prompt number {i}"));
     }
     env.drain();
     assert_eq!(server.observed().len(), 8);
+}
+
+/// The answer to a send arrives while another hook holds the session's metadata lock: it is still
+/// recorded. Unrecorded, that capture counts as unconfirmed for good on an older server, and the
+/// session's later captures wait behind it.
+#[test]
+fn an_answer_that_arrives_under_a_held_lock_is_still_recorded() {
+    let home = Arc::new(std::sync::OnceLock::<PathBuf>::new());
+    let held_in = home.clone();
+    let server = fake_with(move |_, request| {
+        if request.path.ends_with("/observe") && request.body["content"] == "first prompt" {
+            let spool = held_in.get().unwrap().join("state/cairn/spool");
+            let lock = std::fs::read_dir(spool)
+                .unwrap()
+                .flatten()
+                .flat_map(|origin| std::fs::read_dir(origin.path().join("sessions")))
+                .flatten()
+                .flatten()
+                .map(|session| session.path().join("metadata.lock"))
+                .next()
+                .unwrap();
+            let held = std::fs::File::options().write(true).open(lock).unwrap();
+            held.lock().unwrap();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                drop(held);
+            });
+        }
+        default_reply(request)
+    });
+    let env = Env::new("hook-held-answer", &server.url);
+    home.set(env.home.clone()).unwrap();
+    env.prompt("s1", "first prompt");
+    env.prompt("s1", "second prompt");
+    env.drain();
+    let sent: Vec<String> = server
+        .observed()
+        .iter()
+        .map(|body| body["content"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        sent,
+        ["first prompt", "second prompt"],
+        "{}",
+        doctor_outbox_line(&env)
+    );
 }
 
 // ---- review findings -----------------------------------------------------------------------
