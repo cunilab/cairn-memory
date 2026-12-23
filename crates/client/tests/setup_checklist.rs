@@ -456,6 +456,16 @@ fn the_removal_list_names_every_file_that_changes() {
 }
 
 #[test]
+fn a_url_without_a_token_stops_before_the_list() {
+    let home = Home::new("list-no-token", &["grok"]);
+    let mut terminal = Terminal::start(&home, &["setup", "--url", URL, "--agent", "--all"], 100);
+    terminal.see("no device token is saved; run");
+    let (status, out) = terminal.finish();
+    assert!(!status.success() && !out.contains(TITLE), "{out}");
+    assert!(!home.installed("grok"), "{out}");
+}
+
+#[test]
 fn guided_setup_asks_for_url_and_token_and_saves_them_with_the_choice() {
     let home = Home::new("guided", &["grok"]);
     let before = home.snapshot();

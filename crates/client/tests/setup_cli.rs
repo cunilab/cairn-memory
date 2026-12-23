@@ -120,11 +120,22 @@ fn saving_and_setting_up_an_agent_happens_in_one_command() {
     assert!(out.contains("Cairn grok integration installed"), "{out}");
     assert_eq!(home.saved().unwrap()["url"], OTHER_URL);
     assert!(home.installed("grok"));
-    // The agent is set up even while the token is still missing; the warning says so.
-    let bare = Home::new("save-url-agent", &[]);
-    let out = bare.ok(&["setup", "--url", URL, "--agent", "grok"]);
-    assert!(out.contains("no device token is saved"), "{out}");
-    assert!(bare.installed("grok"));
+    // Without a token no agent is set up: Claude's memory guard would block its own memory while
+    // Cairn cannot save either. The URL is still saved, and removing needs no token.
+    let bare = Home::new("save-url-agent", &["grok"]);
+    for args in [
+        &["setup", "--url", URL, "--agent", "grok"][..],
+        &["setup", "--url", URL, "--agent", "--all", "--yes"],
+    ] {
+        let out = bare.fails(
+            args,
+            "no device token is saved; run `cairn setup --token <token>`",
+        );
+        assert_eq!(bare.saved(), Some(json!({"url": URL})), "{out}");
+        assert!(!bare.installed("grok"), "{out}");
+    }
+    bare.ok(&["setup", "--url", OTHER_URL, "--agent", "grok", "--remove"]);
+    assert_eq!(bare.saved(), Some(json!({"url": OTHER_URL})));
 }
 
 #[test]

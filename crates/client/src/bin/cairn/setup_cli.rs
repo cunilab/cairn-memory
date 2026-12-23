@@ -176,6 +176,11 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             None => None,
         };
         save(options.url.as_deref(), token.as_deref())?;
+        // Without a token an agent would guard Claude's own memory while Cairn cannot save either.
+        let sets_up = options.all || (options.agent.is_some() && !options.remove);
+        if sets_up && !setup::saved_server()?.1 {
+            return Err(Error::Input(NO_TOKEN.to_owned()));
+        }
     } else {
         if let (Some(_), false) = setup::saved_server()? {
             return Err(Error::Input(NO_TOKEN.to_owned()));
