@@ -77,7 +77,7 @@ A confirmed poll reserves at most two cards, and a session has one outstanding u
 
 `ack` answers a device the card was offered to, or one that replaced such a device through `hook-writer/take-over` with the `session_id`, or through `hook-writer/rebind`. The status is `confirmed` or `cancelled` and never changes, so a repeated or late acknowledgement is safe. Receipts the caller may not act on are left out of the reply. When none may be acted on, the reply is `403` `forbidden`. A poll whose chat or thread is not the session's, or whose `context` does not name the session's project, also gets `403`; neither reply holds rule text or receipts.
 
-A server that has these routes says `"rule_cards": true` in `hook-writer/discover` and in a brief reply for a request with a `session_id`.
+A server that has these routes says `"rule_cards": true` in `hook-writer/discover` and in a brief reply for a request with a `session_id`. The 0.1.22 hook uses them once its device sends in order ([hooks](hooks/index.md#injection-budget)).
 
 ## Skills
 

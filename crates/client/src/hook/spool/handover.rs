@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub(super) const TAKE_OVER: &str = "/cairn-memory/hook-writer/take-over";
+/// The one reason that only says to wait: a later pass tries again.
+pub(super) const NOT_YET: &str = "the replaced token's work could not be handed over yet";
 
 #[derive(Default)]
 pub(super) struct Handover {
@@ -178,7 +180,7 @@ pub(super) fn check(spool: &Spool, client: &Client, owner: &Owner) -> io::Result
                     } => "the server cannot verify that this computer held the replaced token",
                     _ => {
                         found.pending.insert(device.clone());
-                        "the replaced token's work could not be handed over yet"
+                        NOT_YET
                     }
                 };
                 found.unmoved.insert(device, reason.to_owned());

@@ -1,10 +1,12 @@
 //! The hook admits into a fixed private journal. The drainer owns delivery and retirement.
 
+mod cards;
 mod detach;
 mod handover;
 mod journal;
 mod sender;
 mod transfer;
+pub(super) use self::cards::{CardRoute, POLL as CARDS};
 pub(crate) use transfer::{forget_killed_processes, register_process};
 
 pub(super) use self::journal::Kind;
@@ -139,6 +141,9 @@ struct Route {
     /// Why another device's work cannot move here, by device.
     #[serde(default)]
     unmoved: BTreeMap<String, String>,
+    /// The server offers confirmed rule cards.
+    #[serde(default)]
+    rule_cards: bool,
 }
 
 pub(crate) struct Spool {
@@ -549,13 +554,15 @@ impl Spool {
 
     /// Nothing for a drainer to do: nothing waits, nothing is held and no cutover is pending.
     fn idle(&self) -> io::Result<bool> {
-        let depth = self.snapshot_without(&self.other_tokens());
+        let others = self.other_tokens();
+        let depth = self.snapshot_without(&others);
         let cutover = optional::<Option<String>>(&self.dir.join("cutover-hold"))?.flatten();
         // A retained fragment is evidence to keep, not work: nothing ever changes it.
         Ok(depth.exact
             && depth.pending == 0
             && depth.held.iter().all(|line| line.ends_with(SHORT_WRITE))
-            && cutover.is_none())
+            && cutover.is_none()
+            && !cards::waiting(self, &others))
     }
 
     pub fn drain_hook(&self, agent: &str, session: &str) {
@@ -699,30 +706,42 @@ fn messages(spool: &Spool) -> io::Result<Vec<String>> {
             messages.push("outbox retains more than 256 captures".to_owned());
         }
     }
+    messages.extend(cards::held(spool));
     // Work another launcher queued under its own state directory is only sent from there.
     for folder in spool.other_folders() {
-        let depth = spool.at(&folder).snapshot();
+        let there = spool.at(&folder);
+        let depth = there.snapshot();
+        let cards = cards::count(&there);
         let shown = folder.display();
-        if depth.pending == 0 {
+        if depth.pending == 0 && cards == 0 {
             if !depth.exact {
                 messages.push(format!("state folder {shown}: cannot be read"));
             }
             continue;
         }
-        let unsent = match depth.captures {
-            0 => "unsent session ends".to_owned(),
-            1 => "1 unsent capture".to_owned(),
-            count => format!("{count} unsent captures"),
-        };
+        let mut unsent = Vec::new();
+        if depth.pending != 0 {
+            let at_least = if depth.exact { "" } else { "at least " };
+            unsent.push(match depth.captures {
+                0 => format!("{at_least}unsent session ends"),
+                1 => format!("{at_least}1 unsent capture"),
+                count => format!("{at_least}{count} unsent captures"),
+            });
+        }
+        match cards {
+            0 => {}
+            1 => unsent.push("1 unconfirmed rule card".to_owned()),
+            count => unsent.push(format!("{count} unconfirmed rule cards")),
+        }
         let variable = if cfg!(windows) {
             "LOCALAPPDATA"
         } else {
             "XDG_STATE_HOME"
         };
         messages.push(format!(
-            "state folder {shown}: {}{unsent}; to send them, run `cairn outbox drain` with \
+            "state folder {shown}: {}; to send them, run `cairn outbox drain` with \
              {variable}={}",
-            if depth.exact { "" } else { "at least " },
+            unsent.join(" and "),
             folder.parent().unwrap_or(&folder).display()
         ));
     }

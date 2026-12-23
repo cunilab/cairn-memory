@@ -45,6 +45,7 @@ use event::{Capture, Payload};
 use serde_json::{Value, json};
 use state::{Locked, SessionState};
 use std::cell::{Cell, OnceCell, RefCell};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -390,6 +391,7 @@ fn session(options: &Options) -> Result<(), String> {
         brief_fetched: Cell::new(false),
         brief_claim: RefCell::default(),
         brief_busy: Cell::new(false),
+        cards: RefCell::default(),
         payload,
         worker_preamble,
     };
@@ -422,20 +424,31 @@ fn session(options: &Options) -> Result<(), String> {
         return Ok(());
     }
     let text = hook.handle(first_prompt)?;
-    if let Some(reply) = inject::output(hook.agent, hook.event, text.as_deref()) {
-        println!("{reply}");
-    }
+    let reply =
+        inject::output(hook.agent, hook.event, text.as_deref()).map(|reply| reply.to_string());
+    let printed = reply.as_deref().is_none_or(print_reply);
+    // First, before any request: the record is kept and the poll lock freed without waiting.
+    hook.record_cards(reply.as_deref().filter(|_| printed));
     // Before the requests below: a hook stopped during them still leaves a drainer.
     if let Some(spool) = &hook.spool {
         let _ = spool.record_paths();
         spool.kick();
     }
-    hook.confirm_brief();
+    if printed {
+        hook.confirm_brief();
+    }
     hook.report_repo_state();
     if let Some(spool) = &hook.spool {
         spool.drain_hook(hook.agent, &hook.session_id);
+        spool.confirm_cards(hook.agent, &hook.session_id);
     }
     Ok(())
+}
+
+/// Writes the reply and flushes it. False when stdout is closed or fails: nothing was shown.
+fn print_reply(reply: &str) -> bool {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{reply}").and_then(|()| out.flush()).is_ok()
 }
 
 fn join_cards(first: Option<String>, second: Option<String>) -> Option<String> {
@@ -604,6 +617,15 @@ struct BriefClaim {
     fallback: bool,
 }
 
+/// What a confirmed poll returned, kept until it is printed and recorded.
+struct CardClaim {
+    /// The poll lock, held until then.
+    _lock: std::fs::File,
+    route: spool::CardRoute,
+    receipts: Vec<String>,
+    text: String,
+}
+
 struct Hook<'a> {
     event: &'a str,
     /// Sent in the user agent so the console knows the device's host.
@@ -624,6 +646,8 @@ struct Hook<'a> {
     brief_claim: RefCell<Option<BriefClaim>>,
     /// Another hook of the session holds the brief lock and has not delivered the brief yet.
     brief_busy: Cell<bool>,
+    /// A confirmed poll's reply on its way to stdout.
+    cards: RefCell<Option<CardClaim>>,
     chain: String,
     spool: Option<spool::Spool>,
     chat_support: OnceCell<bool>,
@@ -660,6 +684,7 @@ impl Hook<'_> {
                 .payload
                 .tool()
                 .is_some_and(|tool| tool.question_answer(self.agent).is_some());
+        let route = self.spool.as_ref().and_then(spool::Spool::card_route);
         let now = now_seconds();
         let mut state = Locked::open(&self.state_dir(), &self.key).ok()?;
         if !state.state.new_rules_supported
@@ -671,6 +696,28 @@ impl Hook<'_> {
         {
             return None;
         }
+        // The confirmed route: offered by the brief or by discover, on a device that sends in
+        // order. One found missing waits for a later discover.
+        let confirmed = route.filter(|route| {
+            (state.state.rule_cards || route.offered)
+                && state.state.cards_gone_at.is_none_or(|gone| {
+                    route.offered && i64::try_from(route.observed_at).is_ok_and(|at| at > gone)
+                })
+        });
+        // The old route counts a card before it is printed: a session that used the confirmed one
+        // never goes back to it.
+        if confirmed.is_none() && state.state.cards_confirmed {
+            return None;
+        }
+        let claim = match confirmed {
+            Some(route) => {
+                let lock = state::rules_lock(&self.state_dir(), &self.key).ok()?;
+                state.state.cards_confirmed = true;
+                state.state.cards_gone_at = None;
+                Some((lock, route))
+            }
+            None => None,
+        };
         state.state.new_rules_asked_at = Some(now);
         state.save().ok()?;
         drop(state);
@@ -678,16 +725,83 @@ impl Hook<'_> {
         if !budget::fits(RECALL_TIMEOUT) {
             return None;
         }
-        let reply = Client::identified(
+        let client = Client::identified(
             self.config.clone(),
             deadline(RECALL_TIMEOUT),
             self.agent,
             ClientKind::Hook,
-        )
-        .post("/cairn-memory/session/new-rules", &body)
-        .ok()?;
+        );
+        if let Some((lock, route)) = claim {
+            return self.confirmed_rules(&client, &body, lock, route);
+        }
+        let reply = client.post("/cairn-memory/session/new-rules", &body).ok()?;
         let text = reply["text"].as_str()?;
         (!text.is_empty() && text.len() <= inject::TOPIC_MAX_BYTES).then(|| text.to_owned())
+    }
+
+    /// The confirmed poll. What it offers counts only once `record_cards` sees it printed.
+    fn confirmed_rules(
+        &self,
+        client: &Client,
+        body: &Value,
+        lock: std::fs::File,
+        route: spool::CardRoute,
+    ) -> Option<String> {
+        // Read before the request: the sender removes a record once its card is confirmed.
+        let printed = self.spool.as_ref()?.printed_cards(&self.session_id);
+        let reply = match client.post(spool::CARDS, body) {
+            Ok(reply) => reply,
+            Err(Error::Status {
+                status: 404 | 405, ..
+            }) => {
+                self.with_state(|s| s.cards_gone_at = Some(now_seconds()));
+                return None;
+            }
+            Err(_) => return None,
+        };
+        let receipts: Vec<String> = reply["receipts"]
+            .as_array()?
+            .iter()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect();
+        let text = reply["text"]
+            .as_str()
+            .filter(|text| !text.is_empty() && text.len() <= inject::TOPIC_MAX_BYTES)?;
+        // All of them were printed before: only their confirmation is left.
+        if receipts.iter().all(|id| printed.contains(id)) {
+            return None;
+        }
+        *self.cards.borrow_mut() = Some(CardClaim {
+            _lock: lock,
+            route,
+            receipts,
+            text: text.to_owned(),
+        });
+        Some(text.to_owned())
+    }
+
+    /// Records the cards in `printed` for confirmation and releases the poll lock. A block the
+    /// host or event left out of the output is not recorded.
+    fn record_cards(&self, printed: Option<&str>) {
+        let Some(claim) = self.cards.take() else {
+            return;
+        };
+        // As the block stands inside the reply's JSON.
+        let block = json!(claim.text).to_string();
+        if printed.is_some_and(|reply| reply.contains(&block[1..block.len() - 1]))
+            && let Some(spool) = &self.spool
+            && let Err(error) = spool.record_cards(
+                claim.route,
+                &self.session_id,
+                self.chat.as_ref(),
+                claim.receipts,
+            )
+        {
+            eprintln!(
+                "cairn hook: the printed rule cards are not recorded ({})",
+                error.kind()
+            );
+        }
     }
 
     /// The text to inject, if the event injects any.
@@ -1288,6 +1402,10 @@ impl Hook<'_> {
         self.with_state(|s| {
             s.projects = projects;
             s.new_rules_supported = reply["new_rules"].as_bool().unwrap_or(false);
+            s.rule_cards = reply["rule_cards"] == true;
+            if s.rule_cards {
+                s.cards_gone_at = None;
+            }
         });
         let brief = reply
             .get("brief")
@@ -2141,9 +2259,16 @@ impl Hook<'_> {
             let pending_stop_nudge = locked.state.pending_stop_nudge.take();
             let restore_after_compact = self.agent == "grok" && locked.state.restore_after_compact;
             let automated = locked.state.automated;
-            if saw_prompt || automated || pending_stop_nudge.is_some() || restore_after_compact {
+            let cards_confirmed = locked.state.cards_confirmed;
+            if saw_prompt
+                || automated
+                || pending_stop_nudge.is_some()
+                || restore_after_compact
+                || cards_confirmed
+            {
                 locked.state = SessionState {
                     saw_prompt,
+                    cards_confirmed,
                     automated,
                     nudged: pending_stop_nudge.is_some(),
                     pending_stop_nudge,

@@ -21,7 +21,7 @@ const EVENTS: &str = "/cairn-memory/hook-events";
 const APPLY_LEGACY: &str = "/cairn-memory/hook-events/apply-legacy";
 const CACHE_SECONDS: u64 = 60;
 /// The retry pause doubles up to two to this power, in seconds.
-const MAX_RETRY_SHIFT: u8 = 6;
+pub(super) const MAX_RETRY_SHIFT: u8 = 6;
 /// The outcome of a send that never counted: it did not leave, or was refused before any write.
 const UNSENT: &str = "unsent";
 /// How long after its first send an unconfirmed capture is sent again: well inside the seven days
@@ -99,6 +99,7 @@ fn negotiate(spool: &Spool, client: &Client) -> Result<(Route, bool), &'static s
             observed_at: now(),
             replaced: Vec::new(),
             unmoved: Default::default(),
+            rule_cards: reply["rule_cards"] == true,
         },
         Ok(_) => return Err("ordered origin or protocol is unverified"),
         Err(Error::Status {
@@ -131,6 +132,7 @@ fn negotiate(spool: &Spool, client: &Client) -> Result<(Route, bool), &'static s
                     observed_at: now(),
                     replaced: Vec::new(),
                     unmoved: Default::default(),
+                    rule_cards: false,
                 },
                 false,
             ));
@@ -225,6 +227,8 @@ pub(super) fn pass(spool: &Spool) -> io::Result<()> {
     drop(_activation);
     // Sessions that legacy input may precede are listed above and held one by one.
     scan(spool, &client, &route)?;
+    // After the captures: a confirmation never delays one.
+    super::cards::send(spool, &client, &route, None);
     let depth = spool.snapshot();
     replace(&spool.dir.join("depth"), &depth)
 }

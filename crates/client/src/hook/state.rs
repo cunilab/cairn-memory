@@ -62,6 +62,15 @@ pub struct SessionState {
     /// When this session last asked for new rules, in seconds: tool events ask once a minute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_rules_asked_at: Option<i64>,
+    /// The brief offered confirmed rule cards. A session begun before them learns it from discover.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rule_cards: bool,
+    /// This session used the confirmed route: it never asks the old one again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cards_confirmed: bool,
+    /// When the confirmed route was found missing, in seconds: a later offer starts it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cards_gone_at: Option<i64>,
     /// Grok drops the compact event's output. The next tool result carries the brief once, so
     /// this flag survives that process's `SessionEnd`.
     #[serde(default)]
@@ -586,6 +595,18 @@ impl BriefLock {
         )?;
         Ok(Self { _lock: lock })
     }
+}
+
+/// One session's rule poll, held until what it printed is recorded. Does not wait: a busy lock
+/// means another hook of the session has the poll. Nothing else takes it, so a slow reader of one
+/// hook's output holds no capture or recall back.
+pub fn rules_lock(dir: &Path, key: &str) -> Result<File, String> {
+    lock_state(
+        dir,
+        &format!("{key}.rules.lock"),
+        "rule poll",
+        Duration::ZERO,
+    )
 }
 
 /// The state of one session, locked until dropped.
