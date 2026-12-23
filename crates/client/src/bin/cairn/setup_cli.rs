@@ -391,7 +391,10 @@ fn choose(rows: &mut [Row]) -> io::Result<bool> {
         drawn = lines.len();
         // The raw read hands Ctrl-C over as a key, and restores the terminal after each one.
         // The cursor stays visible: a Ctrl-C between two reads ends the program.
-        match term.read_key_raw()? {
+        let key = term.read_key_raw()?;
+        // A key that arrived between two reads was echoed here, on the line under the list.
+        term.clear_line()?;
+        match key {
             Key::ArrowUp | Key::Char('k') => cursor = (cursor + rows.len() - 1) % rows.len(),
             Key::ArrowDown | Key::Char('j') => cursor = (cursor + 1) % rows.len(),
             Key::Char(' ') if rows[cursor].can_tick() => rows[cursor].ticked ^= true,
