@@ -240,11 +240,13 @@ impl Env {
 
     /// A capture, which binds the session to its context's project.
     async fn capture(&self, session: &str, context: Value) {
+        // Distinct per move: a capture that repeats an earlier one is dropped and moves nothing.
+        let id = format!("moved-{session}-{}", context["project_id"]);
         self.app
             .post(
                 "observe",
-                json!({"event_id": format!("moved-{session}-{}", context["project_id"]), "session_id": session,
-                       "kind": "prompt", "content": session, "context": context}),
+                json!({"event_id": id, "session_id": session,
+                       "kind": "prompt", "content": id, "context": context}),
                 &self.token,
             )
             .await;
@@ -855,6 +857,67 @@ async fn pending_and_cancelled_cards_stay_out_of_restoration_recall_and_use() {
         "no use for a cancelled card"
     );
     env.app.finish().await;
+}
+
+/// The same wording delivered in another project neither restores a cancelled card in its own
+/// project nor lets a use count there; a delivery there, by either poll, does.
+#[tokio::test]
+async fn only_a_delivery_in_the_same_scope_clears_a_cancelled_card() {
+    for confirmed in [false, true] {
+        let Some(env) = env().await else { return };
+        let p = env.app.project(&env.token, "github.com/example/p").await;
+        let q = env.app.project(&env.token, "github.com/example/q").await;
+        let (in_p, in_q) = (json!({"project_id": p}), json!({"project_id": q}));
+        // The route under test delivers: the old poll at once, the confirmed poll at its ack.
+        let deliver = async |env: &Env, context: &Value| {
+            if !confirmed {
+                return env.old_poll("s1", context.clone()).await;
+            }
+            let (text, receipts) = env.cards(&env.token, "s1", context.clone()).await;
+            if !receipts.is_empty() {
+                env.acked(&env.token, "s1", context.clone(), &receipts)
+                    .await;
+            }
+            text
+        };
+        env.brief("s1", in_p.clone()).await;
+        let id = env.rule("Ochre granary rule").await;
+        let (_, receipts) = env.cards(&env.token, "s1", in_p.clone()).await;
+        assert_eq!(receipts.len(), 1);
+        env.capture("s1", in_q.clone()).await;
+        assert!(deliver(&env, &in_q).await.contains(&id), "{confirmed}");
+        env.capture("s1", in_p.clone()).await;
+
+        let restored = async || {
+            env.app
+                .post(
+                    "session/brief",
+                    json!({"session_id": "s1", "context": in_p, "compact": true}),
+                    &env.token,
+                )
+                .await["brief"]
+                .as_str()
+                .unwrap()
+                .contains(&id)
+        };
+        let used = async || {
+            env.app
+                .post("get", json!({"ids": [id], "session_id": "s1"}), &env.token)
+                .await;
+            env.push_usage(&id).await.1
+        };
+        assert!(!restored().await, "{confirmed}");
+        assert_eq!(used().await, 0, "{confirmed}");
+        // The seven-day sweep lets the rule be offered again; it stays held back until it is.
+        env.sql("DELETE FROM session_shown WHERE session_id = $1", &["s1"])
+            .await;
+        assert!(!restored().await, "{confirmed}");
+        assert_eq!(used().await, 0, "{confirmed}");
+        assert!(deliver(&env, &in_p).await.contains(&id), "{confirmed}");
+        assert!(restored().await, "{confirmed}");
+        assert_eq!((used().await, used().await), (1, 1), "{confirmed}");
+        env.app.finish().await;
+    }
 }
 
 #[tokio::test]

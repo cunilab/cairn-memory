@@ -374,6 +374,32 @@ impl Store {
         }
         let text = notes(&picked.cards, picked.total);
         advance_cursor(&mut tx, person_id, session_id, &picked).await?;
+        // A card cancelled in this scope stays blocked there until it is delivered there. This
+        // delivery is one: record it as confirmed, for no device.
+        for card in &picked.cards {
+            sqlx::query(
+                "INSERT INTO rule_deliveries (receipt_id, person_id, session_id, memory_id,
+                        revision, project_id, chat_hash, thread_hash, device_ids, state,
+                        settled_at)
+                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, '{}', 'confirmed', now()
+                  WHERE EXISTS (SELECT 1 FROM rule_deliveries
+                         WHERE person_id = $2 AND session_id = $3 AND memory_id = $4
+                           AND revision = $5 AND state = 'cancelled'
+                           AND project_id IS NOT DISTINCT FROM $6
+                           AND chat_hash IS NOT DISTINCT FROM $7
+                           AND thread_hash IS NOT DISTINCT FROM $8)",
+            )
+            .bind(new_id("rcpt"))
+            .bind(person_id)
+            .bind(session_id)
+            .bind(&card.memory_id)
+            .bind(card.revision)
+            .bind(project)
+            .bind(chat_key(chat))
+            .bind(thread_key(chat))
+            .execute(&mut *tx)
+            .await?;
+        }
         let ids: Vec<_> = picked
             .cards
             .into_iter()

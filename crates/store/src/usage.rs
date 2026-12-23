@@ -36,10 +36,7 @@ const WITHHELD_CARDS: &str = "SELECT d.memory_id FROM rule_deliveries d
              AND c.memory_id = d.memory_id AND c.revision = d.revision
              AND c.project_id IS NOT DISTINCT FROM d.project_id
              AND c.chat_hash IS NOT DISTINCT FROM d.chat_hash
-             AND c.thread_hash IS NOT DISTINCT FROM d.thread_hash)
-        AND NOT EXISTS (SELECT 1 FROM session_shown sh
-           WHERE sh.person_id = d.person_id AND sh.session_id = d.session_id
-             AND sh.memory_id = d.memory_id AND sh.shown_at > d.settled_at))";
+             AND c.thread_hash IS NOT DISTINCT FROM d.thread_hash))";
 
 #[derive(Default)]
 pub(crate) struct SessionShown {
