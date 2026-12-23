@@ -2073,7 +2073,9 @@ impl Hook<'_> {
     }
 
     fn end(&self) -> Option<String> {
-        let snapshot = Locked::try_open(&self.state_dir(), &self.key)
+        // Waits: another hook of the session may be writing the state, and only this read can send
+        // the list of changed files.
+        let snapshot = Locked::open(&self.state_dir(), &self.key)
             .ok()
             .map(|locked| locked.state);
         let maybe_missing = snapshot.is_none();
@@ -2130,7 +2132,8 @@ impl Hook<'_> {
                 return None;
             }
         }
-        if let Ok(mut locked) = Locked::try_open(&self.state_dir(), &self.key) {
+        // A state that was never read is kept: a resumed session can still send its list.
+        if !maybe_missing && let Ok(mut locked) = Locked::try_open(&self.state_dir(), &self.key) {
             // Hermes ends the session at every CLI exit: a held Stop ask waits for `--resume`.
             // Grok's headless `/compact` exits here too; the next tool result still needs the flag.
             // A resumed session keeps its prompt and worker markers. `sweep` drops them.

@@ -1679,6 +1679,128 @@ fn first_prompt_instructions_are_not_corrections() {
     assert!(reason.contains("don't use X"), "{reason}");
 }
 
+/// Every deadline of a debug hook moved far out, for a test that does not measure one.
+const PATIENT: (&str, &str) = ("CAIRN_TEST_RECALL_TIMEOUT_MS", "30000");
+
+/// Holds the session's state lock, as a hook that is writing the state does.
+fn hold_state(state: &Path) -> std::fs::File {
+    let lock = std::fs::File::options()
+        .append(true)
+        .open(state.with_extension("lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
+/// Nothing can make the list of changed files once the state is cleared.
+#[test]
+fn session_end_waits_for_a_busy_state_and_sends_the_changed_files() {
+    let server = fake();
+    let env = Env::new("end-busy-state", &server.url);
+    env.drains_after_hooks();
+    env.edit("busy", "src/lib.rs", "one");
+    let lock = hold_state(&session_state_file(&env, &server.url, "claude", "busy"));
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        drop(lock);
+    });
+    env.run_with(
+        "SessionEnd",
+        &env.payload("busy", json!({})),
+        &[],
+        &[PATIENT],
+    );
+    release.join().unwrap();
+    let observed = server.observed();
+    assert!(
+        observed
+            .iter()
+            .any(|body| body["content"] == "changed files\nsrc/lib.rs"),
+        "{observed:?}"
+    );
+}
+
+#[test]
+fn session_end_behind_a_held_state_lock_saves_the_end_and_keeps_the_state() {
+    let server = fake();
+    let env = Env::new("end-held-state", &server.url);
+    env.edit("held", "src/lib.rs", "one");
+    let state = session_state_file(&env, &server.url, "claude", "held");
+    let before = std::fs::read(&state).unwrap();
+    let lock = hold_state(&state);
+    let started = Instant::now();
+    env.run("SessionEnd", &env.payload("held", json!({})));
+    let elapsed = started.elapsed();
+    // The host's limit for this event.
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    drop(lock);
+    assert_eq!(std::fs::read(&state).unwrap(), before);
+    env.drain();
+    assert_eq!(server.to("end").len(), 1);
+}
+
+/// The lock outlasts the read and is free again before the hook ends: what it never read must
+/// stay, and the resumed session sends the list.
+#[cfg(unix)]
+#[test]
+fn a_session_end_that_could_not_read_the_state_does_not_clear_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = fake();
+    let env = Env::new("end-unread-state", &server.url);
+    env.drains_after_hooks();
+    env.edit("unread", "src/lib.rs", "one");
+    // Git is asked for the origin only after the state read: that call says when to let go.
+    let bin = env.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let asked = env.home.join("origin-asked");
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap()
+        .stdout;
+    std::fs::write(
+        bin.join("git"),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *remote.origin.url*) : > '{}'; /bin/sleep 0.3;; esac\nexec '{}' \"$@\"\n",
+            asked.display(),
+            String::from_utf8(real).unwrap().trim()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let state = session_state_file(&env, &server.url, "claude", "unread");
+    let before = std::fs::read(&state).unwrap();
+    let lock = hold_state(&state);
+    let release = thread::spawn(move || {
+        let limit = Instant::now() + Duration::from_secs(20);
+        while !asked.exists() && Instant::now() < limit {
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(lock);
+        asked.exists()
+    });
+    env.run_with(
+        "SessionEnd",
+        &env.payload("unread", json!({})),
+        &[],
+        &[("PATH", &path), PATIENT],
+    );
+    assert!(
+        release.join().unwrap(),
+        "the hook never asked for the origin"
+    );
+    assert_eq!(std::fs::read(&state).unwrap(), before);
+    env.run("SessionEnd", &env.payload("unread", json!({})));
+    let observed = server.observed();
+    assert!(
+        observed
+            .iter()
+            .any(|body| body["content"] == "changed files\nsrc/lib.rs"),
+        "{observed:?}"
+    );
+}
+
 #[test]
 fn first_prompt_injects_brief_and_session_end_cleans_up() {
     let server = fake();
