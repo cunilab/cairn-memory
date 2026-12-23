@@ -4,19 +4,16 @@
 
 mod common;
 
-use common::{command, temp_dir};
+use common::home::{Home, TOKEN, URL};
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const TOKEN: &str = "device-secret-value";
-const URL: &str = "http://127.0.0.1:9";
 /// The first line of the list, printed again after every key.
 const TITLE: &str = "Choose the agents";
 const DOWN: &str = "\x1b[B";
@@ -24,89 +21,6 @@ const SPACE: &str = " ";
 const ENTER: &str = "\r";
 const ESC: &str = "\x1b";
 const CTRL_C: &str = "\x03";
-
-struct Home {
-    dir: PathBuf,
-}
-
-impl Home {
-    fn new(name: &str, clis: &[&str]) -> Self {
-        let dir = temp_dir(&format!("checklist-{name}"));
-        let bin = dir.join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        for cli in clis {
-            let file = bin.join(cli);
-            fs::write(&file, include_bytes!("fixtures/native_mcp.sh")).unwrap();
-            fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
-        }
-        // The hidden token prompt runs `stty`.
-        std::os::unix::fs::symlink("/bin/stty", bin.join("stty")).unwrap();
-        Self { dir }
-    }
-
-    fn configured(self) -> Self {
-        let config = self.dir.join(".config/cairn/config.json");
-        fs::create_dir_all(config.parent().unwrap()).unwrap();
-        fs::write(config, json!({"url": URL, "token": TOKEN}).to_string()).unwrap();
-        self
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = command(&self.dir.join(".config"));
-        cmd.env("HOME", &self.dir)
-            .env("USERPROFILE", &self.dir)
-            .env("PATH", self.dir.join("bin"))
-            .env("CODEX_HOME", self.dir.join(".codex"))
-            .current_dir(&self.dir)
-            .args(args);
-        cmd
-    }
-
-    fn set_up(&self, agent: &str) {
-        let output = self
-            .command(&["setup", "--agent", agent])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-    }
-
-    fn installed(&self, agent: &str) -> bool {
-        let file = match agent {
-            "claude" => ".claude/settings.json",
-            "codex" => ".codex/hooks.json",
-            "opencode" => ".config/opencode/plugins/cairn/index.js",
-            "grok" => ".grok/hooks/cairn.json",
-            "antigravity" => ".gemini/config/hooks.json",
-            _ => ".hermes/plugins/cairn-memory/__init__.py",
-        };
-        fs::read_to_string(self.dir.join(file)).is_ok_and(|text| text.contains("--cairn-managed"))
-    }
-
-    fn snapshot(&self) -> Vec<(PathBuf, Vec<u8>)> {
-        let mut found = Vec::new();
-        let mut stack = vec![self.dir.clone()];
-        while let Some(path) = stack.pop() {
-            if path.is_symlink() {
-                continue;
-            }
-            if path.is_dir() {
-                stack.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
-            } else {
-                found.push((path.clone(), fs::read(&path).unwrap()));
-            }
-        }
-        found.sort();
-        found
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
 
 fn termios(fd: &OwnedFd) -> libc::termios {
     let mut termios = std::mem::MaybeUninit::<libc::termios>::uninit();
@@ -288,7 +202,7 @@ fn space_unticks_and_enter_applies() {
 #[test]
 fn unticking_a_set_up_agent_asks_before_removing_it() {
     let home = Home::new("remove", &["grok"]).configured();
-    home.set_up("grok");
+    home.ok(&["setup", "--agent", "grok"]);
     let before = home.snapshot();
 
     let mut declined = Terminal::start(&home, &["setup", "--agent", "--all"], 100);
@@ -325,7 +239,7 @@ fn unticking_a_set_up_agent_asks_before_removing_it() {
 #[test]
 fn escape_and_ctrl_c_change_nothing() {
     let home = Home::new("cancel", &["claude", "grok"]).configured();
-    home.set_up("grok");
+    home.ok(&["setup", "--agent", "grok"]);
     let before = home.snapshot();
     for cancel in [ESC, CTRL_C] {
         let mut terminal = Terminal::start(&home, &["setup", "--agent", "--all"], 100);

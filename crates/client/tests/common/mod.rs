@@ -3,6 +3,8 @@
 //! the agent side only ever holds a device token.
 #![allow(dead_code)]
 
+pub mod home;
+
 use cairn_client::{Client, Config};
 use cairn_server::{AppState, router};
 use cairn_store::Store;
