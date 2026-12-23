@@ -6,6 +6,17 @@ use tokio::sync::oneshot;
 
 const PROOF: &str = "test-installation-proof-01-test-installation-proof-01";
 
+/// These tests run side by side on one database, so the 400 ms the product allows a rule poll can
+/// pass before it commits. `retrieve.rs` holds the deadline's own test. Debug builds only; set
+/// once, before any request.
+async fn patient_app() -> Option<App> {
+    static PATIENT: std::sync::Once = std::sync::Once::new();
+    PATIENT.call_once(|| unsafe {
+        std::env::set_var("CAIRN_TEST_RECALL_TIMEOUT_MS", "30000");
+    });
+    App::new().await
+}
+
 fn input(session: &str, event: &str, content: &str) -> Value {
     json!({"session_id": session, "event_id": event, "kind": "prompt", "content": content})
 }
@@ -55,7 +66,9 @@ async fn writer(app: &App, token: &str, session: &str) -> Value {
 
 #[tokio::test]
 async fn framing_gaps_conflicts_and_independent_prefixes() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let a = writer(&app, &device, "a").await;
@@ -152,7 +165,9 @@ async fn framing_gaps_conflicts_and_independent_prefixes() {
 
 #[tokio::test]
 async fn close_for_swept_run_does_not_close_a_resumed_run() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let epoch = writer(&app, &device, "s").await;
@@ -220,7 +235,9 @@ async fn close_for_swept_run_does_not_close_a_resumed_run() {
 
 #[tokio::test]
 async fn discovery_says_whether_a_session_still_has_a_run_to_end() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let epoch = writer(&app, &device, "s").await;
@@ -247,7 +264,9 @@ async fn discovery_says_whether_a_session_still_has_a_run_to_end() {
 
 #[tokio::test]
 async fn scope_and_legacy_fences_apply_before_retry() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let alternate = app.device(&web, "alternate").await;
@@ -315,7 +334,9 @@ async fn scope_and_legacy_fences_apply_before_retry() {
 
 #[tokio::test]
 async fn legacy_reconciliation_does_not_touch_or_recreate_the_observation() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let token = app.device(&web, "writer").await;
     let body = input("s", "legacy", "original");
@@ -425,7 +446,9 @@ async fn legacy_reconciliation_does_not_touch_or_recreate_the_observation() {
 
 #[tokio::test]
 async fn ordered_brief_cursor_survives_a_delayed_reply_in_both_orders() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let token = app.device(&web, "writer").await;
     let other = app.device(&web, "other").await;
@@ -721,7 +744,9 @@ async fn ordered_brief_cursor_survives_a_delayed_reply_in_both_orders() {
 
 #[tokio::test]
 async fn a_brief_stage_follows_its_session_to_another_device() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let token = app.device(&web, "writer").await;
     let other = app.device(&web, "other").await;
@@ -772,7 +797,9 @@ async fn a_brief_stage_follows_its_session_to_another_device() {
 
 #[tokio::test]
 async fn a_replaced_device_is_taken_over_only_with_its_installation_proof() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let old = app.device(&web, "old").await;
     let new = app.device(&web, "new").await;
@@ -843,7 +870,9 @@ async fn a_replaced_device_is_taken_over_only_with_its_installation_proof() {
 /// sends from another computer, as an older release does, is untouched.
 #[tokio::test]
 async fn a_replaced_device_without_a_proof_is_taken_over() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let early = app.device(&web, "early").await;
     let new = app.device(&web, "new").await;
@@ -894,7 +923,9 @@ async fn a_replaced_device_without_a_proof_is_taken_over() {
 /// send of a capture cannot have; with any sign of one it stays held.
 #[tokio::test]
 async fn a_capture_for_a_session_that_only_got_a_brief_is_applied() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let older = app.device(&web, "older").await;
@@ -1003,7 +1034,9 @@ async fn claim_status(app: &App, token: &str, session: &str) -> u16 {
 
 #[tokio::test]
 async fn brief_only_stage_expires_only_in_sweep() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let token = app.device(&web, "writer").await;
     let pool = app.db.store.pool();
@@ -1057,7 +1090,9 @@ async fn brief_only_stage_expires_only_in_sweep() {
 
 #[tokio::test]
 async fn concurrent_rebind_preserves_receipts_and_fences_the_old_writer() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let old = app.device(&web, "old").await;
     let new = app.device(&web, "new").await;
@@ -1136,7 +1171,9 @@ async fn concurrent_rebind_preserves_receipts_and_fences_the_old_writer() {
 
 #[tokio::test]
 async fn exact_close_receipts_survive_an_authorized_project_change() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let old_project = app.project(&device, "github.com/example/old").await;
@@ -1227,7 +1264,9 @@ async fn exact_close_receipts_survive_an_authorized_project_change() {
 
 #[tokio::test]
 async fn ordered_session_conflict_is_distinct_from_credential_failure() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let source = app.device(&web, "source").await;
     let destination = app.device(&web, "destination").await;
@@ -1420,7 +1459,9 @@ async fn ordered_session_conflict_is_distinct_from_credential_failure() {
 
 #[tokio::test]
 async fn legacy_end_after_sweep_prevents_a_second_explicit_close() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let token = app.device(&web, "legacy").await;
     let pool = app.db.store.pool();
@@ -1547,7 +1588,9 @@ async fn legacy_end_after_sweep_prevents_a_second_explicit_close() {
 
 #[tokio::test]
 async fn chat_project_retry_and_repeated_close_survive_rename_and_ambiguity() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let pool = app.db.store.pool();
@@ -1765,7 +1808,9 @@ async fn chat_project_retry_and_repeated_close_survive_rename_and_ambiguity() {
 
 #[tokio::test]
 async fn pending_no_session_close_keeps_its_body_through_rebind() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let source = app.device(&web, "source").await;
     let target = app.device(&web, "target").await;
@@ -1836,7 +1881,9 @@ async fn pending_no_session_close_keeps_its_body_through_rebind() {
 
 #[tokio::test]
 async fn close_binding_requires_a_fresh_same_store_scoped_receipt() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let session = "bind-close";
@@ -1889,7 +1936,9 @@ async fn close_binding_requires_a_fresh_same_store_scoped_receipt() {
 /// moves into; bind-close stays strict because it compares the receipt's project.
 #[tokio::test]
 async fn a_session_that_moves_projects_is_served_on_every_ordered_route() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let old = app.project(&device, "github.com/example/move-old").await;
@@ -2048,7 +2097,9 @@ async fn observations(app: &App, session: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn a_possibly_sent_capture_is_applied_only_when_it_cannot_have_arrived() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let older = app.device(&web, "older").await;
@@ -2168,7 +2219,9 @@ async fn a_possibly_sent_capture_is_applied_only_when_it_cannot_have_arrived() {
 /// day and which is not here never arrived. That says nothing about the captures sent before it.
 #[tokio::test]
 async fn a_capture_first_sent_within_a_day_is_applied_when_no_copy_is_here() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let older = app.device(&web, "older").await;
@@ -2283,7 +2336,9 @@ async fn a_capture_first_sent_within_a_day_is_applied_when_no_copy_is_here() {
 /// What the server no longer holds it cannot rule out: cleanup removes captures, never sessions.
 #[tokio::test]
 async fn a_cleaned_up_capture_is_not_applied_again() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let older = app.device(&web, "older").await;
@@ -2325,7 +2380,9 @@ async fn a_cleaned_up_capture_is_not_applied_again() {
 /// check sees it, or finds the session taken and is refused.
 #[tokio::test]
 async fn a_legacy_write_falls_on_one_side_of_the_writer_or_the_other() {
-    let Some(app) = App::new().await else { return };
+    let Some(app) = patient_app().await else {
+        return;
+    };
     let web = app.admin("owner").await;
     let device = app.device(&web, "writer").await;
     let older = app.device(&web, "older").await;
