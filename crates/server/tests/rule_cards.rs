@@ -75,6 +75,32 @@ impl Env {
             .await
     }
 
+    /// A global rule that may be pushed: an agent's own global save waits as a candidate.
+    async fn global_rule(&self, title: &str) -> String {
+        let id = self
+            .app
+            .db
+            .store
+            .save(
+                &self.person,
+                cairn_store::testing::save_input(json!({
+                    "kind": "rule", "scope": "global", "title": title,
+                    "summary": format!("{title} summary for the test"),
+                    "reason": "because the test needs one"
+                })),
+                &Default::default(),
+            )
+            .await
+            .unwrap()
+            .id;
+        self.sql(
+            "UPDATE memories SET rank = 'normal' WHERE memory_id = $1",
+            &[&id],
+        )
+        .await;
+        id
+    }
+
     async fn poll(&self, token: &str, session: &str, context: Value) -> (u16, Value) {
         self.app
             .send(
@@ -1038,5 +1064,73 @@ async fn discovery_and_the_brief_advertise_rule_cards() {
     assert_eq!(discovery["rule_cards"], true, "{discovery}");
     let brief = env.brief("s1", json!({})).await;
     assert_eq!(brief["rule_cards"], true, "{brief}");
+    env.app.finish().await;
+}
+
+/// A capture from a folder without a project stays in the session's project, so its cards do too.
+#[tokio::test]
+async fn a_folder_without_a_project_polls_for_the_sessions_project() {
+    let Some(env) = env().await else { return };
+    let p = env.app.project(&env.token, "github.com/example/p").await;
+    let q = env.app.project(&env.token, "github.com/example/q").await;
+    let in_p = json!({"project_id": p});
+    let chat = json!({"platform": "matrix", "kind": "dm", "chat_id_hash": "a".repeat(64),
+                      "thread_id_hash": "b".repeat(64)});
+    let thread = format!("hchat_{}", "c".repeat(32));
+    // A chat session gets its project from a capture, which names it.
+    env.capture(&thread, json!({"chat": chat, "project_id": p}))
+        .await;
+    // Each with the context its brief names, and what the folder it moved to sends.
+    let sessions = [
+        ("s1", in_p.clone(), json!({})),
+        (
+            "s2",
+            in_p.clone(),
+            json!({"repository": "github.com/example/unknown"}),
+        ),
+        (
+            thread.as_str(),
+            json!({"chat": chat}),
+            json!({"chat": chat}),
+        ),
+    ];
+    for (session, bound, _) in &sessions {
+        env.brief(session, bound.clone()).await;
+    }
+    let own = env.project_rule("Rowan harbor rule", &p).await;
+    let global = env.global_rule("Sedge lantern rule").await;
+    for (session, _, folder) in &sessions {
+        let (text, receipts) = env.cards(&env.token, session, folder.clone()).await;
+        assert!(
+            text.contains(&own) && text.contains(&global),
+            "{session}: {text}"
+        );
+        assert_eq!(
+            env.acked(&env.token, session, folder.clone(), &receipts)
+                .await,
+            ["confirmed", "confirmed"]
+        );
+    }
+
+    // Another project, named or resolved, and one that does not resolve stay refused. Something is
+    // due each time, or the poll answers empty without a look at the context.
+    env.brief("s3", in_p.clone()).await;
+    env.global_rule("Tansy anvil rule").await;
+    for context in [
+        json!({"project_id": q}),
+        json!({"repository": "github.com/example/q"}),
+        json!({"project_id": "prj_unknown"}),
+    ] {
+        let (status, reply) = env.poll(&env.token, "s3", context).await;
+        assert_eq!(status, 403, "{reply}");
+    }
+    // Without membership the folder gets nothing either.
+    env.sql(
+        "DELETE FROM project_members WHERE person_id = $1 AND project_id = $2",
+        &[&env.person, &p],
+    )
+    .await;
+    let (status, reply) = env.poll(&env.token, "s3", json!({})).await;
+    assert_eq!(status, 403, "{reply}");
     env.app.finish().await;
 }

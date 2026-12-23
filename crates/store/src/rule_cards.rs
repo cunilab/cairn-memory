@@ -449,7 +449,17 @@ impl Store {
             Err(StoreError::NotFound(_) | StoreError::Validation(_)) => None,
             Err(error) => return Err(error),
         };
-        if !member || proposed.as_ref() != Some(&binding.project_id) {
+        // A folder without a project names none and resolves to none. Its captures stay in the
+        // session's project, so its cards do too.
+        let unnamed = context
+            .project_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty());
+        let agrees = match &proposed {
+            Some(None) if unnamed => true,
+            proposed => proposed.as_ref() == Some(&binding.project_id),
+        };
+        if !member || !agrees {
             // What authoritative state ended stays ended.
             tx.commit().await?;
             return Err(denied());
