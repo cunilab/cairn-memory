@@ -462,7 +462,10 @@ fn a_drainer_runs_in_its_spool_and_still_finds_its_config() {
         .get_envs()
         .find_map(|(name, value)| (name == "CAIRN_CONFIG").then_some(value).flatten());
     let here = std::env::current_dir().unwrap();
-    assert_eq!(config.map(PathBuf::from), Some(here.join("relative/config.json")));
+    assert_eq!(
+        config.map(PathBuf::from),
+        Some(here.join("relative/config.json"))
+    );
     fs::remove_dir_all(spool.dir.parent().unwrap()).unwrap();
 }
 

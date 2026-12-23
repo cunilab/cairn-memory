@@ -720,7 +720,10 @@ pub(crate) fn run_scheduled() -> Result<(), Error> {
     let digest = transfer::executable_digest(&executable).map_err(spool_error)?;
     // Each binary has a lock of its own: the drainer an update left at work, for up to one retry
     // pause, does not keep the new one out.
-    let build: String = digest[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+    let build: String = digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let schedule_name = format!("schedule-{build}");
     let mut lock_path = spool.own(&schedule_name);
     let Some(mut schedule) = journal::lock(&lock_path).map_err(spool_error)? else {
