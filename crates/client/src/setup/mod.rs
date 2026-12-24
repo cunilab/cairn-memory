@@ -114,6 +114,12 @@ pub(crate) fn owned(entry: &Value) -> bool {
     env.and_then(|env| env.get(MARKER)) == Some(&json!("1"))
 }
 
+/// Whether a file Cairn writes starts with its marker line. `lines` drops a CRLF ending too: a
+/// Windows build embeds the plugin files as Git checked them out.
+pub(crate) fn starts_with_line(text: &str, marker: &str) -> bool {
+    text.lines().next() == Some(marker)
+}
+
 pub(crate) fn read(path: &Path) -> R<String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(text),

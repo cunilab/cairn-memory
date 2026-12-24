@@ -629,6 +629,45 @@ fn remove_leaves_no_empty_files_or_plugin_folders_behind() {
     );
 }
 
+/// Git on Windows checks files out with CRLF, and setup embeds the plugin files as they are, so
+/// a Windows build writes them with CRLF. They are still Cairn's to update and remove.
+#[test]
+fn plugin_files_written_with_crlf_are_still_cairns() {
+    let agents = [
+        (
+            "hermes",
+            &[
+                ".hermes/plugins/cairn-memory/__init__.py",
+                ".hermes/plugins/cairn-memory/plugin.yaml",
+            ][..],
+        ),
+        ("opencode", &[".config/opencode/plugins/cairn/index.js"][..]),
+    ];
+    for (agent, files) in agents {
+        let home = Home::new(&format!("crlf-{agent}"), true);
+        home.ok(agent, false);
+        let read = |file: &str| fs::read_to_string(home.dir.join(file)).unwrap();
+        let installed: Vec<String> = files.iter().map(|file| read(file)).collect();
+        let to_crlf = || {
+            for (file, text) in files.iter().zip(&installed) {
+                home.write(file, &text.replace('\n', "\r\n"));
+            }
+        };
+
+        to_crlf();
+        home.ok(agent, false);
+        for (file, text) in files.iter().zip(&installed) {
+            assert_eq!(&read(file), text, "{file}");
+        }
+
+        to_crlf();
+        home.ok(agent, true);
+        for file in files {
+            assert!(!home.dir.join(file).exists(), "{file}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn remove_never_follows_links_out_of_the_managed_folders() {

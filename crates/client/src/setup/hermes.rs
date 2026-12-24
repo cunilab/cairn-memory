@@ -1,6 +1,6 @@
 //! Hermes loads scoped MCP servers from YAML and native plugins from its profile directory.
 
-use super::{Ctx, MARKER, Plan, R, UNMARKED, instruction_file, read};
+use super::{Ctx, MARKER, Plan, R, UNMARKED, instruction_file, read, starts_with_line};
 use serde_json::json;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use yaml_serde::{Mapping, Value};
 
 const PLUGIN_NAME: &str = "cairn-memory";
 const ENABLED_MARKER: &str = "CAIRN_SETUP_PLUGIN_ENABLED";
-const FILE_MARKER: &str = "# CAIRN_SETUP_MANAGED\n";
+const FILE_MARKER: &str = "# CAIRN_SETUP_MANAGED";
 const MANIFEST: &str = include_str!("hermes/plugin.yaml");
 const PLUGIN: &str = include_str!("hermes/plugin.py");
 
@@ -90,7 +90,7 @@ pub(super) fn plan(ctx: &Ctx) -> R<Plan> {
     let manifest = hook.with_file_name("plugin.yaml");
     for path in [&hook, &manifest] {
         let before = read(path)?;
-        if !before.starts_with(FILE_MARKER) && path.symlink_metadata().is_ok() {
+        if !starts_with_line(&before, FILE_MARKER) && path.symlink_metadata().is_ok() {
             return Err("an unmarked Hermes cairn-memory plugin exists; move it first".into());
         }
     }
@@ -110,7 +110,7 @@ pub(super) fn plan(ctx: &Ctx) -> R<Plan> {
         let after: super::After = Box::new(move |_| {
             let mut owned = false;
             for path in [&manifest, &hook] {
-                if read(path)?.starts_with(FILE_MARKER) {
+                if starts_with_line(&read(path)?, FILE_MARKER) {
                     fs::remove_file(path)
                         .or_else(|error| match error.kind() {
                             ErrorKind::NotFound => Ok(()),
