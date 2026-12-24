@@ -136,6 +136,65 @@ jobs:
           $out
           if ($code -ne 1 -or -not ($out -match '^fail\s+config')) { Write-Error "doctor exited $code"; exit 1 }
           exit 0
+      # Issue #54: npm installs both CLIs as `.cmd` shims, which setup has to find and start.
+      - if: runner.os == 'Windows'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: cairn setup for Codex and OpenCode with their real CLIs on Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          npm install --global @openai/codex@0.180.0 @opencode/cli@2.6.7
+          if ($LASTEXITCODE) { exit 1 }
+          $dir = Join-Path $env:RUNNER_TEMP "agents-home"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $env:HOME = $dir; $env:USERPROFILE = $dir; $env:APPDATA = $dir
+          $env:XDG_CONFIG_HOME = "$dir\.config"; $env:CODEX_HOME = "$dir\.codex"
+          $env:CAIRN_NO_UPDATE_CHECK = "1"
+          $codex = "$dir\.codex"; $opencode = "$dir\.config\opencode"
+
+          function Cairn { & target\debug\cairn.exe @args; if ($LASTEXITCODE) { throw "cairn $args exited $LASTEXITCODE" } }
+          function Text($path) { if (Test-Path $path) { [IO.File]::ReadAllText($path) } else { "" } }
+          function Expect($path, $pattern) { if ((Text $path) -notmatch $pattern) { throw "$path lacks $pattern" } }
+          function Refuse($path, $pattern) { if ((Text $path) -match $pattern) { throw "$path still has $pattern" } }
+          function Hashes {
+            Get-ChildItem "$codex\config.toml", "$codex\hooks.json", "$codex\AGENTS.md", "$opencode\opencode.json*", "$opencode\AGENTS.md", "$opencode\plugins\cairn\index.js" |
+              Get-FileHash | ForEach-Object { "$($_.Hash) $($_.Path)" }
+          }
+
+          # A made-up server that is never reached, and a made-up device token: setup needs no login.
+          Cairn setup --url http://127.0.0.1:9 --token ("cairn-device-" + "0" * 64)
+          Cairn setup codex
+          Cairn setup opencode
+          Get-Content "$codex\config.toml", "$codex\hooks.json", "$opencode\opencode.json*"
+
+          Expect "$codex\config.toml" '\[mcp_servers\.cairn\]'
+          Expect "$codex\config.toml" 'CAIRN_SETUP_MANAGED'
+          Expect "$codex\hooks.json" '--cairn-managed'
+          Expect "$codex\AGENTS.md" 'cairn:begin'
+          Expect "$opencode\AGENTS.md" 'cairn:begin'
+          Expect "$opencode\plugins\cairn\index.js" '^// cairn:continuity'
+          $configs = @(Get-ChildItem "$opencode\opencode.json*")
+          if ($configs.Count -ne 1) { throw "expected one OpenCode config, found $($configs.Count)" }
+          $entry = (Get-Content -Raw $configs[0] | ConvertFrom-Json).mcp.servers.cairn
+          if ($entry.environment.CAIRN_SETUP_MANAGED -ne "1" -or $entry.command[0] -notlike "*cairn.exe") { throw "no Cairn MCP entry in $($configs[0])" }
+
+          $before = Hashes
+          Cairn setup codex
+          Cairn setup opencode
+          if (Compare-Object $before (Hashes)) { throw "a second setup changed a file" }
+
+          Cairn setup codex --remove
+          Cairn setup opencode --remove
+          Refuse "$codex\config.toml" 'mcp_servers\.cairn'
+          Refuse "$codex\hooks.json" '--cairn-managed'
+          Refuse "$codex\AGENTS.md" 'cairn:begin'
+          Refuse "$opencode\AGENTS.md" 'cairn:begin'
+          foreach ($file in Get-ChildItem "$opencode\opencode.json*") { Refuse $file.FullName 'CAIRN_SETUP_MANAGED' }
+          if (Test-Path "$opencode\plugins\cairn\index.js") { throw "the OpenCode plugin is still there" }
+          exit 0
 
   web-console:
     name: Web console typecheck, lint, build

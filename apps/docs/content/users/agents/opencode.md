@@ -11,7 +11,7 @@ Install the OpenCode V2 server plugin and MCP tools for session capture and memo
 
 ## Setup and verification
 
-Prerequisite: Ensure `opencode` CLI is on your `PATH`.
+Prerequisite: OpenCode 2 (the `@opencode/cli` npm package), with `opencode` on your `PATH`. OpenCode 1.x (`opencode-ai`) is not supported.
 
 ```sh
 cairn setup https://cairn.example.com --agent opencode
