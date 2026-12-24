@@ -2,6 +2,7 @@ mod common;
 
 use common::{Agent, Rule, Server, command, temp_dir, with_stdin};
 use serde_json::json;
+use std::sync::atomic::Ordering;
 
 fn hook(
     agent: &Agent,
@@ -1897,6 +1898,7 @@ fn a_reconciled_capture_interrupted_before_its_checkpoint_does_not_hold_the_sess
         times: 1,
     };
     // One pass sees an older server, whose stored reply to the capture is lost.
+    server.tap.old_release.store(true, Ordering::SeqCst);
     server.tap.rules.lock().unwrap().extend([
         rule("/hook-writer/discover", 404, false),
         rule("/observe", 500, true),
@@ -1904,6 +1906,12 @@ fn a_reconciled_capture_interrupted_before_its_checkpoint_does_not_hold_the_sess
     let prompt = |text| hook(owner, "UserPromptSubmit", "s", text, None);
     assert!(prompt("sent before the upgrade").status.success());
     drain(owner);
+    assert!(
+        server.seen("/observe").contains(&(500, 0)),
+        "{}",
+        doctor(owner)
+    );
+    server.tap.old_release.store(false, Ordering::SeqCst);
     expire_backoff(owner, "s");
     let killed = drain_with_fault(owner, "ack");
     assert_eq!(killed.status.code(), Some(86), "{killed:?}");
@@ -2263,6 +2271,7 @@ fn an_unconfirmed_capture_is_settled_when_the_server_is_upgraded_within_the_day(
             times,
         };
         // An old server has no ordered route.
+        server.tap.old_release.store(true, Ordering::SeqCst);
         server.inject(rule("/hook-writer/discover", 404, false, usize::MAX));
         capture(owner, "s", "delivered to the old server");
         drain(owner);
@@ -2277,6 +2286,7 @@ fn an_unconfirmed_capture_is_settled_when_the_server_is_upgraded_within_the_day(
         );
         // The server is updated.
         server.tap.rules.lock().unwrap().clear();
+        server.tap.old_release.store(false, Ordering::SeqCst);
         if case == "older" {
             common::edit_checkpoint(&owner.home, "s", |state| {
                 state["pending"][0]["attempted_at"] = json!(cairn_core::id::now_seconds() - 86_460);
@@ -2391,6 +2401,7 @@ fn a_capture_that_failed_on_an_older_server_is_sent_after_the_upgrade() {
         };
         // One pass sees an older server, which fails the capture without storing it. The client
         // cannot know that: a 500 after the bytes were sent proves nothing.
+        server.tap.old_release.store(true, Ordering::SeqCst);
         server
             .tap
             .rules
@@ -2402,6 +2413,12 @@ fn a_capture_that_failed_on_an_older_server_is_sent_after_the_upgrade() {
         }
         capture(owner, "s", "sent before the upgrade");
         drain(owner);
+        assert!(
+            server.seen("/observe").contains(&(500, 0)),
+            "{}",
+            doctor(owner)
+        );
+        server.tap.old_release.store(false, Ordering::SeqCst);
         expire_backoff(owner, "s");
         drain(owner);
         capture(owner, "s", "typed after the upgrade");

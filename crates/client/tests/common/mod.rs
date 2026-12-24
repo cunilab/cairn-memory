@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -67,6 +68,9 @@ pub struct Rule {
 pub struct Tap {
     pub log: Mutex<Vec<(String, u16, usize)>>,
     pub rules: Mutex<Vec<Rule>>,
+    /// While set, `/health` answers as 0.1.21 does, the last release without the ordered routes:
+    /// a test sets it while its rules play that release.
+    pub old_release: AtomicBool,
 }
 
 async fn tap_requests(
@@ -84,6 +88,14 @@ async fn tap_requests(
         .unwrap_or(0);
     let path = parts.uri.path().to_owned();
     let text = String::from_utf8_lossy(&bytes).into_owned();
+    if path.ends_with("/health") && tap.old_release.load(Ordering::SeqCst) {
+        tap.log.lock().unwrap().push((path, 200, entries));
+        return axum::response::Response::builder()
+            .body(axum::body::Body::from(
+                r#"{"service":"cairn-server","version":"0.1.21"}"#,
+            ))
+            .unwrap();
+    }
     let fault = {
         let mut rules = tap.rules.lock().unwrap();
         rules
