@@ -39,10 +39,10 @@ const PAGES: &[Page] = &[
                 flag: "--all",
                 value: "",
                 about: "After --agent: choose from a checklist of every supported agent. Agents \
-                        already set up and agents found start ticked. An agent that is not found \
-                        and not set up cannot be ticked. Space ticks, Enter applies, Esc or Ctrl-C \
-                        changes nothing. Unticking an agent that uses Cairn removes Cairn from it, \
-                        after you confirm.",
+                        already set up start ticked; while none is, the agents found start \
+                        ticked. An agent that is not found and not set up cannot be ticked. Space \
+                        ticks, Enter applies, Esc or Ctrl-C changes nothing. Unticking an agent \
+                        that uses Cairn removes Cairn from it, after you confirm.",
                 examples: &[
                     "cairn setup --agent --all",
                     "cairn setup --agent --all --yes",

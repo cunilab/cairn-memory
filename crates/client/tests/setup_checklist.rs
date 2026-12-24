@@ -207,13 +207,73 @@ impl Drop for Terminal {
 fn space_unticks_and_enter_applies() {
     let home = Home::new("apply", &["claude", "codex", "grok"]).configured();
     let mut terminal = Terminal::start(&home, &["setup", "--agent", "--all"], 100);
-    // Found agents start ticked: untick Codex, the second row. Letters do not move.
+    // None uses Cairn yet, so found ones start ticked: untick Codex, row two. Letters do not move.
     terminal.keys(&[DOWN, "j", SPACE, ENTER]);
     let (status, out) = terminal.finish();
     assert!(status.success(), "{out}");
     assert!(home.installed("claude") && home.installed("grok"), "{out}");
     assert!(!home.installed("codex"), "{out}");
     assert!(out.contains("Cairn claude integration installed"), "{out}");
+}
+
+#[test]
+fn while_no_agent_uses_cairn_every_found_one_starts_ticked() {
+    let home = Home::new("ticks-first", &["claude", "grok"]).configured();
+    let mut terminal = Terminal::start(&home, &["setup", "--agent", "--all"], 100);
+    terminal.key(ENTER);
+    let (status, out) = terminal.finish();
+    assert!(status.success(), "{out}");
+    assert!(
+        out.contains("[x] Claude Code") && out.contains("[x] Grok Build"),
+        "{out}"
+    );
+    assert!(home.installed("claude") && home.installed("grok"), "{out}");
+}
+
+#[test]
+fn beside_a_set_up_agent_a_found_one_starts_unticked() {
+    let home = Home::new("ticks-second", &["claude", "grok"]).configured();
+    home.ok(&["setup", "--agent", "grok"]);
+    let mut terminal = Terminal::start(&home, &["setup", "--agent", "--all"], 100);
+    terminal.key(ENTER);
+    let (status, out) = terminal.finish();
+    assert!(status.success(), "{out}");
+    assert!(
+        out.contains("[ ] Claude Code") && out.contains("[x] Grok Build"),
+        "{out}"
+    );
+    assert!(!out.contains("[y/N]"), "{out}");
+    assert!(!home.installed("claude") && home.installed("grok"), "{out}");
+}
+
+#[test]
+fn a_removed_agent_stays_removed_when_setup_runs_again() {
+    let home = Home::new("ticks-removed", &["claude", "grok"]).configured();
+    let list = || Terminal::start(&home, &["setup", "--agent", "--all"], 100);
+    let mut both = list();
+    both.key(ENTER);
+    assert!(both.finish().0.success());
+    // Claude Code, the first row, is unticked and its removal confirmed.
+    let mut remove = list();
+    remove.keys(&[SPACE, ENTER]);
+    remove.see("[y/N]");
+    remove.line("y");
+    assert!(remove.finish().0.success());
+    assert!(!home.installed("claude") && home.installed("grok"));
+    let mut again = list();
+    again.key(ENTER);
+    let (status, out) = again.finish();
+    assert!(status.success(), "{out}");
+    assert!(out.contains("[ ] Claude Code"), "{out}");
+    assert!(!home.installed("claude") && home.installed("grok"), "{out}");
+}
+
+#[test]
+fn yes_sets_up_every_found_agent_beside_a_set_up_one() {
+    let home = Home::new("ticks-yes", &["claude", "grok"]).configured();
+    home.ok(&["setup", "--agent", "grok"]);
+    home.ok(&["setup", "--agent", "--all", "--yes"]);
+    assert!(home.installed("claude") && home.installed("grok"));
 }
 
 #[test]

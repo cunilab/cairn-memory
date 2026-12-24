@@ -328,15 +328,17 @@ fn label(agent: &str) -> &str {
 fn checklist(yes: bool, save: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
     let mut rows: Vec<Row> = setup::detect(&setup::home_dir()?)
         .into_iter()
-        .map(|agent| {
-            let mut row = Row {
-                agent,
-                ticked: false,
-            };
-            row.ticked = row.can_tick();
-            row
+        .map(|agent| Row {
+            agent,
+            ticked: false,
         })
         .collect();
+    // A found agent starts ticked only while none uses Cairn: beside one that does, Enter must
+    // not set a removed agent up again. `--yes` sets up every agent found.
+    let tick_found = yes || !rows.iter().any(Row::set_up);
+    for row in &mut rows {
+        row.ticked = row.set_up() || tick_found && row.agent.found;
+    }
     if !rows.iter().any(Row::can_tick) {
         save()?;
         let clis: Vec<&str> = rows.iter().map(|row| row.agent.cli).collect();

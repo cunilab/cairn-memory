@@ -80,7 +80,8 @@ A token given with `--token` stays in your shell history and shows in the proces
 
 The checklist has one row for each supported agent: set up, found, or not found. An agent is found when its command is on `PATH`: `claude`, `codex`, `opencode`, `grok`, `agy` (Antigravity CLI) or `hermes`. On Windows the lookup follows `PATHEXT`.
 
-- Agents already set up and agents found start ticked. An agent that is not found and not set up cannot be ticked.
+- Agents already set up start ticked. While no agent on this device uses Cairn, the agents found start ticked too. While one does, the others start unticked, so Enter does not set up again an agent you removed. If you remove Cairn from every agent, the found ones start ticked again.
+- An agent that is not found and not set up cannot be ticked.
 - Space ticks, Enter applies, Esc or Ctrl-C changes no agent.
 - Unticking an agent that uses Cairn removes Cairn from it. Setup lists the files first and asks you to confirm.
 - Each agent gets its own result. A failure does not stop the others, and setup exits `1` if any failed.
