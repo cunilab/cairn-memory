@@ -2066,3 +2066,38 @@ fn claude_native_memory_opt_out_is_kept_from_exec_form_handlers() {
     assert!(refresh.output().unwrap().status.success());
     assert_eq!(home.json(path), installed);
 }
+
+/// Grok Build's and Antigravity's commands as Windows writes them, handled on any system.
+#[test]
+fn windows_shell_commands_are_replaced_and_removed() {
+    for (agent, path, open, close) in [
+        ("grok", ".grok/hooks/cairn.json", "& '", "'"),
+        (
+            "antigravity",
+            ".gemini/config/hooks.json",
+            r#"@\""#,
+            r#"\""#,
+        ),
+    ] {
+        let home = Home::new(&format!("{agent}-windows-form"), false);
+        home.ok(agent, false);
+        let installed = home.json(path);
+        let windows = installed.to_string().replace(
+            &format!("{EXE} hook "),
+            &format!("{open}{EXE}{close} hook "),
+        );
+        assert_ne!(windows, installed.to_string(), "{agent}");
+
+        home.write(path, &windows);
+        home.ok(agent, false);
+        assert_eq!(home.json(path), installed, "{agent}: replaced, not doubled");
+        home.write(path, &windows);
+        home.ok(agent, true);
+        assert!(
+            !fs::read_to_string(home.dir.join(path))
+                .unwrap_or_default()
+                .contains("--cairn-managed"),
+            "{agent}"
+        );
+    }
+}

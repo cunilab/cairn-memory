@@ -174,12 +174,16 @@ jobs:
           # Runs one hook command as its host does. Codex 0.180.0 uses its PowerShell, or else cmd.exe
           # (codex-rs/hooks/src/engine/command_runner.rs). Claude Code starts an exec-form handler's
           # program with its arguments and no shell, and runs a shell-form one in Git Bash
-          # (code.claude.com/docs/en/hooks, "Exec form and shell form").
+          # (code.claude.com/docs/en/hooks, "Exec form and shell form"). "grok:<shell>" is Grok Build's
+          # call and "cmd-raw" gives cmd.exe the line without quotes around it (see below).
           function Hook($shell, $line, $payload) {
-            $info = [Diagnostics.ProcessStartInfo]::new($(if ($shell -eq "exec") { $line.command } else { $shell }))
+            $program = switch ($shell) { "exec" { $line.command } "cmd-raw" { "cmd.exe" } default { $shell -replace '^grok:', '' } }
+            $info = [Diagnostics.ProcessStartInfo]::new($program)
             if ($shell -eq "exec") { foreach ($argument in $line.args) { $info.ArgumentList.Add($argument) } }
             elseif ($shell -eq "cmd.exe") { $info.Arguments = "/C `"$line`"" }
+            elseif ($shell -eq "cmd-raw") { $info.Arguments = "/C $line" }
             elseif ($shell -eq $bash) { foreach ($argument in "-c", $line) { $info.ArgumentList.Add($argument) } }
+            elseif ($shell -like "grok:*") { foreach ($argument in "-NoProfile", "-NonInteractive", "-Command", $line) { $info.ArgumentList.Add($argument) } }
             else {
               $script = "$line`nif (`$?) { exit 0 }`nif (`$LASTEXITCODE) { exit `$LASTEXITCODE }`nexit 1"
               foreach ($argument in "-NoProfile", "-Command", $script) { $info.ArgumentList.Add($argument) }
@@ -190,7 +194,7 @@ jobs:
             $watch = [Diagnostics.Stopwatch]::StartNew()
             $process = [Diagnostics.Process]::Start($info)
             $errors = $process.StandardError.ReadToEndAsync()
-            $process.StandardInput.Write(($payload | ConvertTo-Json -Compress))
+            $process.StandardInput.Write(($payload | ConvertTo-Json -Compress -Depth 5))
             $process.StandardInput.Close()
             $out = $process.StandardOutput.ReadToEnd()
             $process.WaitForExit()
@@ -206,31 +210,58 @@ jobs:
           }
           # The refusal and the reminder need no server. The reminder quotes the second prompt, so
           # its letters have to arrive on stdin and come back on stdout unchanged: once in ASCII,
-          # once with a letter outside it.
-          function ProveHooks($shell, $file = "$codex\hooks.json", $field = "commandWindows") {
+          # once with a letter outside it. Each host has its own payload and hook file.
+          function ProveHooks($shell, $file = "$codex\hooks.json", $field = "commandWindows", $agent = "codex") {
             # Without a field the whole handler is what runs.
             function Line($handler) { if ($field) { $handler.$field } else { $handler } }
-            $hooks = (Get-Content -Raw $file | ConvertFrom-Json).hooks
-            $session = @{ session_id = "$([guid]::NewGuid())"; cwd = $work }
+            $root = Get-Content -Raw $file | ConvertFrom-Json
+            $pre, $ask, $last = if ($agent -eq "antigravity") { $root.cairn.PreToolUse[0].hooks[0], $root.cairn.PreInvocation[0], $root.cairn.Stop[0] }
+              else { $root.hooks.PreToolUse[0].hooks[0], $root.hooks.UserPromptSubmit[0].hooks[0], $root.hooks.Stop[0].hooks[0] }
+            function Session {
+              $id = "$([guid]::NewGuid())"
+              switch ($agent) {
+                "grok" { @{ sessionId = $id; cwd = $work } }
+                "antigravity" { @{ conversationId = $id; workspacePaths = @($work) } }
+                default { @{ session_id = $id; cwd = $work } }
+              }
+            }
+            $save = switch ($agent) {
+              "grok" { @{ toolName = "run_terminal_command"; toolInput = @{ command = "cairn save x" } } }
+              "antigravity" { @{ toolCall = @{ name = "run_command"; args = @{ CommandLine = "cairn save x" } } } }
+              default { @{ tool_name = "Bash"; tool_input = @{ command = "cairn save x" } } }
+            }
+            $promptEvent, $promptKey = if ($agent -eq "antigravity") { "PreInvocation", "lastUserInput" } else { "UserPromptSubmit", "prompt" }
+            $stopping = @{ hook_event_name = "Stop" }
+            if ($agent -eq "antigravity") { $stopping.fullyIdle = $true }
+            $refusal = if ($agent -in "grok", "antigravity") { '"decision":"deny"' } else { '"permissionDecision":"deny"' }
             $wrong = @()
             $env:CAIRN_SESSION_ORIGIN = "automation"
-            $out = Hook $shell (Line $hooks.PreToolUse[0].hooks[0]) ($session + @{ hook_event_name = "PreToolUse"; tool_name = "Bash"; tool_input = @{ command = "cairn save x" } })
+            $out = Hook $shell (Line $pre) ((Session) + @{ hook_event_name = "PreToolUse" } + $save)
             Remove-Item Env:CAIRN_SESSION_ORIGIN
-            if ($out -notmatch '"permissionDecision":"deny"') { Explain; $wrong += "PreToolUse printed: $out" }
+            if ($out -notmatch $refusal) { Explain; $wrong += "PreToolUse printed: $out" }
             foreach ($word in "cafe", "caf$([char]0xE9)") {
-              $session.session_id = "$([guid]::NewGuid())"
+              $session = Session
               foreach ($prompt in "list the files", "no, keep the $word name") {
-                $null = Hook $shell (Line $hooks.UserPromptSubmit[0].hooks[0]) ($session + @{ hook_event_name = "UserPromptSubmit"; prompt = $prompt })
+                $null = Hook $shell (Line $ask) ($session + @{ hook_event_name = $promptEvent; $promptKey = $prompt })
               }
-              $out = Hook $shell (Line $hooks.Stop[0].hooks[0]) ($session + @{ hook_event_name = "Stop" })
+              $out = Hook $shell (Line $last) ($session + $stopping)
               if ($out -notmatch "no, keep the $word name") { Explain; $wrong += "Stop with $word printed: $out" }
             }
-            if ($wrong) { throw "$shell : $($wrong -join '; ')" }
-            $stop = $hooks.Stop[0].hooks[0]
-            "$shell ran $(if ($field) { $stop.$field } else { "$($stop.command) $($stop.args)" })"
+            if ($wrong) { throw "$shell $agent : $($wrong -join '; ')" }
+            "$shell ran $(if ($field) { $last.$field } else { "$($last.command) $($last.args)" })"
           }
-          function Prove($shell, $file = "$codex\hooks.json", $field = "commandWindows") {
-            try { ProveHooks $shell $file $field } catch { Write-Host "FAILED: $_"; $failures.Add("$_") }
+          function Prove($shell, $file = "$codex\hooks.json", $field = "commandWindows", $agent = "codex") {
+            try { ProveHooks $shell $file $field $agent } catch { Write-Host "FAILED: $_"; $failures.Add("$_") }
+          }
+          function ProveGrokAndAntigravity {
+            # Grok Build gives a command with a space to PowerShell as -NoProfile -NonInteractive
+            # -Command (github.com/xai-org/grok-build at 2bdd1d6a,
+            # crates/codegen/xai-grok-hooks/src/runner/command.rs:141-180 and
+            # crates/codegen/xai-grok-config/src/shell.rs:276-295).
+            foreach ($shell in "grok:pwsh", "grok:powershell.exe") { Prove $shell "$dir\.grok\hooks\cairn.json" "command" grok }
+            # Antigravity runs a command "through cmd.exe on Windows" (antigravity.google/docs/hooks).
+            # Its source is closed, so both ways of giving cmd.exe a line are proved.
+            foreach ($shell in "cmd.exe", "cmd-raw") { Prove $shell "$dir\.gemini\config\hooks.json" "command" antigravity }
           }
 
           try {
@@ -263,6 +294,14 @@ jobs:
             # Claude Code: the program and its arguments, with no shell. The config path has a space.
             Expect "$claude\settings.json" '"args"'
             Prove exec "$claude\settings.json" $null
+            ProveGrokAndAntigravity
+            # Told to use Git Bash, Grok Build keeps reading the POSIX line (shell.rs:41-48, 265-275).
+            $env:GROK_SHELL = "bash"
+            Cairn setup grok
+            $env:MSYS_NO_PATHCONV = "1"; $env:MSYS2_ARG_CONV_EXCL = "*"
+            Prove $bash "$dir\.grok\hooks\cairn.json" "command" grok
+            Remove-Item Env:GROK_SHELL, Env:MSYS_NO_PATHCONV, Env:MSYS2_ARG_CONV_EXCL
+            Cairn setup grok
 
             # A host that drops `args` starts the program alone, with the event on stdin: an older
             # Claude Code, and Grok Build reading these settings. It must neither block nor print.
@@ -327,6 +366,14 @@ jobs:
             & "$copy\cairn.exe" setup --agent claude
             if ($LASTEXITCODE) { throw "Claude setup from a path with a space failed" }
             Prove exec "$claude\settings.json" $null
+            # With the space, PowerShell needs its call operator and cmd.exe a quoted program.
+            & "$copy\cairn.exe" setup grok
+            if ($LASTEXITCODE) { throw "Grok setup from a path with a space failed" }
+            & "$copy\cairn.exe" setup antigravity
+            if ($LASTEXITCODE) { throw "Antigravity setup from a path with a space failed" }
+            Expect "$dir\.grok\hooks\cairn.json" "& '"
+            Expect "$dir\.gemini\config\hooks.json" '@\\"'
+            ProveGrokAndAntigravity
 
             Cairn setup codex --remove
             Cairn setup opencode --remove

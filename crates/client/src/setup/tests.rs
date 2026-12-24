@@ -1,6 +1,6 @@
 use super::{
-    Ctx, EXEC_FORM_SINCE, claude, find_program, hooks_text, parse_version, plain_path,
-    windows_command,
+    Ctx, EXEC_FORM_SINCE, Quoting, claude, cmd_command, command_shell, find_program, hooks_text,
+    parse_version, plain_path, windows_command,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -130,4 +130,46 @@ fn a_claude_code_version_is_read_from_its_first_word() {
     assert_eq!(parse_version(""), None);
     assert!([2, 1, 138] < EXEC_FORM_SINCE);
     assert!([3, 0, 0] > EXEC_FORM_SINCE);
+}
+
+#[test]
+fn only_grok_build_and_antigravity_get_a_windows_shells_command() {
+    // macOS and Linux keep the POSIX line for every host.
+    for agent in ["claude", "codex", "grok", "antigravity"] {
+        assert_eq!(command_shell(agent, false, None), Quoting::Posix, "{agent}");
+    }
+    // Claude Code has its exec form and Codex `commandWindows`, so `command` stays.
+    assert_eq!(command_shell("claude", true, None), Quoting::Posix);
+    assert_eq!(command_shell("codex", true, None), Quoting::Posix);
+    assert_eq!(command_shell("grok", true, None), Quoting::PowerShell);
+    assert_eq!(
+        command_shell("grok", true, Some("pwsh".into())),
+        Quoting::PowerShell
+    );
+    // Grok Build runs the POSIX line when told to use Git Bash.
+    assert_eq!(
+        command_shell("grok", true, Some(" GitBash ".into())),
+        Quoting::Posix
+    );
+    assert_eq!(
+        command_shell("antigravity", true, Some("bash".into())),
+        Quoting::Cmd
+    );
+}
+
+#[test]
+fn the_cmd_exe_command_quotes_only_what_needs_it() {
+    let command = |exe, config| cmd_command(exe, "Stop", "antigravity", config);
+    assert_eq!(
+        command(r"C:\Tools\cairn.exe", r"C:\Users\José\config.json"),
+        r"C:\Tools\cairn.exe hook Stop --agent antigravity --config C:\Users\José\config.json --cairn-managed"
+    );
+    // A leading quote would make cmd.exe drop the first and last quote of the line.
+    assert_eq!(
+        command(
+            r"C:\Users\John Smith\cairn.exe",
+            r"C:\Users\John Smith\config.json"
+        ),
+        r#"@"C:\Users\John Smith\cairn.exe" hook Stop --agent antigravity --config "C:\Users\John Smith\config.json" --cairn-managed"#
+    );
 }

@@ -39,41 +39,50 @@ fn remember(spool: &Spool, launcher: &Launcher) -> io::Result<()> {
     Ok(())
 }
 
-/// Collects the launcher of every managed command; returns how many managed commands name none.
-/// A retired Python hook (`cairn_hook.py`) never ran this binary, so it has no launcher to record.
-fn hook_paths(value: &Value, paths: &mut Vec<PathBuf>) -> usize {
+/// The program of a managed command line, in each form setup writes: POSIX `'…'`, PowerShell
+/// `& '…'`, cmd.exe `@"…"`, or a path that needs no quotes.
+fn program_of(command: &str) -> Option<PathBuf> {
+    let program = if let Some(rest) = command.strip_prefix("& '") {
+        // PowerShell doubles the apostrophes, typographic ones too.
+        let mut chars = rest.split_once("' hook ")?.0.chars().peekable();
+        let mut program = String::new();
+        while let Some(c) = chars.next() {
+            if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+                chars.next_if_eq(&c);
+            }
+            program.push(c);
+        }
+        program
+    } else if let Some(rest) = command.trim_start_matches('@').strip_prefix('"') {
+        rest.split_once("\" hook ")?.0.to_owned()
+    } else {
+        let program = command.split_once(" hook ")?.0;
+        program.trim_matches('\'').replace(r#"'"'"'"#, "'")
+    };
+    Some(PathBuf::from(program))
+}
+
+/// Collects the launcher of every managed command. A command that names none, such as the retired
+/// Python hook's, is left out: it must not hold the cutover back.
+fn hook_paths(value: &Value, paths: &mut Vec<PathBuf>) {
     match value {
-        Value::Array(values) => values.iter().map(|value| hook_paths(value, paths)).sum(),
+        Value::Array(values) => values.iter().for_each(|value| hook_paths(value, paths)),
         Value::Object(fields) => {
-            let mut unread = 0;
             let command = fields.get("command").and_then(Value::as_str);
             let exec_form = fields
                 .get("args")
                 .and_then(Value::as_array)
                 .is_some_and(|args| args.iter().any(|arg| arg == "--cairn-managed"));
-            if let Some(command) = command
-                && exec_form
-            {
+            let program = match command {
                 // Claude Code's exec form: `command` is the program itself.
-                paths.push(PathBuf::from(command));
-            } else if let Some(command) = command
-                && command.contains(" --cairn-managed")
-            {
-                match command.split_once(" hook ") {
-                    Some((exe, _)) => paths.push(PathBuf::from(
-                        exe.trim_matches('\'').replace(r#"'"'"'"#, "'"),
-                    )),
-                    None if command.contains("cairn_hook.py") => {}
-                    None => unread += 1,
-                }
-            }
-            unread
-                + fields
-                    .values()
-                    .map(|value| hook_paths(value, paths))
-                    .sum::<usize>()
+                Some(command) if exec_form => Some(PathBuf::from(command)),
+                Some(command) if command.contains(" --cairn-managed") => program_of(command),
+                _ => None,
+            };
+            paths.extend(program.filter(|program| program.is_absolute()));
+            fields.values().for_each(|value| hook_paths(value, paths));
         }
-        _ => 0,
+        _ => {}
     }
 }
 
@@ -138,9 +147,7 @@ fn launcher_paths(host: &str, file: &Path) -> io::Result<Vec<PathBuf>> {
         _ => {
             if content.contains("--cairn-managed") {
                 let value: Value = serde_json::from_str(&content).map_err(io::Error::other)?;
-                if hook_paths(&value, &mut paths) > 0 {
-                    return Err(invalid());
-                }
+                hook_paths(&value, &mut paths);
             }
         }
     }
@@ -798,6 +805,36 @@ mod tests {
         assert_eq!(
             launcher_paths("claude", &file).unwrap(),
             [PathBuf::from("/opt/cairn dir/cairn")]
+        );
+        fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn every_written_command_form_names_its_launcher_and_no_other_blocks() {
+        let file = std::env::temp_dir().join(cairn_core::id::new_id("launcher-test"));
+        let handlers: Vec<Value> = [
+            // POSIX, PowerShell, cmd.exe and a path that needs no quotes.
+            r#"'/opt/o'"'"'brien/cairn' hook Stop --cairn-managed"#,
+            "& '/opt/o''neil \u{2019}\u{2019}b/cairn' hook Stop --cairn-managed",
+            r#"@"/opt/a hook dir/cairn" hook Stop --cairn-managed"#,
+            "/opt/plain/cairn hook Stop --cairn-managed",
+            // Nothing setup writes: it names no launcher and must not hold the cutover back.
+            "wrapper --cairn-managed",
+            "relative hook Stop --cairn-managed",
+        ]
+        .iter()
+        .map(|command| json!({"type": "command", "command": command}))
+        .collect();
+        fs::write(&file, json!({"Stop": [{"hooks": handlers}]}).to_string()).unwrap();
+        assert_eq!(
+            launcher_paths("grok", &file).unwrap(),
+            [
+                "/opt/o'brien/cairn",
+                "/opt/o'neil \u{2019}b/cairn",
+                "/opt/a hook dir/cairn",
+                "/opt/plain/cairn"
+            ]
+            .map(PathBuf::from)
         );
         fs::remove_file(file).unwrap();
     }

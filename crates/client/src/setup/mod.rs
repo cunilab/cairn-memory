@@ -98,13 +98,19 @@ impl Ctx<'_> {
         words
     }
 
-    /// The words as one shell line.
+    /// The words as one line for the shell the host runs it in.
     fn hook_command(&self, event: &str) -> String {
-        self.hook_words(event)
-            .iter()
-            .map(|word| quote(word))
-            .collect::<Vec<_>>()
-            .join(" ")
+        let config = self.config.to_string_lossy();
+        match command_shell(self.agent, cfg!(windows), env::var("GROK_SHELL").ok()) {
+            Quoting::Posix => self
+                .hook_words(event)
+                .iter()
+                .map(|word| quote(word))
+                .collect::<Vec<_>>()
+                .join(" "),
+            Quoting::PowerShell => windows_command(self.exe, event, self.agent, &config),
+            Quoting::Cmd => cmd_command(self.exe, event, self.agent, &config),
+        }
     }
 
     /// One command handler of a hooks.json.
@@ -125,13 +131,57 @@ impl Ctx<'_> {
     }
 }
 
-/// Codex's `commandWindows`. Codex runs it with `powershell -Command`, or with `cmd.exe /C` when
-/// it has no PowerShell, and neither reads `command`'s POSIX quoting. A program path without
-/// shell characters stays unquoted, which both run; any other needs PowerShell's `&`.
+/// The quoting a host's shell reads in a hook's `command`.
+#[derive(Debug, PartialEq)]
+enum Quoting {
+    Posix,
+    PowerShell,
+    Cmd,
+}
+
+/// On Windows, Grok Build runs `command` with PowerShell unless `GROK_SHELL` names Git Bash
+/// (xai-org/grok-build, crates/codegen/xai-grok-config/src/shell.rs), and Antigravity with
+/// cmd.exe (antigravity.google/docs/hooks). Claude Code and Codex have their own Windows forms.
+fn command_shell(agent: &str, windows: bool, grok_shell: Option<String>) -> Quoting {
+    let git_bash = grok_shell.is_some_and(|name| {
+        ["bash", "gitbash", "git-bash"].contains(&name.trim().to_ascii_lowercase().as_str())
+    });
+    match agent {
+        "grok" if windows && !git_bash => Quoting::PowerShell,
+        "antigravity" if windows => Quoting::Cmd,
+        _ => Quoting::Posix,
+    }
+}
+
+/// Whether PowerShell and cmd.exe both take this path without quotes.
+fn plain_word(path: &str) -> bool {
+    path.chars()
+        .all(|c| c.is_alphanumeric() || r"\/:._-".contains(c))
+}
+
+/// Antigravity's form. cmd.exe has no `&`, and quotes appear only where a path needs them. A
+/// quoted program starts with `@`, or cmd.exe would take the line's first and last quote for a
+/// pair around it.
+fn cmd_command(exe: &str, event: &str, agent: &str, config: &str) -> String {
+    let program = if plain_word(exe) {
+        exe.to_owned()
+    } else {
+        format!("@\"{exe}\"")
+    };
+    let config = if plain_word(config) {
+        config.to_owned()
+    } else {
+        format!("\"{config}\"")
+    };
+    format!("{program} hook {event} --agent {agent} --config {config} {MANAGED_FLAG}")
+}
+
+/// PowerShell's form: Codex's `commandWindows` and Grok Build's `command`. Codex runs it with
+/// `powershell -Command`, or with `cmd.exe /C` when it has no PowerShell, and neither reads POSIX
+/// quoting. A program path without shell characters stays unquoted, which both run; any other
+/// needs PowerShell's `&`.
 fn windows_command(exe: &str, event: &str, agent: &str, config: &str) -> String {
-    let plain_exe = exe
-        .chars()
-        .all(|c| c.is_alphanumeric() || r"\/:._-".contains(c));
+    let plain_exe = plain_word(exe);
     // Both shells read a double-quoted path, but PowerShell expands `$` and backticks in it and
     // ends it at a typographic quote, and cmd.exe expands `%NAME%`.
     let special = ['$', '`', '%', '\u{201c}', '\u{201d}', '\u{201e}'];
