@@ -39,7 +39,7 @@ impl LocalEmbeddings {
             .ok_or("invalid model manifest")?
         {
             let bytes = std::fs::read(directory.join(name))?;
-            if Some(format!("{:x}", Sha256::digest(&bytes)).as_str()) != hash.as_str() {
+            if Some(cairn_core::id::hex(&Sha256::digest(&bytes)).as_str()) != hash.as_str() {
                 return Err("model artifact checksum mismatch".into());
             }
             files.insert(name.as_str(), bytes);

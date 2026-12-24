@@ -1147,7 +1147,7 @@ fn setup_replaces_the_old_python_entries_and_retires_their_files() {
         use sha2::{Digest, Sha256};
         (
             name.to_owned(),
-            format!("{:x}", Sha256::digest(body.as_bytes())),
+            cairn_core::id::hex(&Sha256::digest(body.as_bytes())),
         )
     };
     home.write(".config/cairn/hook/cairn_hook.py", "installed");

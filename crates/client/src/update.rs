@@ -6,6 +6,7 @@ use crate::{
     Error, MAX_RESPONSE_BYTES, config_path, create_private_dir, is_loopback, normalize_url,
     write_private,
 };
+use cairn_core::id::hex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -104,7 +105,7 @@ fn asset_name(target: &str) -> Result<String, Error> {
 }
 
 fn sha_hex(body: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(body))
+    hex(&Sha256::digest(body))
 }
 
 /// Checks `body` against its line of a `sha256sum`-style listing (`<hex>  <name>`).

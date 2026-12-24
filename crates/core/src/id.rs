@@ -1,4 +1,4 @@
-use rand::RngCore;
+use rand::TryRngCore;
 use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,7 +12,9 @@ pub fn now_seconds() -> i64 {
 /// `prefix_` plus 128 random bits as lower-case base32 (26 characters).
 pub fn new_id(prefix: &str) -> String {
     let mut bytes = [0_u8; 16];
-    OsRng.fill_bytes(&mut bytes);
+    OsRng
+        .try_fill_bytes(&mut bytes)
+        .expect("operating system random source");
     format!("{prefix}_{}", base32(&bytes))
 }
 
@@ -41,7 +43,12 @@ pub fn sha256_hex(parts: &[&str]) -> String {
         hasher.update((part.len() as u64).to_le_bytes());
         hasher.update(part.as_bytes());
     }
-    format!("{:x}", hasher.finalize())
+    hex(&hasher.finalize())
+}
+
+/// Lower-case hex, two characters per byte.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[cfg(test)]
@@ -64,5 +71,10 @@ mod tests {
     fn hash_parts_are_not_ambiguous() {
         assert_ne!(sha256_hex(&["ab", "c"]), sha256_hex(&["a", "bc"]));
         assert_eq!(sha256_hex(&["a"]), sha256_hex(&["a"]));
+        // Stored as identity hashes and used as file names: the value must never change.
+        assert_eq!(
+            sha256_hex(&["cairn", "fixture", ""]),
+            "2d39a2acbb92c5d27a97b34f4a42a50934e137cf4ef26e485bbefd57775c171e"
+        );
     }
 }

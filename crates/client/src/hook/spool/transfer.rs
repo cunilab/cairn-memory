@@ -1,7 +1,7 @@
 use super::journal::{Admission, Journal, Kind, Record, lock};
 use super::{Spool, create_tree, fault, invalid, optional, read, replace, state_root, sync_dir};
 use crate::hook::outbox::LegacyQueue;
-use cairn_core::id::sha256_hex;
+use cairn_core::id::{hex, sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -564,7 +564,7 @@ pub(super) fn import(
                 continue;
             }
         };
-        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let digest = hex(&Sha256::digest(&bytes));
         let queue: LegacyQueue = match serde_json::from_slice(&bytes) {
             Ok(queue) => queue,
             Err(_) => {
@@ -695,7 +695,7 @@ pub(super) fn import(
     }
     fault("import-manifest");
     for (file, digest) in &originals {
-        let current = format!("{:x}", Sha256::digest(fs::read(file)?));
+        let current = hex(&Sha256::digest(fs::read(file)?));
         if current != *digest {
             return Ok((
                 false,

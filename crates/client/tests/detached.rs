@@ -204,10 +204,7 @@ fn an_update_starts_a_drainer_right_after_another_was_started() {
         .unwrap()
         .unwrap()
         .path();
-    let token = format!(
-        "{:x}",
-        Sha256::digest("cairn-outbox-v3\0cm_device_detached")
-    );
+    let token = cairn_core::id::hex(&Sha256::digest("cairn-outbox-v3\0cm_device_detached"));
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()

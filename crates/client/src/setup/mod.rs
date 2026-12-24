@@ -12,6 +12,7 @@ mod jsonc;
 mod opencode;
 
 use crate::{Config, Error, create_private_dir, selected_config_path, write_private};
+use cairn_core::id::hex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
@@ -906,9 +907,7 @@ pub fn retire_python(config_dir: &Path) {
     for name in ["cairn_hook.py", "cairn_outbox.py", "cairn_instructions.txt"] {
         let path = hooks.join(name);
         let Ok(body) = fs::read(&path) else { continue };
-        if record.get(name).and_then(Value::as_str)
-            == Some(format!("{:x}", Sha256::digest(&body)).as_str())
-        {
+        if record.get(name).and_then(Value::as_str) == Some(hex(&Sha256::digest(&body)).as_str()) {
             let _ = fs::remove_file(&path);
         } else {
             left = true;

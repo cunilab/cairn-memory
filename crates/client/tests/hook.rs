@@ -1400,7 +1400,7 @@ fn notes_reply(request: &Req) -> (u16, String) {
 }
 
 fn device_of(token: &str) -> String {
-    format!("{:x}", Sha256::digest(format!("cairn-outbox-v3\0{token}")))[..32].to_owned()
+    cairn_core::id::hex(&Sha256::digest(format!("cairn-outbox-v3\0{token}")))[..32].to_owned()
 }
 
 fn write_outbox(path: &Path, origin: &str, token: &str, ids: &[String]) {
