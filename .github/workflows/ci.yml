@@ -162,7 +162,7 @@ jobs:
           function Expect($path, $pattern) { if ((Text $path) -notmatch $pattern) { throw "$path lacks $pattern" } }
           function Refuse($path, $pattern) { if ((Text $path) -match $pattern) { throw "$path still has $pattern" } }
           function Written {
-            Get-ChildItem "$codex\config.toml", "$codex\hooks.json", "$codex\AGENTS.md", "$opencode\opencode.json*", "$opencode\AGENTS.md", "$opencode\plugins\cairn\index.js", "$hermes\config.yaml", "$hermes\SOUL.md", "$hermes\plugins\cairn-memory\*", "$claude\settings.json", "$claude\.claude.json", "$claude\CLAUDE.md"
+            Get-ChildItem "$codex\config.toml", "$codex\hooks.json", "$codex\AGENTS.md", "$opencode\opencode.json*", "$opencode\AGENTS.md", "$opencode\plugins\cairn\index.js", "$hermes\config.yaml", "$hermes\SOUL.md", "$hermes\plugins\cairn-memory\*", "$claude\settings.json", "$claude\.claude.json", "$claude\CLAUDE.md", "$dir\.grok\hooks\cairn.json", "$dir\.grok\config.toml", "$dir\.gemini\config\hooks.json", "$dir\.gemini\config\mcp_config.json"
           }
           function Hashes { Written | Get-FileHash | ForEach-Object { "$($_.Hash) $($_.Path)" } }
           # The Stop reminder is given only inside a project, so the hook events come from one.
@@ -235,6 +235,8 @@ jobs:
             Cairn setup opencode
             Cairn setup hermes
             Cairn setup --agent claude
+            Cairn setup grok
+            Cairn setup antigravity
             Get-Content "$codex\config.toml", "$codex\hooks.json", "$opencode\opencode.json*"
 
             Expect "$codex\config.toml" '\[mcp_servers\.cairn\]'
@@ -260,13 +262,15 @@ jobs:
             Cairn setup opencode
             Cairn setup hermes
             Cairn setup --agent claude
+            Cairn setup grok
+            Cairn setup antigravity
             if (Compare-Object $before (Hashes)) { throw "a second setup changed a file" }
             # What `cairn update` runs afterwards. It takes its own path in the \\?\ form, which Git
             # Bash cannot run, so no file may hold that form. Each agent must have been rewritten,
             # or the check would prove nothing for it.
             $refreshed = (Cairn update --refresh) -join "`n"
             $refreshed
-            foreach ($agent in "claude", "codex", "opencode", "hermes") {
+            foreach ($agent in "claude", "codex", "opencode", "hermes", "grok", "antigravity") {
               if ($refreshed -notmatch "Cairn $agent integration installed") { throw "update --refresh did not rewrite $agent" }
             }
             foreach ($file in Written) { Refuse $file.FullName '\\\?\\' }
@@ -284,6 +288,9 @@ jobs:
             Cairn setup opencode --remove
             Cairn setup hermes --remove
             Cairn setup --agent claude --remove
+            Cairn setup grok --remove
+            Cairn setup antigravity --remove
+            foreach ($file in "$dir\.grok\hooks\cairn.json", "$dir\.gemini\config\hooks.json") { Refuse $file '--cairn-managed' }
             Refuse "$claude\settings.json" '--cairn-managed'
             Refuse "$codex\config.toml" 'mcp_servers\.cairn'
             Refuse "$codex\hooks.json" '--cairn-managed'
