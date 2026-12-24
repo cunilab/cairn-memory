@@ -403,6 +403,107 @@ fn removing_codex_without_its_command_takes_out_only_cairns_entry() {
     assert!(!only.dir.join(".codex/config.toml").exists());
 }
 
+/// Only Cairn's lines go, however the entry is written: comments above them, other entries and the
+/// file's line endings stay as they are.
+#[test]
+fn removing_codex_without_its_command_keeps_every_other_byte() {
+    let header = r#"# my settings
+model = "x"
+
+# above the cairn entry
+[mcp_servers.cairn]
+command = "/old/cairn"
+args = ["mcp"]
+
+[mcp_servers.cairn.env]
+CAIRN_SETUP_MANAGED = "1"
+
+# another server
+[mcp_servers.other]
+command = "other" # stays
+"#;
+    let header_left = r#"# my settings
+model = "x"
+
+# above the cairn entry
+
+# another server
+[mcp_servers.other]
+command = "other" # stays
+"#;
+    // A sub-table of the entry may follow another server.
+    let split = r#"# above the cairn entry
+[mcp_servers.cairn]
+command = "/old/cairn"
+
+[mcp_servers.other]
+command = "other" # stays
+# above the cairn env
+[mcp_servers.cairn.env]
+CAIRN_SETUP_MANAGED = "1"
+"#;
+    let split_left = r#"# above the cairn entry
+
+[mcp_servers.other]
+command = "other" # stays
+# above the cairn env
+"#;
+    let inline = r#"[mcp_servers]
+# above the cairn entry
+cairn = { command = "/old/cairn", args = ["mcp"], env = { CAIRN_SETUP_MANAGED = "1" } }
+other = { command = "other" } # stays
+"#;
+    let inline_left = r#"[mcp_servers]
+# above the cairn entry
+other = { command = "other" } # stays
+"#;
+    let dotted = r#"[mcp_servers]
+# above the cairn entry
+cairn.command = "/old/cairn"
+cairn.args = [
+  "mcp",
+]
+cairn.env.CAIRN_SETUP_MANAGED = "1"
+other.command = "other" # stays
+"#;
+    let dotted_left = r#"[mcp_servers]
+# above the cairn entry
+other.command = "other" # stays
+"#;
+    // All servers on one line: there is no line of Cairn's own to take out.
+    let one_line = r#"# above
+mcp_servers = { cairn = { env = { CAIRN_SETUP_MANAGED = "1" } }, other = { command = "other" } }
+model = "x" # stays
+"#;
+    let one_line_left = r#"# above
+mcp_servers = { other = { command = "other" } }
+model = "x" # stays
+"#;
+    let marked = "\u{feff}[mcp_servers.cairn.env]\nCAIRN_SETUP_MANAGED = \"1\"\n\n[other]\n";
+    for (name, before, left) in [
+        ("header", header, header_left),
+        ("split", split, split_left),
+        ("inline", inline, inline_left),
+        ("dotted", dotted, dotted_left),
+        ("one-line", one_line, one_line_left),
+        ("byte-order-mark", marked, "\u{feff}\n[other]\n"),
+    ] {
+        for (ending, kind) in [("\n", "lf"), ("\r\n", "crlf")] {
+            let home = codex_without_its_command(
+                &format!("codex-gone-{name}-{kind}"),
+                &before.replace('\n', ending),
+            );
+            home.ok(&["setup", "--agent", "codex", "--remove"]);
+            let config = home.dir.join(".codex/config.toml");
+            assert_eq!(
+                fs::read_to_string(config).unwrap(),
+                left.replace('\n', ending),
+                "{name} {kind}"
+            );
+        }
+    }
+}
+
 #[test]
 fn removing_codex_without_its_command_leaves_an_entry_that_is_not_cairns() {
     let mine = "[mcp_servers.cairn]\ncommand = \"mine\"\n";
