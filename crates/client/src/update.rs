@@ -154,18 +154,14 @@ fn allowed(url: &str) -> bool {
 
 /// Redirects are followed by `fetch`, hop by hop, so each target is checked by `allowed`
 /// (GitHub serves assets from another host). The agent sends no credential at all.
-fn agent(api: &str, timeout: Duration) -> ureq::Agent {
+pub(crate) fn agent(api: &str, timeout: Duration) -> ureq::Agent {
     let mut builder = ureq::Agent::config_builder()
         .max_redirects(0)
         .max_redirects_will_error(false)
         .http_status_as_error(false)
         .timeout_global(Some(timeout))
         .user_agent(format!("cairn/{VERSION}"))
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        );
+        .tls_config(crate::tls());
     // A loopback mirror is plain http; do not route it through an environment proxy.
     if api.starts_with("http://") {
         builder = builder.proxy(None);
