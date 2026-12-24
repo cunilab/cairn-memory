@@ -38,6 +38,7 @@ cairn doctor
 cairn fixes [apply [id]]
 cairn update [--check]
 cairn import claude-memory [--yes]
+cairn outbox drain
 
 # Memory & Skill Operations
 cairn search <query> [--kind k] [--limit n]

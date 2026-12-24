@@ -11,7 +11,7 @@ description: "Follow typed captures through checkpoints, distillation, retrieval
 
 [Distillation](../glossary.md#distill) turns captured [observations](../glossary.md#observation) into candidate notes and [handoffs](../glossary.md#handoff). It keeps their uncut source in `detail`. `digest_written` stays false.
 
-- **Session boundaries**: Triggered at checkpoints (`Stop`, `PreCompact`) and session termination (`SessionEnd`).
+- **Session boundaries**: Triggered at checkpoints (`Stop`, `PreCompact`), at session termination (`SessionEnd`) and when the idle sweep closes a session 30 minutes after its last capture.
 - **After compaction**: The brief is sent once and starts with "Restored after compaction." When the session has observations, a card follows: the handoff summary, at most 240 characters, then up to five project paths (`Files: a, b, +N more`). The card is read from those observations and does not wait for the distill job. The label and the card add at most 600 bytes. Always and Now keep their budgets. If distill has already saved this session's handoff, that handoff is left out and the card is shown instead. Grok sends no compact `SessionStart`. `PreCompact` arms the restored brief, the flag survives the compact process's `SessionEnd`, and the next tool result in that session delivers it once, in the same process or after a resume.
 - **Scope resolution**: Sessions touching multiple projects distill each attachment independently; indeterminate cohorts stay personal.
 - **Handoff files**. Up to 20 distinct project-relative paths come from the session’s observed file-edit events. Checkout dirtiness alone does not identify a session. Shell commands are still recorded independently of these paths.
@@ -42,7 +42,7 @@ Asynchronous background workers manage compute-intensive tasks via a PostgreSQL 
 
 | Job name | Responsibility | Trigger |
 | --- | --- | --- |
-| `distill` | Writes candidate notes, held notes from an automated session, and handoffs, and keeps their uncut source in `detail` | Checkpoint or SessionEnd |
+| `distill` | Writes candidate notes, held notes from an automated session, and handoffs, and keeps their uncut source in `detail` | Checkpoint, SessionEnd or idle sweep |
 | `embed` | Computes 384-dimensional vector embeddings with local MiniLM | Memory save or update |
 | `link` | Traverses entity references to establish graph edges between memories | New or revised memory |
 | `consolidate` | Adds `relates` links at cosine 0.75 or higher. Cosine 0.92 promotes across projects when the published text passes the Library guard | When an embedding is written (the embed job queues it) |

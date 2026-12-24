@@ -30,10 +30,10 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 ```
 
 - `400`: `validation` (invalid parameters) or `quality` (insufficient title/reason length). A wrong `fields` shape is `validation`, and the `error` text names the kind and the allowed keys. Examples: `fields for decision: alternatives must be a list of texts, like ["first", "second"]. Decision fields: context (text), alternatives (list of texts), consequences (text).` and `fields for fact: "analyst" is not a fact field. Fact fields: source (text). Put anything else in detail.` A global save that fails the Library guard is `validation` with `error` `Library entries must not name projects, repo files or memory ids (<reason>); save it with scope project instead.`
-- `401`: `unauthorized` (device token invalid) or `session_required` (missing web cookie)
+- `401`: `unauthorized` (device token invalid), `ordered_writer_required` (`observe` or `session/end` for a device or session that sends [ordered events](#ordered-hook-events)) or `session_required` (missing web cookie)
 - `403`: `forbidden` (permission or membership denied)
 - `404`: `not_found` (record does not exist or inaccessible)
-- `409`: `conflict` (state collision or duplicate constraint)
+- `409`: `conflict` (state collision or duplicate constraint) or `ordered_session_conflict` (an ordered request that is not the session's current writer)
 - `500`: `internal` (database or server failure)
 
 ## Health and credentials
@@ -62,6 +62,10 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 | `/memories/{id}/accept` | POST | Web | None | The owner can activate a held note. Pending corrections are revalidated and applied in the same transaction. |
 | `/feedback` | POST | Device | `id`, `vote` (`helpful` \| `wrong`) | Adjust confidence rating |
 | `/forget` | POST | Device | `id` | Hide an owned memory from normal retrieval. The row keeps its title and embedding. A version it replaced stays replaced while a newer one remains |
+
+## Ordered hook events
+
+The hook sends captures and session ends through the `hook-writer/*` and `hook-events*` routes. The [ordered hook protocol](hooks/index.md#ordered-hook-protocol) lists each route and its request.
 
 ## Rule updates
 
