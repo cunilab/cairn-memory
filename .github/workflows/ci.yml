@@ -271,7 +271,8 @@ jobs:
             foreach ($shell in "exec", "cmd.exe", "powershell.exe", "pwsh") {
               $line = if ($shell -eq "exec") { @{ command = $program; args = @() } } else { $program }
               $out = Hook $shell $line $bare
-              if ($out -or $script:stderr) { throw "a bare start under $shell printed: $out $script:stderr" }
+              # With no shell between, stderr is Cairn's own as well.
+              if ($out -or ($shell -eq "exec" -and $script:stderr)) { throw "a bare start under $shell printed: $out $script:stderr" }
             }
             # Git Bash eats the backslashes and starts nothing; any failure but exit 2 lets the call go.
             try { $null = Hook $bash $program $bare }
