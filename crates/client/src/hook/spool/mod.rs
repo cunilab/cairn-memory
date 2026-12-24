@@ -497,6 +497,12 @@ impl Spool {
     pub fn ordered_intent(&self, callback_chain: &str) -> Option<Value> {
         let route = self.route().ok().flatten()?;
         route.epoch?;
+        // A rolled back server refuses a field it does not know on recall, and no probe of it
+        // would be answered.
+        let hold = optional::<Option<String>>(&self.dir.join("cutover-hold"));
+        if hold.ok().flatten().flatten().as_deref() == Some(sender::SERVER_ROLLED_BACK) {
+            return None;
+        }
         let proof = read::<String>(&self.installation).ok()?;
         Some(json!({"installation_proof": proof, "callback_chain": callback_chain}))
     }

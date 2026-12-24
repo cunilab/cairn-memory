@@ -1913,6 +1913,61 @@ fn a_reconciled_capture_interrupted_before_its_checkpoint_does_not_hold_the_sess
     assert_eq!(count(&server, "s"), 2, "{}", doctor(owner));
 }
 
+/// 0.1.19 to 0.1.21 refuse a field they don't know on prompt and command recall, so a device that
+/// sends in order leaves `ordered` out while its server is rolled back, and sends it again after.
+#[test]
+fn recall_keeps_working_while_the_server_is_rolled_back() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-recall-rollback");
+    let owner = &team.owner;
+    drain(owner);
+    let refuse = |suffix, status, needle| common::Rule {
+        suffix,
+        status,
+        after_commit: false,
+        min_entries: 0,
+        needle,
+        times: usize::MAX,
+    };
+    let ordered = Some("\"ordered\"");
+    server.tap.rules.lock().unwrap().extend([
+        refuse("/hook-writer/discover", 404, None),
+        refuse("/session/prompt-recall", 422, ordered),
+        refuse("/session/command-recall", 422, ordered),
+    ]);
+    let recall = |prompt: &str, shell: &str| {
+        let ask = json!({"prompt": prompt});
+        hook_from(owner, "UserPromptSubmit", "s", &owner.home, ask);
+        let call = json!({"tool_name": "Bash", "tool_input": {"command": shell}});
+        hook_from(owner, "PreToolUse", "s", &owner.home, call);
+    };
+    let answers = |route| -> Vec<u16> {
+        server
+            .seen(route)
+            .iter()
+            .map(|(status, _)| *status)
+            .collect()
+    };
+    // The sender meets the old server and notes it.
+    drain(owner);
+    recall("how do we deploy the web console", "cargo test");
+    assert_eq!(answers("/session/prompt-recall"), [200]);
+    assert_eq!(answers("/session/command-recall"), [200]);
+    // Upgraded again. The recall rules stay, so that a 422 shows the field is back.
+    server
+        .tap
+        .rules
+        .lock()
+        .unwrap()
+        .retain(|rule| rule.suffix != "/hook-writer/discover");
+    drain(owner);
+    recall("where is the release checklist kept", "cargo build");
+    assert_eq!(answers("/session/prompt-recall"), [200, 422]);
+    assert_eq!(answers("/session/command-recall"), [200, 422]);
+}
+
 #[test]
 fn a_session_that_ends_outside_its_project_still_closes() {
     let Some(server) = Server::start() else {
