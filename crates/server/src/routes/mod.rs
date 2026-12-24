@@ -7,6 +7,7 @@ mod console;
 mod device;
 mod fixes;
 mod health;
+mod hook_events;
 mod instructions;
 mod memory;
 mod project;
@@ -123,6 +124,44 @@ pub fn router() -> Router<AppState> {
         )
         // capture
         .route("/cairn-memory/observe", post(capture::observe))
+        .route(
+            "/cairn-memory/hook-events",
+            post(hook_events::apply).layer(DefaultBodyLimit::max(hook_events::MAX_BYTES)),
+        )
+        .route("/cairn-memory/hook-events/ack", post(hook_events::ack))
+        .route(
+            "/cairn-memory/hook-events/bind-close",
+            post(hook_events::bind_close),
+        )
+        .route(
+            "/cairn-memory/hook-events/reconcile-legacy",
+            post(hook_events::reconcile),
+        )
+        .route(
+            "/cairn-memory/hook-events/apply-legacy",
+            post(hook_events::apply_legacy).layer(DefaultBodyLimit::max(hook_events::MAX_BYTES)),
+        )
+        .route(
+            "/cairn-memory/hook-writer/discover",
+            post(hook_events::discover),
+        )
+        .route(
+            "/cairn-memory/hook-writer/enroll",
+            post(hook_events::enroll),
+        )
+        .route("/cairn-memory/hook-writer/claim", post(hook_events::claim))
+        .route(
+            "/cairn-memory/hook-writer/take-over",
+            post(hook_events::take_over),
+        )
+        .route(
+            "/cairn-memory/hook-writer/rebind",
+            post(hook_events::rebind),
+        )
+        .route(
+            "/cairn-memory/hook-writer/recover-installation",
+            post(hook_events::recover_installation),
+        )
         .route("/cairn-memory/session/lookup", post(capture::lookup))
         .route("/cairn-memory/session/end", post(capture::end))
         .route(
@@ -183,6 +222,14 @@ pub fn router() -> Router<AppState> {
         .route("/cairn-memory/session/brief", post(retrieve::brief))
         .route("/cairn-memory/session/topic", post(retrieve::topic))
         .route("/cairn-memory/session/new-rules", post(retrieve::new_rules))
+        .route(
+            "/cairn-memory/session/rule-cards",
+            post(retrieve::rule_cards),
+        )
+        .route(
+            "/cairn-memory/session/rule-cards/ack",
+            post(retrieve::acknowledge_rule_cards),
+        )
         .route(
             "/cairn-memory/session/command-recall",
             post(retrieve::command_recall),

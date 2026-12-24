@@ -11,9 +11,10 @@ pub(crate) mod hermes;
 mod jsonc;
 mod opencode;
 
-use crate::{Error, create_private_dir, selected_config_path, write_private};
+use crate::{Config, Error, create_private_dir, selected_config_path, write_private};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::ffi::OsStr;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -353,10 +354,274 @@ fn instruction_file(path: PathBuf, remove: bool) -> R<(PathBuf, String)> {
 
 /// The executable of a native agent CLI on `PATH`.
 fn which(name: &str) -> Option<PathBuf> {
-    let path = env::var_os("PATH")?;
-    env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|file| file.is_file())
+    // Windows runs `codex` as `codex.exe` or `codex.cmd`; a bare `codex` there is a shell script.
+    let extensions = cfg!(windows)
+        .then(|| env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned()));
+    find_program(&env::var_os("PATH")?, extensions.as_deref(), name)
+}
+
+/// The first folder of `path` that has `name`, under one of `extensions` when there are any.
+fn find_program(path: &OsStr, extensions: Option<&str>, name: &str) -> Option<PathBuf> {
+    env::split_paths(path).find_map(|dir| match extensions {
+        None => Some(dir.join(name)).filter(|file| file.is_file()),
+        Some(list) => list
+            .split(';')
+            .filter(|extension| !extension.is_empty())
+            .map(|extension| dir.join(format!("{name}{extension}")))
+            .find(|file| file.is_file()),
+    })
+}
+
+/// The command an agent's CLI installs.
+fn cli_name(agent: &'static str) -> &'static str {
+    match agent {
+        "antigravity" => "agy",
+        other => other,
+    }
+}
+
+/// Where one agent keeps what setup writes.
+pub(crate) struct AgentPaths {
+    pub agent: &'static str,
+    pub folder: PathBuf,
+    /// The files that can hold the MCP entry, or for Hermes the memory provider.
+    pub mcp: Vec<PathBuf>,
+    pub hook: PathBuf,
+    pub instruction: &'static str,
+}
+
+impl AgentPaths {
+    pub(crate) fn has_mcp(&self) -> bool {
+        // Hermes uses Cairn's memory provider tools instead of an MCP entry.
+        if self.agent == "hermes" {
+            return hermes::provider_set(&self.mcp[0]);
+        }
+        self.mcp
+            .iter()
+            .any(|file| fs::read_to_string(file).is_ok_and(|text| text.contains(MARKER)))
+    }
+
+    pub(crate) fn cli_found(&self) -> bool {
+        which(cli_name(self.agent)).is_some()
+    }
+}
+
+pub(crate) fn agent_paths(home: &Path) -> [AgentPaths; AGENTS.len()] {
+    let dir = |var: &str, default: PathBuf| {
+        env::var_os(var)
+            .filter(|value| !value.is_empty())
+            .map_or(default, PathBuf::from)
+    };
+    let claude = crate::claude_memory::config_dir(home);
+    let claude_json = if env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|dir| !dir.is_empty()) {
+        claude.join(".claude.json")
+    } else {
+        home.join(".claude.json")
+    };
+    let codex = dir("CODEX_HOME", home.join(".codex"));
+    let opencode = dir("XDG_CONFIG_HOME", home.join(".config")).join("opencode");
+    let grok = grok::config_dir(home);
+    let antigravity = antigravity::config_dir(home);
+    let hermes = hermes::config_dir(home);
+    let paths = |agent, folder, mcp, hook, instruction| AgentPaths {
+        agent,
+        folder,
+        mcp,
+        hook,
+        instruction,
+    };
+    [
+        paths(
+            "claude",
+            claude.clone(),
+            vec![claude_json],
+            claude.join("settings.json"),
+            "CLAUDE.md",
+        ),
+        paths(
+            "codex",
+            codex.clone(),
+            vec![codex.join("config.toml")],
+            codex.join("hooks.json"),
+            "AGENTS.md",
+        ),
+        paths(
+            "opencode",
+            opencode.clone(),
+            vec![
+                opencode.join("opencode.json"),
+                opencode.join("opencode.jsonc"),
+            ],
+            opencode.join("plugins/cairn/index.js"),
+            "AGENTS.md",
+        ),
+        paths(
+            "grok",
+            grok.clone(),
+            vec![grok.join("config.toml")],
+            grok::hook_file(home),
+            "AGENTS.md",
+        ),
+        paths(
+            "antigravity",
+            antigravity.clone(),
+            vec![antigravity.join("mcp_config.json")],
+            antigravity::hook_file(home),
+            "AGENTS.md",
+        ),
+        paths(
+            "hermes",
+            hermes.clone(),
+            vec![hermes.join("config.yaml")],
+            hermes::hook_file(home),
+            "SOUL.md",
+        ),
+    ]
+}
+
+/// One supported agent as this device has it.
+pub struct Detected {
+    pub agent: &'static str,
+    /// The command looked for on `PATH`.
+    pub cli: &'static str,
+    pub found: bool,
+    /// The files that hold Cairn's parts; empty when Cairn is not set up for this agent.
+    pub files: Vec<PathBuf>,
+}
+
+pub fn detect(home: &Path) -> [Detected; AGENTS.len()] {
+    let holds =
+        |file: &PathBuf, part: &str| fs::read_to_string(file).is_ok_and(|text| text.contains(part));
+    agent_paths(home).map(|paths| {
+        let mut files = Vec::new();
+        // The same test as `doctor`: an instruction block alone is not a setup.
+        if paths.has_mcp() || holds(&paths.hook, MANAGED_FLAG) {
+            let hermes = paths.agent == "hermes";
+            files.extend(
+                paths
+                    .mcp
+                    .iter()
+                    .filter(|file| {
+                        if hermes {
+                            paths.has_mcp()
+                        } else {
+                            holds(file, MARKER)
+                        }
+                    })
+                    .cloned(),
+            );
+            files.extend(holds(&paths.hook, MANAGED_FLAG).then(|| paths.hook.clone()));
+            match paths.agent {
+                // Removal takes the permission back only where Cairn added it, which its MCP
+                // entry records.
+                "antigravity" if paths.mcp.iter().any(|file| holds(file, APPROVAL_MARKER)) => {
+                    let settings = antigravity::settings_file(home);
+                    files.extend(holds(&settings, antigravity::RULE).then_some(settings));
+                }
+                "hermes" => {
+                    let manifest = paths.hook.with_file_name("plugin.yaml");
+                    files.extend(holds(&manifest, MARKER).then_some(manifest));
+                }
+                _ => {}
+            }
+            let instruction = paths.folder.join(paths.instruction);
+            files.extend(holds(&instruction, INSTRUCTION_BEGIN).then_some(instruction));
+        }
+        Detected {
+            agent: paths.agent,
+            cli: cli_name(paths.agent),
+            found: paths.cli_found(),
+            files,
+        }
+    })
+}
+
+pub fn home_dir() -> Result<PathBuf, Error> {
+    env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::Config("no home directory (set HOME)".to_owned()))
+}
+
+/// The selected config file as it is on disk; `Null` when there is none.
+fn stored(path: &Path) -> Result<Value, Error> {
+    match fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw)
+            .map_err(|_| Error::Config(format!("{} is not valid JSON", path.display()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(error) => Err(Error::Config(format!(
+            "cannot read {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+fn field<'a>(stored: &'a Value, name: &str) -> Option<&'a str> {
+    stored
+        .get(name)
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// The saved server URL, and whether a device token is saved with it.
+pub fn saved_server() -> Result<(Option<String>, bool), Error> {
+    let stored = stored(&selected_config_path()?)?;
+    Ok((
+        field(&stored, "url").map(str::to_owned),
+        field(&stored, "token").is_some(),
+    ))
+}
+
+/// The URL rules of the config file, without saving anything.
+pub fn check_url(url: &str) -> Result<(), Error> {
+    crate::normalize_url(url).map(drop)
+}
+
+pub struct Saved {
+    pub url: String,
+    pub path: PathBuf,
+    pub has_token: bool,
+}
+
+/// Saves what was given and keeps the rest of the file. A URL on its own keeps a saved token,
+/// and never asks for one.
+pub fn save_server(url: Option<&str>, token: Option<&str>) -> Result<Saved, Error> {
+    let path = selected_config_path()?;
+    let mut body = match stored(&path) {
+        // Both replace all that matters, so a broken file is overwritten.
+        Err(_) if url.is_some() && token.is_some() => Value::Null,
+        read => read?,
+    };
+    let url = url.or_else(|| field(&body, "url")).ok_or_else(|| {
+        Error::Config("no server URL is saved; pass --url <server-url> with --token".to_owned())
+    })?;
+    // `Config::new` checks both; without a token there is only the URL to check.
+    let (url, token) = match token.or_else(|| field(&body, "token")) {
+        Some(token) => {
+            let config = Config::new(url, token)?;
+            (config.url, Some(config.token))
+        }
+        None => (crate::normalize_url(url)?, None),
+    };
+    if !body.is_object() {
+        body = json!({});
+    }
+    body["url"] = json!(url);
+    let has_token = token.is_some();
+    if let Some(token) = token {
+        body["token"] = json!(token);
+    } else if let Some(fields) = body.as_object_mut() {
+        // A blank one would read as a configuration with an empty token.
+        fields.remove("token");
+    }
+    crate::write_config(&path, &body)?;
+    retire_python(path.parent().unwrap_or(Path::new(".")));
+    Ok(Saved {
+        url,
+        path,
+        has_token,
+    })
 }
 
 pub(crate) fn require_cli(agent: &str) -> R<PathBuf> {
@@ -521,13 +786,14 @@ fn configure_with(
     exe: &Path,
     config: &Path,
 ) -> Result<String, Error> {
-    let home = env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .or_else(|| env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .ok_or_else(|| Error::Config("no home directory (set HOME)".to_owned()))?;
+    let home = home_dir()?;
     let config = std::path::absolute(config).map_err(|e| Error::Config(e.to_string()))?;
     let exe = exe.to_string_lossy();
+    if let Ok(configuration) = Config::load_from(&config)
+        && let Err(error) = crate::hook::spool::register_before_refresh(&configuration)
+    {
+        eprintln!("cairn: warning: cannot record existing hook paths: {error}");
+    }
     let ctx = Ctx {
         agent,
         remove,
@@ -566,28 +832,7 @@ pub fn install(agent: &str, keep_native_memory: bool, gateway: bool) -> Result<S
 
 /// Where each agent keeps the file that proves a Cairn hook is installed.
 pub fn hook_files(home: &Path) -> [(&'static str, PathBuf); AGENTS.len()] {
-    let dir = |var: &str, default: PathBuf| {
-        env::var_os(var)
-            .filter(|v| !v.is_empty())
-            .map_or(default, PathBuf::from)
-    };
-    [
-        (
-            "claude",
-            crate::claude_memory::config_dir(home).join("settings.json"),
-        ),
-        (
-            "codex",
-            dir("CODEX_HOME", home.join(".codex")).join("hooks.json"),
-        ),
-        (
-            "opencode",
-            dir("XDG_CONFIG_HOME", home.join(".config")).join("opencode/plugins/cairn/index.js"),
-        ),
-        ("grok", grok::hook_file(home)),
-        ("antigravity", antigravity::hook_file(home)),
-        ("hermes", hermes::hook_file(home)),
-    ]
+    agent_paths(home).map(|paths| (paths.agent, paths.hook))
 }
 
 /// `cairn update`: rewrites the managed entries of every agent that already has one, so the
@@ -694,3 +939,6 @@ pub fn retire_python(config_dir: &Path) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests;

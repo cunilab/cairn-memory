@@ -311,7 +311,7 @@ A persisted background task such as distilling observations, embedding a memory,
 
 ### Outbox
 
-A bounded queue on a device that retries delivery of captured events after transient failures. PostgreSQL on the server remains the authoritative store. [Offline outbox](technical/hooks/index.md#outbox)
+A queue on a device that keeps captured events and session ends until the server has them, and retries delivery after failures. Past 256 waiting captures Cairn warns and keeps them. PostgreSQL on the server remains the authoritative store. [Offline outbox](technical/hooks/index.md#outbox)
 
 ### Coding gate
 

@@ -9,18 +9,53 @@ use sqlx::{PgConnection, Postgres, Transaction};
 pub const RETRIEVAL_RETENTION_DAYS: i64 = 120;
 pub(crate) const SHOWN_RETENTION_DAYS: i64 = 7;
 pub(crate) const SESSION_PUSH_LIMIT: usize = 8;
-/// L2 automatic recall budget items (a brief source, `brief` or `brief_mcp`, deduplicates without consuming L2 slots).
+/// The distinct IDs charged against `SESSION_PUSH_LIMIT`: automatic pushes (a brief source, `brief`
+/// or `brief_mcp`, deduplicates without a slot), reserved rule cards, and for seven days the
+/// cancelled ones, whose card may still be on its way.
 pub(crate) const SESSION_RECALL_BUDGET: &str = "SELECT memory_id AS id FROM session_shown
       WHERE person_id = $1 AND session_id = $2 AND source NOT IN ('brief', 'brief_mcp')
-     UNION ALL
-     SELECT skill_id AS id FROM session_skill_shown WHERE person_id = $1 AND session_id = $2";
+     UNION
+     SELECT skill_id FROM session_skill_shown WHERE person_id = $1 AND session_id = $2
+     UNION
+     SELECT memory_id FROM rule_deliveries WHERE person_id = $1 AND session_id = $2
+        AND (state = 'pending' OR state = 'cancelled' AND settled_at > now() - interval '7 days')";
+
+/// Rule cards that block their memory: a reserved one, and a cancelled one of the current wording
+/// in the conversation's current scope, until that wording is delivered there again.
+const WITHHELD_CARDS: &str = "SELECT d.memory_id FROM rule_deliveries d
+  WHERE d.person_id = $1 AND d.session_id = $2
+    AND (d.state = 'pending' OR d.state = 'cancelled' AND EXISTS (
+          SELECT 1 FROM sessions s JOIN memories m ON m.memory_id = d.memory_id
+           WHERE s.person_id = d.person_id AND s.session_id = d.session_id
+             AND s.project_id IS NOT DISTINCT FROM d.project_id
+             AND s.context->'chat'->>'chat_id_hash' IS NOT DISTINCT FROM d.chat_hash
+             AND s.context->'chat'->>'thread_id_hash' IS NOT DISTINCT FROM d.thread_hash
+             AND m.rule_revision = d.revision)
+        AND NOT EXISTS (SELECT 1 FROM rule_deliveries c
+           WHERE c.person_id = d.person_id AND c.session_id = d.session_id AND c.state = 'confirmed'
+             AND c.memory_id = d.memory_id AND c.revision = d.revision
+             AND c.project_id IS NOT DISTINCT FROM d.project_id
+             AND c.chat_hash IS NOT DISTINCT FROM d.chat_hash
+             AND c.thread_hash IS NOT DISTINCT FROM d.thread_hash))";
 
 #[derive(Default)]
 pub(crate) struct SessionShown {
     /// All memory and skill IDs already sent in this session (including brief), for deduplication.
     pub ids: Vec<String>,
-    /// Cards charged against `SESSION_PUSH_LIMIT` (excludes the brief sources).
+    /// Memories a rule card blocks; see `WITHHELD_CARDS`.
+    pub withheld: Vec<String>,
+    /// IDs charged against `SESSION_PUSH_LIMIT`; see `SESSION_RECALL_BUDGET`.
+    pub charged: Vec<String>,
     pub recall_count: usize,
+    /// When the ledger lock was taken. Empty without a session, which records no ledger row.
+    pub at: String,
+}
+
+impl SessionShown {
+    /// What no automatic push may send again.
+    pub fn blocked(&self) -> Vec<String> {
+        self.ids.iter().chain(&self.withheld).cloned().collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,7 +160,16 @@ impl Store {
         }
         let mut tx = self.pool.begin().await?;
         let mut used = Vec::<String>::new();
+        // IDs whose use their rule cards settle here: the older ledger rows cannot.
+        let mut carded = Vec::<String>::new();
         if let Some(session) = session_id {
+            lock_push_ledger(&mut tx, person_id).await?;
+            let (blocked, first) = card_use(&mut tx, person_id, session, ids).await?;
+            let legacy: Vec<String> = ids
+                .iter()
+                .filter(|id| !blocked.contains(id) && !first.contains(id))
+                .cloned()
+                .collect();
             // An explicit use takes precedence over inferred use, with one credit per row.
             used = sqlx::query_scalar::<_, Option<String>>(&format!(
                 "WITH old AS MATERIALIZED (
@@ -142,16 +186,42 @@ impl Store {
             ))
             .bind(person_id)
             .bind(session)
-            .bind(ids)
+            .bind(&legacy)
             .fetch_all(&mut *tx)
             .await?
             .into_iter()
             .flatten()
             .collect();
+            // The older row takes the same use, so nothing counts it again.
+            sqlx::query(
+                "UPDATE session_shown SET used_at = now(), inferred_use = false
+                  WHERE person_id = $1 AND session_id = $2 AND memory_id = ANY($3)",
+            )
+            .bind(person_id)
+            .bind(session)
+            .bind(&first)
+            .execute(&mut *tx)
+            .await?;
+            carded = blocked;
+            carded.extend(first.iter().cloned());
+            used.extend(first);
+            // A confirmed card of this wording takes the use too, in whatever scope it was
+            // delivered, so returning there does not count it again.
+            sqlx::query(
+                "UPDATE rule_deliveries d SET used_at = now() FROM memories m
+                  WHERE d.person_id = $1 AND d.session_id = $2 AND d.memory_id = ANY($3)
+                    AND d.state = 'confirmed' AND m.memory_id = d.memory_id
+                    AND m.rule_revision = d.revision",
+            )
+            .bind(person_id)
+            .bind(session)
+            .bind(&used)
+            .execute(&mut *tx)
+            .await?;
         }
         if revive || !used.is_empty() {
             sqlx::query(&format!(
-                "UPDATE push_usage pu SET used = pu.used + (pu.memory_id = ANY($2) OR ($4 AND NOT EXISTS (
+                "UPDATE push_usage pu SET used = pu.used + (pu.memory_id = ANY($2) OR ($4 AND pu.memory_id <> ALL($6) AND NOT EXISTS (
                             SELECT 1 FROM session_shown s
                              WHERE s.person_id = $1 AND s.session_id = $5 AND s.memory_id = pu.memory_id)))::int,
                         revived = pu.revived OR ($4 AND pu.muted), muted = false
@@ -165,6 +235,7 @@ impl Store {
             .bind(ids)
             .bind(revive)
             .bind(session_id)
+            .bind(carded)
             .execute(&mut *tx)
             .await?;
         }
@@ -236,6 +307,67 @@ pub(crate) async fn settle_errors(
 }
 
 /// Serialize automatic pushes for a person, so simultaneous sessions cannot bypass muting.
+/// Splits explicitly used `ids` by their rule cards: those that take no use now (blocked, or a
+/// confirmed card already counted), and those whose confirmed card records its first use here.
+async fn card_use(
+    tx: &mut Transaction<'_, Postgres>,
+    person_id: &str,
+    session_id: &str,
+    ids: &[String],
+) -> Result<(Vec<String>, Vec<String>)> {
+    let mut blocked: Vec<String> = sqlx::query_scalar(WITHHELD_CARDS)
+        .bind(person_id)
+        .bind(session_id)
+        .fetch_all(&mut **tx)
+        .await?;
+    blocked.retain(|id| ids.contains(id));
+    let delivered: Vec<(String, bool)> = sqlx::query_as(&format!(
+        "SELECT d.memory_id, bool_or(d.used_at IS NOT NULL)
+           FROM rule_deliveries d
+           JOIN memories m ON m.memory_id = d.memory_id AND m.rule_revision = d.revision
+           JOIN sessions s ON s.person_id = d.person_id AND s.session_id = d.session_id
+            AND s.project_id IS NOT DISTINCT FROM d.project_id
+            AND s.context->'chat'->>'chat_id_hash' IS NOT DISTINCT FROM d.chat_hash
+            AND s.context->'chat'->>'thread_id_hash' IS NOT DISTINCT FROM d.thread_hash
+          WHERE d.person_id = $1 AND d.session_id = $2 AND d.memory_id = ANY($3)
+            AND d.state = 'confirmed' AND {}
+          GROUP BY d.memory_id",
+        visible("m", "$1")
+    ))
+    .bind(person_id)
+    .bind(session_id)
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut first = Vec::new();
+    for (id, counted) in delivered {
+        if blocked.contains(&id) {
+            continue;
+        }
+        if counted {
+            blocked.push(id);
+        } else {
+            first.push(id);
+        }
+    }
+    Ok((blocked, first))
+}
+
+/// The lock that serializes everything that reads and writes one person's push ledgers. Take it
+/// before a session row. Returns the time it was taken, for `finish_push`.
+pub(crate) async fn lock_push_ledger(
+    tx: &mut Transaction<'_, Postgres>,
+    person_id: &str,
+) -> Result<String> {
+    Ok(sqlx::query_scalar(
+        "SELECT clock_timestamp()::text
+           FROM pg_advisory_xact_lock(hashtext(current_schema() || ':session_shown'), hashtext($1))",
+    )
+    .bind(person_id)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 pub(crate) async fn already_shown(
     tx: &mut Transaction<'_, Postgres>,
     person_id: &str,
@@ -244,48 +376,54 @@ pub(crate) async fn already_shown(
     let Some(session_id) = session_id else {
         return Ok(SessionShown::default());
     };
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':session_shown'), hashtext($1))",
-    )
-    .bind(person_id)
-    .execute(&mut **tx)
-    .await?;
-    let rows: Vec<(String, bool)> = sqlx::query_as(
-        "SELECT memory_id AS id, (source NOT IN ('brief', 'brief_mcp')) AS counts_toward_budget
-           FROM session_shown WHERE person_id = $1 AND session_id = $2
+    let at = lock_push_ledger(tx, person_id).await?;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT memory_id FROM session_shown WHERE person_id = $1 AND session_id = $2
          UNION ALL
-         SELECT skill_id AS id, true AS counts_toward_budget
-           FROM session_skill_shown WHERE person_id = $1 AND session_id = $2",
+         SELECT skill_id FROM session_skill_shown WHERE person_id = $1 AND session_id = $2",
     )
     .bind(person_id)
     .bind(session_id)
     .fetch_all(&mut **tx)
     .await?;
-    let mut ids = Vec::with_capacity(rows.len());
-    let mut recall_count = 0usize;
-    for (id, counts) in rows {
-        ids.push(id);
-        if counts {
-            recall_count += 1;
-        }
-    }
-    Ok(SessionShown { ids, recall_count })
+    let charged: Vec<String> = sqlx::query_scalar(SESSION_RECALL_BUDGET)
+        .bind(person_id)
+        .bind(session_id)
+        .fetch_all(&mut **tx)
+        .await?;
+    let withheld = sqlx::query_scalar(WITHHELD_CARDS)
+        .bind(person_id)
+        .bind(session_id)
+        .fetch_all(&mut **tx)
+        .await?;
+    Ok(SessionShown {
+        ids,
+        withheld,
+        recall_count: charged.len(),
+        charged,
+        at,
+    })
 }
 
-/// Commit both the reservation and its usage counter for exactly the cards that fit.
+/// Commit both the reservation and its usage counter for exactly the cards that fit. `read_at` is a
+/// time from before the cards were read: a rule text published after it counts as not seen.
 pub(crate) async fn finish_push(
     mut tx: Transaction<'_, Postgres>,
     person_id: &str,
     session_id: Option<&str>,
     source: &str,
     ids: &[String],
+    read_at: &str,
 ) -> Result<()> {
     if !ids.is_empty() {
         if let Some(session_id) = session_id {
             let counts = sqlx::query_as(
+                // Only a new wording of a rule comes back for a memory already in the ledger.
                 "WITH shown AS (
-                     INSERT INTO session_shown (person_id, session_id, memory_id, source)
-                     SELECT $1, $2, id, $4 FROM unnest($3::text[]) AS id ORDER BY id
+                     INSERT INTO session_shown (person_id, session_id, memory_id, source, shown_at)
+                     SELECT $1, $2, id, $4, $5::timestamptz FROM unnest($3::text[]) AS id ORDER BY id
+                     ON CONFLICT (person_id, session_id, memory_id)
+                     DO UPDATE SET shown_at = EXCLUDED.shown_at, source = EXCLUDED.source
                      RETURNING memory_id
                  )
                  INSERT INTO push_usage (person_id, memory_id, pushed)
@@ -299,6 +437,7 @@ pub(crate) async fn finish_push(
             .bind(session_id)
             .bind(ids)
             .bind(source)
+            .bind(read_at)
             .fetch_all(&mut *tx)
             .await?;
             refresh_mutes(&mut tx, person_id, counts).await?;

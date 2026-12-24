@@ -3003,6 +3003,14 @@ async fn new_rules_stops_waiting_well_before_the_clients_one_second() {
         .execute(&mut *holder)
         .await
         .unwrap();
+    let cursor = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT rule_recall_after::text FROM sessions WHERE person_id = $1 AND session_id = 's1'",
+        )
+        .bind(&person)
+        .fetch_one(app.db.store.pool())
+    };
+    let before = cursor().await.unwrap();
     let started = std::time::Instant::now();
     let reply = app.post("session/new-rules", body.clone(), &device).await;
     let waited = started.elapsed();
@@ -3014,7 +3022,75 @@ async fn new_rules_stops_waiting_well_before_the_clients_one_second() {
     );
     holder.rollback().await.unwrap();
     // The abandoned request committed nothing: the card is still due.
-    let reply = app.post("session/new-rules", body, &device).await;
-    assert!(reply["text"].as_str().unwrap().contains(&id), "{reply}");
+    assert_eq!(cursor().await.unwrap(), before);
+    poll_until_shown(&app, "session/new-rules", &body, &device, &id).await;
+    app.finish().await;
+}
+
+/// The abandoned request is ahead of the next one at the lock, so on a busy machine that one can
+/// pass the deadline too. An empty answer past it commits nothing, so asking again is safe.
+async fn poll_until_shown(
+    app: &App,
+    route: &str,
+    body: &serde_json::Value,
+    device: &str,
+    id: &str,
+) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let reply = app.post(route, body.clone(), device).await;
+        if reply["text"].as_str().unwrap().contains(id) {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "{reply}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// The confirmed poll has the same deadline: past it, nothing is reserved.
+#[tokio::test]
+async fn rule_cards_reserve_nothing_past_the_deadline() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let person = app.get("auth/me", &admin).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let device = app.device(&admin, "laptop").await;
+    let body = json!({"session_id": "s1", "context": {}});
+    app.post("session/brief", body.clone(), &device).await;
+    let id = app
+        .db
+        .store
+        .save(
+            &person,
+            cairn_store::testing::rule("Elder siphon rule"),
+            &Default::default(),
+        )
+        .await
+        .unwrap()
+        .id;
+    let mut holder = app.db.store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':session_shown'), hashtext($1))")
+        .bind(&person)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let reply = app.post("session/rule-cards", body.clone(), &device).await;
+    let waited = started.elapsed();
+    assert_eq!(reply, json!({"text": "", "receipts": []}));
+    assert!(
+        waited >= std::time::Duration::from_millis(300)
+            && waited < std::time::Duration::from_millis(600),
+        "the route waited {waited:?}"
+    );
+    holder.rollback().await.unwrap();
+    let reserved: i64 = sqlx::query_scalar("SELECT count(*) FROM rule_deliveries")
+        .fetch_one(app.db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(reserved, 0);
+    poll_until_shown(&app, "session/rule-cards", &body, &device, &id).await;
     app.finish().await;
 }

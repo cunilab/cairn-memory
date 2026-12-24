@@ -3,8 +3,7 @@
 
 use cairn_client::tools::{self, Tool};
 use cairn_client::{
-    Client, Config, Error, claude_memory, doctor, fixes, hook, mcp, project, selected_config_path,
-    setup, update, warn_ignored_legacy_config,
+    Client, Config, Error, claude_memory, doctor, fixes, hook, mcp, project, update,
 };
 use serde_json::{Map, Value, json};
 use std::env;
@@ -12,14 +11,23 @@ use std::io::{self, BufRead, IsTerminal};
 use std::path::PathBuf;
 use std::process;
 
+#[path = "cairn/help.rs"]
+mod help;
+#[path = "cairn/setup_cli.rs"]
+mod setup_cli;
+
 const USAGE: &str = "Usage:
-  cairn setup <server-url> [--agent claude|codex|opencode|grok|antigravity|hermes] [--remove|--keep-native-memory|--gateway]
+  cairn setup                   (guided: asks for the server and token, then lists the agents)
+  cairn setup --agent <name>|--all [--yes]   (claude|codex|opencode|grok|antigravity|hermes)
+  cairn setup [--url <server-url>] [--token <token>] [--agent ...]
+  cairn setup <server-url> [--agent <name>] [--remove|--keep-native-memory|--gateway]
   cairn setup <agent> [--remove|--gateway]
   cairn init [name] [--yes] [--about <text>]  (create or join; write .cairn/project.json; --yes re-registers an id the server lost; --about sets the one-line project description)
   cairn import claude-memory [--yes]
   cairn fixes [apply [fx_id]]  (list or apply this device's fixes)
   cairn doctor                  (check config, server, device, project, agents)
   cairn mcp
+  cairn outbox drain            (retry retained hook events)
   cairn update [--check]        (install the latest release; --check only reports)
   cairn --version
   cairn search <query> [--kind <kind>] [--limit <n>]
@@ -27,8 +35,9 @@ const USAGE: &str = "Usage:
   cairn save [JSON-record|-]    (SaveInput JSON; stdin when absent or -)
   cairn feedback <id> helpful|wrong
   cairn forget <id>
-Create the device token in the web console; it is an agent credential. Account and device
-management stay in the web console.";
+Run `cairn help <command>`, or add --help to a command or to one of its options, for details
+and examples. Create the device token in the web console; it is an agent credential. Account and
+device management stay in the web console.";
 
 fn print_usage() {
     println!("{USAGE}");
@@ -39,33 +48,28 @@ fn usage() -> ! {
     process::exit(2);
 }
 
-/// Help and option errors are handled before config, stdin, requests or update checks.
-fn check_arguments(args: &[String]) -> Result<bool, Error> {
-    let known = |name: &str| {
-        matches!(
-            name,
-            "init"
-                | "setup"
-                | "import"
-                | "mcp"
-                | "update"
-                | "version"
-                | "--version"
-                | "doctor"
-                | "hook"
-                | "fixes"
-        ) || tools::find(name).is_some()
+/// Help and argument errors are handled before config, stdin, requests or update checks.
+/// `Some` is the help page asked for.
+fn check_arguments(args: &[String]) -> Result<Option<String>, Error> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let asked = match words.as_slice() {
+        ["help" | "--help" | "-h"] => Some(USAGE.to_owned()),
+        ["help", rest @ ..] => help::page(rest),
+        _ if words.iter().any(|word| matches!(*word, "--help" | "-h")) => help::page(&words),
+        _ => None,
     };
-    if matches!(args, [flag] if flag == "--help" || flag == "-h")
-        || matches!(args, [help] if help == "help")
-        || matches!(args, [help, name] if help == "help" && known(name))
-        || matches!(args, [name, flag] if known(name) && (flag == "--help" || flag == "-h"))
-    {
-        return Ok(true);
+    if asked.is_some() {
+        return Ok(asked);
     }
-    // `hook` parses its own options (they come from the host config); so does `search`.
-    if matches!(args.first().map(String::as_str), Some("hook" | "search")) {
-        return Ok(false);
+    match words.first() {
+        // `hook` parses its own options (they come from the host config); so does `search`.
+        Some(&("hook" | "search")) => return Ok(None),
+        Some(&"setup") => {
+            let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
+            setup_cli::parse(&args[1..])?.need_terminal(interactive)?;
+            return Ok(None);
+        }
+        _ => {}
     }
     for (index, value) in args.iter().enumerate() {
         let allowed = (index == 0 && value == "--version")
@@ -76,33 +80,26 @@ fn check_arguments(args: &[String]) -> Result<bool, Error> {
             || (args[0] == "init" && value == "--about")
             || (args[0] == "get" && index + 1 == args.len() && value == "--detail")
             || (index == 2 && args[0] == "import" && value == "--yes")
-            || (args[0] == "setup"
-                && ((index == 2 && value == "--agent")
-                    || (index == 2
-                        && matches!(value.as_str(), "--remove" | "--gateway")
-                        && setup::AGENTS.contains(&args[1].as_str()))
-                    || (index == 4
-                        && matches!(
-                            value.as_str(),
-                            "--remove" | "--keep-native-memory" | "--gateway"
-                        ))));
+            || (index == 2 && args[0] == "outbox" && args[1] == "drain" && value == "--scheduled");
         if value.starts_with('-') && value != "-" && !allowed {
+            // `--token=...` typed at another command: the value is never repeated.
+            let name = value.split('=').next().unwrap_or_default();
             return Err(Error::Input(format!(
-                "unexpected option {value:?}; run `cairn --help`"
+                "unexpected option {name:?}; run `cairn --help`"
             )));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match check_arguments(&args) {
-        Ok(true) => {
-            print_usage();
+        Ok(Some(page)) => {
+            println!("{page}");
             return;
         }
-        Ok(false) => {}
+        Ok(None) => {}
         Err(error) => {
             eprintln!("cairn: {error}");
             process::exit(1);
@@ -123,7 +120,7 @@ fn main() {
             [apply, id] if apply == "apply" => fixes::apply(Some(id)),
             _ => usage(),
         },
-        Some("setup") => setup(&args[1..]),
+        Some("setup") => setup_cli::run(&args[1..]),
         Some("init") => init(&args[1..]),
         Some("import") => match &args[1..] {
             [source] if source == "claude-memory" => claude_memory::import(false),
@@ -134,6 +131,16 @@ fn main() {
         },
         Some("mcp") if args.len() == 1 => Config::load().and_then(mcp::run_stdio),
         Some("doctor") if args.len() == 1 => doctor_command(),
+        Some("outbox") => match args[1..]
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["drain"] => hook::drain_outbox(false),
+            ["drain", "--scheduled"] => hook::drain_outbox(true),
+            _ => usage(),
+        },
         Some("hook") => match hook::run(&args[1..]) {
             Ok(code) => process::exit(code),
             Err(error) => Err(error),
@@ -161,89 +168,13 @@ fn main() {
     // Keep protocol, diagnostic and import commands free of background update requests.
     if !matches!(
         args.first().map(String::as_str),
-        Some("mcp" | "update" | "version" | "--version" | "doctor" | "hook" | "import")
+        Some("mcp" | "update" | "version" | "--version" | "doctor" | "hook" | "import" | "outbox")
     ) {
         update::notify();
     }
     if failed {
         process::exit(1);
     }
-}
-
-fn setup(args: &[String]) -> Result<(), Error> {
-    let (url, agent, option) = match args {
-        [agent] if setup::AGENTS.contains(&agent.as_str()) => (None, Some(agent.as_str()), None),
-        [agent, flag]
-            if matches!(flag.as_str(), "--remove" | "--gateway")
-                && setup::AGENTS.contains(&agent.as_str()) =>
-        {
-            (None, Some(agent.as_str()), Some(flag.as_str()))
-        }
-        [url] => (Some(url), None, None),
-        [url, flag, agent] if flag == "--agent" => (Some(url), Some(agent.as_str()), None),
-        [url, flag, agent, option]
-            if flag == "--agent"
-                && matches!(
-                    option.as_str(),
-                    "--remove" | "--keep-native-memory" | "--gateway"
-                ) =>
-        {
-            (Some(url), Some(agent.as_str()), Some(option.as_str()))
-        }
-        _ => usage(),
-    };
-    if agent.is_some_and(|a| !setup::AGENTS.contains(&a)) {
-        return Err(Error::Input(format!(
-            "agent must be one of {}",
-            setup::AGENTS.join(", ")
-        )));
-    }
-    let keep_native_memory = option == Some("--keep-native-memory");
-    if keep_native_memory && agent != Some("claude") {
-        return Err(Error::Input(
-            "--keep-native-memory applies only to Claude Code".into(),
-        ));
-    }
-    let gateway = option == Some("--gateway");
-    if gateway && agent != Some("hermes") {
-        return Err(Error::Input(
-            "--gateway applies only to Hermes Agent".into(),
-        ));
-    }
-    if option == Some("--remove") {
-        println!(
-            "{}",
-            setup::configure(agent.expect("remove has an agent"), true)?
-        );
-        return Ok(());
-    }
-    warn_ignored_legacy_config();
-    if let Some(url) = url {
-        let path = selected_config_path()?;
-        let config = Config::new(url, &read_token()?)?.keeping_nudge_of(&path);
-        config.save(&path)?;
-        println!("Cairn configured for {} ({})", config.url(), path.display());
-        setup::retire_python(path.parent().unwrap_or(std::path::Path::new(".")));
-    } else {
-        Config::load()?;
-    }
-    if let Some(agent) = agent {
-        let done = if url.is_some() || gateway {
-            setup::install(agent, keep_native_memory, gateway)?
-        } else {
-            setup::configure(agent, false)?
-        };
-        println!("{done}");
-        if !gateway {
-            println!(
-                "Set CAIRN_SESSION_ORIGIN=automation in dedicated worker launchers. Run cairn doctor in the launcher environment to check it."
-            );
-        }
-        if agent == "codex" {
-            println!("Review and trust the installed hooks with /hooks in Codex before they run.");
-        }
-    }
-    Ok(())
 }
 
 /// Creates (or finds) the caller's project for this folder and writes
@@ -362,31 +293,80 @@ fn token_input(interactive: bool, hide: impl FnOnce() -> bool) -> TokenInput {
 /// echo on a unix terminal. Elsewhere (or without `stty`) it is typed visibly, with a warning.
 fn read_token() -> Result<String, Error> {
     let stdin = io::stdin();
-    let mode = token_input(stdin.is_terminal(), || set_echo(false));
+    let mut shown = None;
+    let mode = token_input(stdin.is_terminal(), || {
+        shown = hide_input();
+        shown.is_some()
+    });
     match mode {
         TokenInput::Piped => {}
         TokenInput::Hidden => eprint!("Device token (input hidden): "),
-        TokenInput::Visible => eprintln!(
-            "cairn: warning: token input is visible on this terminal; piping it on stdin is recommended"
-        ),
+        TokenInput::Visible => {
+            eprintln!(
+                "cairn: warning: token input is visible on this terminal; piping it on stdin is recommended"
+            );
+            eprint!("Device token: ");
+        }
+    }
+    let failed = |error: io::Error| Error::Input(format!("cannot read the device token: {error}"));
+    if let Some(shown) = shown {
+        let typed = read_hidden(stdin.lock());
+        stty(&[&shown]);
+        eprintln!();
+        return typed.map_err(failed)?.ok_or_else(|| {
+            Error::Input("cancelled at the token prompt; nothing was saved".to_owned())
+        });
     }
     let mut line = String::new();
-    let read = stdin.lock().read_line(&mut line);
-    if mode == TokenInput::Hidden {
-        set_echo(true);
-        eprintln!();
-    }
-    read.map_err(|error| Error::Input(format!("cannot read the device token: {error}")))?;
+    stdin.lock().read_line(&mut line).map_err(failed)?;
     Ok(line)
 }
 
+/// One line typed with echo off, or `None` when it was cancelled: Ctrl-C, end of input, or any
+/// other control character, which would otherwise be saved as part of the token.
+fn read_hidden(input: impl BufRead) -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    // Byte by byte: Ctrl-C ends the terminal's line without a newline to wait for.
+    for byte in input.bytes() {
+        match byte? {
+            b'\n' => {
+                let token = String::from_utf8(line).ok();
+                return Ok(token
+                    .map(|token| token.trim().to_owned())
+                    .filter(|token| !token.chars().any(char::is_control)));
+            }
+            3 => break,
+            byte => line.push(byte),
+        }
+    }
+    Ok(None)
+}
+
+/// Turns echo off and returns what `stty -g` printed before, to put back exactly.
+fn hide_input() -> Option<String> {
+    let shown = stty(&["-g"])?;
+    // `-isig`: Ctrl-C, Ctrl-Z and Ctrl-\ arrive as characters instead of ending or stopping the
+    // program with echo off. `eol ^C`: Ctrl-C ends the line, so the read returns.
+    if stty(&["-echo", "-isig", "eol", "^C"]).is_none() {
+        stty(&[&shown]);
+        return None;
+    }
+    Some(shown)
+}
+
 /// shortcut: `stty` is unix only and may be missing; the caller falls back to visible input.
-fn set_echo(on: bool) -> bool {
-    cfg!(unix)
-        && process::Command::new("stty")
-            .arg(if on { "echo" } else { "-echo" })
-            .status()
-            .is_ok_and(|status| status.success())
+fn stty(args: &[&str]) -> Option<String> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let output = process::Command::new("stty")
+        .args(args)
+        // `output` would give it no terminal to work on.
+        .stdin(process::Stdio::inherit())
+        .output()
+        .ok()?;
+    let printed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    output.status.success().then_some(printed)
 }
 
 fn doctor_command() -> Result<(), Error> {
@@ -438,8 +418,10 @@ fn tool_arguments(tool: &Tool, args: &[String]) -> Result<Map<String, Value>, Er
                         arguments.insert("limit".to_owned(), json!(limit));
                     }
                     flag if flag.starts_with("--") => {
+                        // `--token=...` typed here: the value is never repeated.
+                        let name = flag.split('=').next().unwrap_or_default();
                         return Err(Error::Input(format!(
-                            "unexpected option {flag:?}; run `cairn --help`"
+                            "unexpected option {name:?}; run `cairn --help`"
                         )));
                     }
                     word => words.push(word),

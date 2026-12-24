@@ -3,4 +3,4 @@
 /**
  * The stable `code` of an error body; the web switches on it, never on the text.
  */
-export type ErrorCode = "unauthorized" | "forbidden" | "validation" | "session_required" | "invalid_credentials" | "quality" | "conflict" | "not_found" | "internal";
+export type ErrorCode = "unauthorized" | "ordered_writer_required" | "ordered_session_conflict" | "forbidden" | "validation" | "session_required" | "invalid_credentials" | "quality" | "conflict" | "not_found" | "internal";

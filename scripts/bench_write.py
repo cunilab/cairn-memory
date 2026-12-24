@@ -17,7 +17,7 @@ import time
 import urllib.error
 from pathlib import Path
 
-from bench import DEFAULT_MODEL_DIR, Http, IMAGE, PASSWORD, ROOT, free_port, run
+from bench import DEFAULT_MODEL_DIR, Http, IMAGE, PASSWORD, ROOT, free_port, run, wait_for_session_end
 
 SEED_COUNT = 512
 WARMUPS = 10
@@ -528,6 +528,8 @@ def main():
                 reply = json.loads(result.stdout) if result.stdout.strip() else {}
                 output = reply.get("reason", "") if event == "Stop" else reply.get("hookSpecificOutput", {}).get("additionalContext", "")
                 outputs.append((event, output))
+            # Every scripted session ends, also one that is expected to save nothing.
+            wait_for_session_end(lambda query: psql(container, query), "write-" + name)
             settle()
             return outputs
 

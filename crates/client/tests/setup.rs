@@ -1363,6 +1363,15 @@ fn codex_native_missing_dir() {
         fs::read_to_string(&config_path).unwrap(),
         format!("{other}{config}")
     );
+    // Windows line endings stay when the approval is added.
+    let windows = |text: String| text.replace('\n', "\r\n");
+    home.write(".codex/config.toml", &windows(format!("{other}{legacy}")));
+    home.ok("codex", false);
+    assert_eq!(
+        fs::read_to_string(&config_path).unwrap(),
+        windows(format!("{other}{config}"))
+    );
+    home.write(".codex/config.toml", &format!("{other}{config}"));
 
     home.ok("codex", true);
     home.ok("codex", true);

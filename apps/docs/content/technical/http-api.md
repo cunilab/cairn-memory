@@ -30,10 +30,10 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 ```
 
 - `400`: `validation` (invalid parameters) or `quality` (insufficient title/reason length). A wrong `fields` shape is `validation`, and the `error` text names the kind and the allowed keys. Examples: `fields for decision: alternatives must be a list of texts, like ["first", "second"]. Decision fields: context (text), alternatives (list of texts), consequences (text).` and `fields for fact: "analyst" is not a fact field. Fact fields: source (text). Put anything else in detail.` A global save that fails the Library guard is `validation` with `error` `Library entries must not name projects, repo files or memory ids (<reason>); save it with scope project instead.`
-- `401`: `unauthorized` (device token invalid) or `session_required` (missing web cookie)
+- `401`: `unauthorized` (device token invalid), `ordered_writer_required` (`observe` or `session/end` for a device or session that sends [ordered events](#ordered-hook-events)) or `session_required` (missing web cookie)
 - `403`: `forbidden` (permission or membership denied)
 - `404`: `not_found` (record does not exist or inaccessible)
-- `409`: `conflict` (state collision or duplicate constraint)
+- `409`: `conflict` (state collision or duplicate constraint) or `ordered_session_conflict` (an ordered request that is not the session's current writer)
 - `500`: `internal` (database or server failure)
 
 ## Health and credentials
@@ -62,6 +62,26 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 | `/memories/{id}/accept` | POST | Web | None | The owner can activate a held note. Pending corrections are revalidated and applied in the same transaction. |
 | `/feedback` | POST | Device | `id`, `vote` (`helpful` \| `wrong`) | Adjust confidence rating |
 | `/forget` | POST | Device | `id` | Hide an owned memory from normal retrieval. The row keeps its title and embedding. A version it replaced stays replaced while a newer one remains |
+
+## Ordered hook events
+
+The hook sends captures and session ends through the `hook-writer/*` and `hook-events*` routes. The [ordered hook protocol](hooks/index.md#ordered-hook-protocol) lists each route and its request.
+
+## Rule updates
+
+| Endpoint | Method | Auth | Parameters | Description |
+| --- | --- | --- | --- | --- |
+| `/session/new-rules` | POST | Device | `session_id`, `context` | Rules the conversation has not seen, as `text` of at most 300 bytes. They count as shown when the server answers. |
+| `/session/rule-cards` | POST | Device | `session_id`, `context` | The same block with `receipts`, one ID per card. The cards are reserved, not yet shown. |
+| `/session/rule-cards/ack` | POST | Device | `session_id`, `context`, `receipts` (1 to 20 IDs) | Counts the printed cards once. Returns `receipts`, each with `id` and `status`. |
+
+Both polls pick from the same rules: active rules the person can see in the session's scope, created or given a new title or summary after the session's cursor, plus those whose card the session had cancelled and never confirmed. They share the eight-entry session budget, and `text` is empty when nothing is due or the server cannot answer within 400 ms.
+
+A confirmed poll reserves at most two cards, and a session has one outstanding update: until its cards are acknowledged or cancelled, another poll returns the same cards under the same receipt IDs, to any device of the person. A reservation does not expire when the session ends or is swept. The server cancels it when the session moves to another project, the person leaves its project, the memory stops being visible or the rule's text changes. A cancelled card is kept out of briefs, recall and use counts in the project, chat and thread it was offered in until that rule text is delivered there, by either poll. A reserved card that a server before 0.1.22 showed after a rollback becomes `confirmed` and is not counted again.
+
+`ack` answers a device the card was offered to, or one that replaced such a device through `hook-writer/take-over` with the `session_id`, or through `hook-writer/rebind`. The status is `confirmed` or `cancelled` and never changes, so a repeated or late acknowledgement is safe. Receipts the caller may not act on are left out of the reply. When none may be acted on, the reply is `403` `forbidden`. A poll also gets `403` when its chat or thread is not the session's, or when its `context` leads to another project than the session's or names a `project_id` the person cannot use. A `context` that names no `project_id` and leads to no project, such as a folder outside a repository, is served for the session's project, to a member of it as always. No `403` reply holds rule text or receipts.
+
+A server that has these routes says `"rule_cards": true` in `hook-writer/discover` and in a brief reply for a request with a `session_id`. The 0.1.22 hook uses them once its device sends in order ([hooks](hooks/index.md#injection-budget)).
 
 ## Skills
 

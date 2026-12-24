@@ -56,6 +56,10 @@ async fn migrate_twice_is_a_no_op() {
             "0038_held_corrections",
             "0039_session_rule_recall",
             "0040_active_rule_created_idx",
+            "0041_session_runs",
+            "0042_hook_streams",
+            "0043_hook_close_evidence",
+            "0044_rule_deliveries",
         ]
     );
     let tables: i64 = sqlx::query_scalar(
@@ -64,7 +68,7 @@ async fn migrate_twice_is_a_no_op() {
     .fetch_one(db.store.pool())
     .await
     .unwrap();
-    assert_eq!(tables, 29);
+    assert_eq!(tables, 33);
     // Everything lives in the test schema, nothing leaks into public.
     let public: i64 = sqlx::query_scalar("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('memories','accounts','jobs','session_shown','push_usage','skills','skill_versions','session_skill_shown')")
         .fetch_one(db.store.pool())
@@ -1073,6 +1077,11 @@ async fn fixes_migration_additive() {
     versions.push("0038_held_corrections".into());
     versions.push("0039_session_rule_recall".into());
     versions.push("0040_active_rule_created_idx".into());
+    versions.push("0041_session_runs".into());
+    versions.push("0042_hook_streams".into());
+    versions.push("0043_hook_close_evidence".into());
+    versions.push("0044_rule_deliveries".into());
+
     versions.sort();
     let after_versions: Vec<String> =
         sqlx::query_scalar("SELECT version FROM schema_version ORDER BY version")
@@ -1596,4 +1605,224 @@ async fn migration_0035_retries_after_repairing_the_null_cause() {
     .unwrap();
     assert_eq!(receipts, 1);
     drop_schema(store, &schema).await;
+}
+
+#[tokio::test]
+async fn sequenced_lifecycle_migration_preserves_pre_upgrade_rows_and_legacy_inserts() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let schema = format!("{}_before", db.store.schema());
+    let old = Store::connect(db.url(), &schema).await.unwrap();
+    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+        .execute(old.pool())
+        .await
+        .unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let mut files: Vec<_> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .collect();
+    files.sort();
+    for file in files {
+        let version = file.file_stem().unwrap().to_str().unwrap();
+        if file.extension().is_some_and(|ext| ext == "sql") && version < "0041" {
+            sqlx::raw_sql(&std::fs::read_to_string(&file).unwrap())
+                .execute(old.pool())
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO schema_version (version) VALUES ($1)")
+                .bind(version)
+                .execute(old.pool())
+                .await
+                .unwrap();
+        }
+    }
+    sqlx::raw_sql(
+        "INSERT INTO accounts (person_id, email, password_hash, is_admin)
+         VALUES ('old', 'old@example.test', 'test', true);
+         INSERT INTO sessions (person_id, session_id, ended_at, nudge_asked, nudge_saved)
+         VALUES ('old', 'open', NULL, NULL, NULL), ('old', 'ended', '2026-01-01 UTC', true, false);
+         INSERT INTO observations (person_id, event_id, session_id, role, source, content, content_hash, expires_at)
+         VALUES ('old', 'historic', 'ended', 'user', 'prompt', 'before', 'historic-hash', now() + interval '1 day');
+         INSERT INTO jobs (job_id, kind, job_key) VALUES ('pre-upgrade-distill', 'distill', 'old:ended');",
+    ).execute(old.pool()).await.unwrap();
+    old.migrate().await.unwrap();
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT run_generation = 1 AND close_provenance IS NULL AND ended_at IS NULL FROM sessions WHERE session_id = 'open'"
+    ).fetch_one(old.pool()).await.unwrap());
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT run_generation = 1 AND coalesce(close_provenance, 'unknown') = 'unknown'
+                  AND ended_at = '2026-01-01 UTC' AND nudge_asked AND NOT nudge_saved
+           FROM sessions WHERE session_id = 'ended'"
+        )
+        .fetch_one(old.pool())
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM jobs WHERE job_id = 'pre-upgrade-distill'"
+        )
+        .fetch_one(old.pool())
+        .await
+        .unwrap(),
+        1
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT observation_order IS NULL FROM observations WHERE event_id = 'historic'"
+        )
+        .fetch_one(old.pool())
+        .await
+        .unwrap()
+    );
+    let assigned: i64 = sqlx::query_scalar(
+        "INSERT INTO observations (person_id, event_id, session_id, role, source, content, content_hash, expires_at)
+         VALUES ('old', 'legacy', 'open', 'user', 'prompt', 'after', 'legacy-hash', now() + interval '1 day')
+         RETURNING observation_order"
+    ).fetch_one(old.pool()).await.unwrap();
+    assert!(assigned > 0);
+    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(old.pool())
+        .await
+        .unwrap();
+    old.pool().close().await;
+    db.finish().await;
+}
+
+/// 0.1.21 data keeps its meaning under 0044, and 0.1.21's own statements still run, so a
+/// server can be rolled back after the upgrade.
+#[tokio::test]
+async fn rule_delivery_migration_keeps_0_1_21_data_and_statements_working() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let schema = format!("{}_before", db.store.schema());
+    let old = Store::connect(db.url(), &schema).await.unwrap();
+    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+        .execute(old.pool())
+        .await
+        .unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let mut files: Vec<_> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .collect();
+    files.sort();
+    for file in files {
+        let version = file.file_stem().unwrap().to_str().unwrap();
+        // 0.1.21 ships migrations up to 0040.
+        if file.extension().is_some_and(|ext| ext == "sql") && version < "0041" {
+            sqlx::raw_sql(&std::fs::read_to_string(&file).unwrap())
+                .execute(old.pool())
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO schema_version (version) VALUES ($1)")
+                .bind(version)
+                .execute(old.pool())
+                .await
+                .unwrap();
+        }
+    }
+    // 0.1.21's save statement.
+    let save = |id: &str, title: &str| {
+        format!(
+            "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary, reason, fields,
+                                   evidence, evidence_count, evidence_hash, identity_hash,
+                                   repo, repo_branch, repo_worktree, repo_commit, expires_at, origin, device_id, rank, detail, chat_id_hash, applies_here, applies_when,
+                                   status, held_supersedes, held_identity_hash, held_contradicts)
+             VALUES ('{id}', 'old', NULL, 'personal', 'rule', '{title}', 'Summary of {id}', 'Reason', '{{}}',
+                     '{{}}', 0, 'e-{id}', 'i-{id}', NULL, NULL, NULL, NULL, NULL, 'agent', NULL, 'normal', '', NULL, false, NULL,
+                     'active', NULL, NULL, NULL)
+             ON CONFLICT (owner_id, scope, (coalesce(project_id, '')), identity_hash) DO NOTHING
+             RETURNING memory_id"
+        )
+    };
+    sqlx::raw_sql(
+        "INSERT INTO accounts (person_id, email, password_hash, is_admin)
+         VALUES ('old', 'old@example.test', 'test', true);
+         INSERT INTO sessions (person_id, session_id, rule_recall_after)
+         VALUES ('old', 's', now() - interval '1 hour');",
+    )
+    .execute(old.pool())
+    .await
+    .unwrap();
+    sqlx::raw_sql(&save("mem_before", "Rule saved before"))
+        .execute(old.pool())
+        .await
+        .unwrap();
+    old.migrate().await.unwrap();
+    let publication = |id: &str| {
+        sqlx::query_as::<_, (i64, bool)>(
+            "SELECT rule_revision, rule_published_at IS NULL FROM memories WHERE memory_id = $1",
+        )
+        .bind(id.to_owned())
+        .fetch_one(old.pool())
+    };
+    assert_eq!(publication("mem_before").await.unwrap(), (1, true));
+
+    sqlx::raw_sql(&save("mem_after", "Rule saved after"))
+        .execute(old.pool())
+        .await
+        .unwrap();
+    // 0.1.21's poll: the probe, the ledger writes, the cursor and the sweep.
+    sqlx::raw_sql(
+        "SELECT EXISTS (SELECT 1 FROM sessions s
+                         WHERE s.person_id = 'old' AND s.session_id = 's'
+                           AND s.rule_recall_after IS NOT NULL
+                           AND EXISTS (SELECT 1 FROM memories m
+                                        WHERE m.kind = 'rule' AND m.status = 'active'
+                                          AND m.created_at > s.rule_recall_after
+                                          AND m.rank <> 'candidate' AND m.stale_cause IS NULL
+                                          AND NOT EXISTS (SELECT 1 FROM session_shown sh
+                                                           WHERE sh.person_id = 'old' AND sh.session_id = 's'
+                                                             AND sh.memory_id = m.memory_id)));
+         WITH shown AS (
+             INSERT INTO session_shown (person_id, session_id, memory_id, source)
+             SELECT 'old', 's', id, 'new-rules' FROM unnest(ARRAY['mem_after']) AS id ORDER BY id
+             RETURNING memory_id
+         )
+         INSERT INTO push_usage (person_id, memory_id, pushed)
+         SELECT 'old', memory_id, 1 FROM shown ORDER BY memory_id
+         ON CONFLICT (person_id, memory_id) DO UPDATE SET pushed = push_usage.pushed + 1;
+         INSERT INTO usage (memory_id, shown, last_shown_at) VALUES ('mem_after', 1, now())
+         ON CONFLICT (memory_id) DO UPDATE SET shown = usage.shown + 1;
+         UPDATE sessions SET rule_recall_after = now() - interval '10 seconds'
+          WHERE person_id = 'old' AND session_id = 's';
+         UPDATE memories SET status = 'superseded', updated_at = now() WHERE memory_id = 'mem_before';
+         DELETE FROM session_shown WHERE shown_at < now() - interval '7 days';",
+    )
+    .execute(old.pool())
+    .await
+    .unwrap();
+    // Metadata updates publish nothing.
+    assert_eq!(publication("mem_before").await.unwrap(), (1, true));
+    // An admin rewrite as 0.1.21 issues it publishes the new wording once.
+    let rewrite = "UPDATE memories SET title=$2,summary=$3,reason=$4,fields=$5,embedding=NULL,updated_at=now()
+                    WHERE memory_id=$1";
+    for _same_text_again in 0..2 {
+        sqlx::query(rewrite)
+            .bind("mem_after")
+            .bind("Rule reworded after")
+            .bind("New summary")
+            .bind("Reason")
+            .bind(serde_json::json!({}))
+            .execute(old.pool())
+            .await
+            .unwrap();
+    }
+    assert_eq!(publication("mem_after").await.unwrap(), (2, false));
+    let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM rule_deliveries")
+        .fetch_one(old.pool())
+        .await
+        .unwrap();
+    assert_eq!(receipts, 0);
+    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(old.pool())
+        .await
+        .unwrap();
+    old.pool().close().await;
+    db.finish().await;
 }

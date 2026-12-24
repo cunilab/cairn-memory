@@ -1,0 +1,5 @@
+# CI and release build on this exact compiler; bump it on purpose, not when "stable" moves.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

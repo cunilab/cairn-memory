@@ -16,7 +16,7 @@ cairn-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
 ts-rs = { workspace = true, optional = true }
-sqlx.workspace = true
+sqlx = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 cairn-store = { path = ".", features = ["testing"] }

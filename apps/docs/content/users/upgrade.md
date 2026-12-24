@@ -9,11 +9,12 @@ description: "Back up data, upgrade matching services and clients, then verify t
 
 Safely upgrade the Cairn server, console, and client devices across release versions without data loss.
 
-1. **Review release notes**: Read the [release notes](releases/index.md) for all intermediate versions, including [0.1.21](releases/0.1.21.md). Upgrading from the legacy 0.1.5 store requires a fresh database ([0.1.6 breaking changes](releases/0.1.6.md#breaking-changes)).
-2. **Back up database**: Run a [PostgreSQL backup](../technical/backups.md) before updating. Migrations run automatically on server startup; there is no downgrade path.
+1. **Review release notes**: Read the [release notes](releases/index.md) for all intermediate versions, including [0.1.22](releases/0.1.22.md). Upgrading from the legacy 0.1.5 store requires a fresh database ([0.1.6 breaking changes](releases/0.1.6.md#breaking-changes)).
+2. **Back up database**: Run a [PostgreSQL backup](../technical/backups.md) before updating. Migrations run automatically on server startup and are not reversed.
 3. **Upgrade the server, then the web console**: Upgrade the server first so it can run migrations. Then upgrade `cairn-web` to the same release. Restart containers and verify health endpoints.
 4. **Update client devices** after the server and the web console: Preview updates with `cairn update --check`, then run `cairn update` on each machine.
    - The updater verifies binary checksums and refreshes detected agent configurations.
+   - A host configuration that cannot be read, such as a settings file that is not strict JSON, is named in a warning and left as it is. The other hosts are still refreshed, and the [outbox cutover](../technical/hooks/index.md#outbox) waits until the file can be read.
    - When updating from 0.1.9, run `cairn setup <agent>` once.
    - Non-default Hermes profiles must be refreshed with their specific `HERMES_HOME`.
    - A 0.1.12 client needs a 0.1.12 server. Against an older server, agent saves, searches with the new filters, and titles over 80 or summaries over 240 characters are refused. The 0.1.13 client works with a 0.1.12 server; it changes only Hermes client guidance.
@@ -25,7 +26,29 @@ Safely upgrade the Cairn server, console, and client devices across release vers
    - 0.1.19 runs no new migration. A 0.1.18 client and a 0.1.19 server accept each other's topic requests. The file topic order and the own-file mute exception are in the server. Back up, then upgrade the server, then the web console, then the clients. See [0.1.19](releases/0.1.19.md).
    - 0.1.20 runs no new migration. On its first start the server re-checks the agent notes that hints alone had hidden, once, and un-hides the ones whose title and summary pass (chat saves, Library entries, notes from a Hermes device, and project notes with no device or from a device that had a group chat, stay as they are); the log line is `re-checked hidden agent notes: checked N, promoted P, kept K`. A 0.1.19 client works with a 0.1.20 server, and a 0.1.20 client with a 0.1.19 server. Back up, then upgrade the server, then the web console, then the clients: the new Overview line reads three counts that only a 0.1.20 server sends. See [0.1.20](releases/0.1.20.md).
    - 0.1.21 runs migrations 0039 and 0040. Both only add: a nullable column on `sessions` and an index on active rules. No row changes. A 0.1.20 client works with a 0.1.21 server, and a 0.1.21 client with a 0.1.20 server (it skips new-rule updates there). See [0.1.21](releases/0.1.21.md).
+   - After `cairn update` to 0.1.21, open Codex once and trust the changed Cairn hook; until then Codex stops every new session at "Hooks need review". See [Codex setup](agents/codex.md).
 5. **Verify with doctor**: Run `cairn doctor` on each machine. Confirm that project memories appear in the console and resolve in agent search queries.
+
+## Upgrading to 0.1.22
+
+Upgrade the server first, then the web console, then each device. 0.1.22 runs migrations 0041 to 0044, which only add to the database. Clients 0.1.19 to 0.1.21 keep working with the 0.1.22 server. New-rule updates that count a rule only after the hook has printed it need both the client and the server on 0.1.22.
+
+0.1.22 writes the same agent configuration as 0.1.21, so no hook needs to be trusted again and no agent needs a restart for it. Coming from 0.1.20 or older, open Codex once and trust the changed Cairn hook.
+
+**Waiting work.** The upgrade deletes nothing that waits on a device. After `cairn update`, the new client takes over what the older release queued and sends it:
+
+- Queued captures are sent in their order and stored once: the server recognises a copy it already holds.
+- A capture stays on the device when it was queued a day or more ago and the server holds other captures of its session but no copy of this one. The session's later captures wait behind it. Cairn 0.1.19 and 0.1.20 record no time, so their queued captures count as that old.
+- A session end that cannot be matched to its run is held, with the session's later captures behind it, until the server has closed the idle session, 30 minutes after its last capture.
+- `cairn doctor` shows what stays behind and why. The exact rules are under [Outbox](../technical/hooks/index.md#outbox).
+
+On a device upgraded before the server, captures still reach the older server. Three kinds wait for the server upgrade: those from a chat, those Cairn 0.1.19 or 0.1.20 had queued, and those 0.1.21 queued a day or more ago. A waiting capture keeps its session's later captures behind it.
+
+**Going back to an older server.** An older server starts on the upgraded database. Devices still on 0.1.19 to 0.1.21 go on as before. A device that has already sent to the 0.1.22 server keeps its new captures and session ends until the server is 0.1.22 again, and then sends them. Its startup brief keeps working meanwhile, and so does recall on prompts and shell commands, after one short gap: the device only learns that the server is older when its background sender, which a hook starts, asks it. A recall that leaves the device before that answer is refused, and that prompt or command gets no memories. The same short gap can come again after the device could not reach the older server. There is nothing to clear on the device.
+
+**Going back to an older client.** Do not run an older release on a device that has sent to a 0.1.22 server, whether by putting it back, from a second install or with a copy of its config file. The server refuses that release's new captures (HTTP 401), and the older release does not keep a refused capture. What it queued while the server did not answer stays, and after the device is updated again it follows the rules under **Waiting work**.
+
+You may not notice it: the older hook still succeeds, and its `cairn doctor` still reports the token as accepted. The only sign is one line on the hook's error output, which an agent may not show: `cairn hook: HTTP 401 (unauthorized); check <config file> and refresh the device credential with …`, or on 0.1.19 and 0.1.20 `HTTP 401: ordered writer required`. The token is not the problem, so update the device instead of setting it up again.
 
 ```mermaid
 flowchart TD

@@ -13,7 +13,7 @@ The Cairn repository contains four Rust crates (`cairn-core`, `cairn-store`, `ca
 
 ## Checks
 
-Run the verification suite before opening a pull request:
+Run the verification suite before opening a pull request. `rust-toolchain.toml` pins the Rust version (1.100.1) that rustup installs for this repository; CI and the release build use the same file, and a bump is a deliberate change to it.
 
 ```sh
 # Rust formatting, compilation, and unit tests

@@ -491,8 +491,21 @@ pub fn update(check_only: bool) -> Result<String, Error> {
 /// so hook commands name it. `cairn update` runs it from the newly installed file.
 pub fn refresh() -> Result<(), Error> {
     let exe = this_exe()?;
+    // One host's config must not keep every other host on the old executable. The cutover check
+    // still waits for a file that cannot be read.
+    if let Ok(config) = crate::Config::load()
+        && let Err(error) = crate::hook::spool::register_before_refresh(&config)
+    {
+        eprintln!("cairn: warning: cannot record old hook launchers: {error}");
+    }
     for line in crate::setup::refresh(&exe) {
         println!("{line}");
+    }
+    if let Ok(config) = crate::Config::load()
+        && let Ok(spool) = crate::hook::spool::Spool::open(&config)
+    {
+        spool.forget_wake();
+        spool.kick();
     }
     Ok(())
 }
@@ -517,7 +530,7 @@ fn daily_check(cache: &Path, now: u64, fetch: impl FnOnce() -> Option<Version>) 
         .get("latest")
         .and_then(Value::as_str)
         .and_then(parse_version);
-    if now.saturating_sub(checked_at) >= NOTICE_INTERVAL_SECS {
+    if now.abs_diff(checked_at) >= NOTICE_INTERVAL_SECS {
         let store = |latest: Option<Version>| {
             let body = json!({ "checkedAt": now, "latest": latest.map(show) });
             let dir = cache
@@ -968,6 +981,12 @@ mod tests {
             Some(newer)
         );
         assert_eq!(calls.get(), 2);
+        // A check recorded by a clock since turned back holds for a day at most.
+        assert_eq!(
+            daily_check(&cache, later - 2 * NOTICE_INTERVAL_SECS, || fetching(None)),
+            Some(newer)
+        );
+        assert_eq!(calls.get(), 3);
         // Nothing newer than this build: no notice.
         let cache = dir.join("other.json");
         assert_eq!(

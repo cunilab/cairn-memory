@@ -9,6 +9,7 @@ pub mod consolidate;
 pub mod device;
 pub mod embed;
 pub mod fixes;
+pub mod hook_events;
 pub mod instructions;
 pub mod jobs;
 pub mod link;
@@ -17,6 +18,7 @@ pub mod project;
 pub mod provenance;
 pub mod repo;
 pub mod retrieve;
+pub mod rule_cards;
 pub mod skill;
 pub mod stats;
 #[cfg(feature = "testing")]
@@ -192,6 +194,22 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0040_active_rule_created_idx",
         include_str!("../../../migrations/0040_active_rule_created_idx.sql"),
     ),
+    (
+        "0041_session_runs",
+        include_str!("../../../migrations/0041_session_runs.sql"),
+    ),
+    (
+        "0042_hook_streams",
+        include_str!("../../../migrations/0042_hook_streams.sql"),
+    ),
+    (
+        "0043_hook_close_evidence",
+        include_str!("../../../migrations/0043_hook_close_evidence.sql"),
+    ),
+    (
+        "0044_rule_deliveries",
+        include_str!("../../../migrations/0044_rule_deliveries.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on
@@ -204,6 +222,9 @@ pub enum StoreError {
     Conflict(String),
     NotFound(String),
     Forbidden(String),
+    DeviceUnauthorized,
+    OrderedWriterRequired,
+    OrderedSessionConflict,
     /// An agent save that is too thin to keep (HTTP 400 `quality`, one line).
     Quality(String),
     /// D2: `public.cairn_memories` exists. The operator recreates the database.
@@ -218,6 +239,9 @@ impl std::fmt::Display for StoreError {
             Self::Conflict(m) => write!(f, "conflict: {m}"),
             Self::NotFound(m) => write!(f, "not found: {m}"),
             Self::Forbidden(m) => write!(f, "forbidden: {m}"),
+            Self::DeviceUnauthorized => f.write_str("device authorization failed"),
+            Self::OrderedWriterRequired => f.write_str("ordered writer required"),
+            Self::OrderedSessionConflict => f.write_str("ordered session writer conflict"),
             Self::Quality(m) => f.write_str(m),
             Self::LegacyDatabase => f.write_str("pre-0.1.6 database; recreate it"),
             Self::Database(e) => write!(f, "database error: {e}"),

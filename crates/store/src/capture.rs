@@ -1,5 +1,9 @@
+use crate::hook_events::{Writer, lock_hook_stream, lock_legacy};
 use crate::jobs::enqueue_tx;
-use crate::memory::{SaveSource, insert_memory, save_in_tx};
+use crate::memory::{
+    ProjectResolution, SaveSource, context_project_on, insert_memory, resolve_project_on,
+    save_in_tx,
+};
 use crate::usage::{RETRIEVAL_RETENTION_DAYS, SHOWN_RETENTION_DAYS};
 use crate::{Result, Store, StoreError};
 use cairn_core::capture::session::IDLE_SESSION_SECONDS;
@@ -75,7 +79,7 @@ fn point_at_replaced(new: &mut cairn_core::process::NewMemory, id: &str, task: &
 }
 use cairn_core::process::jobs::{JOB_DONE_RETENTION_SECONDS, JobKind, distill_key};
 use cairn_core::process::{Origin, prepare_save};
-use sqlx::{PgExecutor, Row};
+use sqlx::{Acquire, PgConnection, PgExecutor, Postgres, Row, Transaction};
 
 pub(crate) const RECENT_FILES_MAX: usize = 20;
 pub(crate) const RECENT_FILE_MAX_BYTES: usize = 512;
@@ -114,124 +118,47 @@ impl Store {
         input: ObservationInput,
         device_id: Option<&str>,
     ) -> Result<CaptureResult> {
-        let mut observation = normalize_observation(&input)?;
-        let command_hash = (observation.kind == CaptureKind::Command).then(|| {
-            sha256_hex(&[
-                &observation.content_hash,
-                &observation.event_id,
-                match observation.ok {
-                    Some(true) => "ok",
-                    Some(false) => "failed",
-                    None => "unknown",
-                },
-            ])
-        });
-        let hash = command_hash.as_deref().unwrap_or(&observation.content_hash);
-        let result = |duplicate| CaptureResult {
-            accepted: true,
-            duplicate,
-            event_id: observation.event_id.clone(),
-        };
-        if let Some(duplicate) = self.known(person_id, &observation, hash).await? {
-            return duplicate.map(|()| result(true));
-        }
-        // Git context inherited for the report must never grant a project attachment.
-        let project_id = self
-            .context_project(person_id, &observation.context, device_id)
-            .await?;
-        // A bare project id (the CLI sends only that) still inherits the session's git context.
-        let bare = WorkContext {
-            project_id: None,
-            ..observation.context.clone()
-        } == WorkContext::default();
-        if bare
-            && let Some(inherited) = self
-                .session_context(person_id, &observation.session_id)
-                .await?
-        {
-            observation.context = WorkContext {
-                project_id: observation.context.project_id.clone(),
-                ..inherited
-            };
-        }
         let mut tx = self.pool.begin().await?;
-        upsert_session(
-            &mut *tx,
+        lock_legacy(
+            &mut tx,
             person_id,
-            &observation.session_id,
-            &observation.context,
-            SessionTouch {
-                project_id: project_id.as_deref(),
-                recent_files: &[],
-                pending: true,
-                device_id,
-            },
+            &input.session_id,
+            device_id.map(|id| (id, None)),
         )
         .await?;
-        let done = sqlx::query(
-            // The capture time is `clock_timestamp()`, not the request's whole second: distillation reads the
-            // order of a fast session (a failure, an edit, a pass) and event ids do not sort by time. The
-            // expiry keeps the same distance from it.
-            "INSERT INTO observations (person_id, event_id, session_id, role, source, kind, ok, content, content_hash, context, captured_at, expires_at)
-             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10, t.now, t.now + make_interval(secs => $11)
-               FROM (SELECT clock_timestamp() AS now) t
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(person_id)
-        .bind(&observation.event_id)
-        .bind(&observation.session_id)
-        .bind(&observation.role)
-        .bind(&observation.source)
-        .bind(observation.kind.as_str())
-        .bind(observation.ok)
-        .bind(&observation.content)
-        .bind(hash)
-        .bind(serde_json::to_value(&observation.context).unwrap_or_default())
-        .bind((observation.expires_at - observation.captured_at) as f64)
-        .execute(&mut *tx)
-        .await?;
-        if done.rows_affected() == 0 {
-            tx.rollback().await?;
-            // Lost a race with the same event id or the same content.
-            if let Some(duplicate) = self.known(person_id, &observation, hash).await? {
-                return duplicate.map(|()| result(true));
-            }
-        } else {
-            tx.commit().await?;
-        }
-        Ok(result(done.rows_affected() == 0))
+        let (result, _) = capture_in_tx(&mut tx, person_id, device_id, input).await?;
+        tx.commit().await?;
+        Ok(result)
     }
 
-    /// `Some` when the capture is already stored under either key: `Ok` for the same event id
-    /// with the same content or the same content in the session under another event id,
-    /// a conflict for an event id used with other content.
-    async fn known(
+    pub async fn capture_legacy(
         &self,
-        person_id: &str,
-        observation: &Observation,
-        hash: &str,
-    ) -> Result<Option<Result<()>>> {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT event_id, content_hash FROM observations
-              WHERE person_id = $1
-                AND (event_id = $2 OR (session_id = $3 AND content_hash = $4))",
+        writer: Writer<'_>,
+        input: ObservationInput,
+        health: Option<(i32, Option<&str>, Option<i64>)>,
+    ) -> Result<(CaptureResult, ProjectResolution)> {
+        let mut tx = self.pool.begin().await?;
+        lock_legacy(
+            &mut tx,
+            writer.person,
+            &input.session_id,
+            Some((writer.device, Some(writer.token))),
         )
-        .bind(person_id)
-        .bind(&observation.event_id)
-        .bind(&observation.session_id)
-        .bind(hash)
-        .fetch_all(&self.pool)
         .await?;
-        let same_event = rows.iter().find(|(id, _)| *id == observation.event_id);
-        Ok(match (same_event, rows.is_empty()) {
-            // A queued event sent by 0.1.8 can refer to a row with the previous hash.
-            (Some((_, stored)), _) => Some(replay(
-                stored == hash || *stored == observation.content_hash,
-                &observation.event_id,
-            )),
-            (None, false) => Some(Ok(())),
-            (None, true) => None,
-        })
+        if let Some((depth, class, at)) = health {
+            crate::device::record_hook_health_on(
+                &mut *tx,
+                writer.person,
+                writer.device,
+                class,
+                at,
+                depth,
+            )
+            .await?;
+        }
+        let result = capture_in_tx(&mut tx, writer.person, Some(writer.device), input).await?;
+        tx.commit().await?;
+        Ok(result)
     }
 
     /// Opens (or touches) the session a brief was served to and keeps the repo-relative files
@@ -249,13 +176,11 @@ impl Store {
                 "session_id must not be empty".into(),
             ));
         }
-        let files: Vec<String> = recent_files
-            .iter()
-            .take(RECENT_FILES_MAX)
-            .map(|file| clip(&redact_sensitive_content(file), RECENT_FILE_MAX_BYTES))
-            .collect();
+        let files = clipped_recent_files(recent_files);
+        let mut tx = self.pool.begin().await?;
+        lock_hook_stream(&mut tx, person_id, session_id).await?;
         upsert_session(
-            &self.pool,
+            &mut *tx,
             person_id,
             session_id,
             &redact_work_context(work),
@@ -266,27 +191,14 @@ impl Store {
                 device_id: None,
             },
         )
-        .await
-    }
-
-    async fn session_context(
-        &self,
-        person_id: &str,
-        session_id: &str,
-    ) -> Result<Option<WorkContext>> {
-        let value: Option<serde_json::Value> = sqlx::query_scalar(
-            "SELECT context FROM sessions WHERE person_id = $1 AND session_id = $2",
-        )
-        .bind(person_id)
-        .bind(session_id)
-        .fetch_optional(&self.pool)
         .await?;
-        Ok(value.and_then(|v| serde_json::from_value(v).ok()))
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Ends a session and queues its distill job. False when there is nothing to distill.
     pub async fn end_session(&self, person_id: &str, session_id: &str) -> Result<bool> {
-        self.queue_distill(person_id, session_id, true, None, None)
+        self.end_legacy(person_id, None, session_id, None, None)
             .await
     }
 
@@ -297,67 +209,36 @@ impl Store {
         asked: Option<bool>,
         saved: Option<bool>,
     ) -> Result<bool> {
-        self.queue_distill(person_id, session_id, true, asked, saved)
+        self.end_legacy(person_id, None, session_id, asked, saved)
             .await
     }
 
-    /// Queues a distill job and keeps the session open.
-    pub async fn checkpoint_session(&self, person_id: &str, session_id: &str) -> Result<bool> {
-        self.queue_distill(person_id, session_id, false, None, None)
-            .await
-    }
-
-    async fn queue_distill(
+    pub async fn end_legacy(
         &self,
         person_id: &str,
+        device: Option<(&str, &str)>,
         session_id: &str,
-        end: bool,
         asked: Option<bool>,
         saved: Option<bool>,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
-        let res: Option<(bool, bool)> = sqlx::query_as(
-            "WITH prev AS (
-                 SELECT person_id, session_id, ended_at, pending_since
-                   FROM sessions
-                  WHERE person_id = $1 AND session_id = $2
-                    FOR UPDATE
-             )
-             UPDATE sessions s
-                SET ended_at = CASE WHEN $3 AND prev.ended_at IS NULL THEN now() ELSE s.ended_at END,
-                    nudge_asked = COALESCE($4, s.nudge_asked), nudge_saved = COALESCE($5, s.nudge_saved)
-               FROM prev
-              WHERE s.person_id = prev.person_id AND s.session_id = prev.session_id
-             RETURNING prev.pending_since IS NOT NULL AS pending,
-                       prev.ended_at IS NULL AS was_open",
+        lock_legacy(
+            &mut tx,
+            person_id,
+            session_id,
+            device.map(|(id, token)| (id, Some(token))),
         )
-        .bind(person_id)
-        .bind(session_id)
-        .bind(end)
-        .bind(asked)
-        .bind(saved)
-        .fetch_optional(&mut *tx)
         .await?;
-        let queued = match res {
-            Some((pending, was_open)) => {
-                let should_queue = if end { was_open } else { pending };
-                if should_queue {
-                    enqueue_tx(
-                        &mut tx,
-                        JobKind::Distill,
-                        &distill_key(person_id, session_id),
-                    )
-                    .await?;
-                    true
-                } else {
-                    false
-                }
-            }
-            None => false,
-        };
-        if end {
-            crate::usage::settle_errors(&mut tx, Some((person_id, session_id))).await?;
-        }
+        let queued = queue_distill(&mut tx, person_id, session_id, true, asked, saved).await?;
+        tx.commit().await?;
+        Ok(queued)
+    }
+
+    /// Queues a distill job and keeps the session open.
+    pub async fn checkpoint_session(&self, person_id: &str, session_id: &str) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        lock_hook_stream(&mut tx, person_id, session_id).await?;
+        let queued = queue_distill(&mut tx, person_id, session_id, false, None, None).await?;
         tx.commit().await?;
         Ok(queued)
     }
@@ -373,7 +254,7 @@ impl Store {
                     EXTRACT(EPOCH FROM expires_at)::bigint AS expires_at
                FROM observations
               WHERE person_id = $1 AND session_id = $2 AND expires_at > now()
-              ORDER BY observations.captured_at, event_id",
+              ORDER BY observation_order NULLS FIRST, observations.captured_at, event_id",
         )
         .bind(person_id)
         .bind(session_id)
@@ -745,8 +626,11 @@ impl Store {
     pub async fn sweep(&self) -> Result<SweepReport> {
         let mut report = SweepReport::default();
         let mut tx = self.pool.begin().await?;
-        let idle = sqlx::query(&format!(
-            "UPDATE sessions s SET ended_at = now()
+        // Lock idle candidates without waiting on active writers, then recheck idleness in a
+        // fresh statement so an observation committed before the lock is acquired is visible.
+        let candidates: Vec<(String, String)> = sqlx::query_as(&format!(
+            "SELECT s.person_id, s.session_id
+               FROM sessions s
               WHERE s.ended_at IS NULL
                 AND EXISTS (SELECT 1 FROM observations o
                              WHERE o.person_id = s.person_id AND o.session_id = s.session_id
@@ -754,10 +638,36 @@ impl Store {
                 AND (SELECT max(o.captured_at) FROM observations o
                       WHERE o.person_id = s.person_id AND o.session_id = s.session_id)
                     < now() - make_interval(secs => {IDLE_SESSION_SECONDS})
-              RETURNING s.person_id, s.session_id"
+              ORDER BY s.person_id, s.session_id
+              FOR NO KEY UPDATE OF s SKIP LOCKED"
         ))
         .fetch_all(&mut *tx)
         .await?;
+        let idle = if candidates.is_empty() {
+            Vec::new()
+        } else {
+            let (persons, sessions): (Vec<&str>, Vec<&str>) = candidates
+                .iter()
+                .map(|(person, session)| (person.as_str(), session.as_str()))
+                .unzip();
+            sqlx::query(&format!(
+                "UPDATE sessions s SET ended_at = now(), close_provenance = 'sweep'
+                   FROM unnest($1::text[], $2::text[]) AS c(person_id, session_id)
+                  WHERE s.person_id = c.person_id AND s.session_id = c.session_id
+                    AND s.ended_at IS NULL
+                    AND EXISTS (SELECT 1 FROM observations o
+                                 WHERE o.person_id = s.person_id AND o.session_id = s.session_id
+                                   AND o.captured_at > now() - interval '48 hours')
+                    AND (SELECT max(o.captured_at) FROM observations o
+                          WHERE o.person_id = s.person_id AND o.session_id = s.session_id)
+                        < now() - make_interval(secs => {IDLE_SESSION_SECONDS})
+                  RETURNING s.person_id, s.session_id"
+            ))
+            .bind(persons)
+            .bind(sessions)
+            .fetch_all(&mut *tx)
+            .await?
+        };
         for row in &idle {
             let person: String = row.try_get("person_id")?;
             let session: String = row.try_get("session_id")?;
@@ -780,6 +690,9 @@ impl Store {
         .execute(&mut *tx)
         .await?
         .rows_affected();
+        sqlx::query("DELETE FROM hook_brief_stages WHERE expires_at < now()")
+            .execute(&mut *tx)
+            .await?;
         report.jobs_deleted = sqlx::query(&format!(
             "DELETE FROM jobs WHERE status = 'done' AND finished_at < now() - make_interval(secs => {JOB_DONE_RETENTION_SECONDS})"
         ))
@@ -811,6 +724,199 @@ impl Store {
     }
 }
 
+async fn queue_distill(
+    tx: &mut Transaction<'_, Postgres>,
+    person_id: &str,
+    session_id: &str,
+    end: bool,
+    asked: Option<bool>,
+    saved: Option<bool>,
+) -> Result<bool> {
+    let res: Option<(bool, bool)> = sqlx::query_as(
+            "WITH prev AS (
+                 SELECT person_id, session_id, ended_at, pending_since, close_provenance
+                   FROM sessions
+                  WHERE person_id = $1 AND session_id = $2
+                    FOR UPDATE
+             )
+             UPDATE sessions s
+                SET ended_at = CASE WHEN $3 AND prev.ended_at IS NULL THEN now() ELSE s.ended_at END,
+                    nudge_asked = COALESCE($4, s.nudge_asked), nudge_saved = COALESCE($5, s.nudge_saved),
+                    run_nudge_asked = COALESCE($4, s.run_nudge_asked),
+                    run_nudge_saved = COALESCE($5, s.run_nudge_saved),
+                    close_provenance = CASE WHEN $3 AND (prev.ended_at IS NULL OR prev.close_provenance = 'sweep') THEN 'explicit'
+                                            ELSE s.close_provenance END
+               FROM prev
+              WHERE s.person_id = prev.person_id AND s.session_id = prev.session_id
+             RETURNING prev.pending_since IS NOT NULL AS pending,
+                       prev.ended_at IS NULL AS was_open",
+        )
+        .bind(person_id)
+        .bind(session_id)
+        .bind(end)
+        .bind(asked)
+        .bind(saved)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let queued = match res {
+        Some((pending, was_open)) => {
+            let should_queue = if end { was_open } else { pending };
+            if should_queue {
+                enqueue_tx(tx, JobKind::Distill, &distill_key(person_id, session_id)).await?;
+                true
+            } else {
+                false
+            }
+        }
+        None => false,
+    };
+    if end {
+        crate::usage::settle_errors(tx, Some((person_id, session_id))).await?;
+    }
+    Ok(queued)
+}
+
+pub(crate) fn clipped_recent_files(recent_files: &[String]) -> Vec<String> {
+    recent_files
+        .iter()
+        .take(RECENT_FILES_MAX)
+        .map(|file| clip(&redact_sensitive_content(file), RECENT_FILE_MAX_BYTES))
+        .collect()
+}
+
+fn observation_hash(observation: &Observation) -> String {
+    if observation.kind == CaptureKind::Command {
+        sha256_hex(&[
+            &observation.content_hash,
+            &observation.event_id,
+            match observation.ok {
+                Some(true) => "ok",
+                Some(false) => "failed",
+                None => "unknown",
+            },
+        ])
+    } else {
+        observation.content_hash.clone()
+    }
+}
+
+pub(crate) async fn known_capture(
+    conn: &mut PgConnection,
+    person_id: &str,
+    observation: &Observation,
+) -> Result<bool> {
+    let hash = observation_hash(observation);
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT event_id, content_hash FROM observations
+          WHERE person_id = $1
+            AND (event_id = $2 OR (session_id = $3 AND content_hash = $4))
+          FOR KEY SHARE",
+    )
+    .bind(person_id)
+    .bind(&observation.event_id)
+    .bind(&observation.session_id)
+    .bind(&hash)
+    .fetch_all(conn)
+    .await?;
+    if let Some((_, stored)) = rows.iter().find(|(id, _)| *id == observation.event_id) {
+        // A queued event sent by 0.1.8 can refer to a row with the previous hash.
+        replay(
+            stored == &hash || *stored == observation.content_hash,
+            &observation.event_id,
+        )?;
+    }
+    Ok(!rows.is_empty())
+}
+
+pub(crate) async fn capture_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    person_id: &str,
+    device_id: Option<&str>,
+    input: ObservationInput,
+) -> Result<(CaptureResult, ProjectResolution)> {
+    let mut observation = normalize_observation(&input)?;
+    let result = |duplicate| CaptureResult {
+        accepted: true,
+        duplicate,
+        event_id: input.event_id.clone(),
+    };
+    if known_capture(tx, person_id, &observation).await? {
+        let resolution = resolve_project_on(&mut **tx, person_id, &observation.context).await?;
+        return Ok((result(true), resolution));
+    }
+    let mut effects = tx.begin().await?;
+    // Git context inherited for the report must never grant a project attachment.
+    let resolution =
+        context_project_on(&mut effects, person_id, &observation.context, device_id).await?;
+    let bare = WorkContext {
+        project_id: None,
+        ..observation.context.clone()
+    } == WorkContext::default();
+    if bare {
+        let context: Option<serde_json::Value> = sqlx::query_scalar(
+            "SELECT context FROM sessions WHERE person_id = $1 AND session_id = $2",
+        )
+        .bind(person_id)
+        .bind(&observation.session_id)
+        .fetch_optional(&mut *effects)
+        .await?;
+        if let Some(inherited) = context.and_then(|value| serde_json::from_value(value).ok()) {
+            observation.context = WorkContext {
+                project_id: observation.context.project_id.clone(),
+                ..inherited
+            };
+        }
+    }
+    upsert_session(
+        &mut *effects,
+        person_id,
+        &observation.session_id,
+        &observation.context,
+        SessionTouch {
+            project_id: resolution.project_id.as_deref(),
+            recent_files: &[],
+            pending: true,
+            device_id,
+        },
+    )
+    .await?;
+    let hash = observation_hash(&observation);
+    let done = sqlx::query(
+            // The capture time is `clock_timestamp()`, not the request's whole second: distillation reads the
+            // order of a fast session (a failure, an edit, a pass) and event ids do not sort by time. The
+            // expiry keeps the same distance from it.
+            "INSERT INTO observations (person_id, event_id, session_id, role, source, kind, ok, content, content_hash, context, captured_at, expires_at)
+             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10, t.now, t.now + make_interval(secs => $11)
+               FROM (SELECT clock_timestamp() AS now) t
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(person_id)
+        .bind(&observation.event_id)
+        .bind(&observation.session_id)
+        .bind(&observation.role)
+        .bind(&observation.source)
+        .bind(observation.kind.as_str())
+        .bind(observation.ok)
+        .bind(&observation.content)
+        .bind(hash)
+        .bind(serde_json::to_value(&observation.context).unwrap_or_default())
+        .bind((observation.expires_at - observation.captured_at) as f64)
+        .execute(&mut *effects)
+        .await?;
+    if done.rows_affected() == 1 {
+        effects.commit().await?;
+        return Ok((result(false), resolution));
+    }
+    effects.rollback().await?;
+    if !known_capture(tx, person_id, &observation).await? {
+        return Err(StoreError::Conflict(
+            "capture outcome changed during apply".into(),
+        ));
+    }
+    let resolution = resolve_project_on(&mut **tx, person_id, &input.context).await?;
+    Ok((result(true), resolution))
+}
+
 fn json_list_nonempty(fields: &serde_json::Value, key: &str) -> bool {
     fields
         .get(key)
@@ -836,15 +942,15 @@ fn replay(same: bool, event_id: &str) -> Result<()> {
 }
 
 /// What a write to a session carries besides its git state.
-struct SessionTouch<'a> {
-    project_id: Option<&'a str>,
-    recent_files: &'a [String],
+pub(crate) struct SessionTouch<'a> {
+    pub project_id: Option<&'a str>,
+    pub recent_files: &'a [String],
     /// A capture (not a brief) leaves distillation pending.
-    pending: bool,
-    device_id: Option<&'a str>,
+    pub pending: bool,
+    pub device_id: Option<&'a str>,
 }
 
-async fn upsert_session<'e>(
+pub(crate) async fn upsert_session<'e>(
     executor: impl PgExecutor<'e>,
     person_id: &str,
     session_id: &str,
@@ -901,6 +1007,13 @@ async fn upsert_session<'e>(
                     ) THEN jsonb_build_object('capture_project_id', $3::text)
                     ELSE '{\"capture_project_id\":null}'::jsonb END,
                 ended_at = CASE WHEN $5 THEN NULL ELSE sessions.ended_at END,
+                run_generation = sessions.run_generation + ($5 AND sessions.ended_at IS NOT NULL)::int,
+                close_provenance = CASE WHEN $5 AND sessions.ended_at IS NOT NULL THEN NULL
+                                        ELSE sessions.close_provenance END,
+                run_nudge_asked = CASE WHEN $5 AND sessions.ended_at IS NOT NULL THEN NULL
+                                       ELSE sessions.run_nudge_asked END,
+                run_nudge_saved = CASE WHEN $5 AND sessions.ended_at IS NOT NULL THEN NULL
+                                       ELSE sessions.run_nudge_saved END,
                 pending_since = CASE WHEN $5 THEN COALESCE(sessions.pending_since, now()) ELSE sessions.pending_since END
             WHERE sessions.context->'chat'->>'chat_id_hash' IS NOT DISTINCT FROM $4::jsonb->'chat'->>'chat_id_hash'
               AND sessions.context->'chat'->>'thread_id_hash' IS NOT DISTINCT FROM $4::jsonb->'chat'->>'thread_id_hash'",

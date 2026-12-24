@@ -48,7 +48,7 @@ jobs:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, server_target: x86_64-pc-windows-msvc, ext: ".exe" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} --target ${{ matrix.server_target }}
+      - run: rustup toolchain install && rustup target add ${{ matrix.target }} ${{ matrix.server_target }}
       - name: Install musl tools
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools

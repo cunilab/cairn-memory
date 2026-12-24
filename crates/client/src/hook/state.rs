@@ -62,6 +62,15 @@ pub struct SessionState {
     /// When this session last asked for new rules, in seconds: tool events ask once a minute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_rules_asked_at: Option<i64>,
+    /// The brief offered confirmed rule cards. A session begun before them learns it from discover.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rule_cards: bool,
+    /// This session used the confirmed route: it never asks the old one again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cards_confirmed: bool,
+    /// When the confirmed route was found missing, in seconds: a later offer starts it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cards_gone_at: Option<i64>,
     /// Grok drops the compact event's output. The next tool result carries the brief once, so
     /// this flag survives that process's `SessionEnd`.
     #[serde(default)]
@@ -124,6 +133,9 @@ pub struct SessionState {
     /// from the Orca preamble. A resume or compaction also marks the conversation as started.
     #[serde(default)]
     pub saw_prompt: bool,
+    /// The last run was ended and nothing was captured since, so another end names no work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
     /// SHA-256 of the first prompt of a new session, for hosts that resend that prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_prompt: Option<String>,
@@ -187,6 +199,7 @@ impl SessionState {
             return false;
         }
         push_capped(&mut self.capture_hashes, hash, HASHES_MAX);
+        self.ended = false;
         true
     }
 }
@@ -584,6 +597,18 @@ impl BriefLock {
     }
 }
 
+/// One session's rule poll, held until what it printed is recorded. Does not wait: a busy lock
+/// means another hook of the session has the poll. Nothing else takes it, so a slow reader of one
+/// hook's output holds no capture or recall back.
+pub fn rules_lock(dir: &Path, key: &str) -> Result<File, String> {
+    lock_state(
+        dir,
+        &format!("{key}.rules.lock"),
+        "rule poll",
+        Duration::ZERO,
+    )
+}
+
 /// The state of one session, locked until dropped.
 pub struct Locked {
     path: PathBuf,
@@ -598,7 +623,15 @@ impl Locked {
     /// `<key>.json.<milliseconds>.damaged`, and the session starts over empty so hook events keep
     /// working. The separate worker record still provides save evidence.
     pub fn open(dir: &Path, key: &str) -> Result<Self, String> {
-        let lock = lock_state(dir, &format!("{key}.lock"), "hook state", LOCK_WAIT)?;
+        Self::open_with_wait(dir, key, LOCK_WAIT)
+    }
+
+    pub fn try_open(dir: &Path, key: &str) -> Result<Self, String> {
+        Self::open_with_wait(dir, key, Duration::ZERO)
+    }
+
+    fn open_with_wait(dir: &Path, key: &str, wait: Duration) -> Result<Self, String> {
+        let lock = lock_state(dir, &format!("{key}.lock"), "hook state", wait)?;
         let path = dir.join(format!("{key}.json"));
         let state = match fs::read(&path) {
             Ok(body) => serde_json::from_slice(&body).or_else(|_| set_aside(dir, key, &path))?,

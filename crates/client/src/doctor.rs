@@ -4,7 +4,7 @@ use crate::{Client, Config, Error, claude_memory, project, selected_config_path,
 use cairn_core::capture::redact_sensitive_content as redact;
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// Codex stops adding `AGENTS.md` files once their combined size reaches this.
@@ -48,7 +48,7 @@ pub fn run(home: &Path) -> Vec<Check> {
                 Ok(dir) => check("ok", "worker-state", redact(&dir.display().to_string())),
                 Err(error) => check("fail", "worker-state", redact(&error)),
             });
-            checks.push(outbox_check(&config, &path));
+            checks.push(outbox_check(&config));
             checks.extend(server_checks(config));
         }
         Err(error) => checks.push(check("fail", "server", error.to_string())),
@@ -85,27 +85,20 @@ fn config_check(path: &Path) -> Check {
     check("ok", "config", path.display().to_string())
 }
 
-/// Local only: reads the outbox files beside the selected config and probes its locks without
-/// waiting, never their content or the server, and creates or deletes nothing. An unreadable file,
-/// a held lock or a folded spill that cannot be removed stops every replay and holds back every
-/// live capture (it is queued in a new spill file instead of sent); each says so in its own words.
-fn outbox_check(config: &Config, config_path: &Path) -> Check {
-    let dir = config_path.parent().unwrap_or(Path::new("."));
-    let Some(blocked) = crate::hook::outbox_blocked(config, dir) else {
-        return check(
+fn outbox_check(config: &Config) -> Check {
+    match crate::hook::spool::diagnostics(config) {
+        Ok(messages) if messages.is_empty() => check("ok", "outbox", "nothing blocks the outbox"),
+        Ok(messages) => check("warn", "outbox", redact(&messages.join(". "))),
+        Err(error) => check(
             "warn",
             "outbox",
-            "both outbox files belong to another server or device; a capture that cannot be sent is not kept",
-        );
-    };
-    if blocked.is_empty() {
-        return check("ok", "outbox", "nothing blocks the outbox");
+            format!("outbox evidence is unreadable ({})", error.kind()),
+        ),
     }
-    check("warn", "outbox", blocked.join(". "))
 }
 
 fn server_checks(config: Config) -> Vec<Check> {
-    let path = config.path().map(|path| path.display().to_string());
+    let path = config.path().map(std::path::Path::to_path_buf);
     let client = Client::with_timeout(config, Duration::from_secs(3));
     let health = match client.get("/cairn-memory/health") {
         Ok(health) => health,
@@ -123,8 +116,8 @@ fn server_checks(config: Config) -> Vec<Check> {
             "fail",
             "device",
             format!(
-                "device token rejected (HTTP 401); check {}, run cairn setup",
-                path.as_deref().unwrap_or("the selected config")
+                "device token rejected (HTTP 401); {}",
+                crate::auth_hint(path.as_deref())
             ),
         ),
         Err(error) => check("fail", "device", error.to_string()),
@@ -178,91 +171,32 @@ fn project_check() -> Check {
 
 /// Check MCP and hooks for detected agents, and instruction drift for Cairn-managed installs.
 fn agent_checks(home: &Path, config: &Path) -> Vec<Check> {
-    let dir = |var: &str, default: PathBuf| {
-        env::var_os(var)
-            .filter(|value| !value.is_empty())
-            .map_or(default, PathBuf::from)
-    };
-    let claude = claude_memory::config_dir(home);
-    let claude_json = if env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|dir| !dir.is_empty()) {
-        claude.join(".claude.json")
-    } else {
-        home.join(".claude.json")
-    };
-    let codex = dir("CODEX_HOME", home.join(".codex"));
-    let opencode = dir("XDG_CONFIG_HOME", home.join(".config")).join("opencode");
-    let grok = setup::grok::config_dir(home);
-    let antigravity = setup::antigravity::config_dir(home);
-    let hermes = setup::hermes::config_dir(home);
-    // (agent, config dir, MCP files, hook file, instruction filename)
-    let agents = [
-        (
-            "claude",
-            claude.clone(),
-            vec![claude_json],
-            claude.join("settings.json"),
-            "CLAUDE.md",
-        ),
-        (
-            "codex",
-            codex.clone(),
-            vec![codex.join("config.toml")],
-            codex.join("hooks.json"),
-            "AGENTS.md",
-        ),
-        (
-            "opencode",
-            opencode.clone(),
-            vec![
-                opencode.join("opencode.json"),
-                opencode.join("opencode.jsonc"),
-            ],
-            opencode.join("plugins/cairn/index.js"),
-            "AGENTS.md",
-        ),
-        (
-            "grok",
-            grok.clone(),
-            vec![grok.join("config.toml")],
-            setup::grok::hook_file(home),
-            "AGENTS.md",
-        ),
-        (
-            "antigravity",
-            antigravity.clone(),
-            vec![antigravity.join("mcp_config.json")],
-            setup::antigravity::hook_file(home),
-            "AGENTS.md",
-        ),
-        (
-            "hermes",
-            hermes.clone(),
-            vec![hermes.join("config.yaml")],
-            setup::hermes::hook_file(home),
-            "SOUL.md",
-        ),
-    ];
     let mut checks = Vec::new();
-    for (agent, folder, mcp, hook, instruction_name) in &agents {
+    for paths in &setup::agent_paths(home) {
+        let setup::AgentPaths {
+            agent,
+            folder,
+            mcp,
+            hook,
+            instruction: instruction_name,
+        } = paths;
         if !folder.is_dir() {
             continue;
         }
-        // Hermes uses Cairn's memory provider tools instead of an MCP entry.
-        let managed_mcp = if *agent == "hermes" {
-            setup::hermes::provider_set(&mcp[0])
-        } else {
-            mcp.iter()
-                .any(|file| fs::read_to_string(file).is_ok_and(|text| text.contains(setup::MARKER)))
-        };
+        let managed_mcp = paths.has_mcp();
+        let hook_text = fs::read_to_string(hook);
+        let managed_hook = hook_text
+            .as_ref()
+            .is_ok_and(|text| text.contains(setup::MANAGED_FLAG));
+        // A folder left behind by an agent that is not installed is no reason to run setup.
+        if !managed_mcp && !managed_hook && !paths.cli_found() {
+            continue;
+        }
         let tools = if *agent == "hermes" {
             "memory provider"
         } else {
             "MCP entry"
         };
-        let hook_text = fs::read_to_string(hook);
-        let managed_hook = hook_text
-            .as_ref()
-            .is_ok_and(|text| text.contains(setup::MANAGED_FLAG));
         checks.push(if managed_mcp && *agent == "hermes" && setup::hermes::gateway_profile(&mcp[0]) {
             // Doctor reads files: a gateway process that was running during setup still lacks the chat hook.
             check(

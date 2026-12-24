@@ -16,7 +16,7 @@ cairn setup https://cairn.example.com --agent claude
 cairn doctor
 ```
 
-Supply the device token on stdin. On a previously configured device, run `cairn setup claude`.
+Supply the device token on stdin. On a previously configured device, run `cairn setup --agent claude`.
 
 - **Instructions**: Writes the 337-byte pointer line into `CLAUDE.md`. The hook delivers the full session instruction.
 - **Permissions**: Appends `mcp__cairn` to `permissions.allow` in the Claude Code settings.

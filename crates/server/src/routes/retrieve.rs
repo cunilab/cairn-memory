@@ -1,5 +1,6 @@
+use super::hook_events::OrderedIntent;
 use crate::AppState;
-use crate::auth::{Agent, Caller};
+use crate::auth::{Agent, Caller, DeviceCaller, token};
 use crate::error::{ApiError, ApiResult};
 use axum::Json;
 use axum::extract::{Query, State};
@@ -15,9 +16,11 @@ use cairn_core::retrieve::filter::Filter;
 use cairn_core::retrieve::graph::{Graph, GraphFilter};
 use cairn_core::retrieve::pack::{BUDGET_DEFAULT, Cards};
 use cairn_core::retrieve::prompt::{PROMPT_QUERY_MAX_BYTES, sentences, should_recall};
+use cairn_store::hook_events::Writer;
 use cairn_store::retrieve::{BriefFrom, RecallFacts};
+use cairn_store::rule_cards::{Receipt, RuleCards};
 use cairn_store::usage::Lookup;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const MAX_LIMIT: usize = 20;
@@ -114,6 +117,7 @@ pub struct Search {
 #[derive(Deserialize)]
 pub struct Brief {
     session_id: Option<String>,
+    ordered: Option<OrderedIntent>,
     #[serde(default)]
     context: Option<WorkContext>,
     #[serde(default)]
@@ -418,12 +422,44 @@ async fn chat_project(
     Ok(work)
 }
 
+async fn observe_ordered_run(
+    state: &AppState,
+    caller: &Caller,
+    headers: &HeaderMap,
+    session: &str,
+    context: &WorkContext,
+    intent: Option<&OrderedIntent>,
+    recent_files: Option<&[String]>,
+) -> Result<Option<Value>, ApiError> {
+    let Some(intent) = intent else {
+        return Ok(None);
+    };
+    let device = caller
+        .device_id
+        .as_deref()
+        .ok_or_else(|| ApiError::unauthorized("device required"))?;
+    let (proof, chain) = intent.checked()?;
+    let writer = Writer {
+        person: &caller.account.person_id,
+        device,
+        token: token(headers)?,
+    };
+    Ok(Some(
+        state
+            .store
+            .observe_hook_run(writer, (proof, chain), session, context, recent_files)
+            .await
+            .map_err(super::hook_events::safe_error)?,
+    ))
+}
+
 pub async fn brief(
     State(state): State<AppState>,
-    Agent(account): Agent,
+    caller: Caller,
     headers: HeaderMap,
     Json(body): Json<Brief>,
 ) -> Result<Json<Value>, ApiError> {
+    let account = &caller.account;
     let mut context = body.context.unwrap_or_default();
     let resolved = state
         .store
@@ -433,22 +469,41 @@ pub async fn brief(
         context.project_id.clone_from(&resolved.project_id);
     }
     let session_id = push_session_id(body.session_id.as_deref())?;
-    if let Some(session_id) = session_id {
+    let run_observation = if let Some(session_id) = session_id {
         validate_chat_session(session_id, context.chat.as_ref())?;
-        state
-            .store
-            .record_session_files(
-                &account.person_id,
+        if body.ordered.is_some() {
+            observe_ordered_run(
+                &state,
+                &caller,
+                &headers,
                 session_id,
                 &context,
-                &body.recent_files,
-                resolved
-                    .project_id
-                    .as_deref()
-                    .filter(|_| context.chat.is_none()),
+                body.ordered.as_ref(),
+                Some(&body.recent_files),
             )
-            .await?;
-    }
+            .await?
+        } else {
+            state
+                .store
+                .record_session_files(
+                    &account.person_id,
+                    session_id,
+                    &context,
+                    &body.recent_files,
+                    resolved
+                        .project_id
+                        .as_deref()
+                        .filter(|_| context.chat.is_none()),
+                )
+                .await?;
+            None
+        }
+    } else {
+        if body.ordered.is_some() {
+            return Err(ApiError::invalid("ordered brief requires a session"));
+        }
+        None
+    };
     let check = match (&context.project_id, &context.branch) {
         (Some(project), Some(branch)) => {
             state
@@ -466,8 +521,13 @@ pub async fn brief(
         BriefBudget::Legacy
     };
     let mut reply = json!({"max_bytes": budget.max_bytes()});
+    if let Some(observation) = run_observation {
+        reply["run_observation"] = observation;
+    }
+
     if session_id.is_some() {
         reply["new_rules"] = json!(true);
+        reply["rule_cards"] = json!(true);
     }
     let client = super::instructions::client_info(&headers);
     let kind = client.as_ref().and_then(|info| info.kind);
@@ -526,6 +586,10 @@ pub async fn brief(
             budget,
             body.compact,
             match kind {
+                _ if body.ordered.is_some() && body.retry && body.compact => {
+                    BriefFrom::OrderedHookRetry
+                }
+                _ if body.ordered.is_some() => BriefFrom::OrderedHook,
                 Some(ClientKind::Mcp) => BriefFrom::Mcp,
                 Some(ClientKind::Hook) if body.retry && body.compact => BriefFrom::HookRetry,
                 _ => BriefFrom::Hook,
@@ -606,6 +670,72 @@ pub async fn new_rules(
     Ok(Json(json!({"text": text})))
 }
 
+/// `new_rules` for clients that acknowledge what they printed: the cards are reserved, and count
+/// as shown only through `acknowledge_rule_cards`. Past the deadline nothing is reserved.
+pub async fn rule_cards(
+    State(state): State<AppState>,
+    DeviceCaller { account, device_id }: DeviceCaller,
+    Json(body): Json<NewRules>,
+) -> ApiResult<RuleCards> {
+    push_session_id(Some(&body.session_id))?;
+    validate_chat_session(&body.session_id, body.context.chat.as_ref())?;
+    let offer = state.store.rule_cards(
+        &account.person_id,
+        &device_id,
+        &body.session_id,
+        &body.context,
+    );
+    let cards = match tokio::time::timeout(new_rules_deadline(), offer).await {
+        Ok(result) => result?,
+        Err(_) => RuleCards::default(),
+    };
+    Ok(Json(cards))
+}
+
+/// Receipts one request can carry. One update holds two; a client can have several waiting.
+const MAX_RECEIPTS: usize = 20;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Acknowledge {
+    session_id: String,
+    context: WorkContext,
+    receipts: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct Acknowledged {
+    receipts: Vec<Receipt>,
+}
+
+pub async fn acknowledge_rule_cards(
+    State(state): State<AppState>,
+    DeviceCaller { account, device_id }: DeviceCaller,
+    Json(body): Json<Acknowledge>,
+) -> ApiResult<Acknowledged> {
+    push_session_id(Some(&body.session_id))?;
+    validate_chat_session(&body.session_id, body.context.chat.as_ref())?;
+    if !(1..=MAX_RECEIPTS).contains(&body.receipts.len())
+        || body
+            .receipts
+            .iter()
+            .any(|id| id.len() > 128 || id.contains('\0'))
+    {
+        return Err(ApiError::invalid("receipts must be 1 to 20 receipt IDs"));
+    }
+    let receipts = state
+        .store
+        .acknowledge_rule_cards(
+            &account.person_id,
+            &device_id,
+            &body.session_id,
+            &body.context,
+            &body.receipts,
+        )
+        .await?;
+    Ok(Json(Acknowledged { receipts }))
+}
+
 /// Notes matching a file, its module or a touched symbol. Never counted as a fetch.
 pub async fn topic(
     State(state): State<AppState>,
@@ -644,6 +774,7 @@ pub async fn topic(
 #[serde(deny_unknown_fields)]
 pub struct CommandRecall {
     session_id: String,
+    ordered: Option<OrderedIntent>,
     project_id: Option<String>,
     command: String,
     error_tail: Option<String>,
@@ -655,10 +786,11 @@ pub struct CommandRecall {
 
 pub async fn command_recall(
     State(state): State<AppState>,
-    Agent(account): Agent,
+    caller: Caller,
     headers: HeaderMap,
     Json(body): Json<CommandRecall>,
 ) -> ApiResult<Value> {
+    let account = &caller.account;
     push_session_id(Some(&body.session_id))?;
     validate_chat_session(&body.session_id, body.chat.as_ref())?;
     if body.command.len() > COMMAND_RECALL_MAX_BYTES
@@ -685,6 +817,16 @@ pub async fn command_recall(
         },
     )
     .await?;
+    let observation = observe_ordered_run(
+        &state,
+        &caller,
+        &headers,
+        &body.session_id,
+        &work,
+        body.ordered.as_ref(),
+        None,
+    )
+    .await?;
     let facts = RecallFacts {
         command: body.command_fact.clone(),
         agent: hook_agent(&headers),
@@ -703,13 +845,18 @@ pub async fn command_recall(
         Ok(result) => result?,
         Err(_) => String::new(),
     };
-    Ok(Json(json!({"text": text})))
+    let mut reply = json!({"text": text});
+    if let Some(observation) = observation {
+        reply["run_observation"] = observation;
+    }
+    Ok(Json(reply))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PromptRecall {
     session_id: String,
+    ordered: Option<OrderedIntent>,
     prompt: String,
     #[serde(default)]
     context: WorkContext,
@@ -717,18 +864,39 @@ pub struct PromptRecall {
 
 pub async fn prompt_recall(
     State(state): State<AppState>,
-    Agent(account): Agent,
+    caller: Caller,
     headers: HeaderMap,
     Json(body): Json<PromptRecall>,
 ) -> ApiResult<Value> {
+    let account = &caller.account;
     push_session_id(Some(&body.session_id))?;
     validate_chat_session(&body.session_id, body.context.chat.as_ref())?;
+    let observation = observe_ordered_run(
+        &state,
+        &caller,
+        &headers,
+        &body.session_id,
+        &body.context,
+        body.ordered.as_ref(),
+        None,
+    )
+    .await?;
+    let response = |text: String, spent: Option<bool>| {
+        let mut reply = json!({"text": text});
+        if let Some(spent) = spent {
+            reply["budget_spent"] = json!(spent);
+        }
+        if let Some(observation) = &observation {
+            reply["run_observation"] = observation.clone();
+        }
+        Ok(Json(reply))
+    };
     if body.prompt.len() > PROMPT_QUERY_MAX_BYTES || body.prompt.contains('\0') {
-        return Ok(Json(json!({"text": ""})));
+        return response(String::new(), None);
     }
     let prompt = redact_sensitive_content(&body.prompt);
     if !should_recall(&prompt) {
-        return Ok(Json(json!({"text": ""})));
+        return response(String::new(), None);
     }
     let context = chat_project(&state, &account.person_id, body.context).await?;
     let recall = async {
@@ -772,7 +940,7 @@ pub async fn prompt_recall(
         Ok(result) => result?,
         Err(_) => (String::new(), false),
     };
-    Ok(Json(json!({"text": text, "budget_spent": spent})))
+    response(text, Some(spent))
 }
 
 pub async fn graph(

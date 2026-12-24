@@ -75,6 +75,7 @@ fn world(name: &str) -> World {
         .to_owned();
     let token = device_token(&session, "laptop");
     let agent = Agent::setup(name, &server.url, &token);
+    common::drain_outbox(&agent.home);
     let repo = checkout(&format!("{name}-repo"));
     let init = agent.run_in(&repo, &["init", "Brief Delivery"]);
     assert!(
@@ -190,7 +191,8 @@ fn first_prompt() -> Value {
 fn a_brief_cut_by_the_budget_after_the_server_answered_does_not_empty_the_next_brief() {
     let world = world("brief-cut");
     stall(&world, "/session/brief", Some(Duration::from_secs(4)));
-    let first = hook_within(&world, "s1", first_prompt(), "1500");
+    // The hook keeps 1.05 s of the host limit for a cold launch and its exit; 2.5 s leaves it a request.
+    let first = hook_within(&world, "s1", first_prompt(), "2500");
     assert!(first.status.success());
     assert!(
         shown(&world, "s1") > 0,

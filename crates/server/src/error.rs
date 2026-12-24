@@ -12,6 +12,8 @@ use serde::Serialize;
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     Unauthorized,
+    OrderedWriterRequired,
+    OrderedSessionConflict,
     Forbidden,
     Validation,
     SessionRequired,
@@ -90,6 +92,17 @@ impl From<StoreError> for ApiError {
                 format!("{m} not found"),
             ),
             StoreError::Forbidden(m) => Self::forbidden(m),
+            StoreError::DeviceUnauthorized => Self::unauthorized("device authorization failed"),
+            StoreError::OrderedWriterRequired => Self::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::OrderedWriterRequired,
+                "ordered writer required",
+            ),
+            StoreError::OrderedSessionConflict => Self::new(
+                StatusCode::CONFLICT,
+                ErrorCode::OrderedSessionConflict,
+                "ordered session writer conflict",
+            ),
             StoreError::LegacyDatabase | StoreError::Database(_) => {
                 // The detail can name tables and values; it stays in the server log.
                 eprintln!("store error: {error}");

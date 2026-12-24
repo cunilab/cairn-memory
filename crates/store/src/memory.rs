@@ -19,6 +19,84 @@ use sqlx::postgres::PgRow;
 use sqlx::{Executor, PgConnection, PgExecutor, Postgres, Row};
 use std::collections::{HashMap, HashSet};
 
+pub(crate) async fn context_project_on(
+    conn: &mut PgConnection,
+    person_id: &str,
+    work: &WorkContext,
+    device_id: Option<&str>,
+) -> Result<ProjectResolution> {
+    if work.chat.is_none()
+        && let Some(project_id) = work
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    {
+        let (exists, inserted) = join_member(conn, person_id, project_id).await?;
+        if inserted {
+            crate::account::audit_tx(conn, person_id, device_id, "project_auto_joined", Some(project_id), serde_json::json!({"project_id":project_id,"person":person_id,"device":device_id,"source":"project_file"})).await?;
+        }
+        return Ok(ProjectResolution {
+            project_id: exists.then(|| project_id.to_owned()),
+            by_repository: false,
+        });
+    }
+    resolve_project_on(conn, person_id, work).await
+}
+
+pub(crate) async fn resolve_project_on<'e>(
+    executor: impl PgExecutor<'e>,
+    person_id: &str,
+    work: &WorkContext,
+) -> Result<ProjectResolution> {
+    if work.chat.is_some() {
+        return Ok(ProjectResolution {
+            project_id: resolve_chat_project(executor, person_id, work.project_id.as_deref())
+                .await?,
+            by_repository: false,
+        });
+    }
+    if let Some(project_id) = work
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        let project_id = sqlx::query_scalar(
+            "SELECT project_id FROM project_members WHERE person_id = $1 AND project_id = $2 FOR SHARE",
+        ).bind(person_id).bind(project_id).fetch_optional(executor).await?;
+        return Ok(ProjectResolution {
+            project_id,
+            by_repository: false,
+        });
+    }
+    let Some(repository) = work
+        .repository
+        .as_deref()
+        .map(str::trim)
+        .filter(|repository| !repository.is_empty() && !repository.starts_with("local:"))
+    else {
+        return Ok(ProjectResolution::personal());
+    };
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT p.project_id FROM projects p
+          JOIN project_members m ON m.project_id = p.project_id
+         WHERE p.repository = $1 AND m.person_id = $2
+         LIMIT 2 FOR SHARE OF m",
+    )
+    .bind(repository)
+    .bind(person_id)
+    .fetch_all(executor)
+    .await?;
+    Ok(match ids.as_slice() {
+        [id] => ProjectResolution {
+            project_id: Some(id.clone()),
+            by_repository: true,
+        },
+        _ => ProjectResolution::personal(),
+    })
+}
+
 async fn resolve_chat_project<'e>(
     db: impl PgExecutor<'e>,
     person_id: &str,
@@ -631,24 +709,10 @@ impl Store {
         work: &WorkContext,
         device_id: Option<&str>,
     ) -> Result<Option<String>> {
-        if work.chat.is_some() {
-            return Ok(self.resolve_project(person_id, work).await?.project_id);
-        }
-        if let Some(project_id) = work
-            .project_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            let mut tx = self.pool.begin().await?;
-            let (exists, inserted) = join_member(&mut tx, person_id, project_id).await?;
-            if inserted {
-                crate::account::audit_tx(&mut tx, person_id, device_id, "project_auto_joined", Some(project_id), serde_json::json!({"project_id":project_id,"person":person_id,"device":device_id,"source":"project_file"})).await?;
-            }
-            tx.commit().await?;
-            return Ok(exists.then(|| project_id.to_owned()));
-        }
-        Ok(self.resolve_project(person_id, work).await?.project_id)
+        let mut tx = self.pool.begin().await?;
+        let resolution = context_project_on(&mut tx, person_id, work, device_id).await?;
+        tx.commit().await?;
+        Ok(resolution.project_id)
     }
 
     /// How a request attaches. An explicit project id counts only when the person is already a
@@ -658,50 +722,7 @@ impl Store {
         person_id: &str,
         work: &WorkContext,
     ) -> Result<ProjectResolution> {
-        if work.chat.is_some() {
-            return Ok(ProjectResolution {
-                project_id: resolve_chat_project(&self.pool, person_id, work.project_id.as_deref())
-                    .await?,
-                by_repository: false,
-            });
-        }
-        if let Some(project_id) = work
-            .project_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            let member = self.is_member(person_id, project_id).await?;
-            return Ok(ProjectResolution {
-                project_id: member.then(|| project_id.to_owned()),
-                by_repository: false,
-            });
-        }
-        let Some(repository) = work
-            .repository
-            .as_deref()
-            .map(str::trim)
-            .filter(|repository| !repository.is_empty() && !repository.starts_with("local:"))
-        else {
-            return Ok(ProjectResolution::personal());
-        };
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT p.project_id FROM projects p
-              JOIN project_members m ON m.project_id = p.project_id
-             WHERE p.repository = $1 AND m.person_id = $2
-             LIMIT 2",
-        )
-        .bind(repository)
-        .bind(person_id)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(match ids.as_slice() {
-            [id] => ProjectResolution {
-                project_id: Some(id.clone()),
-                by_repository: true,
-            },
-            _ => ProjectResolution::personal(),
-        })
+        resolve_project_on(&self.pool, person_id, work).await
     }
 
     pub async fn get(&self, person_id: &str, memory_id: &str) -> Result<Memory> {

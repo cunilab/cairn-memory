@@ -3,6 +3,7 @@
 //! session and never touches a store file.
 
 pub mod claude_memory;
+mod dial;
 pub mod doctor;
 pub mod fixes;
 pub mod hook;
@@ -131,48 +132,46 @@ impl Config {
         Ok(config)
     }
 
-    /// Keeps the opt-out of the config file already at `path`, so a new `cairn setup` does not
-    /// turn reminders back on.
-    pub fn keeping_nudge_of(mut self, path: &Path) -> Self {
-        if let Ok(old) = Self::load_from(path) {
-            self.nudge = old.nudge;
-        }
-        self
-    }
-
     /// Whether the hook may remind the agent to search and save: on unless the config file says
     /// `"nudge": false` or `CAIRN_NO_NUDGE=1` is set.
     pub fn nudge(&self) -> bool {
         self.nudge && std::env::var("CAIRN_NO_NUDGE").as_deref() != Ok("1")
     }
 
-    /// Writes the file with mode 0600 from the start, replacing it atomically. A directory
-    /// this call creates gets mode 0700.
+    /// Writes the file with this URL, token and reminder choice, see `write_config`.
     pub fn save(&self, path: &Path) -> Result<(), Error> {
-        let io = |error: std::io::Error| {
-            Error::Config(format!("cannot write {}: {error}", path.display()))
-        };
-        let dir = path
-            .parent()
-            .ok_or_else(|| Error::Config("config path has no directory".to_owned()))?;
-        create_private_dir(dir).map_err(io)?;
         let mut body = json!({ "url": self.url, "token": self.token });
         if !self.nudge {
             body["nudge"] = json!(false);
         }
-        let body = body.to_string();
-        write_private(path, body.as_bytes()).map_err(io)
+        write_config(path, &body)
     }
 }
 
-/// What to do about a 401: refresh the device credential, in the config file in use.
+/// The one way the config file is written: mode 0600 from the start, replaced atomically. A
+/// directory this call creates gets mode 0700.
+pub(crate) fn write_config(path: &Path, body: &Value) -> Result<(), Error> {
+    let io =
+        |error: std::io::Error| Error::Config(format!("cannot write {}: {error}", path.display()));
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::Config("config path has no directory".to_owned()))?;
+    create_private_dir(dir).map_err(io)?;
+    write_private(path, body.to_string().as_bytes()).map_err(io)
+}
+
+/// What to do about a 401: give the config file in use a working token. A rotated token keeps the
+/// device, so nothing waiting has to move.
 pub(crate) fn auth_hint(config_path: Option<&Path>) -> String {
+    const ROTATE: &str = "choose Rotate token for this device under Settings > Devices in the web \
+         console (add a new device only if this one was revoked), then run \
+         `cairn setup <server-url>` with that token";
     match config_path {
         Some(path) => format!(
-            "check {} and refresh the device credential with `cairn setup <server-url>` (set CAIRN_CONFIG to that file)",
+            "check {}; {ROTATE} (set CAIRN_CONFIG to that file)",
             path.display()
         ),
-        None => "refresh the device credential with `cairn setup <server-url>`".to_owned(),
+        None => ROTATE.to_owned(),
     }
 }
 
@@ -331,7 +330,7 @@ impl Client {
             builder = builder.proxy(None);
         }
         Self {
-            agent: builder.build().into(),
+            agent: dial::agent(builder.build()),
             timeout,
             base: config.url,
             token: config.token,
@@ -349,24 +348,51 @@ impl Client {
         } else {
             request
         };
-        self.read(request.header("authorization", self.bearer()).call())
+        self.read(
+            request.header("authorization", self.bearer()).call(),
+            &mut None,
+        )
     }
 
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, Error> {
+        self.post_with_code(path, body).0
+    }
+
+    /// The reply, the server's error code, and whether the request never left this machine.
+    pub(crate) fn post_with_code(
+        &self,
+        path: &str,
+        body: &Value,
+    ) -> (Result<Value, Error>, Option<String>, bool) {
+        let body = match serde_json::to_vec(body) {
+            Ok(body) => body,
+            Err(_) => {
+                return (
+                    Err(Error::Input("cannot encode request body".to_owned())),
+                    None,
+                    true,
+                );
+            }
+        };
         let request = self.agent.post(format!("{}{path}", self.base));
         let request = if hook::budget::active() {
-            request
-                .config()
-                .timeout_global(Some(self.hook_timeout()?))
-                .build()
+            let timeout = match self.hook_timeout() {
+                Ok(timeout) => timeout,
+                Err(error) => return (Err(error), None, true),
+            };
+            request.config().timeout_global(Some(timeout)).build()
         } else {
             request
         };
-        self.read(
-            request
-                .header("authorization", self.bearer())
-                .send_json(body),
-        )
+        let mut code = None;
+        dial::reset();
+        let response = request
+            .header("authorization", self.bearer())
+            .header("content-type", "application/json")
+            .send(body.as_slice());
+        let unsent = response.as_ref().err().is_some_and(dial::unsent);
+        let result = self.read(response, &mut code);
+        (result, code, unsent)
     }
 
     fn hook_timeout(&self) -> Result<Duration, Error> {
@@ -384,6 +410,7 @@ impl Client {
     fn read(
         &self,
         response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+        code: &mut Option<String>,
     ) -> Result<Value, Error> {
         let mut response =
             response.map_err(|error| Error::Request(format!("request failed: {error}")))?;
@@ -425,6 +452,7 @@ impl Client {
         }
         // The server's `{"error": ...}` text, or axum's plain-text rejection.
         let parsed = serde_json::from_str::<Value>(&text).ok().and_then(|value| {
+            *code = value["code"].as_str().map(str::to_owned);
             value
                 .get("error")
                 .and_then(Value::as_str)
@@ -484,7 +512,34 @@ mod tests {
     }
 
     #[test]
-    fn the_nudge_opt_out_survives_a_new_setup() {
+    fn only_a_request_that_never_left_the_machine_is_reported_unsent() {
+        let unsent = |url: &str| {
+            let client =
+                Client::with_timeout(Config::new(url, TOKEN).unwrap(), Duration::from_secs(10));
+            client.post_with_code("/x", &json!({})).2
+        };
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let refused = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        assert!(unsent(&refused), "connection refused");
+        // RFC 6761: .invalid never resolves.
+        assert!(unsent("https://cairn.invalid"), "no such host");
+        // The server read the request and hung up, or answered: it may have acted.
+        assert!(!unsent(&serve_once(String::new()).0), "hung up");
+        let failed = "HTTP/1.1 500 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        assert!(!unsent(&serve_once(failed.to_owned()).0), "server error");
+        for (message, expected) in [
+            ("invalid peer certificate: Expired", true),
+            ("received fatal alert: BadRecordMac", false),
+        ] {
+            let error = std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+            dial::reset();
+            assert_eq!(dial::unsent(&ureq::Error::Io(error)), expected, "{message}");
+        }
+    }
+
+    #[test]
+    fn the_nudge_opt_out_is_read_from_the_file() {
         let path = temp_dir("nudge").join("cairn").join("config.json");
         let new = || Config::new("https://cairn.example.test", TOKEN).unwrap();
         new().save(&path).unwrap();
@@ -494,10 +549,6 @@ mod tests {
             format!(r#"{{"url":"https://cairn.example.test","token":"{TOKEN}","nudge":false}}"#),
         )
         .unwrap();
-        assert!(!Config::load_from(&path).unwrap().nudge);
-        // Setup builds a fresh config, then keeps the choice already in the file.
-        let again = new().keeping_nudge_of(&path);
-        again.save(&path).unwrap();
         assert!(!Config::load_from(&path).unwrap().nudge);
         assert!(new().nudge && Config::load_from(&temp_dir("nudge-none").join("x")).is_err());
     }
