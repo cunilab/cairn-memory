@@ -9,7 +9,7 @@ description: "Back up data, upgrade matching services and clients, then verify t
 
 Safely upgrade the Cairn server, console, and client devices across release versions without data loss.
 
-1. **Review release notes**: Read the [release notes](releases/index.md) for all intermediate versions, including [0.1.21](releases/0.1.21.md). Upgrading from the legacy 0.1.5 store requires a fresh database ([0.1.6 breaking changes](releases/0.1.6.md#breaking-changes)).
+1. **Review release notes**: Read the [release notes](releases/index.md) for all intermediate versions, including [0.1.22](releases/0.1.22.md). Upgrading from the legacy 0.1.5 store requires a fresh database ([0.1.6 breaking changes](releases/0.1.6.md#breaking-changes)).
 2. **Back up database**: Run a [PostgreSQL backup](../technical/backups.md) before updating. Migrations run automatically on server startup and are not reversed.
 3. **Upgrade the server, then the web console**: Upgrade the server first so it can run migrations. Then upgrade `cairn-web` to the same release. Restart containers and verify health endpoints.
 4. **Update client devices** after the server and the web console: Preview updates with `cairn update --check`, then run `cairn update` on each machine.
@@ -32,6 +32,8 @@ Safely upgrade the Cairn server, console, and client devices across release vers
 ## Upgrading to 0.1.22
 
 Upgrade the server first, then the web console, then each device. 0.1.22 runs migrations 0041 to 0044, which only add to the database. Clients 0.1.19 to 0.1.21 keep working with the 0.1.22 server. New-rule updates that count a rule only after the hook has printed it need both the client and the server on 0.1.22.
+
+0.1.22 writes the same agent configuration as 0.1.21, so no hook needs to be trusted again and no agent needs a restart for it. Coming from 0.1.20 or older, open Codex once and trust the changed Cairn hook.
 
 **Waiting work.** The upgrade deletes nothing that waits on a device. After `cairn update`, the new client takes over what the older release queued and sends it:
 
