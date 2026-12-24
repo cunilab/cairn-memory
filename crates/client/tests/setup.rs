@@ -1989,3 +1989,98 @@ fn setup_and_doctor_explain_how_to_check_a_dedicated_worker_launcher() {
     }
     assert_eq!(home.snapshot("."), installed);
 }
+
+/// Claude Code's settings as a Windows setup writes them: the program in `command`, the rest of
+/// each Cairn command in `args`.
+fn in_exec_form(settings: &Value) -> String {
+    let mut settings = settings.clone();
+    for groups in settings["hooks"].as_object_mut().unwrap().values_mut() {
+        for group in groups.as_array_mut().unwrap() {
+            for handler in group["hooks"].as_array_mut().unwrap() {
+                let line = handler["command"].as_str().unwrap().to_owned();
+                if !line.contains(" --cairn-managed") {
+                    continue;
+                }
+                let mut words = line.split(' ');
+                handler["command"] = json!(words.next().unwrap());
+                handler["args"] = json!(words.collect::<Vec<_>>());
+            }
+        }
+    }
+    settings.to_string()
+}
+
+#[test]
+fn claude_handlers_in_exec_form_are_replaced_repaired_and_removed() {
+    let home = Home::new("claude-exec-form", false);
+    home.ok("claude", false);
+    let path = ".claude/settings.json";
+    let installed = home.json(path);
+
+    home.write(path, &in_exec_form(&installed));
+    home.ok("claude", false);
+    assert_eq!(home.json(path), installed, "replaced, not doubled");
+
+    // doctor's repair of an old save matcher keeps the form it finds.
+    let mut old = installed.clone();
+    old["hooks"]["PreToolUse"][0]["matcher"] = json!("Bash|Write|Edit|MultiEdit|NotebookEdit");
+    home.write(path, &in_exec_form(&old));
+    assert!(home.doctor().output().unwrap().status.code().is_some());
+    assert_eq!(
+        home.json(path),
+        serde_json::from_str::<Value>(&in_exec_form(&installed)).unwrap()
+    );
+
+    home.ok("claude", true);
+    assert!(
+        !fs::read_to_string(home.dir.join(path))
+            .unwrap()
+            .contains("--cairn-managed")
+    );
+}
+
+#[test]
+fn claude_native_memory_opt_out_is_kept_from_exec_form_handlers() {
+    let home = Home::new("claude-exec-keep", false);
+    let mut first = home.command("claude", false);
+    first
+        .env("CLAUDE_CONFIG_DIR", home.dir.join(".claude"))
+        .arg("--keep-native-memory");
+    assert!(with_stdin(&mut first, SECRET).status.success());
+    let path = ".claude/settings.json";
+    let installed = home.json(path);
+
+    home.write(path, &in_exec_form(&installed));
+    // `cairn update` runs this; unlike a plain setup it keeps the choice it finds.
+    let mut refresh = command(&home.dir.join(".config"));
+    refresh
+        .env("HOME", &home.dir)
+        .env("USERPROFILE", &home.dir)
+        .env("PATH", &home.path)
+        .env("CLAUDE_CONFIG_DIR", home.dir.join(".claude"))
+        .args(["update", "--refresh"]);
+    assert!(refresh.output().unwrap().status.success());
+    assert_eq!(home.json(path), installed);
+}
+
+/// Claude Code before 2.1.139 and Grok Build ignore `args` and start the program bare, with the
+/// event on stdin. Usage exits 2, which both read as "block this".
+#[test]
+fn a_bare_start_by_a_hook_says_nothing_and_blocks_nothing() {
+    let dir = temp_dir("bare-start");
+    let mut hook = command(&dir.join(".config"));
+    hook.env("CLAUDE_PROJECT_DIR", &dir);
+    let output = with_stdin(&mut hook, r#"{"hook_event_name":"PreToolUse"}"#);
+    assert_eq!(
+        (output.status.code(), output.stdout, output.stderr),
+        (Some(0), Vec::new(), Vec::new())
+    );
+
+    // Outside a hook a piped bare start still answers with the usage, except on Windows, where
+    // only hooks of a host that drops `args` are told apart this way.
+    let mut bare = command(&dir.join(".config"));
+    bare.env_remove("CLAUDE_PROJECT_DIR");
+    let code = with_stdin(&mut bare, "").status.code();
+    assert_eq!(code, Some(if cfg!(windows) { 0 } else { 2 }));
+    fs::remove_dir_all(dir).unwrap();
+}

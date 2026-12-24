@@ -172,11 +172,13 @@ jobs:
           # Checks collect here and end the job red, so that one run shows all of them.
           $failures = [Collections.Generic.List[string]]::new()
           # Runs one hook command as its host does. Codex 0.180.0 uses its PowerShell, or else cmd.exe
-          # (codex-rs/hooks/src/engine/command_runner.rs); Claude Code uses Git Bash
-          # (code.claude.com/docs/en/hooks, "Shell form").
+          # (codex-rs/hooks/src/engine/command_runner.rs). Claude Code starts an exec-form handler's
+          # program with its arguments and no shell, and runs a shell-form one in Git Bash
+          # (code.claude.com/docs/en/hooks, "Exec form and shell form").
           function Hook($shell, $line, $payload) {
-            $info = [Diagnostics.ProcessStartInfo]::new($shell)
-            if ($shell -eq "cmd.exe") { $info.Arguments = "/C `"$line`"" }
+            $info = [Diagnostics.ProcessStartInfo]::new($(if ($shell -eq "exec") { $line.command } else { $shell }))
+            if ($shell -eq "exec") { foreach ($argument in $line.args) { $info.ArgumentList.Add($argument) } }
+            elseif ($shell -eq "cmd.exe") { $info.Arguments = "/C `"$line`"" }
             elseif ($shell -eq $bash) { foreach ($argument in "-c", $line) { $info.ArgumentList.Add($argument) } }
             else {
               $script = "$line`nif (`$?) { exit 0 }`nif (`$LASTEXITCODE) { exit `$LASTEXITCODE }`nexit 1"
@@ -206,23 +208,26 @@ jobs:
           # its letters have to arrive on stdin and come back on stdout unchanged: once in ASCII,
           # once with a letter outside it.
           function ProveHooks($shell, $file = "$codex\hooks.json", $field = "commandWindows") {
+            # Without a field the whole handler is what runs.
+            function Line($handler) { if ($field) { $handler.$field } else { $handler } }
             $hooks = (Get-Content -Raw $file | ConvertFrom-Json).hooks
             $session = @{ session_id = "$([guid]::NewGuid())"; cwd = $work }
             $wrong = @()
             $env:CAIRN_SESSION_ORIGIN = "automation"
-            $out = Hook $shell $hooks.PreToolUse[0].hooks[0].$field ($session + @{ hook_event_name = "PreToolUse"; tool_name = "Bash"; tool_input = @{ command = "cairn save x" } })
+            $out = Hook $shell (Line $hooks.PreToolUse[0].hooks[0]) ($session + @{ hook_event_name = "PreToolUse"; tool_name = "Bash"; tool_input = @{ command = "cairn save x" } })
             Remove-Item Env:CAIRN_SESSION_ORIGIN
             if ($out -notmatch '"permissionDecision":"deny"') { Explain; $wrong += "PreToolUse printed: $out" }
             foreach ($word in "cafe", "caf$([char]0xE9)") {
               $session.session_id = "$([guid]::NewGuid())"
               foreach ($prompt in "list the files", "no, keep the $word name") {
-                $null = Hook $shell $hooks.UserPromptSubmit[0].hooks[0].$field ($session + @{ hook_event_name = "UserPromptSubmit"; prompt = $prompt })
+                $null = Hook $shell (Line $hooks.UserPromptSubmit[0].hooks[0]) ($session + @{ hook_event_name = "UserPromptSubmit"; prompt = $prompt })
               }
-              $out = Hook $shell $hooks.Stop[0].hooks[0].$field ($session + @{ hook_event_name = "Stop" })
+              $out = Hook $shell (Line $hooks.Stop[0].hooks[0]) ($session + @{ hook_event_name = "Stop" })
               if ($out -notmatch "no, keep the $word name") { Explain; $wrong += "Stop with $word printed: $out" }
             }
             if ($wrong) { throw "$shell : $($wrong -join '; ')" }
-            "$shell ran $($hooks.Stop[0].hooks[0].$field)"
+            $stop = $hooks.Stop[0].hooks[0]
+            "$shell ran $(if ($field) { $stop.$field } else { "$($stop.command) $($stop.args)" })"
           }
           function Prove($shell, $file = "$codex\hooks.json", $field = "commandWindows") {
             try { ProveHooks $shell $file $field } catch { Write-Host "FAILED: $_"; $failures.Add("$_") }
@@ -255,7 +260,42 @@ jobs:
 
             # The program's path has no shell characters here, so cmd.exe runs the command too.
             foreach ($shell in "powershell.exe", "pwsh", "cmd.exe") { Prove $shell }
+            # Claude Code: the program and its arguments, with no shell. The config path has a space.
+            Expect "$claude\settings.json" '"args"'
+            Prove exec "$claude\settings.json" $null
+
+            # A host that drops `args` starts the program alone, with the event on stdin: an older
+            # Claude Code, and Grok Build reading these settings. It must neither block nor print.
+            $program = (Get-Content -Raw "$claude\settings.json" | ConvertFrom-Json).hooks.PreToolUse[0].hooks[0].command
+            $bare = @{ session_id = "bare"; cwd = $work; hook_event_name = "PreToolUse" }
+            foreach ($shell in "exec", "cmd.exe", "powershell.exe", "pwsh") {
+              $line = if ($shell -eq "exec") { @{ command = $program; args = @() } } else { $program }
+              $out = Hook $shell $line $bare
+              if ($out -or $script:stderr) { throw "a bare start under $shell printed: $out $script:stderr" }
+            }
+            # Git Bash eats the backslashes and starts nothing; any failure but exit 2 lets the call go.
+            try { $null = Hook $bash $program $bare }
+            catch { if ("$_" -match "exited 2 ") { throw }; "a bare path in Git Bash: $_" }
+
+            # An older Claude Code keeps the shell form, and a new one replaces it.
+            $stub = "$dir\old claude"
+            New-Item -ItemType Directory -Force $stub | Out-Null
+            $path = $env:PATH
+            function SetupWithClaude($version) {
+              Set-Content "$stub\claude.cmd" "@echo $version (Claude Code)"
+              $env:PATH = "$stub;$path"
+              try { (Cairn setup --agent claude) -join "`n" } finally { $env:PATH = $path }
+            }
+            $out = SetupWithClaude "2.1.100"
+            $out
+            if ($out -notmatch "older than 2.1.139") { throw "setup did not say why it kept the shell form" }
+            Refuse "$claude\settings.json" '"args"'
             Prove $bash "$claude\settings.json" "command"
+            SetupWithClaude "2.1.139"
+            $hooks = (Get-Content -Raw "$claude\settings.json" | ConvertFrom-Json).hooks
+            foreach ($entry in $hooks.PSObject.Properties) {
+              if (@($entry.Value).Count -ne 1 -or -not $entry.Value[0].hooks[0].args) { throw "$($entry.Name) was not replaced" }
+            }
 
             $before = Hashes
             Cairn setup codex
@@ -283,6 +323,9 @@ jobs:
             & "$copy\cairn.exe" setup codex
             if ($LASTEXITCODE) { throw "setup from a path with a space failed" }
             foreach ($shell in "powershell.exe", "pwsh") { Prove $shell }
+            & "$copy\cairn.exe" setup --agent claude
+            if ($LASTEXITCODE) { throw "Claude setup from a path with a space failed" }
+            Prove exec "$claude\settings.json" $null
 
             Cairn setup codex --remove
             Cairn setup opencode --remove

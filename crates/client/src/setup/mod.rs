@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, io};
 
@@ -51,6 +51,8 @@ pub(crate) struct Ctx<'a> {
     home: PathBuf,
     keep_native_memory: bool,
     gateway: bool,
+    /// Claude Code's hooks as a program with `args`, started without a shell: Windows only.
+    exec_form: bool,
 }
 
 impl Ctx<'_> {
@@ -74,10 +76,10 @@ impl Ctx<'_> {
         env
     }
 
-    /// `<exe> hook <Event> --agent <a> --config <cfg> --cairn-managed`, shell quoted.
-    fn hook_command(&self, event: &str) -> String {
+    /// `<exe> hook <Event> --agent <a> --config <cfg> --cairn-managed`, one word each.
+    fn hook_words(&self, event: &str) -> Vec<String> {
         let config = self.config.to_string_lossy();
-        let mut command = [
+        let mut words = [
             self.exe,
             "hook",
             event,
@@ -87,18 +89,31 @@ impl Ctx<'_> {
             &config,
             MANAGED_FLAG,
         ]
-        .map(quote)
-        .join(" ");
+        .map(str::to_owned)
+        .to_vec();
         // Remember the opt-out on an owned handler so refresh can preserve it.
         if self.keep_native_memory && matches!(event, "SessionStart" | "PreToolUse") {
-            command.push(' ');
-            command.push_str(KEEP_NATIVE_MEMORY);
+            words.push(KEEP_NATIVE_MEMORY.to_owned());
         }
-        command
+        words
+    }
+
+    /// The words as one shell line.
+    fn hook_command(&self, event: &str) -> String {
+        self.hook_words(event)
+            .iter()
+            .map(|word| quote(word))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// One command handler of a hooks.json.
     fn hook_handler(&self, event: &str, timeout: u32) -> Value {
+        if self.exec_form {
+            let mut words = self.hook_words(event);
+            let program = words.remove(0);
+            return json!({"type": "command", "command": program, "args": words, "timeout": timeout});
+        }
         let mut handler =
             json!({"type": "command", "command": self.hook_command(event), "timeout": timeout});
         if cfg!(windows) && self.agent == "codex" {
@@ -218,6 +233,16 @@ pub(crate) fn mcp_text(path: &Path, entry: &Value, remove: bool) -> R<String> {
     })
 }
 
+/// What a hook handler runs, as one line: `command` and, in Claude Code's exec form, its `args`.
+pub(crate) fn command_line(handler: &Value) -> String {
+    let args = handler["args"].as_array().into_iter().flatten();
+    std::iter::once(&handler["command"])
+        .chain(args)
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The 0.1.5 hook entries ran `<config dir>/hook/run-hook`, a wrapper with no
 /// `--cairn-managed` flag that execs the deleted Python script.
 fn legacy_run_hook(handler: &Value) -> bool {
@@ -232,13 +257,8 @@ fn legacy_run_hook(handler: &Value) -> bool {
 /// `run-hook` path its 0.1.5 wrapper's, so a re-setup replaces them. Only the touched groups
 /// change in the file.
 pub(crate) fn hooks_text(path: &Path, ctx: &Ctx, events: &[(&str, u32)]) -> R<String> {
-    let ours = |handler: &Value| {
-        legacy_run_hook(handler)
-            || handler
-                .get("command")
-                .map_or(String::new(), Value::to_string)
-                .contains(MANAGED_FLAG)
-    };
+    let ours =
+        |handler: &Value| legacy_run_hook(handler) || command_line(handler).contains(MANAGED_FLAG);
     let wanted = |event: &str| match (ctx.remove, events.iter().find(|e| e.0 == event)) {
         (false, Some((_, timeout))) if event == "PreToolUse" => Some(pre_tool_hook(ctx, *timeout)),
         (false, Some((_, timeout))) => {
@@ -680,6 +700,53 @@ pub(crate) fn require_cli(agent: &str) -> R<PathBuf> {
         .ok_or_else(|| format!("the installed {agent} CLI is required for agent setup/removal"))
 }
 
+/// Claude Code before this drops a hook's `args` and would start the program with none.
+const EXEC_FORM_SINCE: [u32; 3] = [2, 1, 139];
+
+/// The version of "2.1.358 (Claude Code)".
+fn parse_version(output: &str) -> Option<[u32; 3]> {
+    let mut parts = output.split_whitespace().next()?.split('.').map(str::parse);
+    Some([
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    ])
+}
+
+/// The version of the `claude` on `PATH`, if there is one and it says.
+fn claude_version(home: &Path) -> Option<[u32; 3]> {
+    let mut command = Command::new(which("claude")?);
+    command.arg("--version").current_dir(home);
+    let (status, output) = output_within(&mut command)?;
+    status.success().then(|| parse_version(&output))?
+}
+
+/// Runs `command` for at most 20 s; its status and stdout.
+fn output_within(command: &mut Command) -> Option<(ExitStatus, String)> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || io::read_to_string(stdout));
+    let deadline = Instant::now() + NATIVE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let output = reader.join().ok().and_then(Result::ok).unwrap_or_default();
+    Some((status, output))
+}
+
 /// Runs `<agent> mcp <args>` for at most 20 s and returns its stdout.
 pub(crate) fn native(agent: &str, args: &[String], home: &Path) -> R<String> {
     let exe = require_cli(agent)?;
@@ -690,31 +757,10 @@ pub(crate) fn native(agent: &str, args: &[String], home: &Path) -> R<String> {
         create_private_dir(&folder)
             .map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
     }
-    let fail = || format!("{agent} MCP command could not complete");
-    let mut child = Command::new(exe)
-        .arg("mcp")
-        .args(args)
-        .current_dir(home)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| fail())?;
-    let stdout = child.stdout.take().ok_or_else(fail)?;
-    let reader = std::thread::spawn(move || io::read_to_string(stdout));
-    let deadline = Instant::now() + NATIVE_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(fail());
-            }
-        }
-    };
-    let output = reader.join().ok().and_then(Result::ok).unwrap_or_default();
+    let mut command = Command::new(exe);
+    command.arg("mcp").args(args).current_dir(home);
+    let (status, output) = output_within(&mut command)
+        .ok_or_else(|| format!("{agent} MCP command could not complete"))?;
     if status.success() {
         Ok(output)
     } else {
@@ -855,12 +901,19 @@ fn configure_with(
     {
         eprintln!("cairn: warning: cannot record existing hook paths: {error}");
     }
+    // An older Claude Code keeps the shell form; one that does not say gets the exec form.
+    let exec_form = cfg!(windows) && agent == "claude";
+    let older = (exec_form && !remove)
+        .then(|| claude_version(&home))
+        .flatten()
+        .filter(|version| *version < EXEC_FORM_SINCE);
     let ctx = Ctx {
         agent,
         remove,
         exe,
         config: &config,
         gateway,
+        exec_form: exec_form && older.is_none(),
         keep_native_memory: keep_native_memory.unwrap_or_else(|| {
             agent == "claude"
                 && claude::keeps_native_memory(
@@ -869,7 +922,14 @@ fn configure_with(
         }),
         home,
     };
-    apply(&ctx).map_err(|e| Error::Config(format!("Cairn agent setup failed: {e}")))
+    let mut done =
+        apply(&ctx).map_err(|e| Error::Config(format!("Cairn agent setup failed: {e}")))?;
+    if let Some([major, minor, patch]) = older {
+        done.push_str(&format!(
+            "\ncairn: warning: Claude Code {major}.{minor}.{patch} is older than 2.1.139, so its hooks still need Git Bash; update Claude Code and run `cairn setup --agent claude` again."
+        ));
+    }
+    Ok(done)
 }
 
 /// Installs or removes one agent's integration for this executable and the selected config.

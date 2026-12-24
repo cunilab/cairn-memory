@@ -1,8 +1,8 @@
 //! Claude Code: hooks and MCP permissions, the MCP entry and the global `CLAUDE.md` block.
 
 use super::{
-    Ctx, KEEP_NATIVE_MEMORY, MANAGED_FLAG, Plan, R, edit_json, hooks_text, instruction_file, jsonc,
-    mcp_text, pre_tool_hook, read, write_private,
+    Ctx, KEEP_NATIVE_MEMORY, MANAGED_FLAG, Plan, R, command_line, edit_json, hooks_text,
+    instruction_file, jsonc, mcp_text, pre_tool_hook, read, write_private,
 };
 use crate::claude_memory;
 use serde_json::{Value, json};
@@ -24,11 +24,7 @@ pub(crate) fn has_question_hook(text: &str) -> bool {
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .any(|handler| {
-                            handler["command"]
-                                .as_str()
-                                .is_some_and(|command| command.contains(MANAGED_FLAG))
-                        })
+                        .any(|handler| command_line(handler).contains(MANAGED_FLAG))
             })
     })
 }
@@ -81,8 +77,25 @@ pub(crate) fn keeps_native_memory(settings: &Path) -> bool {
         .flatten()
         .filter_map(|group| group["hooks"].as_array())
         .flatten()
-        .filter_map(|handler| handler["command"].as_str())
-        .any(|command| command.ends_with(&format!(" {MANAGED_FLAG} {KEEP_NATIVE_MEMORY}")))
+        .any(|handler| {
+            command_line(handler).ends_with(&format!(" {MANAGED_FLAG} {KEEP_NATIVE_MEMORY}"))
+        })
+}
+
+/// Whether an installed Cairn handler is in exec form, so that a repair writes the same.
+fn uses_exec_form(settings: &Path) -> bool {
+    let Ok(root) = read(settings).and_then(|text| jsonc::read(&text)) else {
+        return false;
+    };
+    root.value["hooks"]
+        .as_object()
+        .into_iter()
+        .flat_map(|events| events.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|group| group["hooks"].as_array())
+        .flatten()
+        .any(|handler| handler["args"].is_array() && command_line(handler).contains(MANAGED_FLAG))
 }
 
 /// Repairs older managed installs without rewriting other hook settings or MCP registrations.
@@ -98,6 +111,7 @@ pub(crate) fn repair_save_matcher(settings: &Path, home: &Path, config: &Path) -
             home: home.to_path_buf(),
             keep_native_memory: keeps_native_memory(settings),
             gateway: false,
+            exec_form: uses_exec_form(settings),
         };
         let timeout = EVENTS
             .iter()
@@ -113,11 +127,7 @@ pub(crate) fn repair_save_matcher(settings: &Path, home: &Path, config: &Path) -
             .get("hooks")
             .and_then(|hooks| hooks["PreToolUse"].as_array())
             .map_or(&[][..], Vec::as_slice);
-        let managed = |handler: &&Value| {
-            handler["command"]
-                .as_str()
-                .is_some_and(|command| command.contains(MANAGED_FLAG))
-        };
+        let managed = |handler: &&Value| command_line(handler).contains(MANAGED_FLAG);
         let mut older = None;
         for (index, group) in groups.iter().enumerate() {
             let Some(handlers) = group["hooks"].as_array() else {

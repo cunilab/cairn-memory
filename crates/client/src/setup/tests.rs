@@ -1,4 +1,8 @@
-use super::{find_program, plain_path, windows_command};
+use super::{
+    Ctx, EXEC_FORM_SINCE, claude, find_program, hooks_text, parse_version, plain_path,
+    windows_command,
+};
+use serde_json::{Value, json};
 use std::fs;
 
 #[test]
@@ -59,4 +63,71 @@ fn a_verbatim_windows_drive_path_is_written_plain() {
     for path in [r"\\?\UNC\server\share\cairn.exe", "/usr/local/bin/cairn"] {
         assert_eq!(plain_path(path), path);
     }
+}
+
+#[test]
+fn claude_hooks_in_exec_form_are_written_one_word_an_argument() {
+    let dir = std::env::temp_dir().join(format!("cairn-agent-exec-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let settings = dir.join("settings.json");
+    let user = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"user-hook"}]}]}}"#;
+    fs::write(&settings, user).unwrap();
+    let config = dir.join("config dir/config.json");
+    let exe = r"C:\Program Files\cairn.exe";
+    let write = |exec_form, remove| -> Value {
+        let ctx = Ctx {
+            agent: "claude",
+            remove,
+            exe,
+            config: &config,
+            home: dir.clone(),
+            keep_native_memory: true,
+            gateway: false,
+            exec_form,
+        };
+        let text = hooks_text(&settings, &ctx, &claude::EVENTS).unwrap();
+        fs::write(&settings, &text).unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+
+    let shell = write(false, false);
+    let exec = write(true, false);
+    assert_eq!(
+        exec["hooks"]["PreToolUse"][0]["hooks"],
+        json!([{
+            "type": "command",
+            "command": exe,
+            "args": [
+                "hook", "PreToolUse", "--agent", "claude", "--config",
+                config.to_string_lossy(), "--cairn-managed", "--keep-native-memory"
+            ],
+            "timeout": 3,
+        }])
+    );
+    // Each event keeps one Cairn handler: the shell form is replaced, the user's hook stays.
+    for (event, _) in claude::EVENTS {
+        let groups = exec["hooks"][event].as_array().unwrap();
+        assert_eq!(groups.len(), 1 + usize::from(event == "Stop"), "{event}");
+    }
+    assert!(claude::keeps_native_memory(&settings));
+    assert!(claude::has_question_hook(
+        &fs::read_to_string(&settings).unwrap()
+    ));
+    assert_eq!(write(true, false), exec);
+    assert_eq!(write(false, false), shell);
+    write(true, false);
+    assert_eq!(
+        write(true, true),
+        serde_json::from_str::<Value>(user).unwrap()
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_claude_code_version_is_read_from_its_first_word() {
+    assert_eq!(parse_version("2.1.358 (Claude Code)\n"), Some([2, 1, 358]));
+    assert_eq!(parse_version("claude: not found"), None);
+    assert_eq!(parse_version(""), None);
+    assert!([2, 1, 138] < EXEC_FORM_SINCE);
+    assert!([3, 0, 0] > EXEC_FORM_SINCE);
 }

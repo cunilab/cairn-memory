@@ -46,7 +46,17 @@ fn hook_paths(value: &Value, paths: &mut Vec<PathBuf>) -> usize {
         Value::Array(values) => values.iter().map(|value| hook_paths(value, paths)).sum(),
         Value::Object(fields) => {
             let mut unread = 0;
-            if let Some(command) = fields.get("command").and_then(Value::as_str)
+            let command = fields.get("command").and_then(Value::as_str);
+            let exec_form = fields
+                .get("args")
+                .and_then(Value::as_array)
+                .is_some_and(|args| args.iter().any(|arg| arg == "--cairn-managed"));
+            if let Some(command) = command
+                && exec_form
+            {
+                // Claude Code's exec form: `command` is the program itself.
+                paths.push(PathBuf::from(command));
+            } else if let Some(command) = command
                 && command.contains(" --cairn-managed")
             {
                 match command.split_once(" hook ") {
@@ -126,7 +136,7 @@ fn launcher_paths(host: &str, file: &Path) -> io::Result<Vec<PathBuf>> {
             }
         }
         _ => {
-            if content.contains(" --cairn-managed") {
+            if content.contains("--cairn-managed") {
                 let value: Value = serde_json::from_str(&content).map_err(io::Error::other)?;
                 if hook_paths(&value, &mut paths) > 0 {
                     return Err(invalid());
@@ -770,4 +780,25 @@ fn hold_session(spool: &Spool, session: &str, reason: &str) -> io::Result<()> {
     let holds = spool.dir.join("holds");
     create_tree(&holds)?;
     replace(&holds.join(sha256_hex(&[session])), &reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exec_form_handler_names_its_launcher() {
+        let file = std::env::temp_dir().join(cairn_core::id::new_id("launcher-test"));
+        let handler = json!({"type": "command", "command": "/opt/cairn dir/cairn",
+            "args": ["hook", "Stop", "--agent", "claude", "--config", "/c.json", "--cairn-managed"]});
+        // The user's own exec-form hook is not one of Cairn's launchers.
+        let other = json!({"type": "command", "command": "/opt/other", "args": ["hook"]});
+        let settings = json!({"hooks": {"Stop": [{"hooks": [handler, other]}]}});
+        fs::write(&file, settings.to_string()).unwrap();
+        assert_eq!(
+            launcher_paths("claude", &file).unwrap(),
+            [PathBuf::from("/opt/cairn dir/cairn")]
+        );
+        fs::remove_file(file).unwrap();
+    }
 }

@@ -92,8 +92,20 @@ fn check_arguments(args: &[String]) -> Result<Option<String>, Error> {
     Ok(None)
 }
 
+/// Claude Code before 2.1.139 and Grok Build drop the `args` of Claude's exec-form hooks and
+/// start this program bare. Usage exits 2, which both read as "block this". Only Windows gets
+/// that form, so every piped bare start there is quiet, whatever the host calls its variables.
+fn started_bare_by_a_hook(args: &[String]) -> bool {
+    args.is_empty()
+        && !io::stdin().is_terminal()
+        && (cfg!(windows) || env::var_os("CLAUDE_PROJECT_DIR").is_some())
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if started_bare_by_a_hook(&args) {
+        return;
+    }
     match check_arguments(&args) {
         Ok(Some(page)) => {
             println!("{page}");
