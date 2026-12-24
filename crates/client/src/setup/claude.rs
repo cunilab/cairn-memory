@@ -89,10 +89,11 @@ pub(crate) fn keeps_native_memory(settings: &Path) -> bool {
 pub(crate) fn repair_save_matcher(settings: &Path, home: &Path, config: &Path) -> R<bool> {
     let restore = |text: &str, path: &[&str]| {
         let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let exe = exe.to_string_lossy();
         let ctx = Ctx {
             agent: "claude",
             remove: false,
-            exe: &exe.to_string_lossy(),
+            exe: super::plain_path(&exe),
             config,
             home: home.to_path_buf(),
             keep_native_memory: keeps_native_memory(settings),

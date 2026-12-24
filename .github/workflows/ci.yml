@@ -261,8 +261,14 @@ jobs:
             Cairn setup hermes
             Cairn setup --agent claude
             if (Compare-Object $before (Hashes)) { throw "a second setup changed a file" }
-            # What `cairn update` runs afterwards, with its own path.
-            Cairn update --refresh
+            # What `cairn update` runs afterwards. It takes its own path in the \\?\ form, which Git
+            # Bash cannot run, so no file may hold that form. Each agent must have been rewritten,
+            # or the check would prove nothing for it.
+            $refreshed = (Cairn update --refresh) -join "`n"
+            $refreshed
+            foreach ($agent in "claude", "codex", "opencode", "hermes") {
+              if ($refreshed -notmatch "Cairn $agent integration installed") { throw "update --refresh did not rewrite $agent" }
+            }
             foreach ($file in Written) { Refuse $file.FullName '\\\?\\' }
             if (Compare-Object $before (Hashes)) { throw "update --refresh changed a file" }
 
@@ -288,20 +294,6 @@ jobs:
             Refuse "$hermes\config.yaml" 'cairn-memory'
             if (Test-Path "$hermes\plugins\cairn-memory\__init__.py") { throw "the Hermes plugin is still there" }
           } catch { Write-Host "FAILED: $_"; $failures.Add("$_") }
-
-          # To learn once, then remove: what the released 0.1.22 wrote on `cairn update`, whether Git
-          # Bash runs it, and whether 0.1.22's own setup repairs it. It never fails the job.
-          try {
-            New-Item -ItemType Directory -Force "$dir\old" | Out-Null
-            Invoke-WebRequest "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/v0.1.22/cairn-x86_64-pc-windows-msvc.exe" -OutFile "$dir\old\cairn.exe"
-            foreach ($command in "setup --agent claude", "update --refresh", "setup --agent claude") {
-              & "$dir\old\cairn.exe" $command.Split()
-              $written = (Get-Content -Raw "$claude\settings.json" | ConvertFrom-Json).hooks.PreToolUse[0].hooks[0].command
-              "LEARN 0.1.22 $command wrote: $written"
-              try { ProveHooks $bash "$claude\settings.json" "command"; "LEARN Git Bash runs it" }
-              catch { "LEARN Git Bash FAILS on it: $_" }
-            }
-          } catch { "LEARN could not run: $_" }
 
           if ($failures.Count) { $failures | ForEach-Object { "FAILED: $_" }; exit 1 }
           exit 0
