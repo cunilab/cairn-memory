@@ -16,8 +16,10 @@ regex.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
-toml_edit = "0.24"
-ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "json"] }
+toml_edit = "0.25"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# ureq's own "rustls" feature picks aws-lc-rs; Cairn keeps ring (see tls() in lib.rs).
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier", "json"] }
 yaml_serde = "0.10"
 
 [dev-dependencies]

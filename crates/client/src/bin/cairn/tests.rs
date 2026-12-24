@@ -1,4 +1,4 @@
-use super::{TokenInput, token_input};
+use super::{TokenInput, started_bare_by_a_hook, token_input};
 
 #[test]
 fn token_input_falls_back_when_the_terminal_cannot_hide() {
@@ -25,4 +25,13 @@ fn cli_usage_lists_only_kept_commands() {
     ] {
         assert!(super::USAGE.contains(&format!("cairn {kept}")), "{kept}");
     }
+}
+
+#[test]
+fn only_a_piped_bare_start_on_windows_is_taken_for_a_hook() {
+    assert!(started_bare_by_a_hook(&[], false, true));
+    // A terminal keeps the usage text, and macOS and Linux never get the args form.
+    assert!(!started_bare_by_a_hook(&[], true, true));
+    assert!(!started_bare_by_a_hook(&[], false, false));
+    assert!(!started_bare_by_a_hook(&["doctor".into()], false, true));
 }

@@ -3,7 +3,7 @@
 
 use super::{fault, read, replace, sync_dir};
 use crate::create_private_dir;
-use cairn_core::id::{new_id, sha256_hex};
+use cairn_core::id::{hex, new_id, sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -118,7 +118,7 @@ fn encode(record: &Record) -> io::Result<Vec<u8>> {
     let hash = Sha256::digest(&body);
     let mut bytes = Vec::with_capacity(HEADER + body.len() + 1);
     bytes.push(START);
-    write!(bytes, "{:016x}{hash:x}", body.len())?;
+    write!(bytes, "{:016x}{}", body.len(), hex(&hash))?;
     bytes.extend(body);
     bytes.push(END);
     Ok(bytes)
@@ -151,7 +151,7 @@ fn frame(bytes: &[u8], start: u64) -> io::Result<Option<Frame>> {
         return Err(invalid());
     }
     let body = &bytes[HEADER..end];
-    let digest = format!("{:x}", Sha256::digest(body));
+    let digest = hex(&Sha256::digest(body));
     if digest.as_bytes() != &header[16..] {
         return Err(invalid());
     }

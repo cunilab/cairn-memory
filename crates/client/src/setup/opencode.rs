@@ -1,13 +1,15 @@
 //! OpenCode: `AGENTS.md` block, the plugin that runs `cairn hook`, and the MCP entry through
 //! `opencode mcp add`. Removal edits `opencode.json[c]` by token span, keeping its comments.
 
-use super::{Ctx, Plan, R, add_args, instruction_file, jsonc, owned, read, require_cli};
+use super::{
+    Ctx, Plan, R, add_args, instruction_file, jsonc, owned, read, require_cli, starts_with_line,
+};
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
 
 /// Starts the plugin file, so only a file Cairn wrote is ever replaced or deleted.
-const MARKER: &str = "// cairn:continuity\n";
+const MARKER: &str = "// cairn:continuity";
 const PLUGIN: &str = include_str!("plugin.js");
 
 fn render(exe: &str, config: &str) -> String {
@@ -88,7 +90,7 @@ pub(super) fn plan(ctx: &Ctx) -> R<Plan> {
             files.retain(|f| f.0 != path);
             files.push((path.clone(), edited));
         }
-        let ours = |file: &PathBuf| read(file).is_ok_and(|text| text.starts_with(MARKER));
+        let ours = |file: &PathBuf| read(file).is_ok_and(|text| starts_with_line(&text, MARKER));
         let legacy = base.join("plugin/cairn.js");
         if legacy.is_file() && ours(&legacy) {
             let _ = fs::remove_file(&legacy);

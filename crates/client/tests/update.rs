@@ -141,7 +141,10 @@ fn update_points_the_installed_hook_commands_at_the_new_executable() {
     // setup output is distinguishable from the old one's.
     let name = "cairn-x86_64-unknown-linux-musl".to_owned();
     let binary = b"#!/bin/sh\ncase \"$*\" in\n--version) echo 'cairn 99.0.0' ;;\n'update --refresh') echo 'new setup ran' ;;\nesac\n".to_vec();
-    let sums = format!("{:x}  {name}\n", Sha256::digest(&binary));
+    let sums = format!(
+        "{}  {name}\n",
+        cairn_core::id::hex(&Sha256::digest(&binary))
+    );
     let base = serve(vec![
         (format!("/dl/{name}"), binary),
         ("/dl/SHA256SUMS".to_owned(), sums.into_bytes()),

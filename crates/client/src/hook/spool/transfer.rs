@@ -1,7 +1,9 @@
 use super::journal::{Admission, Journal, Kind, Record, lock};
 use super::{Spool, create_tree, fault, invalid, optional, read, replace, state_root, sync_dir};
 use crate::hook::outbox::LegacyQueue;
-use cairn_core::id::sha256_hex;
+use crate::setup::managed;
+use cairn_core::capture::redact_sensitive_content as redact;
+use cairn_core::id::{hex, sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -39,31 +41,77 @@ fn remember(spool: &Spool, launcher: &Launcher) -> io::Result<()> {
     Ok(())
 }
 
-/// Collects the launcher of every managed command; returns how many managed commands name none.
-/// A retired Python hook (`cairn_hook.py`) never ran this binary, so it has no launcher to record.
-fn hook_paths(value: &Value, paths: &mut Vec<PathBuf>) -> usize {
+/// The program of a managed command line, in each form setup writes: POSIX `'…'`, PowerShell
+/// `& '…'`, cmd.exe `@"…"`, or a path that needs no quotes.
+fn program_of(command: &str) -> Option<PathBuf> {
+    let program = if let Some(rest) = command.strip_prefix("& '") {
+        // PowerShell doubles the apostrophes, typographic ones too.
+        let mut chars = rest.split_once("' hook ")?.0.chars().peekable();
+        let mut program = String::new();
+        while let Some(c) = chars.next() {
+            if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+                chars.next_if_eq(&c);
+            }
+            program.push(c);
+        }
+        program
+    } else if let Some(rest) = command.trim_start_matches('@').strip_prefix('"') {
+        rest.split_once("\" hook ")?.0.to_owned()
+    } else if let Some(mut rest) = command.strip_prefix('\'') {
+        // A POSIX word: quoted runs, with each apostrophe written as `'"'"'` between two of them.
+        let mut program = String::new();
+        loop {
+            let (run, after) = rest.split_once('\'')?;
+            program.push_str(run);
+            let Some(more) = after.strip_prefix(r#""'"'"#) else {
+                after.strip_prefix(" hook ")?;
+                break program;
+            };
+            program.push('\'');
+            rest = more;
+        }
+    } else {
+        command.split_once(" hook ")?.0.to_owned()
+    };
+    Some(PathBuf::from(program))
+}
+
+/// Collects the launcher of every managed command, and in `unread` each command that does not name
+/// one by an absolute path: that one holds the cutover. The retired Python hook is exempt.
+fn hook_paths<'a>(value: &'a Value, paths: &mut Vec<PathBuf>, unread: &mut Vec<&'a str>) {
     match value {
-        Value::Array(values) => values.iter().map(|value| hook_paths(value, paths)).sum(),
+        Value::Array(values) => values
+            .iter()
+            .for_each(|value| hook_paths(value, paths, unread)),
         Value::Object(fields) => {
-            let mut unread = 0;
-            if let Some(command) = fields.get("command").and_then(Value::as_str)
-                && command.contains(" --cairn-managed")
-            {
-                match command.split_once(" hook ") {
-                    Some((exe, _)) => paths.push(PathBuf::from(
-                        exe.trim_matches('\'').replace(r#"'"'"'"#, "'"),
-                    )),
-                    None if command.contains("cairn_hook.py") => {}
-                    None => unread += 1,
+            let exec = fields.contains_key("args");
+            // Codex runs `commandWindows` on Windows and `command` elsewhere: each on its own.
+            for key in ["command", "commandWindows"] {
+                let Some(line) = fields.get(key).and_then(Value::as_str) else {
+                    continue;
+                };
+                // Claude Code's exec form: `command` is the program itself.
+                let exec_form = exec && key == "command";
+                if !(managed(value) && exec_form || !exec_form && line.contains(" --cairn-managed"))
+                {
+                    continue;
+                }
+                let program = if exec_form {
+                    Some(PathBuf::from(line))
+                } else {
+                    program_of(line)
+                };
+                match program.filter(|program| program.is_absolute()) {
+                    Some(program) => paths.push(program),
+                    None if line.contains("cairn_hook.py") => {}
+                    None => unread.push(line),
                 }
             }
-            unread
-                + fields
-                    .values()
-                    .map(|value| hook_paths(value, paths))
-                    .sum::<usize>()
+            fields
+                .values()
+                .for_each(|value| hook_paths(value, paths, unread));
         }
-        _ => 0,
+        _ => {}
     }
 }
 
@@ -126,10 +174,13 @@ fn launcher_paths(host: &str, file: &Path) -> io::Result<Vec<PathBuf>> {
             }
         }
         _ => {
-            if content.contains(" --cairn-managed") {
+            if content.contains("--cairn-managed") {
                 let value: Value = serde_json::from_str(&content).map_err(io::Error::other)?;
-                if hook_paths(&value, &mut paths) > 0 {
-                    return Err(invalid());
+                let mut unread = Vec::new();
+                hook_paths(&value, &mut paths, &mut unread);
+                if let Some(command) = unread.first() {
+                    let what = format!("cannot read the program of: {}", redact(command));
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, what));
                 }
             }
         }
@@ -564,7 +615,7 @@ pub(super) fn import(
                 continue;
             }
         };
-        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let digest = hex(&Sha256::digest(&bytes));
         let queue: LegacyQueue = match serde_json::from_slice(&bytes) {
             Ok(queue) => queue,
             Err(_) => {
@@ -695,7 +746,7 @@ pub(super) fn import(
     }
     fault("import-manifest");
     for (file, digest) in &originals {
-        let current = format!("{:x}", Sha256::digest(fs::read(file)?));
+        let current = hex(&Sha256::digest(fs::read(file)?));
         if current != *digest {
             return Ok((
                 false,
@@ -770,4 +821,104 @@ fn hold_session(spool: &Spool, session: &str, reason: &str) -> io::Result<()> {
     let holds = spool.dir.join("holds");
     create_tree(&holds)?;
     replace(&holds.join(sha256_hex(&[session])), &reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exec_form_handler_names_its_launcher() {
+        let file = std::env::temp_dir().join(cairn_core::id::new_id("launcher-test"));
+        let handler = json!({"type": "command", "command": "/opt/cairn dir/cairn",
+            "args": ["hook", "Stop", "--agent", "claude", "--config", "/c.json", "--cairn-managed"]});
+        // The user's own exec-form hook is not one of Cairn's launchers.
+        let other = json!({"type": "command", "command": "/opt/other", "args": ["hook"]});
+        let settings = json!({"hooks": {"Stop": [{"hooks": [handler, other]}]}});
+        fs::write(&file, settings.to_string()).unwrap();
+        assert_eq!(
+            launcher_paths("claude", &file).unwrap(),
+            [PathBuf::from("/opt/cairn dir/cairn")]
+        );
+        fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn every_written_command_form_names_its_launcher() {
+        let file = std::env::temp_dir().join(cairn_core::id::new_id("launcher-test"));
+        let handlers: Vec<Value> = [
+            // POSIX, PowerShell, cmd.exe and a path that needs no quotes.
+            r#"'/opt/o'"'"'brien/cairn' hook Stop --cairn-managed"#,
+            "& '/opt/o''neil \u{2019}\u{2019}b/cairn' hook Stop --cairn-managed",
+            r#"@"/opt/a hook dir/cairn" hook Stop --cairn-managed"#,
+            "/opt/plain/cairn hook Stop --cairn-managed",
+            // The quoted word is read whole, whatever it holds.
+            r#"'/opt/my hook o'"'"' hook /cairn' hook Stop --cairn-managed"#,
+        ]
+        .iter()
+        .map(|command| json!({"type": "command", "command": command}))
+        .collect();
+        fs::write(&file, json!({"Stop": [{"hooks": handlers}]}).to_string()).unwrap();
+        assert_eq!(
+            launcher_paths("grok", &file).unwrap(),
+            [
+                "/opt/o'brien/cairn",
+                "/opt/o'neil \u{2019}b/cairn",
+                "/opt/a hook dir/cairn",
+                "/opt/plain/cairn",
+                "/opt/my hook o' hook /cairn"
+            ]
+            .map(PathBuf::from)
+        );
+        fs::remove_file(file).unwrap();
+    }
+
+    /// Codex runs `commandWindows` on Windows: its launcher is checked like `command`'s.
+    #[test]
+    fn both_codex_command_fields_name_their_launchers() {
+        let file = std::env::temp_dir().join(cairn_core::id::new_id("launcher-test"));
+        let read = |windows: &str| {
+            let handler = json!({"command": "'/opt/a/cairn' hook Stop --cairn-managed",
+                "commandWindows": windows});
+            fs::write(&file, json!({"Stop": [{"hooks": [handler]}]}).to_string()).unwrap();
+            launcher_paths("codex", &file)
+        };
+        assert_eq!(
+            read("& '/opt/b dir/cairn' hook Stop --cairn-managed").unwrap(),
+            ["/opt/a/cairn", "/opt/b dir/cairn"].map(PathBuf::from)
+        );
+        let error = read("wrapper --cairn-managed").unwrap_err().to_string();
+        assert!(error.contains("wrapper --cairn-managed"), "{error}");
+        // A line that is not Cairn's names no launcher.
+        assert_eq!(read("other.exe").unwrap(), [PathBuf::from("/opt/a/cairn")]);
+        fs::remove_file(file).unwrap();
+    }
+
+    /// Every old launcher is verified before the cutover: one that cannot be named holds it.
+    #[test]
+    fn a_command_whose_launcher_cannot_be_named_is_an_error_that_names_it() {
+        let file = std::env::temp_dir().join(cairn_core::id::new_id("launcher-test"));
+        let read = |handler: Value| {
+            fs::write(&file, json!({"Stop": [{"hooks": [handler]}]}).to_string()).unwrap();
+            launcher_paths("grok", &file)
+        };
+        for command in [
+            "wrapper --cairn-managed",
+            "relative hook Stop --cairn-managed",
+            "& '/opt/cairn hook Stop --cairn-managed",
+        ] {
+            let error = read(json!({"command": command})).unwrap_err().to_string();
+            assert!(error.contains(command), "{error}");
+        }
+        let exec = json!({"command": "cairn", "args": ["hook", "Stop", "--cairn-managed"]});
+        assert!(read(exec).is_err());
+        let token = format!("cairn-device-{}", "0".repeat(64));
+        let secret = json!({"command": format!("TOKEN={token} wrapper --cairn-managed")});
+        let error = read(secret).unwrap_err().to_string();
+        assert!(!error.contains(&token), "{error}");
+        // The retired Python hook has no launcher to verify.
+        let python = json!({"command": "python3 /opt/cairn_hook.py --cairn-managed"});
+        assert_eq!(read(python).unwrap(), Vec::<PathBuf>::new());
+        fs::remove_file(file).unwrap();
+    }
 }

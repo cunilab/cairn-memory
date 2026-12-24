@@ -1,9 +1,6 @@
 //! Grok Build stores personal MCP and permissions in TOML and loads separate JSON hook files.
 
-use super::{
-    APPROVAL_MARKER, Ctx, MANAGED_FLAG, MARKER, Plan, R, UNMARKED, hooks_text, instruction_file,
-    read,
-};
+use super::{APPROVAL_MARKER, Ctx, MARKER, Plan, R, UNMARKED, hooks_text, instruction_file, read};
 use std::path::{Path, PathBuf};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value, value};
 
@@ -29,7 +26,7 @@ pub(crate) fn hook_file(home: &Path) -> PathBuf {
 }
 
 pub(crate) fn hooks_installed(home: &Path) -> bool {
-    read(&hook_file(home)).is_ok_and(|text| text.contains(MANAGED_FLAG))
+    read(&hook_file(home)).is_ok_and(|text| super::holds_managed(&text))
 }
 
 pub(super) fn plan(ctx: &Ctx) -> R<Plan> {

@@ -289,6 +289,20 @@ fn is_loopback(host: &str) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
+/// TLS for every agent: the system trust store, so a server behind a private CA works, and ring.
+/// ureq names no provider by itself in this build, so an agent without this panics on https.
+// rustls marks ring deprecated because it has no post-quantum key exchange; aws-lc-rs, which
+// has it, needs a C and assembly build on every release target. Same TLS as 0.1.22.
+#[expect(deprecated)]
+fn tls() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .build()
+}
+
 /// Blocking REST client. It sends only the bearer token it was built with and never
 /// follows a redirect, so the token cannot leave the configured origin.
 pub struct Client {
@@ -318,12 +332,7 @@ impl Client {
             .max_redirects_will_error(false)
             .http_status_as_error(false)
             .timeout_global(Some(timeout))
-            // The system trust store, so a server behind a private CA works.
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            );
+            .tls_config(tls());
         // A loopback URL is plain http; never hand its token to an HTTP(S)_PROXY from the
         // environment. https through a proxy keeps ureq's default (the environment).
         if config.url.starts_with("http://") {
@@ -535,6 +544,33 @@ mod tests {
             let error = std::io::Error::new(std::io::ErrorKind::InvalidData, message);
             dial::reset();
             assert_eq!(dial::unsent(&ureq::Error::Io(error)), expected, "{message}");
+        }
+    }
+
+    #[test]
+    fn both_agents_start_tls_on_an_https_url() {
+        // ureq panics when no crypto provider is named, and only on https: the http tests
+        // never get that far.
+        let api = |url: &str| {
+            let client =
+                Client::with_timeout(Config::new(url, TOKEN).unwrap(), Duration::from_secs(10));
+            client.post_with_code("/x", &json!({})).0.is_err()
+        };
+        let updater = |url: &str| {
+            let agent = update::agent(url, Duration::from_secs(10));
+            agent.get(url).call().is_err()
+        };
+        for request in [&api as &dyn Fn(&str) -> bool, &updater] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("https://{}", listener.local_addr().unwrap());
+            let first = thread::spawn(move || {
+                let mut byte = [0u8];
+                listener.accept().unwrap().0.read_exact(&mut byte).unwrap();
+                byte[0]
+            });
+            assert!(request(&url));
+            // 22 opens a TLS handshake record.
+            assert_eq!(first.join().unwrap(), 22);
         }
     }
 

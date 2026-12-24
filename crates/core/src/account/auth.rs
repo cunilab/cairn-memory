@@ -1,11 +1,10 @@
 //! Password, email and token primitives (ported unchanged from 0.1.5).
 
 use crate::error::Error;
-use argon2::password_hash::SaltString;
-use argon2::password_hash::rand_core::OsRng as PasswordRandomSource;
+use crate::id::hex;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
-use rand::RngCore;
-use rand::rngs::OsRng as TokenRandomSource;
+use rand::TryRngCore;
+use rand::rngs::OsRng;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -72,9 +71,9 @@ pub fn validate_password(password: &str) -> Result<(), Error> {
 }
 
 pub fn hash_password(password: &str) -> Result<String, Error> {
-    let salt = SaltString::generate(&mut PasswordRandomSource);
+    // A new 16-byte salt from the operating system on every call.
     Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())
         .map_err(|_| Error::Validation("password hashing failed".to_owned()))
 }
@@ -90,17 +89,14 @@ pub fn verify_password(password: &str, encoded_hash: &str) -> bool {
 
 pub fn random_token(prefix: &str) -> String {
     let mut bytes = [0_u8; 32];
-    TokenRandomSource.fill_bytes(&mut bytes);
-    let encoded = bytes
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    format!("{prefix}-{encoded}")
+    OsRng
+        .try_fill_bytes(&mut bytes)
+        .expect("operating system random source");
+    format!("{prefix}-{}", hex(&bytes))
 }
 
 pub fn hash_token(token: &str) -> String {
-    let digest = Sha256::digest(token.as_bytes());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    hex(&Sha256::digest(token.as_bytes()))
 }
 
 #[cfg(test)]
@@ -120,8 +116,34 @@ mod tests {
         let hash = hash_password("long-enough-pw").expect("hash");
         assert!(verify_password("long-enough-pw", &hash));
         assert!(!verify_password("wrong-password!", &hash));
+        // New hashes keep these Argon2 parameters, a 16-byte salt and a 32-byte output.
+        let parts: Vec<&str> = hash.split('$').collect();
+        assert_eq!(parts[1..4], ["argon2id", "v=19", "m=19456,t=2,p=1"]);
+        assert_eq!((parts[4].len(), parts[5].len()), (22, 43));
+        assert_ne!(hash, hash_password("long-enough-pw").expect("hash"));
         let token = random_token("cairn-device");
-        assert!(token.starts_with("cairn-device-"));
+        let random = token.strip_prefix("cairn-device-").expect("prefix");
+        assert_eq!(random.len(), 64);
+        assert!(random.bytes().all(|b| b"0123456789abcdef".contains(&b)));
+        assert_ne!(token, random_token("cairn-device"));
         assert_eq!(hash_token(&token).len(), 64);
+    }
+
+    /// Written by argon2 0.5.3: an account made before an upgrade must still sign in.
+    #[test]
+    fn a_stored_password_hash_from_before_still_verifies() {
+        let stored = "$argon2id$v=19$m=19456,t=2,p=1$gTf4/PMmKBuk/4oAVs5ZbQ$NJQwDSWT2anYgDSbuM4f8xAGyyU4EH1rAkbJCvZdD5I";
+        assert!(verify_password("cairn-fixture-password-0123", stored));
+        assert!(!verify_password("cairn-fixture-password-0124", stored));
+    }
+
+    /// Device and session tokens are stored as this SHA-256: any other value signs everyone out.
+    #[test]
+    fn a_token_hash_does_not_change() {
+        let token = "cairn-device-00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        assert_eq!(
+            hash_token(token),
+            "6dc9f50b97e22330e2eeff66e73e25bb1ff6f531a90ae47a7712abdc90414fdb"
+        );
     }
 }

@@ -3,12 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { ColumnDef } from "@tanstack/react-table";
 import { toast } from "sonner";
 import { RoleBadge } from "@/components/badges";
 import { AgentInstructionsEditor } from "@/components/agent-instructions-editor";
 import { ConsoleShell } from "@/components/console-shell";
-import { DataTable } from "@/components/data-table";
+import { DataTable, type DataColumn } from "@/components/data-table";
 import { FormDialog } from "@/components/form-dialog";
 import { PageHeader } from "@/components/page-header";
 import { PinSummaryBar } from "@/components/pin-summary";
@@ -188,8 +187,8 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const canTransfer = owner || account?.is_admin === true;
   const crumbs = [{ label: "Projects", href: "/projects" }, { label: data?.project.name ?? "Project" }];
 
-  const memberColumns = useMemo<ColumnDef<ProjectMember>[]>(() => {
-    const cols: ColumnDef<ProjectMember>[] = [
+  const memberColumns = useMemo<DataColumn<ProjectMember>[]>(() => {
+    const cols: DataColumn<ProjectMember>[] = [
       { id: "person", header: "Email", accessorKey: "email", cell: ({ row }) => <span className="break-all">{row.original.email}</span> },
       { id: "role", header: "Role", cell: ({ row }) => <RoleBadge role={row.original.role} /> },
       {
@@ -221,7 +220,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
     return cols;
   }, [canTransfer, setTransfer]);
 
-  const staleColumns = useMemo<ColumnDef<MemoryView>[]>(
+  const staleColumns = useMemo<DataColumn<MemoryView>[]>(
     () => [
       {
         id: "title",

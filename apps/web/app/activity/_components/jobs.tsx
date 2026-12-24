@@ -2,8 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { ColumnDef } from "@tanstack/react-table";
-import { DataTable } from "@/components/data-table";
+import { DataTable, type DataColumn } from "@/components/data-table";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
 import { Time } from "@/components/time";
 import { Badge } from "@/components/ui/badge";
@@ -61,7 +60,7 @@ export function Jobs() {
     setAttempt((n) => n + 1);
   }, []);
 
-  const columns = useMemo<ColumnDef<Job>[]>(
+  const columns = useMemo<DataColumn<Job>[]>(
     () => [
       {
         id: "job",

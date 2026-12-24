@@ -12,7 +12,7 @@ pub(crate) use transfer::{forget_killed_processes, register_process};
 pub(super) use self::journal::Kind;
 use self::journal::{Admission, Journal, Owner, Record, invalid, private_options};
 use crate::{Config, Error, create_private_dir};
-use cairn_core::id::{new_id, sha256_hex};
+use cairn_core::id::{hex, new_id, sha256_hex};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -125,7 +125,7 @@ fn now() -> u64 {
 /// The name a device token goes by in the spool: a digest, never the token.
 fn fingerprint(token: &str) -> String {
     let digest = Sha256::digest(format!("cairn-outbox-v3\0{token}"));
-    format!("{digest:x}")[..32].to_owned()
+    hex(&digest)[..32].to_owned()
 }
 
 #[derive(Clone, Deserialize, Serialize)]

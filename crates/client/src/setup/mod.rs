@@ -12,12 +12,13 @@ mod jsonc;
 mod opencode;
 
 use crate::{Config, Error, create_private_dir, selected_config_path, write_private};
+use cairn_core::id::hex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, io};
 
@@ -50,6 +51,8 @@ pub(crate) struct Ctx<'a> {
     home: PathBuf,
     keep_native_memory: bool,
     gateway: bool,
+    /// Claude Code's hooks as a program with `args`, started without a shell: Windows only.
+    exec_form: bool,
 }
 
 impl Ctx<'_> {
@@ -73,10 +76,10 @@ impl Ctx<'_> {
         env
     }
 
-    /// `<exe> hook <Event> --agent <a> --config <cfg> --cairn-managed`, shell quoted.
-    fn hook_command(&self, event: &str) -> String {
+    /// `<exe> hook <Event> --agent <a> --config <cfg> --cairn-managed`, one word each.
+    fn hook_words(&self, event: &str) -> Vec<String> {
         let config = self.config.to_string_lossy();
-        let mut command = [
+        let mut words = [
             self.exe,
             "hook",
             event,
@@ -86,15 +89,124 @@ impl Ctx<'_> {
             &config,
             MANAGED_FLAG,
         ]
-        .map(quote)
-        .join(" ");
+        .map(str::to_owned)
+        .to_vec();
         // Remember the opt-out on an owned handler so refresh can preserve it.
         if self.keep_native_memory && matches!(event, "SessionStart" | "PreToolUse") {
-            command.push(' ');
-            command.push_str(KEEP_NATIVE_MEMORY);
+            words.push(KEEP_NATIVE_MEMORY.to_owned());
         }
-        command
+        words
     }
+
+    /// The words as one line for the shell the host runs it in.
+    fn hook_command(&self, event: &str) -> String {
+        let config = self.config.to_string_lossy();
+        match command_shell(self.agent, cfg!(windows), env::var("GROK_SHELL").ok()) {
+            Quoting::Posix => self
+                .hook_words(event)
+                .iter()
+                .map(|word| quote(word))
+                .collect::<Vec<_>>()
+                .join(" "),
+            Quoting::PowerShell => windows_command(self.exe, event, self.agent, &config),
+            Quoting::Cmd => cmd_command(self.exe, event, self.agent, &config),
+        }
+    }
+
+    /// One command handler of a hooks.json.
+    fn hook_handler(&self, event: &str, timeout: u32) -> Value {
+        if self.exec_form {
+            let mut words = self.hook_words(event);
+            let program = words.remove(0);
+            return json!({"type": "command", "command": program, "args": words, "timeout": timeout});
+        }
+        let mut handler =
+            json!({"type": "command", "command": self.hook_command(event), "timeout": timeout});
+        if cfg!(windows) && self.agent == "codex" {
+            let config = self.config.to_string_lossy();
+            handler["commandWindows"] =
+                windows_command(self.exe, event, self.agent, &config).into();
+        }
+        handler
+    }
+}
+
+/// The quoting a host's shell reads in a hook's `command`.
+#[derive(Debug, PartialEq)]
+enum Quoting {
+    Posix,
+    PowerShell,
+    Cmd,
+}
+
+/// On Windows, Grok Build runs `command` with PowerShell unless `GROK_SHELL` names Git Bash
+/// (xai-org/grok-build, crates/codegen/xai-grok-config/src/shell.rs), and Antigravity with
+/// cmd.exe (antigravity.google/docs/hooks). Claude Code and Codex have their own Windows forms.
+fn command_shell(agent: &str, windows: bool, grok_shell: Option<String>) -> Quoting {
+    let git_bash = grok_shell.is_some_and(|name| {
+        ["bash", "gitbash", "git-bash"].contains(&name.trim().to_ascii_lowercase().as_str())
+    });
+    match agent {
+        "grok" if windows && !git_bash => Quoting::PowerShell,
+        "antigravity" if windows => Quoting::Cmd,
+        _ => Quoting::Posix,
+    }
+}
+
+/// Whether PowerShell and cmd.exe both take this path without quotes.
+fn plain_word(path: &str) -> bool {
+    path.chars()
+        .all(|c| c.is_alphanumeric() || r"\/:._-".contains(c))
+}
+
+/// Antigravity's form. cmd.exe has no `&`, and quotes appear only where a path needs them. A
+/// quoted program starts with `@`, or cmd.exe would take the line's first and last quote for a
+/// pair around it.
+fn cmd_command(exe: &str, event: &str, agent: &str, config: &str) -> String {
+    let program = if plain_word(exe) {
+        exe.to_owned()
+    } else {
+        format!("@\"{exe}\"")
+    };
+    let config = if plain_word(config) {
+        config.to_owned()
+    } else {
+        format!("\"{config}\"")
+    };
+    format!("{program} hook {event} --agent {agent} --config {config} {MANAGED_FLAG}")
+}
+
+/// PowerShell's form: Codex's `commandWindows` and Grok Build's `command`. Codex runs it with
+/// `powershell -Command`, or with `cmd.exe /C` when it has no PowerShell, and neither reads POSIX
+/// quoting. A program path without shell characters stays unquoted, which both run; any other
+/// needs PowerShell's `&`.
+fn windows_command(exe: &str, event: &str, agent: &str, config: &str) -> String {
+    let plain_exe = plain_word(exe);
+    // Both shells read a double-quoted path, but PowerShell expands `$` and backticks in it and
+    // ends it at a typographic quote, and cmd.exe expands `%NAME%`.
+    let special = ['$', '`', '%', '\u{201c}', '\u{201d}', '\u{201e}'];
+    let (program, config) = if plain_exe && !config.contains(special) {
+        (exe.to_owned(), format!("\"{config}\""))
+    } else {
+        (
+            format!("& {}", powershell_quote(exe)),
+            powershell_quote(config),
+        )
+    };
+    format!("{program} hook {event} --agent {agent} --config {config} {MANAGED_FLAG}")
+}
+
+/// A PowerShell single-quoted string. Typographic apostrophes end one too, so all are doubled.
+fn powershell_quote(word: &str) -> String {
+    let mut quoted = String::from("'");
+    for c in word.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// POSIX shell quoting of one word (`shlex.quote`).
@@ -111,6 +223,12 @@ fn quote(word: &str) -> String {
 pub(crate) fn owned(entry: &Value) -> bool {
     let env = entry.get("environment").or_else(|| entry.get("env"));
     env.and_then(|env| env.get(MARKER)) == Some(&json!("1"))
+}
+
+/// Whether a file Cairn writes starts with its marker line. `lines` drops a CRLF ending too: a
+/// Windows build embeds the plugin files as Git checked them out.
+pub(crate) fn starts_with_line(text: &str, marker: &str) -> bool {
+    text.lines().next() == Some(marker)
 }
 
 pub(crate) fn read(path: &Path) -> R<String> {
@@ -165,6 +283,106 @@ pub(crate) fn mcp_text(path: &Path, entry: &Value, remove: bool) -> R<String> {
     })
 }
 
+/// What a hook handler runs, as one line: `command` and, in Claude Code's exec form, its `args`.
+pub(crate) fn command_line(handler: &Value) -> String {
+    let args = handler["args"].as_array().into_iter().flatten();
+    std::iter::once(&handler["command"])
+        .chain(args)
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether a hook handler is Cairn's. In Claude Code's exec form one argument is the flag; a shell
+/// line carries it in its text.
+pub(crate) fn managed(handler: &Value) -> bool {
+    match handler["args"].as_array() {
+        Some(args) => args.iter().any(|arg| arg == MANAGED_FLAG),
+        None => handler["command"]
+            .as_str()
+            .is_some_and(|command| command.contains(MANAGED_FLAG)),
+    }
+}
+
+/// Whether a hook or plugin file holds a hook of Cairn's: a JSON file handler by handler, any
+/// other by its text.
+pub(crate) fn holds_managed(text: &str) -> bool {
+    match jsonc::read(text) {
+        Ok(json) => {
+            let mut found = Vec::new();
+            managed_handlers(&json.value, &mut found);
+            !found.is_empty()
+        }
+        Err(_) => text.contains(MANAGED_FLAG),
+    }
+}
+
+/// Why Cairn's entry in `text`, an agent's hook or plugin file, is in a form known to fail on
+/// Windows. It only reads the text, so it cannot say that a hook runs. The version and the
+/// variable are what setup would go by.
+pub(crate) fn hook_problem(
+    agent: &str,
+    text: &str,
+    windows: bool,
+    claude_version: impl FnOnce() -> Option<[u32; 3]>,
+    grok_shell: Option<String>,
+) -> Option<&'static str> {
+    const VERBATIM_PATH: &str = r"hook names cairn with a \\?\ path";
+    if !windows {
+        return None;
+    }
+    // The plugin files carry the program's path as a JSON string.
+    let plugin_line = match agent {
+        "opencode" => Some("const EXE = "),
+        "hermes" => Some("EXE, CONFIG = "),
+        _ => None,
+    };
+    if let Some(start) = plugin_line {
+        let value = text.lines().find_map(|line| line.strip_prefix(start))?;
+        return value.contains(r"\\\\?\\").then_some(VERBATIM_PATH);
+    }
+    let root = jsonc::read(text).ok()?.value;
+    let mut handlers = Vec::new();
+    managed_handlers(&root, &mut handlers);
+    let verbatim = |command: &Value| command.as_str().is_some_and(|c| c.contains(r"\\?\"));
+    if handlers
+        .iter()
+        .any(|h| verbatim(&h["command"]) || verbatim(&h["commandWindows"]))
+    {
+        return Some(VERBATIM_PATH);
+    }
+    match agent {
+        "codex" => handlers
+            .iter()
+            .any(|h| h["commandWindows"].is_null())
+            .then_some("hook has no command for Windows"),
+        "claude" => (handlers.iter().any(|h| h["args"].is_null())
+            && claude_version().is_none_or(|version| version >= EXEC_FORM_SINCE))
+        .then_some("hook is in the shell form, which needs Git Bash"),
+        "grok" | "antigravity" => {
+            let posix = command_shell(agent, windows, grok_shell) == Quoting::Posix;
+            handlers
+                .iter()
+                .filter_map(|h| h["command"].as_str())
+                .any(|command| command.starts_with('\'') != posix)
+                .then_some("hook command is quoted for another shell")
+        }
+        _ => None,
+    }
+}
+
+/// Every handler of Cairn's in a hooks file, however a host nests them.
+fn managed_handlers<'a>(value: &'a Value, found: &mut Vec<&'a Value>) {
+    if value["command"].is_string() && managed(value) {
+        found.push(value);
+    }
+    match value {
+        Value::Array(values) => values.iter().for_each(|v| managed_handlers(v, found)),
+        Value::Object(fields) => fields.values().for_each(|v| managed_handlers(v, found)),
+        _ => {}
+    }
+}
+
 /// The 0.1.5 hook entries ran `<config dir>/hook/run-hook`, a wrapper with no
 /// `--cairn-managed` flag that execs the deleted Python script.
 fn legacy_run_hook(handler: &Value) -> bool {
@@ -179,19 +397,11 @@ fn legacy_run_hook(handler: &Value) -> bool {
 /// `run-hook` path its 0.1.5 wrapper's, so a re-setup replaces them. Only the touched groups
 /// change in the file.
 pub(crate) fn hooks_text(path: &Path, ctx: &Ctx, events: &[(&str, u32)]) -> R<String> {
-    let ours = |handler: &Value| {
-        legacy_run_hook(handler)
-            || handler
-                .get("command")
-                .map_or(String::new(), Value::to_string)
-                .contains(MANAGED_FLAG)
-    };
+    let ours = |handler: &Value| legacy_run_hook(handler) || managed(handler);
     let wanted = |event: &str| match (ctx.remove, events.iter().find(|e| e.0 == event)) {
         (false, Some((_, timeout))) if event == "PreToolUse" => Some(pre_tool_hook(ctx, *timeout)),
         (false, Some((_, timeout))) => {
-            let handler =
-                json!({"type": "command", "command": ctx.hook_command(event), "timeout": timeout});
-            let mut group = json!({"hooks": [handler]});
+            let mut group = json!({"hooks": [ctx.hook_handler(event, *timeout)]});
             if event == "PostToolUse" && ctx.agent != "grok" {
                 let answer = match ctx.agent {
                     "claude" => "|AskUserQuestion",
@@ -224,7 +434,7 @@ fn pre_tool_hook(ctx: &Ctx, timeout: u32) -> Value {
     };
     json!({
         "matcher": matcher,
-        "hooks": [{"type": "command", "command": ctx.hook_command("PreToolUse"), "timeout": timeout}]
+        "hooks": [ctx.hook_handler("PreToolUse", timeout)]
     })
 }
 
@@ -495,7 +705,8 @@ pub fn detect(home: &Path) -> [Detected; AGENTS.len()] {
     agent_paths(home).map(|paths| {
         let mut files = Vec::new();
         // The same test as `doctor`: an instruction block alone is not a setup.
-        if paths.has_mcp() || holds(&paths.hook, MANAGED_FLAG) {
+        let hooked = fs::read_to_string(&paths.hook).is_ok_and(|text| holds_managed(&text));
+        if paths.has_mcp() || hooked {
             let hermes = paths.agent == "hermes";
             files.extend(
                 paths
@@ -510,7 +721,7 @@ pub fn detect(home: &Path) -> [Detected; AGENTS.len()] {
                     })
                     .cloned(),
             );
-            files.extend(holds(&paths.hook, MANAGED_FLAG).then(|| paths.hook.clone()));
+            files.extend(hooked.then(|| paths.hook.clone()));
             match paths.agent {
                 // Removal takes the permission back only where Cairn added it, which its MCP
                 // entry records.
@@ -629,6 +840,53 @@ pub(crate) fn require_cli(agent: &str) -> R<PathBuf> {
         .ok_or_else(|| format!("the installed {agent} CLI is required for agent setup/removal"))
 }
 
+/// Claude Code before this drops a hook's `args` and would start the program with none.
+const EXEC_FORM_SINCE: [u32; 3] = [2, 1, 139];
+
+/// The version of "2.1.358 (Claude Code)".
+fn parse_version(output: &str) -> Option<[u32; 3]> {
+    let mut parts = output.split_whitespace().next()?.split('.').map(str::parse);
+    Some([
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    ])
+}
+
+/// The version of the `claude` on `PATH`, if there is one and it says.
+pub(crate) fn claude_version(home: &Path) -> Option<[u32; 3]> {
+    let mut command = Command::new(which("claude")?);
+    command.arg("--version").current_dir(home);
+    let (status, output) = output_within(&mut command)?;
+    status.success().then(|| parse_version(&output))?
+}
+
+/// Runs `command` for at most 20 s; its status and stdout.
+fn output_within(command: &mut Command) -> Option<(ExitStatus, String)> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || io::read_to_string(stdout));
+    let deadline = Instant::now() + NATIVE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let output = reader.join().ok().and_then(Result::ok).unwrap_or_default();
+    Some((status, output))
+}
+
 /// Runs `<agent> mcp <args>` for at most 20 s and returns its stdout.
 pub(crate) fn native(agent: &str, args: &[String], home: &Path) -> R<String> {
     let exe = require_cli(agent)?;
@@ -639,31 +897,10 @@ pub(crate) fn native(agent: &str, args: &[String], home: &Path) -> R<String> {
         create_private_dir(&folder)
             .map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
     }
-    let fail = || format!("{agent} MCP command could not complete");
-    let mut child = Command::new(exe)
-        .arg("mcp")
-        .args(args)
-        .current_dir(home)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| fail())?;
-    let stdout = child.stdout.take().ok_or_else(fail)?;
-    let reader = std::thread::spawn(move || io::read_to_string(stdout));
-    let deadline = Instant::now() + NATIVE_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(fail());
-            }
-        }
-    };
-    let output = reader.join().ok().and_then(Result::ok).unwrap_or_default();
+    let mut command = Command::new(exe);
+    command.arg("mcp").args(args).current_dir(home);
+    let (status, output) = output_within(&mut command)
+        .ok_or_else(|| format!("{agent} MCP command could not complete"))?;
     if status.success() {
         Ok(output)
     } else {
@@ -778,6 +1015,23 @@ pub(super) fn is_empty_config(body: &str) -> bool {
             .is_ok_and(|v| v.as_object().is_some_and(Map::is_empty))
 }
 
+/// `cairn update` canonicalizes its own path, which on Windows answers `\\?\C:\…`. Shells do not
+/// take that form, and setup and update must write the same commands.
+fn plain_path(path: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}").into();
+    }
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.into(),
+        _ => path.into(),
+    }
+}
+
+/// cmd.exe, which runs Antigravity's hooks on Windows, expands `%NAME%` even inside quotes.
+fn cmd_expands(agent: &str, windows: bool, paths: [&str; 2]) -> bool {
+    windows && agent == "antigravity" && paths.iter().any(|path| path.matches('%').count() > 1)
+}
+
 fn configure_with(
     agent: &str,
     remove: bool,
@@ -789,17 +1043,30 @@ fn configure_with(
     let home = home_dir()?;
     let config = std::path::absolute(config).map_err(|e| Error::Config(e.to_string()))?;
     let exe = exe.to_string_lossy();
+    let exe = &*plain_path(&exe);
+    if !remove && cmd_expands(agent, cfg!(windows), [exe, &config.to_string_lossy()]) {
+        return Err(Error::Config(
+            "Antigravity runs hooks with cmd.exe, which expands %NAME% in a path; use a cairn and config path without % signs".into(),
+        ));
+    }
     if let Ok(configuration) = Config::load_from(&config)
         && let Err(error) = crate::hook::spool::register_before_refresh(&configuration)
     {
         eprintln!("cairn: warning: cannot record existing hook paths: {error}");
     }
+    // An older Claude Code keeps the shell form; one that does not say gets the exec form.
+    let exec_form = cfg!(windows) && agent == "claude";
+    let older = (exec_form && !remove)
+        .then(|| claude_version(&home))
+        .flatten()
+        .filter(|version| *version < EXEC_FORM_SINCE);
     let ctx = Ctx {
         agent,
         remove,
-        exe: &exe,
+        exe,
         config: &config,
         gateway,
+        exec_form: exec_form && older.is_none(),
         keep_native_memory: keep_native_memory.unwrap_or_else(|| {
             agent == "claude"
                 && claude::keeps_native_memory(
@@ -808,7 +1075,14 @@ fn configure_with(
         }),
         home,
     };
-    apply(&ctx).map_err(|e| Error::Config(format!("Cairn agent setup failed: {e}")))
+    let mut done =
+        apply(&ctx).map_err(|e| Error::Config(format!("Cairn agent setup failed: {e}")))?;
+    if let Some([major, minor, patch]) = older {
+        done.push_str(&format!(
+            "\ncairn: warning: Claude Code {major}.{minor}.{patch} is older than 2.1.139, so its hooks still need Git Bash; update Claude Code and run `cairn setup --agent claude` again."
+        ));
+    }
+    Ok(done)
 }
 
 /// Installs or removes one agent's integration for this executable and the selected config.
@@ -849,7 +1123,7 @@ pub fn refresh(exe: &Path) -> Vec<String> {
     };
     let mut lines = Vec::new();
     for (agent, file) in hook_files(&home) {
-        if !fs::read_to_string(file).is_ok_and(|text| text.contains(MANAGED_FLAG)) {
+        if !fs::read_to_string(file).is_ok_and(|text| holds_managed(&text)) {
             continue;
         }
         lines.push(
@@ -906,9 +1180,7 @@ pub fn retire_python(config_dir: &Path) {
     for name in ["cairn_hook.py", "cairn_outbox.py", "cairn_instructions.txt"] {
         let path = hooks.join(name);
         let Ok(body) = fs::read(&path) else { continue };
-        if record.get(name).and_then(Value::as_str)
-            == Some(format!("{:x}", Sha256::digest(&body)).as_str())
-        {
+        if record.get(name).and_then(Value::as_str) == Some(hex(&Sha256::digest(&body)).as_str()) {
             let _ = fs::remove_file(&path);
         } else {
             left = true;

@@ -21,6 +21,7 @@ Supply the device token on stdin. On a previously configured device, run `cairn 
 - **Instructions**: Writes the 337-byte pointer line into `CLAUDE.md`. The hook delivers the full session instruction.
 - **Permissions**: Appends `mcp__cairn` to `permissions.allow` in the Claude Code settings.
 - **Verify**: Restart Claude Code and verify that `cairn` appears active under `/mcp`.
+- **On Windows**: Claude Code 2.1.139 or newer starts Cairn's hooks itself, so Git Bash is not needed. With an older version the hooks need Git Bash (Git for Windows): update Claude Code and run `cairn setup --agent claude` again.
 - **Recall**: Name recall can add one "Cairn project" card, once per project and at most 3 per session, outside the 8-card budget. A personal memory saved in the project applies only there, except a rule or a preference.
 
 ## Native memory

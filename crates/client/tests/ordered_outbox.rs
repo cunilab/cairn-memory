@@ -515,10 +515,8 @@ fn legacy_import_sends_what_never_arrived_and_holds_what_may_have() {
             "event_id":body["event_id"], "body":body, "attempts":0
         })
     };
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token))
-    );
+    let fingerprint =
+        cairn_core::id::hex(&Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token)));
     let source = owner.home.join("cairn/outbox.json");
     std::fs::write(
         &source,
@@ -1265,10 +1263,8 @@ fn a_legacy_import_survives_a_crash_at_each_step_and_a_late_duplicate_source() {
     let team = common::team(&server.url, "ordered-import-crash");
     let owner = &team.owner;
     let device = common::web(&server.url, &owner.token);
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token))
-    );
+    let fingerprint =
+        cairn_core::id::hex(&Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token)));
     let source = owner.home.join("cairn/outbox.json");
     let observations = |session: &str| -> i64 {
         server
@@ -1833,10 +1829,8 @@ fn an_imported_end_settles_once_the_sweep_ends_its_run() {
     common::web(&server.url, &owner.token)
         .post("/cairn-memory/observe", &body)
         .unwrap();
-    let device = format!(
-        "{:x}",
-        Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token))
-    )[..32]
+    let device = cairn_core::id::hex(&Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token)))
+        [..32]
         .to_owned();
     let queue = |version: u8, event: serde_json::Value| {
         json!({"version": version, "origin": server.url, "device": device, "events": [event]})
@@ -2024,10 +2018,8 @@ fn an_ordered_send_reports_hook_health() {
     let team = common::team(&server.url, "ordered-health");
     let owner = &team.owner;
     drain(owner);
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token))
-    );
+    let fingerprint =
+        cairn_core::id::hex(&Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token)));
     let spool = std::fs::read_dir(owner.home.join("state/cairn/spool"))
         .unwrap()
         .next()
@@ -2066,10 +2058,8 @@ fn queued_by_an_older_release(
 ) {
     use sha2::{Digest, Sha256};
 
-    let device = format!(
-        "{:x}",
-        Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token))
-    )[..32]
+    let device = cairn_core::id::hex(&Sha256::digest(format!("cairn-outbox-v3\0{}", owner.token)))
+        [..32]
         .to_owned();
     let write = |name: &str, version: u8, events: Vec<serde_json::Value>| {
         if !events.is_empty() {
@@ -3265,7 +3255,7 @@ fn two_tokens_on_one_computer_each_send_their_own_work() {
     set_token(owner, &second, &server.url, &token);
     capture_with(owner, &second, "second", "from the second");
     let device =
-        format!("{:x}", Sha256::digest(format!("cairn-outbox-v3\0{token}")))[..32].to_owned();
+        cairn_core::id::hex(&Sha256::digest(format!("cairn-outbox-v3\0{token}")))[..32].to_owned();
     std::fs::write(
         owner.home.join("second/outbox.json"),
         json!({"version": 3, "origin": server.url, "device": device, "events": [

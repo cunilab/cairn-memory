@@ -3,10 +3,7 @@
 import { Suspense, useEffect, useState, type ReactNode } from "react";
 import {
   flexRender,
-  getCoreRowModel,
-  getFilteredRowModel,
-  getSortedRowModel,
-  useReactTable,
+  useTable,
   type ColumnDef,
   type RowData,
   type SortingState,
@@ -23,19 +20,15 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { defaultColumn, features } from "@/lib/table-features";
 import { cn } from "@/lib/utils";
 
-declare module "@tanstack/react-table" {
-  // className on a column lets it hide below md so phones keep one readable column.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  interface ColumnMeta<TData extends RowData, TValue> {
-    className?: string;
-  }
-}
+/** A column of a DataTable. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type DataColumn<T extends RowData> = ColumnDef<typeof features, T, any>;
 
-type DataTableProps<T> = {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  columns: ColumnDef<T, any>[];
+type DataTableProps<T extends RowData> = {
+  columns: DataColumn<T>[];
   data: T[];
   /** Accessible name for the table and the filter box. */
   label: string;
@@ -59,7 +52,7 @@ type DataTableProps<T> = {
 };
 
 /** Sortable, filterable table with the same numbered pager as Memories (shadcn data-table pattern on TanStack Table). */
-export function DataTable<T>(props: DataTableProps<T>) {
+export function DataTable<T extends RowData>(props: DataTableProps<T>) {
   // TanStack Table calls Date.now() while building rows in development. That blocks
   // Cache Components prerender unless the table is under Suspense.
   return (
@@ -83,7 +76,7 @@ function DataTablePending({
   filterPlaceholder,
   empty,
   searchable = true,
-}: Pick<DataTableProps<unknown>, "label" | "filterPlaceholder" | "empty" | "searchable">) {
+}: Pick<DataTableProps<RowData>, "label" | "filterPlaceholder" | "empty" | "searchable">) {
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {searchable ? (
@@ -104,7 +97,7 @@ function DataTablePending({
   );
 }
 
-function DataTableReady<T>({
+function DataTableReady<T extends RowData>({
   columns,
   data,
   label,
@@ -122,9 +115,10 @@ function DataTableReady<T>({
   const [sorting, setSorting] = useState<SortingState>(initialSort);
   const [filter, setFilter] = useState(initialFilter);
   const { page, pageSize, setPage, setPageSize, resetPage } = usePageParams(pageKey);
-  // TanStack Table returns unstable function references; nothing here is memoized on them.
-  // eslint-disable-next-line react-hooks/incompatible-library
-  const table = useReactTable({
+  const table = useTable({
+    features,
+    // How every column sorts; lib/table-features.ts says which columns need their own sortFn.
+    defaultColumn,
     data,
     columns,
     getRowId,
@@ -132,9 +126,6 @@ function DataTableReady<T>({
     enableSorting: !server,
     onSortingChange: setSorting,
     onGlobalFilterChange: setFilter,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
   });
   const matching = table.getRowModel().rows;
   const total = server ? server.total : matching.length;
@@ -224,7 +215,7 @@ function DataTableReady<T>({
             ) : (
               rows.map((row) => (
                 <TableRow key={row.id}>
-                  {row.getVisibleCells().map((cell) => (
+                  {row.getAllCells().map((cell) => (
                     <TableCell
                       key={cell.id}
                       className={cn("align-top whitespace-normal", cell.column.columnDef.meta?.className)}

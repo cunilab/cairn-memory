@@ -6,6 +6,7 @@ use crate::{
     Error, MAX_RESPONSE_BYTES, config_path, create_private_dir, is_loopback, normalize_url,
     write_private,
 };
+use cairn_core::id::hex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -104,7 +105,7 @@ fn asset_name(target: &str) -> Result<String, Error> {
 }
 
 fn sha_hex(body: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(body))
+    hex(&Sha256::digest(body))
 }
 
 /// Checks `body` against its line of a `sha256sum`-style listing (`<hex>  <name>`).
@@ -153,18 +154,14 @@ fn allowed(url: &str) -> bool {
 
 /// Redirects are followed by `fetch`, hop by hop, so each target is checked by `allowed`
 /// (GitHub serves assets from another host). The agent sends no credential at all.
-fn agent(api: &str, timeout: Duration) -> ureq::Agent {
+pub(crate) fn agent(api: &str, timeout: Duration) -> ureq::Agent {
     let mut builder = ureq::Agent::config_builder()
         .max_redirects(0)
         .max_redirects_will_error(false)
         .http_status_as_error(false)
         .timeout_global(Some(timeout))
         .user_agent(format!("cairn/{VERSION}"))
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        );
+        .tls_config(crate::tls());
     // A loopback mirror is plain http; do not route it through an environment proxy.
     if api.starts_with("http://") {
         builder = builder.proxy(None);

@@ -629,6 +629,73 @@ fn remove_leaves_no_empty_files_or_plugin_folders_behind() {
     );
 }
 
+/// Git on Windows checks files out with CRLF, and setup embeds the plugin files as they are, so
+/// a Windows build writes them with CRLF. They are still Cairn's to update and remove.
+#[test]
+fn plugin_files_written_with_crlf_are_still_cairns() {
+    let agents = [
+        (
+            "hermes",
+            &[
+                ".hermes/plugins/cairn-memory/__init__.py",
+                ".hermes/plugins/cairn-memory/plugin.yaml",
+            ][..],
+        ),
+        ("opencode", &[".config/opencode/plugins/cairn/index.js"][..]),
+    ];
+    for (agent, files) in agents {
+        let home = Home::new(&format!("crlf-{agent}"), true);
+        home.ok(agent, false);
+        let read = |file: &str| fs::read_to_string(home.dir.join(file)).unwrap();
+        let installed: Vec<String> = files.iter().map(|file| read(file)).collect();
+        let to_crlf = || {
+            for (file, text) in files.iter().zip(&installed) {
+                home.write(file, &text.replace('\n', "\r\n"));
+            }
+        };
+
+        to_crlf();
+        home.ok(agent, false);
+        for (file, text) in files.iter().zip(&installed) {
+            assert_eq!(&read(file), text, "{file}");
+        }
+
+        to_crlf();
+        home.ok(agent, true);
+        for file in files {
+            assert!(!home.dir.join(file).exists(), "{file}");
+        }
+    }
+}
+
+/// Only a Windows setup writes `commandWindows`. A handler that has one is still Cairn's: it is
+/// replaced, not doubled, and removed.
+#[cfg(unix)]
+#[test]
+fn a_codex_handler_with_a_windows_command_is_replaced_and_removed() {
+    let home = Home::new("codex-windows", true);
+    home.ok("codex", false);
+    let path = ".codex/hooks.json";
+    let installed = fs::read_to_string(home.dir.join(path)).unwrap();
+    assert!(!installed.contains("commandWindows"), "{installed}");
+    let written_on_windows = installed.replace(
+        "\"timeout\"",
+        "\"commandWindows\": \"cairn.exe hook\", \"timeout\"",
+    );
+    assert_ne!(written_on_windows, installed);
+
+    home.write(path, &written_on_windows);
+    home.ok("codex", false);
+    assert_eq!(
+        home.json(path),
+        serde_json::from_str::<Value>(&installed).unwrap()
+    );
+
+    home.write(path, &written_on_windows);
+    home.ok("codex", true);
+    assert!(!home.dir.join(path).exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn remove_never_follows_links_out_of_the_managed_folders() {
@@ -1147,7 +1214,7 @@ fn setup_replaces_the_old_python_entries_and_retires_their_files() {
         use sha2::{Digest, Sha256};
         (
             name.to_owned(),
-            format!("{:x}", Sha256::digest(body.as_bytes())),
+            cairn_core::id::hex(&Sha256::digest(body.as_bytes())),
         )
     };
     home.write(".config/cairn/hook/cairn_hook.py", "installed");
@@ -1921,4 +1988,146 @@ fn setup_and_doctor_explain_how_to_check_a_dedicated_worker_launcher() {
         assert!(!text.contains("misspelled-value"));
     }
     assert_eq!(home.snapshot("."), installed);
+}
+
+/// Claude Code's settings as a Windows setup writes them: the program in `command`, the rest of
+/// each Cairn command in `args`.
+fn in_exec_form(settings: &Value) -> String {
+    let mut settings = settings.clone();
+    for groups in settings["hooks"].as_object_mut().unwrap().values_mut() {
+        for group in groups.as_array_mut().unwrap() {
+            for handler in group["hooks"].as_array_mut().unwrap() {
+                let line = handler["command"].as_str().unwrap().to_owned();
+                if !line.contains(" --cairn-managed") {
+                    continue;
+                }
+                let mut words = line.split(' ');
+                handler["command"] = json!(words.next().unwrap());
+                handler["args"] = json!(words.collect::<Vec<_>>());
+            }
+        }
+    }
+    settings.to_string()
+}
+
+#[test]
+fn claude_handlers_in_exec_form_are_replaced_repaired_and_removed() {
+    let home = Home::new("claude-exec-form", false);
+    home.ok("claude", false);
+    let path = ".claude/settings.json";
+    let installed = home.json(path);
+    // Only Windows gets the exec form.
+    if cfg!(not(windows)) {
+        assert!(!installed.to_string().contains("\"args\""), "{installed}");
+    }
+
+    home.write(path, &in_exec_form(&installed));
+    home.ok("claude", false);
+    assert_eq!(home.json(path), installed, "replaced, not doubled");
+
+    // doctor's repair of an old save matcher keeps the form it finds.
+    let mut old = installed.clone();
+    old["hooks"]["PreToolUse"][0]["matcher"] = json!("Bash|Write|Edit|MultiEdit|NotebookEdit");
+    home.write(path, &in_exec_form(&old));
+    assert!(home.doctor().output().unwrap().status.code().is_some());
+    assert_eq!(
+        home.json(path),
+        serde_json::from_str::<Value>(&in_exec_form(&installed)).unwrap()
+    );
+
+    home.ok("claude", true);
+    assert!(
+        !fs::read_to_string(home.dir.join(path))
+            .unwrap()
+            .contains("--cairn-managed")
+    );
+}
+
+#[test]
+fn claude_native_memory_opt_out_is_kept_from_exec_form_handlers() {
+    let home = Home::new("claude-exec-keep", false);
+    let mut first = home.command("claude", false);
+    first
+        .env("CLAUDE_CONFIG_DIR", home.dir.join(".claude"))
+        .arg("--keep-native-memory");
+    assert!(with_stdin(&mut first, SECRET).status.success());
+    let path = ".claude/settings.json";
+    let installed = home.json(path);
+
+    home.write(path, &in_exec_form(&installed));
+    // `cairn update` runs this; unlike a plain setup it keeps the choice it finds.
+    let mut refresh = command(&home.dir.join(".config"));
+    refresh
+        .env("HOME", &home.dir)
+        .env("USERPROFILE", &home.dir)
+        .env("PATH", &home.path)
+        .env("CLAUDE_CONFIG_DIR", home.dir.join(".claude"))
+        .args(["update", "--refresh"]);
+    assert!(refresh.output().unwrap().status.success());
+    assert_eq!(home.json(path), installed);
+}
+
+/// Grok Build's and Antigravity's commands as Windows writes them, handled on any system.
+#[test]
+fn windows_shell_commands_are_replaced_and_removed() {
+    for (agent, path, open, close) in [
+        ("grok", ".grok/hooks/cairn.json", "& '", "'"),
+        (
+            "antigravity",
+            ".gemini/config/hooks.json",
+            r#"@\""#,
+            r#"\""#,
+        ),
+    ] {
+        let home = Home::new(&format!("{agent}-windows-form"), false);
+        home.ok(agent, false);
+        let installed = home.json(path);
+        let windows = installed.to_string().replace(
+            &format!("{EXE} hook "),
+            &format!("{open}{EXE}{close} hook "),
+        );
+        assert_ne!(windows, installed.to_string(), "{agent}");
+
+        home.write(path, &windows);
+        home.ok(agent, false);
+        assert_eq!(home.json(path), installed, "{agent}: replaced, not doubled");
+        home.write(path, &windows);
+        home.ok(agent, true);
+        assert!(
+            !fs::read_to_string(home.dir.join(path))
+                .unwrap_or_default()
+                .contains("--cairn-managed"),
+            "{agent}"
+        );
+    }
+}
+
+/// A hook in exec form is Cairn's only with the flag as one whole argument.
+#[test]
+fn a_users_exec_hook_that_only_mentions_the_flag_is_left_alone() {
+    let home = Home::new("foreign-exec", false);
+    let theirs = json!({"type": "command", "command": "/usr/local/bin/audit",
+        "args": ["--log", "/var/log/--cairn-managed-backup.txt"]});
+    // Doctor needs a config: another agent's setup writes it.
+    home.ok("grok", false);
+    let settings = json!({"hooks": {"Stop": [{"hooks": [theirs]}]}});
+    home.write(".claude/settings.json", &settings.to_string());
+    let report = home
+        .doctor()
+        .env("PATH", &home.path)
+        .env("CLAUDE_CONFIG_DIR", home.dir.join(".claude"))
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&report.stdout);
+    assert_eq!(home.json(".claude/settings.json"), settings, "{report}");
+    assert!(!report.contains("claude hook present"), "{report}");
+
+    let kept = || {
+        let text = home.json(".claude/settings.json").to_string();
+        text.matches("--cairn-managed-backup").count()
+    };
+    for (step, remove) in [("setup", false), ("second setup", false), ("remove", true)] {
+        home.ok("claude", remove);
+        assert_eq!(kept(), 1, "{step}");
+    }
 }

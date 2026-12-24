@@ -26,6 +26,14 @@ Download the sample [claude-code-hooks.json](../../../public/examples/claude-cod
 | `PreCompact` | Checkpoint when the session worked | Prints nothing. The compact `SessionStart` returns the restored brief. |
 | `SessionEnd` | Finalize session | Enqueues background distillation |
 
+## Windows
+
+Setup writes each handler in Claude Code's [exec form](https://code.claude.com/docs/en/hooks#exec-form-and-shell-form): `command` is `cairn.exe` and `args` holds the rest. Claude Code starts the program with no shell, so Git Bash is not needed and no path needs quoting.
+
+Exec form needs Claude Code 2.1.139 or newer. When `claude --version` reports an older one, setup keeps the shell form, which needs Git Bash, and says so. When the version cannot be read, setup writes the exec form.
+
+A host that reads these settings but drops `args`, as Grok Build does, starts `cairn` with no arguments. Cairn then exits 0 and prints nothing, so no prompt or tool call is blocked.
+
 ## Manual setup
 
 1. Generate a device token in the console under **Settings → Devices**.

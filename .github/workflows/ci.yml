@@ -26,7 +26,7 @@ jobs:
     name: Rust format and clippy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all -- --check
@@ -87,7 +87,7 @@ jobs:
       CAIRN_TEST_DATABASE_URL: postgres://cairn:cairn@127.0.0.1:5432/postgres
       CAIRN_TEST_REQUIRE_DB: "1"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The runner context is not available in a job-level env, so the model path is set here.
@@ -111,7 +111,7 @@ jobs:
       matrix:
         os: [macos-15, windows-latest]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --locked -p cairn-client -p cairn-server
@@ -136,6 +136,285 @@ jobs:
           $out
           if ($code -ne 1 -or -not ($out -match '^fail\s+config')) { Write-Error "doctor exited $code"; exit 1 }
           exit 0
+      # Issue #54: npm installs both CLIs as `.cmd` shims, which setup has to find and start.
+      - if: runner.os == 'Windows'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: cairn setup on Windows, with the real Codex and OpenCode CLIs
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          npm install --global @openai/codex@0.180.0 @opencode/cli@2.6.7
+          if ($LASTEXITCODE) { exit 1 }
+          # The space checks that paths are quoted in the hook commands.
+          $dir = Join-Path $env:RUNNER_TEMP "agents home"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $env:HOME = $dir; $env:USERPROFILE = $dir; $env:APPDATA = $dir
+          $env:XDG_CONFIG_HOME = "$dir\.config"; $env:CODEX_HOME = "$dir\.codex"
+          $env:HERMES_HOME = "$dir\hermes"; $env:CLAUDE_CONFIG_DIR = "$dir\.claude"; $env:CAIRN_NO_UPDATE_CHECK = "1"
+          $codex = "$dir\.codex"; $opencode = "$dir\.config\opencode"; $hermes = "$dir\hermes"; $claude = "$dir\.claude"
+          $bash = "C:\Program Files\Git\bin\bash.exe"
+
+          function Cairn { & target\debug\cairn.exe @args; if ($LASTEXITCODE) { throw "cairn $args exited $LASTEXITCODE" } }
+          function Text($path) { if (Test-Path $path) { [IO.File]::ReadAllText($path) } else { "" } }
+          function Expect($path, $pattern) { if ((Text $path) -notmatch $pattern) { throw "$path lacks $pattern" } }
+          function Refuse($path, $pattern) { if ((Text $path) -match $pattern) { throw "$path still has $pattern" } }
+          function Written {
+            Get-ChildItem "$codex\config.toml", "$codex\hooks.json", "$codex\AGENTS.md", "$opencode\opencode.json*", "$opencode\AGENTS.md", "$opencode\plugins\cairn\index.js", "$hermes\config.yaml", "$hermes\SOUL.md", "$hermes\plugins\cairn-memory\*", "$claude\settings.json", "$claude\.claude.json", "$claude\CLAUDE.md", "$dir\.grok\hooks\cairn.json", "$dir\.grok\config.toml", "$dir\.gemini\config\hooks.json", "$dir\.gemini\config\mcp_config.json"
+          }
+          function Hashes { Written | Get-FileHash | ForEach-Object { "$($_.Hash) $($_.Path)" } }
+          # The Stop reminder is given only inside a project, so the hook events come from one.
+          $work = "$dir\a project"
+          New-Item -ItemType Directory -Force "$work\.cairn" | Out-Null
+          Set-Content "$work\.cairn\project.json" '{"project_id":"proof"}'
+          # Checks collect here and end the job red, so that one run shows all of them.
+          $failures = [Collections.Generic.List[string]]::new()
+          # Runs one hook command as its host does. Codex 0.180.0 uses its PowerShell, or else cmd.exe
+          # (codex-rs/hooks/src/engine/command_runner.rs). Claude Code starts an exec-form handler's
+          # program with its arguments and no shell, and runs a shell-form one in Git Bash
+          # (code.claude.com/docs/en/hooks, "Exec form and shell form"). "grok:<shell>" is Grok Build's
+          # call and "cmd-raw" gives cmd.exe the line without quotes around it (see below).
+          function Hook($shell, $line, $payload) {
+            $program = switch ($shell) { "exec" { $line.command } "cmd-raw" { "cmd.exe" } default { $shell -replace '^grok:', '' } }
+            $info = [Diagnostics.ProcessStartInfo]::new($program)
+            if ($shell -eq "exec") { foreach ($argument in $line.args) { $info.ArgumentList.Add($argument) } }
+            elseif ($shell -eq "cmd.exe") { $info.Arguments = "/C `"$line`"" }
+            elseif ($shell -eq "cmd-raw") { $info.Arguments = "/C $line" }
+            elseif ($shell -eq $bash) { foreach ($argument in "-c", $line) { $info.ArgumentList.Add($argument) } }
+            elseif ($shell -like "grok:*") { foreach ($argument in "-NoProfile", "-NonInteractive", "-Command", $line) { $info.ArgumentList.Add($argument) } }
+            else {
+              $script = "$line`nif (`$?) { exit 0 }`nif (`$LASTEXITCODE) { exit `$LASTEXITCODE }`nexit 1"
+              foreach ($argument in "-NoProfile", "-Command", $script) { $info.ArgumentList.Add($argument) }
+            }
+            $utf8 = [Text.UTF8Encoding]::new($false)
+            $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+            $info.StandardInputEncoding = $utf8; $info.StandardOutputEncoding = $utf8
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            $process = [Diagnostics.Process]::Start($info)
+            $errors = $process.StandardError.ReadToEndAsync()
+            $process.StandardInput.Write(($payload | ConvertTo-Json -Compress -Depth 5))
+            $process.StandardInput.Close()
+            $out = $process.StandardOutput.ReadToEnd()
+            $process.WaitForExit()
+            $script:stderr = $errors.Result
+            Write-Host "$shell $($payload.hook_event_name): exit $($process.ExitCode), $($watch.ElapsedMilliseconds) ms"
+            if ($process.ExitCode) { throw "$shell exited $($process.ExitCode) for $line : $script:stderr" }
+            $out
+          }
+          # What a failed check needs to be understood: the last stderr and the stored sessions.
+          function Explain {
+            Write-Host "stderr: $script:stderr"
+            Get-ChildItem "$dir\.config\cairn\hook-state\*.json" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "$($_.Name): $(Get-Content -Raw $_)" }
+          }
+          # The refusal and the reminder need no server. The reminder quotes the second prompt, so
+          # its letters have to arrive on stdin and come back on stdout unchanged: once in ASCII,
+          # once with a letter outside it. Each host has its own payload and hook file.
+          function ProveHooks($shell, $file = "$codex\hooks.json", $field = "commandWindows", $agent = "codex") {
+            # Without a field the whole handler is what runs.
+            function Line($handler) { if ($field) { $handler.$field } else { $handler } }
+            $root = Get-Content -Raw $file | ConvertFrom-Json
+            $pre, $ask, $last = if ($agent -eq "antigravity") { $root.cairn.PreToolUse[0].hooks[0], $root.cairn.PreInvocation[0], $root.cairn.Stop[0] }
+              else { $root.hooks.PreToolUse[0].hooks[0], $root.hooks.UserPromptSubmit[0].hooks[0], $root.hooks.Stop[0].hooks[0] }
+            function Session {
+              $id = "$([guid]::NewGuid())"
+              switch ($agent) {
+                "grok" { @{ sessionId = $id; cwd = $work } }
+                "antigravity" { @{ conversationId = $id; workspacePaths = @($work) } }
+                default { @{ session_id = $id; cwd = $work } }
+              }
+            }
+            $save = switch ($agent) {
+              "grok" { @{ toolName = "run_terminal_command"; toolInput = @{ command = "cairn save x" } } }
+              "antigravity" { @{ toolCall = @{ name = "run_command"; args = @{ CommandLine = "cairn save x" } } } }
+              default { @{ tool_name = "Bash"; tool_input = @{ command = "cairn save x" } } }
+            }
+            $promptEvent, $promptKey = if ($agent -eq "antigravity") { "PreInvocation", "lastUserInput" } else { "UserPromptSubmit", "prompt" }
+            $stopping = @{ hook_event_name = "Stop" }
+            if ($agent -eq "antigravity") { $stopping.fullyIdle = $true }
+            $refusal = if ($agent -in "grok", "antigravity") { '"decision":"deny"' } else { '"permissionDecision":"deny"' }
+            $wrong = @()
+            $env:CAIRN_SESSION_ORIGIN = "automation"
+            $out = Hook $shell (Line $pre) ((Session) + @{ hook_event_name = "PreToolUse" } + $save)
+            Remove-Item Env:CAIRN_SESSION_ORIGIN
+            if ($out -notmatch $refusal) { Explain; $wrong += "PreToolUse printed: $out" }
+            foreach ($word in "cafe", "caf$([char]0xE9)") {
+              $session = Session
+              foreach ($prompt in "list the files", "no, keep the $word name") {
+                $null = Hook $shell (Line $ask) ($session + @{ hook_event_name = $promptEvent; $promptKey = $prompt })
+              }
+              $out = Hook $shell (Line $last) ($session + $stopping)
+              if ($out -notmatch "no, keep the $word name") { Explain; $wrong += "Stop with $word printed: $out" }
+            }
+            if ($wrong) { throw "$shell $agent : $($wrong -join '; ')" }
+            "$shell ran $(if ($field) { $last.$field } else { "$($last.command) $($last.args)" })"
+          }
+          function Prove($shell, $file = "$codex\hooks.json", $field = "commandWindows", $agent = "codex") {
+            try { ProveHooks $shell $file $field $agent } catch { Write-Host "FAILED: $_"; $failures.Add("$_") }
+          }
+          function ProveGrokAndAntigravity {
+            # Grok Build gives a command with a space to PowerShell as -NoProfile -NonInteractive
+            # -Command (github.com/xai-org/grok-build at 2bdd1d6a,
+            # crates/codegen/xai-grok-hooks/src/runner/command.rs:141-180 and
+            # crates/codegen/xai-grok-config/src/shell.rs:276-295).
+            foreach ($shell in "grok:pwsh", "grok:powershell.exe") { Prove $shell "$dir\.grok\hooks\cairn.json" "command" grok }
+            # Antigravity runs a command "through cmd.exe on Windows" (antigravity.google/docs/hooks).
+            # Its source is closed, so both ways of giving cmd.exe a line are proved.
+            foreach ($shell in "cmd.exe", "cmd-raw") { Prove $shell "$dir\.gemini\config\hooks.json" "command" antigravity }
+          }
+
+          try {
+            # A made-up server that is never reached, and a made-up device token: setup needs no login.
+            Cairn setup --url http://127.0.0.1:9 --token ("cairn-device-" + "0" * 64)
+            Cairn setup codex
+            Cairn setup opencode
+            Cairn setup hermes
+            Cairn setup --agent claude
+            Cairn setup grok
+            Cairn setup antigravity
+            Get-Content "$codex\config.toml", "$codex\hooks.json", "$opencode\opencode.json*"
+
+            Expect "$codex\config.toml" '\[mcp_servers\.cairn\]'
+            Expect "$codex\config.toml" 'CAIRN_SETUP_MANAGED'
+            Expect "$codex\hooks.json" '--cairn-managed'
+            Expect "$codex\AGENTS.md" 'cairn:begin'
+            Expect "$opencode\AGENTS.md" 'cairn:begin'
+            Expect "$opencode\plugins\cairn\index.js" '^// cairn:continuity'
+            $configs = @(Get-ChildItem "$opencode\opencode.json*")
+            if ($configs.Count -ne 1) { throw "expected one OpenCode config, found $($configs.Count)" }
+            $entry = (Get-Content -Raw $configs[0] | ConvertFrom-Json).mcp.servers.cairn
+            if ($entry.environment.CAIRN_SETUP_MANAGED -ne "1" -or $entry.command[0] -notlike "*cairn.exe") { throw "no Cairn MCP entry in $($configs[0])" }
+
+            Expect "$hermes\plugins\cairn-memory\__init__.py" '^# CAIRN_SETUP_MANAGED'
+            "plugin files have CRLF: $((Text "$hermes\plugins\cairn-memory\__init__.py").Contains("`r`n"))"
+
+            # The program's path has no shell characters here, so cmd.exe runs the command too.
+            foreach ($shell in "powershell.exe", "pwsh", "cmd.exe") { Prove $shell }
+            # Claude Code: the program and its arguments, with no shell. The config path has a space.
+            Expect "$claude\settings.json" '"args"'
+            Prove exec "$claude\settings.json" $null
+            ProveGrokAndAntigravity
+            # Told to use Git Bash, Grok Build keeps reading the POSIX line (shell.rs:41-48, 265-275).
+            $env:GROK_SHELL = "bash"
+            Cairn setup grok
+            $env:MSYS_NO_PATHCONV = "1"; $env:MSYS2_ARG_CONV_EXCL = "*"
+            Prove $bash "$dir\.grok\hooks\cairn.json" "command" grok
+            Remove-Item Env:GROK_SHELL, Env:MSYS_NO_PATHCONV, Env:MSYS2_ARG_CONV_EXCL
+            Cairn setup grok
+
+            # A host that drops `args` starts the program alone, with the event on stdin: an older
+            # Claude Code, and Grok Build reading these settings. It must neither block nor print.
+            $program = (Get-Content -Raw "$claude\settings.json" | ConvertFrom-Json).hooks.PreToolUse[0].hooks[0].command
+            $bare = @{ session_id = "bare"; cwd = $work; hook_event_name = "PreToolUse" }
+            foreach ($shell in "exec", "cmd.exe", "powershell.exe", "pwsh") {
+              $line = if ($shell -eq "exec") { @{ command = $program; args = @() } } else { $program }
+              $out = Hook $shell $line $bare
+              # With no shell between, stderr is Cairn's own as well.
+              if ($out -or ($shell -eq "exec" -and $script:stderr)) { throw "a bare start under $shell printed: $out $script:stderr" }
+            }
+            # Git Bash eats the backslashes and starts nothing; any failure but exit 2 lets the call go.
+            try { $null = Hook $bash $program $bare }
+            catch { if ("$_" -match "exited 2 ") { throw }; "a bare path in Git Bash: $_" }
+
+            # An older Claude Code keeps the shell form, and a new one replaces it.
+            $stub = "$dir\old claude"
+            New-Item -ItemType Directory -Force $stub | Out-Null
+            $path = $env:PATH
+            function SetupWithClaude($version) {
+              Set-Content "$stub\claude.cmd" "@echo $version (Claude Code)"
+              $env:PATH = "$stub;$path"
+              try { (Cairn setup --agent claude) -join "`n" } finally { $env:PATH = $path }
+            }
+            $out = SetupWithClaude "2.1.100"
+            $out
+            if ($out -notmatch "older than 2.1.139") { throw "setup did not say why it kept the shell form" }
+            Refuse "$claude\settings.json" '"args"'
+            Prove $bash "$claude\settings.json" "command"
+            SetupWithClaude "2.1.139"
+            $hooks = (Get-Content -Raw "$claude\settings.json" | ConvertFrom-Json).hooks
+            foreach ($entry in $hooks.PSObject.Properties) {
+              if (@($entry.Value).Count -ne 1 -or -not $entry.Value[0].hooks[0].args) { throw "$($entry.Name) was not replaced" }
+            }
+
+            $before = Hashes
+            Cairn setup codex
+            Cairn setup opencode
+            Cairn setup hermes
+            Cairn setup --agent claude
+            Cairn setup grok
+            Cairn setup antigravity
+            if (Compare-Object $before (Hashes)) { throw "a second setup changed a file" }
+            # What `cairn update` runs afterwards. It takes its own path in the \\?\ form, which Git
+            # Bash cannot run, so no file may hold that form. Each agent must have been rewritten,
+            # or the check would prove nothing for it.
+            $refreshed = (Cairn update --refresh) -join "`n"
+            $refreshed
+            foreach ($agent in "claude", "codex", "opencode", "hermes", "grok", "antigravity") {
+              if ($refreshed -notmatch "Cairn $agent integration installed") { throw "update --refresh did not rewrite $agent" }
+            }
+            foreach ($file in Written) { Refuse $file.FullName '\\\?\\' }
+            if (Compare-Object $before (Hashes)) { throw "update --refresh changed a file" }
+
+            # doctor names a hook form known to fail here, and the command it names repairs it.
+            # Released versions wrote Codex hooks without `commandWindows`.
+            function Doctor { (& target\debug\cairn.exe doctor) -join "`n" }
+            $report = Doctor
+            if ($report -match "run cairn setup --agent") { throw "doctor warns about a fresh setup: $report" }
+            $file = "$codex\hooks.json"
+            $config = Get-Content -Raw $file | ConvertFrom-Json
+            foreach ($entry in $config.hooks.PSObject.Properties) {
+              foreach ($group in $entry.Value) {
+                foreach ($handler in $group.hooks) { $handler.PSObject.Properties.Remove("commandWindows") }
+              }
+            }
+            $config | ConvertTo-Json -Depth 8 | Set-Content $file
+            $wanted = "codex hook has no command for Windows; run cairn setup --agent codex"
+            $report = Doctor
+            $report
+            if (-not $report.Contains($wanted)) { throw "doctor did not report the broken Codex hook" }
+            Cairn setup --agent codex
+            if ((Doctor).Contains($wanted)) { throw "the named command did not repair the Codex hook" }
+
+            # A program path with a space needs PowerShell's call operator.
+            $copy = "$dir\a copy"
+            New-Item -ItemType Directory -Force $copy | Out-Null
+            Copy-Item target\debug\cairn.exe $copy
+            & "$copy\cairn.exe" setup codex
+            if ($LASTEXITCODE) { throw "setup from a path with a space failed" }
+            foreach ($shell in "powershell.exe", "pwsh") { Prove $shell }
+            & "$copy\cairn.exe" setup --agent claude
+            if ($LASTEXITCODE) { throw "Claude setup from a path with a space failed" }
+            Prove exec "$claude\settings.json" $null
+            # With the space, PowerShell needs its call operator and cmd.exe a quoted program.
+            & "$copy\cairn.exe" setup grok
+            if ($LASTEXITCODE) { throw "Grok setup from a path with a space failed" }
+            & "$copy\cairn.exe" setup antigravity
+            if ($LASTEXITCODE) { throw "Antigravity setup from a path with a space failed" }
+            Expect "$dir\.grok\hooks\cairn.json" "& '"
+            Expect "$dir\.gemini\config\hooks.json" '@\\"'
+            ProveGrokAndAntigravity
+
+            Cairn setup codex --remove
+            Cairn setup opencode --remove
+            Cairn setup hermes --remove
+            Cairn setup --agent claude --remove
+            Cairn setup grok --remove
+            Cairn setup antigravity --remove
+            foreach ($file in "$dir\.grok\hooks\cairn.json", "$dir\.gemini\config\hooks.json") { Refuse $file '--cairn-managed' }
+            Refuse "$claude\settings.json" '--cairn-managed'
+            Refuse "$codex\config.toml" 'mcp_servers\.cairn'
+            Refuse "$codex\hooks.json" '--cairn-managed'
+            Refuse "$codex\AGENTS.md" 'cairn:begin'
+            Refuse "$opencode\AGENTS.md" 'cairn:begin'
+            foreach ($file in Get-ChildItem "$opencode\opencode.json*") { Refuse $file.FullName 'CAIRN_SETUP_MANAGED' }
+            if (Test-Path "$opencode\plugins\cairn\index.js") { throw "the OpenCode plugin is still there" }
+            Refuse "$hermes\config.yaml" 'cairn-memory'
+            if (Test-Path "$hermes\plugins\cairn-memory\__init__.py") { throw "the Hermes plugin is still there" }
+          } catch { Write-Host "FAILED: $_"; $failures.Add("$_") }
+
+          if ($failures.Count) { $failures | ForEach-Object { "FAILED: $_" }; exit 1 }
+          exit 0
 
   web-console:
     name: Web console typecheck, lint, build
@@ -144,10 +423,10 @@ jobs:
       run:
         working-directory: apps/web
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
       - run: npm ci
@@ -175,15 +454,15 @@ jobs:
     env:
       CAIRN_TEST_DATABASE_URL: postgres://cairn:cairn@127.0.0.1:5432/postgres
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - run: npm ci
@@ -203,7 +482,7 @@ jobs:
     name: Bench
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: python3 scripts/download_embedding_model.py "$RUNNER_TEMP/cairn-minilm"
@@ -222,7 +501,7 @@ jobs:
       # All six planted rules must appear in the brief. A relevant overflow rule must push on each recall surface.
       - run: python3 scripts/bench.py --skip-build --lexical-only --rule-delivery --min-planted-rules 6 --min-overflow-rules 1 --out "$RUNNER_TEMP/bench-rules.json"
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench
           path: ${{ runner.temp }}/bench-*.json
@@ -232,7 +511,7 @@ jobs:
     name: Docker images build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Build only, never pushed: the release workflow pushes. This catches a broken Dockerfile (a
       # missing COPY, a failing build) in the pull request instead of at tag time.
       - run: docker build -f docker/server.Dockerfile -t cairn-memory-server:ci .
@@ -242,16 +521,16 @@ jobs:
     name: Documentation validation
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - run: python3 scripts/validate_phase0.py
       - run: python3 scripts/check_update_assets.py
       - run: python3 scripts/check_web_version.py
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: apps/docs/package-lock.json
       - name: Typecheck, build and validate the prefixed documentation export
