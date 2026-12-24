@@ -2016,6 +2016,10 @@ fn claude_handlers_in_exec_form_are_replaced_repaired_and_removed() {
     home.ok("claude", false);
     let path = ".claude/settings.json";
     let installed = home.json(path);
+    // Only Windows gets the exec form.
+    if cfg!(not(windows)) {
+        assert!(!installed.to_string().contains("\"args\""), "{installed}");
+    }
 
     home.write(path, &in_exec_form(&installed));
     home.ok("claude", false);
