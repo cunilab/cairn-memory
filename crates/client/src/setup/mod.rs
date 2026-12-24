@@ -96,6 +96,52 @@ impl Ctx<'_> {
         }
         command
     }
+
+    /// One command handler of a hooks.json.
+    fn hook_handler(&self, event: &str, timeout: u32) -> Value {
+        let mut handler =
+            json!({"type": "command", "command": self.hook_command(event), "timeout": timeout});
+        if cfg!(windows) && self.agent == "codex" {
+            let config = self.config.to_string_lossy();
+            handler["commandWindows"] =
+                windows_command(self.exe, event, self.agent, &config).into();
+        }
+        handler
+    }
+}
+
+/// Codex's `commandWindows`. Codex runs it with `powershell -Command`, or with `cmd.exe /C` when
+/// it has no PowerShell, and neither reads `command`'s POSIX quoting. A program path without
+/// shell characters stays unquoted, which both run; any other needs PowerShell's `&`.
+fn windows_command(exe: &str, event: &str, agent: &str, config: &str) -> String {
+    let plain_exe = exe
+        .chars()
+        .all(|c| c.is_alphanumeric() || r"\/:._-".contains(c));
+    // Both shells read a double-quoted path, but PowerShell expands `$` and backticks in it and
+    // ends it at a typographic quote, and cmd.exe expands `%NAME%`.
+    let special = ['$', '`', '%', '\u{201c}', '\u{201d}', '\u{201e}'];
+    let (program, config) = if plain_exe && !config.contains(special) {
+        (exe.to_owned(), format!("\"{config}\""))
+    } else {
+        (
+            format!("& {}", powershell_quote(exe)),
+            powershell_quote(config),
+        )
+    };
+    format!("{program} hook {event} --agent {agent} --config {config} {MANAGED_FLAG}")
+}
+
+/// A PowerShell single-quoted string. Typographic apostrophes end one too, so all are doubled.
+fn powershell_quote(word: &str) -> String {
+    let mut quoted = String::from("'");
+    for c in word.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// POSIX shell quoting of one word (`shlex.quote`).
@@ -196,9 +242,7 @@ pub(crate) fn hooks_text(path: &Path, ctx: &Ctx, events: &[(&str, u32)]) -> R<St
     let wanted = |event: &str| match (ctx.remove, events.iter().find(|e| e.0 == event)) {
         (false, Some((_, timeout))) if event == "PreToolUse" => Some(pre_tool_hook(ctx, *timeout)),
         (false, Some((_, timeout))) => {
-            let handler =
-                json!({"type": "command", "command": ctx.hook_command(event), "timeout": timeout});
-            let mut group = json!({"hooks": [handler]});
+            let mut group = json!({"hooks": [ctx.hook_handler(event, *timeout)]});
             if event == "PostToolUse" && ctx.agent != "grok" {
                 let answer = match ctx.agent {
                     "claude" => "|AskUserQuestion",
@@ -231,7 +275,7 @@ fn pre_tool_hook(ctx: &Ctx, timeout: u32) -> Value {
     };
     json!({
         "matcher": matcher,
-        "hooks": [{"type": "command", "command": ctx.hook_command("PreToolUse"), "timeout": timeout}]
+        "hooks": [ctx.hook_handler("PreToolUse", timeout)]
     })
 }
 

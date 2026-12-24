@@ -1,4 +1,4 @@
-use super::{find_program, plain_path};
+use super::{find_program, plain_path, windows_command};
 use std::fs;
 
 #[test]
@@ -26,6 +26,30 @@ fn a_windows_program_is_found_by_its_extension_and_not_by_the_bare_name() {
     // Elsewhere the bare name is the program.
     assert_eq!(found(None, "codex"), Some(first.join("codex")));
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_windows_hook_command_needs_powershell_only_when_a_path_does() {
+    let command = |exe, config| windows_command(exe, "Stop", "codex", config);
+    // Unquoted program, double-quoted config: `powershell -Command` and `cmd.exe /C` both run it.
+    assert_eq!(
+        command(r"C:\Tools\cairn.exe", r"C:\Users\John Smith\config.json"),
+        r#"C:\Tools\cairn.exe hook Stop --agent codex --config "C:\Users\John Smith\config.json" --cairn-managed"#
+    );
+    // A program path with a space has to be quoted and called with `&`. PowerShell ends a
+    // single-quoted string at a typographic apostrophe too.
+    assert_eq!(
+        command(
+            r"C:\Users\John Smith\cairn.exe",
+            r"C:\Users\O'Brien\O’Neil.json"
+        ),
+        r"& 'C:\Users\John Smith\cairn.exe' hook Stop --agent codex --config 'C:\Users\O''Brien\O’’Neil.json' --cairn-managed"
+    );
+    // PowerShell would expand this inside double quotes.
+    assert_eq!(
+        command(r"C:\Tools\cairn.exe", r"C:\$dir\config.json"),
+        r"& 'C:\Tools\cairn.exe' hook Stop --agent codex --config 'C:\$dir\config.json' --cairn-managed"
+    );
 }
 
 #[test]

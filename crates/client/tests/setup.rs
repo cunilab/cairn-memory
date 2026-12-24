@@ -668,6 +668,34 @@ fn plugin_files_written_with_crlf_are_still_cairns() {
     }
 }
 
+/// Only a Windows setup writes `commandWindows`. A handler that has one is still Cairn's: it is
+/// replaced, not doubled, and removed.
+#[cfg(unix)]
+#[test]
+fn a_codex_handler_with_a_windows_command_is_replaced_and_removed() {
+    let home = Home::new("codex-windows", true);
+    home.ok("codex", false);
+    let path = ".codex/hooks.json";
+    let installed = fs::read_to_string(home.dir.join(path)).unwrap();
+    assert!(!installed.contains("commandWindows"), "{installed}");
+    let written_on_windows = installed.replace(
+        "\"timeout\"",
+        "\"commandWindows\": \"cairn.exe hook\", \"timeout\"",
+    );
+    assert_ne!(written_on_windows, installed);
+
+    home.write(path, &written_on_windows);
+    home.ok("codex", false);
+    assert_eq!(
+        home.json(path),
+        serde_json::from_str::<Value>(&installed).unwrap()
+    );
+
+    home.write(path, &written_on_windows);
+    home.ok("codex", true);
+    assert!(!home.dir.join(path).exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn remove_never_follows_links_out_of_the_managed_folders() {

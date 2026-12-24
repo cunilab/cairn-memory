@@ -141,33 +141,74 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-      - name: cairn setup for Codex and OpenCode with their real CLIs on Windows
+      - name: cairn setup on Windows, with the real Codex and OpenCode CLIs
         if: runner.os == 'Windows'
         timeout-minutes: 10
         shell: pwsh
         run: |
           npm install --global @openai/codex@0.180.0 @opencode/cli@2.6.7
           if ($LASTEXITCODE) { exit 1 }
-          $dir = Join-Path $env:RUNNER_TEMP "agents-home"
+          # The space checks that paths are quoted in the hook commands.
+          $dir = Join-Path $env:RUNNER_TEMP "agents home"
           New-Item -ItemType Directory -Force $dir | Out-Null
           $env:HOME = $dir; $env:USERPROFILE = $dir; $env:APPDATA = $dir
           $env:XDG_CONFIG_HOME = "$dir\.config"; $env:CODEX_HOME = "$dir\.codex"
-          $env:CAIRN_NO_UPDATE_CHECK = "1"
-          $codex = "$dir\.codex"; $opencode = "$dir\.config\opencode"
+          $env:HERMES_HOME = "$dir\hermes"; $env:CAIRN_NO_UPDATE_CHECK = "1"
+          $codex = "$dir\.codex"; $opencode = "$dir\.config\opencode"; $hermes = "$dir\hermes"
 
           function Cairn { & target\debug\cairn.exe @args; if ($LASTEXITCODE) { throw "cairn $args exited $LASTEXITCODE" } }
           function Text($path) { if (Test-Path $path) { [IO.File]::ReadAllText($path) } else { "" } }
           function Expect($path, $pattern) { if ((Text $path) -notmatch $pattern) { throw "$path lacks $pattern" } }
           function Refuse($path, $pattern) { if ((Text $path) -match $pattern) { throw "$path still has $pattern" } }
-          function Hashes {
-            Get-ChildItem "$codex\config.toml", "$codex\hooks.json", "$codex\AGENTS.md", "$opencode\opencode.json*", "$opencode\AGENTS.md", "$opencode\plugins\cairn\index.js" |
-              Get-FileHash | ForEach-Object { "$($_.Hash) $($_.Path)" }
+          function Written {
+            Get-ChildItem "$codex\config.toml", "$codex\hooks.json", "$codex\AGENTS.md", "$opencode\opencode.json*", "$opencode\AGENTS.md", "$opencode\plugins\cairn\index.js", "$hermes\config.yaml", "$hermes\SOUL.md", "$hermes\plugins\cairn-memory\*"
+          }
+          function Hashes { Written | Get-FileHash | ForEach-Object { "$($_.Hash) $($_.Path)" } }
+          # Runs one hook command as Codex 0.180.0 does: with its PowerShell, or else with cmd.exe
+          # (codex-rs/hooks/src/engine/command_runner.rs).
+          function Hook($shell, $line, $payload) {
+            $info = [Diagnostics.ProcessStartInfo]::new($shell)
+            if ($shell -eq "cmd.exe") { $info.Arguments = "/C `"$line`"" }
+            else {
+              $script = "$line`nif (`$?) { exit 0 }`nif (`$LASTEXITCODE) { exit `$LASTEXITCODE }`nexit 1"
+              foreach ($argument in "-NoProfile", "-Command", $script) { $info.ArgumentList.Add($argument) }
+            }
+            $utf8 = [Text.UTF8Encoding]::new($false)
+            $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+            $info.StandardInputEncoding = $utf8; $info.StandardOutputEncoding = $utf8
+            $process = [Diagnostics.Process]::Start($info)
+            $errors = $process.StandardError.ReadToEndAsync()
+            $process.StandardInput.Write(($payload | ConvertTo-Json -Compress))
+            $process.StandardInput.Close()
+            $out = $process.StandardOutput.ReadToEnd()
+            $process.WaitForExit()
+            if ($process.ExitCode) { throw "$shell exited $($process.ExitCode) for $line : $($errors.Result)" }
+            $out
+          }
+          # The refusal and the reminder need no server. The reminder quotes the second prompt, so
+          # its non-ASCII letter has to arrive on stdin and come back on stdout unchanged.
+          function ProveHooks($shell) {
+            $hooks = (Get-Content -Raw "$codex\hooks.json" | ConvertFrom-Json).hooks
+            $session = @{ session_id = "$([guid]::NewGuid())"; cwd = $dir }
+            $env:CAIRN_SESSION_ORIGIN = "automation"
+            $out = Hook $shell $hooks.PreToolUse[0].hooks[0].commandWindows ($session + @{ hook_event_name = "PreToolUse"; tool_name = "Bash"; tool_input = @{ command = "cairn save x" } })
+            Remove-Item Env:CAIRN_SESSION_ORIGIN
+            if ($out -notmatch '"permissionDecision":"deny"') { throw "$shell PreToolUse printed: $out" }
+            $session.session_id = "$([guid]::NewGuid())"
+            $word = "caf$([char]0xE9)"
+            foreach ($prompt in "list the files", "no, keep the $word name") {
+              $null = Hook $shell $hooks.UserPromptSubmit[0].hooks[0].commandWindows ($session + @{ hook_event_name = "UserPromptSubmit"; prompt = $prompt })
+            }
+            $out = Hook $shell $hooks.Stop[0].hooks[0].commandWindows ($session + @{ hook_event_name = "Stop" })
+            if ($out -notmatch "no, keep the $word name") { throw "$shell Stop printed: $out" }
+            "$shell ran $($hooks.Stop[0].hooks[0].commandWindows)"
           }
 
           # A made-up server that is never reached, and a made-up device token: setup needs no login.
           Cairn setup --url http://127.0.0.1:9 --token ("cairn-device-" + "0" * 64)
           Cairn setup codex
           Cairn setup opencode
+          Cairn setup hermes
           Get-Content "$codex\config.toml", "$codex\hooks.json", "$opencode\opencode.json*"
 
           Expect "$codex\config.toml" '\[mcp_servers\.cairn\]'
@@ -181,19 +222,41 @@ jobs:
           $entry = (Get-Content -Raw $configs[0] | ConvertFrom-Json).mcp.servers.cairn
           if ($entry.environment.CAIRN_SETUP_MANAGED -ne "1" -or $entry.command[0] -notlike "*cairn.exe") { throw "no Cairn MCP entry in $($configs[0])" }
 
+          Expect "$hermes\plugins\cairn-memory\__init__.py" '^# CAIRN_SETUP_MANAGED'
+          "plugin files have CRLF: $((Text "$hermes\plugins\cairn-memory\__init__.py").Contains("`r`n"))"
+
+          # The program's path has no shell characters here, so cmd.exe runs the command too.
+          foreach ($shell in "powershell.exe", "pwsh", "cmd.exe") { ProveHooks $shell }
+
           $before = Hashes
           Cairn setup codex
           Cairn setup opencode
+          Cairn setup hermes
           if (Compare-Object $before (Hashes)) { throw "a second setup changed a file" }
+          # What `cairn update` runs afterwards, with its own path.
+          Cairn update --refresh
+          foreach ($file in Written) { Refuse $file.FullName '\\\?\\' }
+          if (Compare-Object $before (Hashes)) { throw "update --refresh changed a file" }
+
+          # A program path with a space needs PowerShell's call operator.
+          $copy = "$dir\a copy"
+          New-Item -ItemType Directory -Force $copy | Out-Null
+          Copy-Item target\debug\cairn.exe $copy
+          & "$copy\cairn.exe" setup codex
+          if ($LASTEXITCODE) { throw "setup from a path with a space failed" }
+          foreach ($shell in "powershell.exe", "pwsh") { ProveHooks $shell }
 
           Cairn setup codex --remove
           Cairn setup opencode --remove
+          Cairn setup hermes --remove
           Refuse "$codex\config.toml" 'mcp_servers\.cairn'
           Refuse "$codex\hooks.json" '--cairn-managed'
           Refuse "$codex\AGENTS.md" 'cairn:begin'
           Refuse "$opencode\AGENTS.md" 'cairn:begin'
           foreach ($file in Get-ChildItem "$opencode\opencode.json*") { Refuse $file.FullName 'CAIRN_SETUP_MANAGED' }
           if (Test-Path "$opencode\plugins\cairn\index.js") { throw "the OpenCode plugin is still there" }
+          Refuse "$hermes\config.yaml" 'cairn-memory'
+          if (Test-Path "$hermes\plugins\cairn-memory\__init__.py") { throw "the Hermes plugin is still there" }
           exit 0
 
   web-console:
