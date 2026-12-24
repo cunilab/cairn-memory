@@ -1,9 +1,8 @@
 "use client";
 
 import { useMemo } from "react";
-import type { ColumnDef } from "@tanstack/react-table";
 import { CopyButton } from "@/components/copy-button";
-import { DataTable } from "@/components/data-table";
+import { DataTable, type DataColumn } from "@/components/data-table";
 import { RowLink } from "@/components/row-link";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
 import { Time } from "@/components/time";
@@ -43,7 +42,7 @@ export function AuditTable() {
   const { events, total, error, retry } = useAuditPage("person", page, pageSize, filter);
   const openMemory = useOpenMemory();
 
-  const columns = useMemo<ColumnDef<AuditEvent>[]>(
+  const columns = useMemo<DataColumn<AuditEvent>[]>(
     () => [
       {
         accessorKey: "created_at",

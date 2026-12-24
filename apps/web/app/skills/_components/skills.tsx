@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { ColumnDef } from "@tanstack/react-table";
-import { DataTable } from "@/components/data-table";
+import { DataTable, type DataColumn } from "@/components/data-table";
 import { PageHeader } from "@/components/page-header";
 import { RowLink } from "@/components/row-link";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
@@ -68,7 +67,7 @@ export function Skills() {
     }
   }
 
-  const columns: ColumnDef<SkillCard>[] = [
+  const columns: DataColumn<SkillCard>[] = [
     {
       accessorKey: "title",
       header: "Skill",

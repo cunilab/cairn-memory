@@ -3,13 +3,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { ColumnDef } from "@tanstack/react-table";
 import { toast } from "sonner";
 import { FolderGitIcon } from "lucide-react";
 import { RoleBadge } from "@/components/badges";
 import { RowLink } from "@/components/row-link";
 import { CopyButton } from "@/components/copy-button";
-import { DataTable } from "@/components/data-table";
+import { DataTable, type DataColumn } from "@/components/data-table";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
 import { Time } from "@/components/time";
 import {
@@ -81,8 +80,8 @@ export function ProjectList() {
     }
   }, [router]);
 
-  const columns = useMemo<ColumnDef<ProjectView>[]>(() => {
-    const cols: ColumnDef<ProjectView>[] = [
+  const columns = useMemo<DataColumn<ProjectView>[]>(() => {
+    const cols: DataColumn<ProjectView>[] = [
       {
         accessorKey: "name",
         header: "Name",

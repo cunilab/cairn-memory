@@ -2,8 +2,7 @@
 
 import { useMemo } from "react";
 import Link from "next/link";
-import type { ColumnDef } from "@tanstack/react-table";
-import { DataTable } from "@/components/data-table";
+import { DataTable, type DataColumn } from "@/components/data-table";
 import { RowLink } from "@/components/row-link";
 import { Time } from "@/components/time";
 import { Badge } from "@/components/ui/badge";
@@ -47,7 +46,7 @@ export function ProjectSessions({
   const linked = sessions.length === 0 || sessions.some((session) => session.linked_outputs !== undefined);
   const countLabel = linked ? "Linked outputs" : "New records in this time window";
 
-  const columns = useMemo<ColumnDef<SessionReport>[]>(
+  const columns = useMemo<DataColumn<SessionReport>[]>(
     () => [
       {
         id: "open",

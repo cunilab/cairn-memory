@@ -2,10 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { ColumnDef } from "@tanstack/react-table";
 import { MoreHorizontalIcon, PlusIcon, ShieldAlertIcon, UsersIcon } from "lucide-react";
 import { toast } from "sonner";
-import { DataTable } from "@/components/data-table";
+import { DataTable, type DataColumn } from "@/components/data-table";
 import { checkNewPassword, FormDialog, MIN_PASSWORD } from "@/components/form-dialog";
 import { ErrorAlert } from "@/components/states";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -100,7 +99,7 @@ export function Accounts() {
     }
   }, [admin, load]);
 
-  const columns = useMemo<ColumnDef<Account>[]>(
+  const columns = useMemo<DataColumn<Account>[]>(
     () => [
       {
         id: "email",

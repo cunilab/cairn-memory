@@ -1,9 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { ColumnDef } from "@tanstack/react-table";
 import { toast } from "sonner";
-import { DataTable } from "@/components/data-table";
+import { DataTable, type DataColumn } from "@/components/data-table";
 import { FilterSelect } from "@/components/filter-select";
 import { RowLink } from "@/components/row-link";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
@@ -137,7 +136,7 @@ export function Fixes() {
       setBusy(false);
     }
   }
-  const columns: ColumnDef<Fix>[] = [
+  const columns: DataColumn<Fix>[] = [
     {
       id: "issue",
       header: "Issue",

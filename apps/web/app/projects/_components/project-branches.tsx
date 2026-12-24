@@ -1,8 +1,7 @@
 "use client";
 
 import { Fragment, useMemo, useState } from "react";
-import type { ColumnDef } from "@tanstack/react-table";
-import { DataTable } from "@/components/data-table";
+import { DataTable, type DataColumn } from "@/components/data-table";
 import { ChevronRightIcon } from "lucide-react";
 import { Time } from "@/components/time";
 import { Button } from "@/components/ui/button";
@@ -53,7 +52,7 @@ function Handoff({ handoff }: { handoff: BranchHandoff }) {
 
 /** Read-only: where work stopped per branch. */
 export function ProjectBranches({ branches }: { branches: BranchSummary[] }) {
-  const columns = useMemo<ColumnDef<BranchSummary>[]>(
+  const columns = useMemo<DataColumn<BranchSummary>[]>(
     () => [
       {
         accessorKey: "branch",

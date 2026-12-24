@@ -2,7 +2,6 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { ColumnDef } from "@tanstack/react-table";
 import {
   CheckIcon,
   CircleAlertIcon,
@@ -19,7 +18,7 @@ import { toast } from "sonner";
 import { DeviceStatusBadge } from "@/components/badges";
 import { CopyButton } from "@/components/copy-button";
 import { SetupCommand } from "@/components/setup-command";
-import { DataTable } from "@/components/data-table";
+import { DataTable, type DataColumn } from "@/components/data-table";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
 import { Time } from "@/components/time";
 import {
@@ -357,8 +356,8 @@ export function Devices() {
     }
   }
 
-  const columns = useMemo<ColumnDef<DeviceView>[]>(() => {
-    const cols: ColumnDef<DeviceView>[] = [
+  const columns = useMemo<DataColumn<DeviceView>[]>(() => {
+    const cols: DataColumn<DeviceView>[] = [
       {
         accessorKey: "name",
         header: "Device",
