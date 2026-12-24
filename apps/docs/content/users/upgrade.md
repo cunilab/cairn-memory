@@ -40,11 +40,11 @@ Upgrade the server first, then the web console, then each device. 0.1.22 runs mi
 - A session end that cannot be matched to its run is held, with the session's later captures behind it, until the server has closed the idle session, 30 minutes after its last capture.
 - `cairn doctor` shows what stays behind and why. The exact rules are under [Outbox](../technical/hooks/index.md#outbox).
 
-On a device upgraded before the server, captures still reach the older server. Two kinds wait for the server upgrade: those from a chat, and those Cairn 0.1.19 or 0.1.20 had queued, with their session's later captures behind them.
+On a device upgraded before the server, captures still reach the older server. Three kinds wait for the server upgrade: those from a chat, those Cairn 0.1.19 or 0.1.20 had queued, and those 0.1.21 queued a day or more ago. A waiting capture keeps its session's later captures behind it.
 
 **Going back to an older server.** An older server starts on the upgraded database. Devices still on 0.1.19 to 0.1.21 go on as before. A device that has already sent to the 0.1.22 server keeps its new captures and session ends until the server is 0.1.22 again, and then sends them; its startup brief and recall keep working meanwhile. There is nothing to clear on the device.
 
-**Going back to an older client.** Do not run an older release on a device that has sent to a 0.1.22 server, whether by putting it back, from a second install or with a copy of its config file. The server refuses that release's new captures (HTTP 401), and the older release does not keep a refused capture. What it queued while the server did not answer stays, and is sent after the device is updated again.
+**Going back to an older client.** Do not run an older release on a device that has sent to a 0.1.22 server, whether by putting it back, from a second install or with a copy of its config file. The server refuses that release's new captures (HTTP 401), and the older release does not keep a refused capture. What it queued while the server did not answer stays, and after the device is updated again it follows the rules under **Waiting work**.
 
 You may not notice it: the older hook still succeeds, and its `cairn doctor` still reports the token as accepted. The only sign is one line on the hook's error output, which an agent may not show: `cairn hook: HTTP 401 (unauthorized); check <config file> and refresh the device credential with …`, or on 0.1.19 and 0.1.20 `HTTP 401: ordered writer required`. The token is not the problem, so update the device instead of setting it up again.
 
