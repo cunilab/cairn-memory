@@ -165,6 +165,12 @@ jobs:
             Get-ChildItem "$codex\config.toml", "$codex\hooks.json", "$codex\AGENTS.md", "$opencode\opencode.json*", "$opencode\AGENTS.md", "$opencode\plugins\cairn\index.js", "$hermes\config.yaml", "$hermes\SOUL.md", "$hermes\plugins\cairn-memory\*", "$claude\settings.json", "$claude\.claude.json", "$claude\CLAUDE.md"
           }
           function Hashes { Written | Get-FileHash | ForEach-Object { "$($_.Hash) $($_.Path)" } }
+          # The Stop reminder is given only inside a project, so the hook events come from one.
+          $work = "$dir\a project"
+          New-Item -ItemType Directory -Force "$work\.cairn" | Out-Null
+          Set-Content "$work\.cairn\project.json" '{"project_id":"proof"}'
+          # Checks collect here and end the job red, so that one run shows all of them.
+          $failures = [Collections.Generic.List[string]]::new()
           # Runs one hook command as its host does. Codex 0.180.0 uses its PowerShell, or else cmd.exe
           # (codex-rs/hooks/src/engine/command_runner.rs); Claude Code uses Git Bash
           # (code.claude.com/docs/en/hooks, "Shell form").
@@ -179,92 +185,109 @@ jobs:
             $utf8 = [Text.UTF8Encoding]::new($false)
             $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
             $info.StandardInputEncoding = $utf8; $info.StandardOutputEncoding = $utf8
+            $watch = [Diagnostics.Stopwatch]::StartNew()
             $process = [Diagnostics.Process]::Start($info)
             $errors = $process.StandardError.ReadToEndAsync()
             $process.StandardInput.Write(($payload | ConvertTo-Json -Compress))
             $process.StandardInput.Close()
             $out = $process.StandardOutput.ReadToEnd()
             $process.WaitForExit()
-            if ($process.ExitCode) { throw "$shell exited $($process.ExitCode) for $line : $($errors.Result)" }
+            $script:stderr = $errors.Result
+            Write-Host "$shell $($payload.hook_event_name): exit $($process.ExitCode), $($watch.ElapsedMilliseconds) ms"
+            if ($process.ExitCode) { throw "$shell exited $($process.ExitCode) for $line : $script:stderr" }
             $out
           }
+          # What a failed check needs to be understood: the last stderr and the stored sessions.
+          function Explain {
+            Write-Host "stderr: $script:stderr"
+            Get-ChildItem "$dir\.config\cairn\hook-state\*.json" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "$($_.Name): $(Get-Content -Raw $_)" }
+          }
           # The refusal and the reminder need no server. The reminder quotes the second prompt, so
-          # its non-ASCII letter has to arrive on stdin and come back on stdout unchanged.
+          # its letters have to arrive on stdin and come back on stdout unchanged: once in ASCII,
+          # once with a letter outside it.
           function ProveHooks($shell, $file = "$codex\hooks.json", $field = "commandWindows") {
             $hooks = (Get-Content -Raw $file | ConvertFrom-Json).hooks
-            $session = @{ session_id = "$([guid]::NewGuid())"; cwd = $dir }
+            $session = @{ session_id = "$([guid]::NewGuid())"; cwd = $work }
+            $wrong = @()
             $env:CAIRN_SESSION_ORIGIN = "automation"
             $out = Hook $shell $hooks.PreToolUse[0].hooks[0].$field ($session + @{ hook_event_name = "PreToolUse"; tool_name = "Bash"; tool_input = @{ command = "cairn save x" } })
             Remove-Item Env:CAIRN_SESSION_ORIGIN
-            if ($out -notmatch '"permissionDecision":"deny"') { throw "$shell PreToolUse printed: $out" }
-            $session.session_id = "$([guid]::NewGuid())"
-            $word = "caf$([char]0xE9)"
-            foreach ($prompt in "list the files", "no, keep the $word name") {
-              $null = Hook $shell $hooks.UserPromptSubmit[0].hooks[0].$field ($session + @{ hook_event_name = "UserPromptSubmit"; prompt = $prompt })
+            if ($out -notmatch '"permissionDecision":"deny"') { Explain; $wrong += "PreToolUse printed: $out" }
+            foreach ($word in "cafe", "caf$([char]0xE9)") {
+              $session.session_id = "$([guid]::NewGuid())"
+              foreach ($prompt in "list the files", "no, keep the $word name") {
+                $null = Hook $shell $hooks.UserPromptSubmit[0].hooks[0].$field ($session + @{ hook_event_name = "UserPromptSubmit"; prompt = $prompt })
+              }
+              $out = Hook $shell $hooks.Stop[0].hooks[0].$field ($session + @{ hook_event_name = "Stop" })
+              if ($out -notmatch "no, keep the $word name") { Explain; $wrong += "Stop with $word printed: $out" }
             }
-            $out = Hook $shell $hooks.Stop[0].hooks[0].$field ($session + @{ hook_event_name = "Stop" })
-            if ($out -notmatch "no, keep the $word name") { throw "$shell Stop printed: $out" }
+            if ($wrong) { throw "$shell : $($wrong -join '; ')" }
             "$shell ran $($hooks.Stop[0].hooks[0].$field)"
           }
+          function Prove($shell, $file = "$codex\hooks.json", $field = "commandWindows") {
+            try { ProveHooks $shell $file $field } catch { Write-Host "FAILED: $_"; $failures.Add("$_") }
+          }
 
-          # A made-up server that is never reached, and a made-up device token: setup needs no login.
-          Cairn setup --url http://127.0.0.1:9 --token ("cairn-device-" + "0" * 64)
-          Cairn setup codex
-          Cairn setup opencode
-          Cairn setup hermes
-          Cairn setup --agent claude
-          Get-Content "$codex\config.toml", "$codex\hooks.json", "$opencode\opencode.json*"
+          try {
+            # A made-up server that is never reached, and a made-up device token: setup needs no login.
+            Cairn setup --url http://127.0.0.1:9 --token ("cairn-device-" + "0" * 64)
+            Cairn setup codex
+            Cairn setup opencode
+            Cairn setup hermes
+            Cairn setup --agent claude
+            Get-Content "$codex\config.toml", "$codex\hooks.json", "$opencode\opencode.json*"
 
-          Expect "$codex\config.toml" '\[mcp_servers\.cairn\]'
-          Expect "$codex\config.toml" 'CAIRN_SETUP_MANAGED'
-          Expect "$codex\hooks.json" '--cairn-managed'
-          Expect "$codex\AGENTS.md" 'cairn:begin'
-          Expect "$opencode\AGENTS.md" 'cairn:begin'
-          Expect "$opencode\plugins\cairn\index.js" '^// cairn:continuity'
-          $configs = @(Get-ChildItem "$opencode\opencode.json*")
-          if ($configs.Count -ne 1) { throw "expected one OpenCode config, found $($configs.Count)" }
-          $entry = (Get-Content -Raw $configs[0] | ConvertFrom-Json).mcp.servers.cairn
-          if ($entry.environment.CAIRN_SETUP_MANAGED -ne "1" -or $entry.command[0] -notlike "*cairn.exe") { throw "no Cairn MCP entry in $($configs[0])" }
+            Expect "$codex\config.toml" '\[mcp_servers\.cairn\]'
+            Expect "$codex\config.toml" 'CAIRN_SETUP_MANAGED'
+            Expect "$codex\hooks.json" '--cairn-managed'
+            Expect "$codex\AGENTS.md" 'cairn:begin'
+            Expect "$opencode\AGENTS.md" 'cairn:begin'
+            Expect "$opencode\plugins\cairn\index.js" '^// cairn:continuity'
+            $configs = @(Get-ChildItem "$opencode\opencode.json*")
+            if ($configs.Count -ne 1) { throw "expected one OpenCode config, found $($configs.Count)" }
+            $entry = (Get-Content -Raw $configs[0] | ConvertFrom-Json).mcp.servers.cairn
+            if ($entry.environment.CAIRN_SETUP_MANAGED -ne "1" -or $entry.command[0] -notlike "*cairn.exe") { throw "no Cairn MCP entry in $($configs[0])" }
 
-          Expect "$hermes\plugins\cairn-memory\__init__.py" '^# CAIRN_SETUP_MANAGED'
-          "plugin files have CRLF: $((Text "$hermes\plugins\cairn-memory\__init__.py").Contains("`r`n"))"
+            Expect "$hermes\plugins\cairn-memory\__init__.py" '^# CAIRN_SETUP_MANAGED'
+            "plugin files have CRLF: $((Text "$hermes\plugins\cairn-memory\__init__.py").Contains("`r`n"))"
 
-          # The program's path has no shell characters here, so cmd.exe runs the command too.
-          foreach ($shell in "powershell.exe", "pwsh", "cmd.exe") { ProveHooks $shell }
-          ProveHooks $bash "$claude\settings.json" "command"
+            # The program's path has no shell characters here, so cmd.exe runs the command too.
+            foreach ($shell in "powershell.exe", "pwsh", "cmd.exe") { Prove $shell }
+            Prove $bash "$claude\settings.json" "command"
 
-          $before = Hashes
-          Cairn setup codex
-          Cairn setup opencode
-          Cairn setup hermes
-          Cairn setup --agent claude
-          if (Compare-Object $before (Hashes)) { throw "a second setup changed a file" }
-          # What `cairn update` runs afterwards, with its own path.
-          Cairn update --refresh
-          foreach ($file in Written) { Refuse $file.FullName '\\\?\\' }
-          if (Compare-Object $before (Hashes)) { throw "update --refresh changed a file" }
+            $before = Hashes
+            Cairn setup codex
+            Cairn setup opencode
+            Cairn setup hermes
+            Cairn setup --agent claude
+            if (Compare-Object $before (Hashes)) { throw "a second setup changed a file" }
+            # What `cairn update` runs afterwards, with its own path.
+            Cairn update --refresh
+            foreach ($file in Written) { Refuse $file.FullName '\\\?\\' }
+            if (Compare-Object $before (Hashes)) { throw "update --refresh changed a file" }
 
-          # A program path with a space needs PowerShell's call operator.
-          $copy = "$dir\a copy"
-          New-Item -ItemType Directory -Force $copy | Out-Null
-          Copy-Item target\debug\cairn.exe $copy
-          & "$copy\cairn.exe" setup codex
-          if ($LASTEXITCODE) { throw "setup from a path with a space failed" }
-          foreach ($shell in "powershell.exe", "pwsh") { ProveHooks $shell }
+            # A program path with a space needs PowerShell's call operator.
+            $copy = "$dir\a copy"
+            New-Item -ItemType Directory -Force $copy | Out-Null
+            Copy-Item target\debug\cairn.exe $copy
+            & "$copy\cairn.exe" setup codex
+            if ($LASTEXITCODE) { throw "setup from a path with a space failed" }
+            foreach ($shell in "powershell.exe", "pwsh") { Prove $shell }
 
-          Cairn setup codex --remove
-          Cairn setup opencode --remove
-          Cairn setup hermes --remove
-          Cairn setup --agent claude --remove
-          Refuse "$claude\settings.json" '--cairn-managed'
-          Refuse "$codex\config.toml" 'mcp_servers\.cairn'
-          Refuse "$codex\hooks.json" '--cairn-managed'
-          Refuse "$codex\AGENTS.md" 'cairn:begin'
-          Refuse "$opencode\AGENTS.md" 'cairn:begin'
-          foreach ($file in Get-ChildItem "$opencode\opencode.json*") { Refuse $file.FullName 'CAIRN_SETUP_MANAGED' }
-          if (Test-Path "$opencode\plugins\cairn\index.js") { throw "the OpenCode plugin is still there" }
-          Refuse "$hermes\config.yaml" 'cairn-memory'
-          if (Test-Path "$hermes\plugins\cairn-memory\__init__.py") { throw "the Hermes plugin is still there" }
+            Cairn setup codex --remove
+            Cairn setup opencode --remove
+            Cairn setup hermes --remove
+            Cairn setup --agent claude --remove
+            Refuse "$claude\settings.json" '--cairn-managed'
+            Refuse "$codex\config.toml" 'mcp_servers\.cairn'
+            Refuse "$codex\hooks.json" '--cairn-managed'
+            Refuse "$codex\AGENTS.md" 'cairn:begin'
+            Refuse "$opencode\AGENTS.md" 'cairn:begin'
+            foreach ($file in Get-ChildItem "$opencode\opencode.json*") { Refuse $file.FullName 'CAIRN_SETUP_MANAGED' }
+            if (Test-Path "$opencode\plugins\cairn\index.js") { throw "the OpenCode plugin is still there" }
+            Refuse "$hermes\config.yaml" 'cairn-memory'
+            if (Test-Path "$hermes\plugins\cairn-memory\__init__.py") { throw "the Hermes plugin is still there" }
+          } catch { Write-Host "FAILED: $_"; $failures.Add("$_") }
 
           # To learn once, then remove: what the released 0.1.22 wrote on `cairn update`, whether Git
           # Bash runs it, and whether 0.1.22's own setup repairs it. It never fails the job.
@@ -279,6 +302,8 @@ jobs:
               catch { "LEARN Git Bash FAILS on it: $_" }
             }
           } catch { "LEARN could not run: $_" }
+
+          if ($failures.Count) { $failures | ForEach-Object { "FAILED: $_" }; exit 1 }
           exit 0
 
   web-console:
