@@ -1,4 +1,4 @@
-use super::find_program;
+use super::{find_program, plain_path};
 use std::fs;
 
 #[test]
@@ -26,4 +26,13 @@ fn a_windows_program_is_found_by_its_extension_and_not_by_the_bare_name() {
     // Elsewhere the bare name is the program.
     assert_eq!(found(None, "codex"), Some(first.join("codex")));
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_verbatim_windows_drive_path_is_written_plain() {
+    assert_eq!(plain_path(r"\\?\C:\Tools\cairn.exe"), r"C:\Tools\cairn.exe");
+    // Without the prefix these would name something else.
+    for path in [r"\\?\UNC\server\share\cairn.exe", "/usr/local/bin/cairn"] {
+        assert_eq!(plain_path(path), path);
+    }
 }

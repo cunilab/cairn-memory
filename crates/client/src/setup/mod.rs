@@ -785,6 +785,15 @@ pub(super) fn is_empty_config(body: &str) -> bool {
             .is_ok_and(|v| v.as_object().is_some_and(Map::is_empty))
 }
 
+/// `cairn update` canonicalizes its own path, which on Windows answers `\\?\C:\…`. Shells do not
+/// take that form, and setup and update must write the same commands.
+fn plain_path(path: &str) -> &str {
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
+        _ => path,
+    }
+}
+
 fn configure_with(
     agent: &str,
     remove: bool,
@@ -796,6 +805,7 @@ fn configure_with(
     let home = home_dir()?;
     let config = std::path::absolute(config).map_err(|e| Error::Config(e.to_string()))?;
     let exe = exe.to_string_lossy();
+    let exe = plain_path(&exe);
     if let Ok(configuration) = Config::load_from(&config)
         && let Err(error) = crate::hook::spool::register_before_refresh(&configuration)
     {
@@ -804,7 +814,7 @@ fn configure_with(
     let ctx = Ctx {
         agent,
         remove,
-        exe: &exe,
+        exe,
         config: &config,
         gateway,
         keep_native_memory: keep_native_memory.unwrap_or_else(|| {
