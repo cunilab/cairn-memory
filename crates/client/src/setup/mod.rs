@@ -293,6 +293,30 @@ pub(crate) fn command_line(handler: &Value) -> String {
         .join(" ")
 }
 
+/// Whether a hook handler is Cairn's. In Claude Code's exec form one argument is the flag; a shell
+/// line carries it in its text.
+pub(crate) fn managed(handler: &Value) -> bool {
+    match handler["args"].as_array() {
+        Some(args) => args.iter().any(|arg| arg == MANAGED_FLAG),
+        None => handler["command"]
+            .as_str()
+            .is_some_and(|command| command.contains(MANAGED_FLAG)),
+    }
+}
+
+/// Whether a hook or plugin file holds a hook of Cairn's: a JSON file handler by handler, any
+/// other by its text.
+pub(crate) fn holds_managed(text: &str) -> bool {
+    match jsonc::read(text) {
+        Ok(json) => {
+            let mut found = Vec::new();
+            managed_handlers(&json.value, &mut found);
+            !found.is_empty()
+        }
+        Err(_) => text.contains(MANAGED_FLAG),
+    }
+}
+
 /// Why Cairn's entry in `text`, an agent's hook or plugin file, is in a form known to fail on
 /// Windows. It only reads the text, so it cannot say that a hook runs. The version and the
 /// variable are what setup would go by.
@@ -349,7 +373,7 @@ pub(crate) fn hook_problem(
 
 /// Every handler of Cairn's in a hooks file, however a host nests them.
 fn managed_handlers<'a>(value: &'a Value, found: &mut Vec<&'a Value>) {
-    if value["command"].is_string() && command_line(value).contains(MANAGED_FLAG) {
+    if value["command"].is_string() && managed(value) {
         found.push(value);
     }
     match value {
@@ -373,8 +397,7 @@ fn legacy_run_hook(handler: &Value) -> bool {
 /// `run-hook` path its 0.1.5 wrapper's, so a re-setup replaces them. Only the touched groups
 /// change in the file.
 pub(crate) fn hooks_text(path: &Path, ctx: &Ctx, events: &[(&str, u32)]) -> R<String> {
-    let ours =
-        |handler: &Value| legacy_run_hook(handler) || command_line(handler).contains(MANAGED_FLAG);
+    let ours = |handler: &Value| legacy_run_hook(handler) || managed(handler);
     let wanted = |event: &str| match (ctx.remove, events.iter().find(|e| e.0 == event)) {
         (false, Some((_, timeout))) if event == "PreToolUse" => Some(pre_tool_hook(ctx, *timeout)),
         (false, Some((_, timeout))) => {
@@ -682,7 +705,8 @@ pub fn detect(home: &Path) -> [Detected; AGENTS.len()] {
     agent_paths(home).map(|paths| {
         let mut files = Vec::new();
         // The same test as `doctor`: an instruction block alone is not a setup.
-        if paths.has_mcp() || holds(&paths.hook, MANAGED_FLAG) {
+        let hooked = fs::read_to_string(&paths.hook).is_ok_and(|text| holds_managed(&text));
+        if paths.has_mcp() || hooked {
             let hermes = paths.agent == "hermes";
             files.extend(
                 paths
@@ -697,7 +721,7 @@ pub fn detect(home: &Path) -> [Detected; AGENTS.len()] {
                     })
                     .cloned(),
             );
-            files.extend(holds(&paths.hook, MANAGED_FLAG).then(|| paths.hook.clone()));
+            files.extend(hooked.then(|| paths.hook.clone()));
             match paths.agent {
                 // Removal takes the permission back only where Cairn added it, which its MCP
                 // entry records.
@@ -993,11 +1017,19 @@ pub(super) fn is_empty_config(body: &str) -> bool {
 
 /// `cairn update` canonicalizes its own path, which on Windows answers `\\?\C:\…`. Shells do not
 /// take that form, and setup and update must write the same commands.
-fn plain_path(path: &str) -> &str {
-    match path.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
-        _ => path,
+fn plain_path(path: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}").into();
     }
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.into(),
+        _ => path.into(),
+    }
+}
+
+/// cmd.exe, which runs Antigravity's hooks on Windows, expands `%NAME%` even inside quotes.
+fn cmd_expands(agent: &str, windows: bool, paths: [&str; 2]) -> bool {
+    windows && agent == "antigravity" && paths.iter().any(|path| path.matches('%').count() > 1)
 }
 
 fn configure_with(
@@ -1011,7 +1043,12 @@ fn configure_with(
     let home = home_dir()?;
     let config = std::path::absolute(config).map_err(|e| Error::Config(e.to_string()))?;
     let exe = exe.to_string_lossy();
-    let exe = plain_path(&exe);
+    let exe = &*plain_path(&exe);
+    if !remove && cmd_expands(agent, cfg!(windows), [exe, &config.to_string_lossy()]) {
+        return Err(Error::Config(
+            "Antigravity runs hooks with cmd.exe, which expands %NAME% in a path; use a cairn and config path without % signs".into(),
+        ));
+    }
     if let Ok(configuration) = Config::load_from(&config)
         && let Err(error) = crate::hook::spool::register_before_refresh(&configuration)
     {
@@ -1086,7 +1123,7 @@ pub fn refresh(exe: &Path) -> Vec<String> {
     };
     let mut lines = Vec::new();
     for (agent, file) in hook_files(&home) {
-        if !fs::read_to_string(file).is_ok_and(|text| text.contains(MANAGED_FLAG)) {
+        if !fs::read_to_string(file).is_ok_and(|text| holds_managed(&text)) {
             continue;
         }
         lines.push(

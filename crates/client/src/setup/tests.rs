@@ -1,6 +1,6 @@
 use super::{
-    Ctx, EXEC_FORM_SINCE, Quoting, claude, cmd_command, command_shell, find_program, hook_problem,
-    hooks_text, parse_version, plain_path, windows_command,
+    Ctx, EXEC_FORM_SINCE, Quoting, claude, cmd_command, cmd_expands, command_shell, find_program,
+    hook_problem, hooks_text, parse_version, plain_path, windows_command,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -59,10 +59,9 @@ fn the_windows_hook_command_needs_powershell_only_when_a_path_does() {
 #[test]
 fn a_verbatim_windows_drive_path_is_written_plain() {
     assert_eq!(plain_path(r"\\?\C:\Tools\cairn.exe"), r"C:\Tools\cairn.exe");
-    // Without the prefix these would name something else.
-    for path in [r"\\?\UNC\server\share\cairn.exe", "/usr/local/bin/cairn"] {
-        assert_eq!(plain_path(path), path);
-    }
+    let share = plain_path(r"\\?\UNC\server\share\cairn.exe");
+    assert_eq!(share, r"\\server\share\cairn.exe");
+    assert_eq!(plain_path("/usr/local/bin/cairn"), "/usr/local/bin/cairn");
 }
 
 #[test]
@@ -245,4 +244,20 @@ fn doctor_names_hook_forms_that_fail_on_windows_and_no_other() {
             None
         );
     }
+}
+
+#[test]
+fn only_antigravity_on_windows_refuses_a_path_cmd_exe_would_expand() {
+    let plain = r"C:\c.json";
+    let named = r"C:\%USERNAME%\cairn.exe";
+    assert!(cmd_expands("antigravity", true, [named, plain]));
+    assert!(cmd_expands("antigravity", true, [plain, named]));
+    // One percent sign opens no name; other shells and systems expand none.
+    assert!(!cmd_expands(
+        "antigravity",
+        true,
+        [r"C:\100%\cairn.exe", plain]
+    ));
+    assert!(!cmd_expands("antigravity", false, [named, plain]));
+    assert!(!cmd_expands("grok", true, [named, plain]));
 }

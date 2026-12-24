@@ -2101,3 +2101,33 @@ fn windows_shell_commands_are_replaced_and_removed() {
         );
     }
 }
+
+/// A hook in exec form is Cairn's only with the flag as one whole argument.
+#[test]
+fn a_users_exec_hook_that_only_mentions_the_flag_is_left_alone() {
+    let home = Home::new("foreign-exec", false);
+    let theirs = json!({"type": "command", "command": "/usr/local/bin/audit",
+        "args": ["--log", "/var/log/--cairn-managed-backup.txt"]});
+    // Doctor needs a config: another agent's setup writes it.
+    home.ok("grok", false);
+    let settings = json!({"hooks": {"Stop": [{"hooks": [theirs]}]}});
+    home.write(".claude/settings.json", &settings.to_string());
+    let report = home
+        .doctor()
+        .env("PATH", &home.path)
+        .env("CLAUDE_CONFIG_DIR", home.dir.join(".claude"))
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&report.stdout);
+    assert_eq!(home.json(".claude/settings.json"), settings, "{report}");
+    assert!(!report.contains("claude hook present"), "{report}");
+
+    let kept = || {
+        let text = home.json(".claude/settings.json").to_string();
+        text.matches("--cairn-managed-backup").count()
+    };
+    for (step, remove) in [("setup", false), ("second setup", false), ("remove", true)] {
+        home.ok("claude", remove);
+        assert_eq!(kept(), 1, "{step}");
+    }
+}

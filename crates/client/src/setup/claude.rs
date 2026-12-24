@@ -2,7 +2,7 @@
 
 use super::{
     Ctx, KEEP_NATIVE_MEMORY, MANAGED_FLAG, Plan, R, command_line, edit_json, hooks_text,
-    instruction_file, jsonc, mcp_text, pre_tool_hook, read, write_private,
+    instruction_file, jsonc, managed, mcp_text, pre_tool_hook, read, write_private,
 };
 use crate::claude_memory;
 use serde_json::{Value, json};
@@ -20,11 +20,7 @@ pub(crate) fn has_question_hook(text: &str) -> bool {
                 let matcher = group["matcher"].as_str().unwrap_or_default();
                 (matches!(matcher, "" | "*" | ".*")
                     || matcher.split('|').any(|name| name == "AskUserQuestion"))
-                    && group["hooks"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|handler| command_line(handler).contains(MANAGED_FLAG))
+                    && group["hooks"].as_array().into_iter().flatten().any(managed)
             })
     })
 }
@@ -78,7 +74,8 @@ pub(crate) fn keeps_native_memory(settings: &Path) -> bool {
         .filter_map(|group| group["hooks"].as_array())
         .flatten()
         .any(|handler| {
-            command_line(handler).ends_with(&format!(" {MANAGED_FLAG} {KEEP_NATIVE_MEMORY}"))
+            let flags = format!(" {MANAGED_FLAG} {KEEP_NATIVE_MEMORY}");
+            managed(handler) && command_line(handler).ends_with(&flags)
         })
 }
 
@@ -95,7 +92,7 @@ fn uses_exec_form(settings: &Path) -> bool {
         .flatten()
         .filter_map(|group| group["hooks"].as_array())
         .flatten()
-        .any(|handler| handler["args"].is_array() && command_line(handler).contains(MANAGED_FLAG))
+        .any(|handler| handler["args"].is_array() && managed(handler))
 }
 
 /// Repairs older managed installs without rewriting other hook settings or MCP registrations.
@@ -106,7 +103,7 @@ pub(crate) fn repair_save_matcher(settings: &Path, home: &Path, config: &Path) -
         let ctx = Ctx {
             agent: "claude",
             remove: false,
-            exe: super::plain_path(&exe),
+            exe: &super::plain_path(&exe),
             config,
             home: home.to_path_buf(),
             keep_native_memory: keeps_native_memory(settings),
@@ -127,13 +124,12 @@ pub(crate) fn repair_save_matcher(settings: &Path, home: &Path, config: &Path) -
             .get("hooks")
             .and_then(|hooks| hooks["PreToolUse"].as_array())
             .map_or(&[][..], Vec::as_slice);
-        let managed = |handler: &&Value| command_line(handler).contains(MANAGED_FLAG);
         let mut older = None;
         for (index, group) in groups.iter().enumerate() {
             let Some(handlers) = group["hooks"].as_array() else {
                 continue;
             };
-            let ours: Vec<_> = handlers.iter().filter(managed).collect();
+            let ours: Vec<_> = handlers.iter().filter(|handler| managed(handler)).collect();
             if ours.is_empty() {
                 continue;
             }

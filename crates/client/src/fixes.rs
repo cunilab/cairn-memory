@@ -72,8 +72,7 @@ pub fn execute_action(
                 .ok_or("failed")?;
             let mut configured = false;
             for (agent, path) in setup::hook_files(Path::new(&home)) {
-                if std::fs::read_to_string(path).is_ok_and(|text| text.contains("--cairn-managed"))
-                {
+                if std::fs::read_to_string(path).is_ok_and(|text| setup::holds_managed(&text)) {
                     setup::configure(agent, false).map_err(|_| "failed")?;
                     configured = true;
                 }

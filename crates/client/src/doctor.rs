@@ -187,7 +187,7 @@ fn agent_checks(home: &Path, config: &Path) -> Vec<Check> {
         let hook_text = fs::read_to_string(hook);
         let managed_hook = hook_text
             .as_ref()
-            .is_ok_and(|text| text.contains(setup::MANAGED_FLAG));
+            .is_ok_and(|text| setup::holds_managed(text));
         // A folder left behind by an agent that is not installed is no reason to run setup.
         if !managed_mcp && !managed_hook && !paths.cli_found() {
             continue;
