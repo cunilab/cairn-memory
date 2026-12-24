@@ -8117,6 +8117,41 @@ fn grok_host_g7_prompt_names_another_project() {
     assert!(second.contains(card), "{second}");
 }
 
+/// The prompt that waits for the first tool result sits in a state file: a token in it must not.
+#[test]
+fn grok_host_g7_the_waiting_prompt_keeps_no_token() {
+    let server = fake_with(|_, request| {
+        if request.path.ends_with("/brief") {
+            let projects = json!([{"name": "E2E Kestrel Harbor", "about": "Harbor fixtures"}]);
+            let reply = json!({"brief": "BRIEF", "projects": projects});
+            return (200, reply.to_string());
+        }
+        default_reply(request)
+    });
+    let env = Env::new("grok-host-g7-token", &server.url);
+    let session = "g7";
+    // Made up, in the shape of a real device token.
+    let secret = "0123456789abcdef".repeat(4);
+    let prompt = format!("Use cairn-device-{secret} with the E2E Kestrel Harbor checkout.");
+    grok_hook(&env, "SessionStart", session, json!({"source": "new"}));
+    grok_hook(&env, "UserPromptSubmit", session, json!({"prompt": prompt}));
+    let file = session_state_file(&env, &server.url, "grok", session);
+    let state = std::fs::read_to_string(&file).unwrap();
+    assert!(state.contains("pending_name_prompt"), "{state}");
+    assert!(!state.contains(&secret), "{state}");
+    let tool = json!({
+        "toolName": "run_terminal_command",
+        "toolUseId": "t1",
+        "toolInput": {"command": "echo hello"},
+        "toolResult": {"type": "Bash", "output_for_prompt": "exit: 0\nhello\n", "exit_code": 0}
+    });
+    let reply = injected(&grok_hook(&env, "PostToolUse", session, tool)).unwrap_or_default();
+    assert!(
+        reply.contains("Cairn project \"E2E Kestrel Harbor\""),
+        "{reply}"
+    );
+}
+
 /// Name recall stays at 3 cards in one Grok session. The fourth prompt names a project and
 /// the tool output does not.
 #[test]

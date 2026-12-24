@@ -857,7 +857,8 @@ impl Hook<'_> {
                 if self.agent == "grok"
                     && let Some(text) = self.payload.prompt_text()
                 {
-                    let kept = event::truncate(text, 65_536).to_owned();
+                    let text = redact_sensitive_content(text);
+                    let kept = event::truncate(&text, 65_536).to_owned();
                     if !kept.is_empty() {
                         self.with_state(|s| s.pending_name_prompt = Some(kept));
                     }
