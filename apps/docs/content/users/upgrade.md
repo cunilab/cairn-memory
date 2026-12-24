@@ -40,7 +40,7 @@ Upgrade the server first, then the web console, then each device. 0.1.22 runs mi
 - A session end that cannot be matched to its run is held, with the session's later captures behind it, until the server has closed the idle session, 30 minutes after its last capture.
 - `cairn doctor` shows what stays behind and why. The exact rules are under [Outbox](../technical/hooks/index.md#outbox).
 
-On a device upgraded before the server, captures still reach the older server, except those from a chat, which wait for the server upgrade.
+On a device upgraded before the server, captures still reach the older server. Two kinds wait for the server upgrade: those from a chat, and those Cairn 0.1.19 or 0.1.20 had queued, with their session's later captures behind them.
 
 **Going back to an older server.** An older server starts on the upgraded database. Devices still on 0.1.19 to 0.1.21 go on as before. A device that has already sent to the 0.1.22 server keeps its new captures and session ends until the server is 0.1.22 again, and then sends them; its startup brief and recall keep working meanwhile. There is nothing to clear on the device.
 
