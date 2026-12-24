@@ -9,7 +9,7 @@ description: "Back up data, upgrade matching services and clients, then verify t
 
 Safely upgrade the Cairn server, console, and client devices across release versions without data loss.
 
-1. **Review release notes**: Read the [release notes](releases/index.md) for all intermediate versions, including [0.1.22](releases/0.1.22.md). Upgrading from the legacy 0.1.5 store requires a fresh database ([0.1.6 breaking changes](releases/0.1.6.md#breaking-changes)).
+1. **Review release notes**: Read the [release notes](releases/index.md) for all intermediate versions, including [0.1.23](releases/0.1.23.md). Upgrading from the legacy 0.1.5 store requires a fresh database ([0.1.6 breaking changes](releases/0.1.6.md#breaking-changes)).
 2. **Back up database**: Run a [PostgreSQL backup](../technical/backups.md) before updating. Migrations run automatically on server startup and are not reversed.
 3. **Upgrade the server, then the web console**: Upgrade the server first so it can run migrations. Then upgrade `cairn-web` to the same release. Restart containers and verify health endpoints.
 4. **Update client devices** after the server and the web console: Preview updates with `cairn update --check`, then run `cairn update` on each machine.
@@ -28,6 +28,12 @@ Safely upgrade the Cairn server, console, and client devices across release vers
    - 0.1.21 runs migrations 0039 and 0040. Both only add: a nullable column on `sessions` and an index on active rules. No row changes. A 0.1.20 client works with a 0.1.21 server, and a 0.1.21 client with a 0.1.20 server (it skips new-rule updates there). See [0.1.21](releases/0.1.21.md).
    - After `cairn update` to 0.1.21, open Codex once and trust the changed Cairn hook; until then Codex stops every new session at "Hooks need review". See [Codex setup](agents/codex.md).
 5. **Verify with doctor**: Run `cairn doctor` on each machine. Confirm that project memories appear in the console and resolve in agent search queries.
+
+## Upgrading to 0.1.23
+
+0.1.23 runs no migration, and the requests between client and server did not change. Devices can update while the server and the web console are still on 0.1.22. Coming from 0.1.21 or older, follow [Upgrading to 0.1.22](#upgrading-to-0122) first.
+
+On Windows, `cairn update` rewrites the hooks of Claude Code, Codex, Grok Build and Antigravity. Start new agent sessions afterwards, and trust the changed Cairn hooks once in Codex with `/hooks`. `cairn doctor` names a hook that is still in a form known to fail. On macOS and Linux the hooks stay as they are.
 
 ## Upgrading to 0.1.22
 

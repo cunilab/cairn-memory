@@ -11,6 +11,7 @@ Version history, breaking changes, database migrations, and upgrade instructions
 
 | Version | Key changes | Upgrade check |
 | --- | --- | --- |
+| [0.1.23](0.1.23.md) | Hooks run on Windows in Claude Code, Codex, Grok Build and Antigravity, `cairn doctor` names Windows hooks that cannot run, dependency updates | No migration. Run `cairn update` on each device. On Windows, trust the changed hooks once in Codex. |
 | [0.1.22](0.1.22.md) | Captured work is saved on the device first and sent in order, rule cards count once printed, `cairn setup` lists your agents, Cairn tokens are hidden | Migrations 0041–0044, additive. Back up, then server, web console, then clients. |
 | [0.1.21](0.1.21.md) | Worker saves and held notes | Back up, then upgrade the server, web console and clients. |
 | [0.1.20](0.1.20.md) | Prompt recall scores each sentence, agent notes are hidden only when their shown text is weak, the save reply says when a note is not shown, pushed notes show their memory id, a one-time re-check un-hides old notes, new coding bench cases | No migration. Back up, then server, web console, then clients. The first server start re-checks hidden agent notes once. |
