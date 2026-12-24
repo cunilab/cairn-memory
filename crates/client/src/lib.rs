@@ -289,8 +289,6 @@ fn is_loopback(host: &str) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
-/// Blocking REST client. It sends only the bearer token it was built with and never
-/// follows a redirect, so the token cannot leave the configured origin.
 /// TLS for every agent: the system trust store, so a server behind a private CA works, and ring.
 /// ureq names no provider by itself in this build, so an agent without this panics on https.
 // rustls marks ring deprecated because it has no post-quantum key exchange; aws-lc-rs, which
@@ -305,6 +303,8 @@ fn tls() -> ureq::tls::TlsConfig {
         .build()
 }
 
+/// Blocking REST client. It sends only the bearer token it was built with and never
+/// follows a redirect, so the token cannot leave the configured origin.
 pub struct Client {
     agent: ureq::Agent,
     timeout: Duration,
