@@ -356,6 +356,26 @@ jobs:
             foreach ($file in Written) { Refuse $file.FullName '\\\?\\' }
             if (Compare-Object $before (Hashes)) { throw "update --refresh changed a file" }
 
+            # doctor names a hook form known to fail here, and the command it names repairs it.
+            # Released versions wrote Codex hooks without `commandWindows`.
+            function Doctor { (& target\debug\cairn.exe doctor) -join "`n" }
+            $report = Doctor
+            if ($report -match "run cairn setup --agent") { throw "doctor warns about a fresh setup: $report" }
+            $file = "$codex\hooks.json"
+            $config = Get-Content -Raw $file | ConvertFrom-Json
+            foreach ($entry in $config.hooks.PSObject.Properties) {
+              foreach ($group in $entry.Value) {
+                foreach ($handler in $group.hooks) { $handler.PSObject.Properties.Remove("commandWindows") }
+              }
+            }
+            $config | ConvertTo-Json -Depth 8 | Set-Content $file
+            $wanted = "codex hook has no command for Windows; run cairn setup --agent codex"
+            $report = Doctor
+            $report
+            if (-not $report.Contains($wanted)) { throw "doctor did not report the broken Codex hook" }
+            Cairn setup --agent codex
+            if ((Doctor).Contains($wanted)) { throw "the named command did not repair the Codex hook" }
+
             # A program path with a space needs PowerShell's call operator.
             $copy = "$dir\a copy"
             New-Item -ItemType Directory -Force $copy | Out-Null

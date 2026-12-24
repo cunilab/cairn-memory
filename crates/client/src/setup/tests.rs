@@ -1,6 +1,6 @@
 use super::{
-    Ctx, EXEC_FORM_SINCE, Quoting, claude, cmd_command, command_shell, find_program, hooks_text,
-    parse_version, plain_path, windows_command,
+    Ctx, EXEC_FORM_SINCE, Quoting, claude, cmd_command, command_shell, find_program, hook_problem,
+    hooks_text, parse_version, plain_path, windows_command,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -172,4 +172,77 @@ fn the_cmd_exe_command_quotes_only_what_needs_it() {
         ),
         r#"@"C:\Users\John Smith\cairn.exe" hook Stop --agent antigravity --config "C:\Users\John Smith\config.json" --cairn-managed"#
     );
+}
+
+#[test]
+fn doctor_names_hook_forms_that_fail_on_windows_and_no_other() {
+    let hooks = |handler: Value| json!({"hooks": {"Stop": [{"hooks": [handler]}]}}).to_string();
+    let ours = |command: &str| hooks(json!({"type": "command", "command": command}));
+    let found = |agent, text: &str, version, grok_shell: Option<&str>| {
+        hook_problem(agent, text, true, || version, grok_shell.map(str::to_owned))
+    };
+    let (old, new) = (Some([2, 1, 138]), Some([2, 1, 139]));
+    let posix = ours(r"'C:\cairn.exe' hook Stop --cairn-managed");
+    let powershell = ours(r"& 'C:\a b\cairn.exe' hook Stop --cairn-managed");
+    let cmd = ours(r"C:\cairn.exe hook Stop --cairn-managed");
+    let exec = hooks(json!({"command": r"C:\cairn.exe", "args": ["hook", "--cairn-managed"]}));
+    let codex = hooks(
+        json!({"command": r"'C:\cairn.exe' hook Stop --cairn-managed",
+        "commandWindows": r"C:\cairn.exe hook Stop --cairn-managed"}),
+    );
+
+    let shell_form = Some("hook is in the shell form, which needs Git Bash");
+    assert_eq!(found("claude", &posix, new, None), shell_form);
+    // Setup writes the exec form when the version cannot be read.
+    assert_eq!(found("claude", &posix, None, None), shell_form);
+    assert_eq!(found("claude", &posix, old, None), None);
+    assert_eq!(found("claude", &exec, new, None), None);
+
+    let no_windows = Some("hook has no command for Windows");
+    assert_eq!(found("codex", &posix, new, None), no_windows);
+    assert_eq!(found("codex", &codex, new, None), None);
+
+    let other_shell = Some("hook command is quoted for another shell");
+    assert_eq!(found("grok", &posix, new, None), other_shell);
+    assert_eq!(found("grok", &powershell, new, None), None);
+    assert_eq!(found("grok", &posix, new, Some("bash")), None);
+    assert_eq!(found("grok", &powershell, new, Some("bash")), other_shell);
+    assert_eq!(found("antigravity", &posix, new, None), other_shell);
+    assert_eq!(found("antigravity", &cmd, new, None), None);
+
+    let verbatim = Some(r"hook names cairn with a \\?\ path");
+    let path = r"\\?\C:\cairn.exe";
+    for agent in ["claude", "codex", "grok", "antigravity"] {
+        let text = ours(&format!("'{path}' hook Stop --cairn-managed"));
+        assert_eq!(found(agent, &text, old, None), verbatim, "{agent}");
+    }
+    let opencode = |exe: &str| format!("// plugin\nconst EXE = {}\n", json!(exe));
+    let hermes = |exe: &str| format!("EXE, CONFIG = {}\n", json!([exe, r"C:\c.json"]));
+    assert_eq!(found("opencode", &opencode(path), new, None), verbatim);
+    assert_eq!(found("hermes", &hermes(path), new, None), verbatim);
+    assert_eq!(
+        found("opencode", &opencode(r"C:\cairn.exe"), new, None),
+        None
+    );
+    assert_eq!(found("hermes", &hermes(r"C:\cairn.exe"), new, None), None);
+
+    // Someone else's hook is theirs, and nothing is judged on macOS or Linux.
+    assert_eq!(
+        found("codex", &ours(&format!("'{path}' run")), new, None),
+        None
+    );
+    for agent in [
+        "claude",
+        "codex",
+        "grok",
+        "antigravity",
+        "opencode",
+        "hermes",
+    ] {
+        let text = ours(&format!("'{path}' hook Stop --cairn-managed"));
+        assert_eq!(
+            hook_problem(agent, &text, false, || unreachable!(), None),
+            None
+        );
+    }
 }

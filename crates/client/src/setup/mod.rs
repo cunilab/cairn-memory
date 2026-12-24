@@ -293,6 +293,72 @@ pub(crate) fn command_line(handler: &Value) -> String {
         .join(" ")
 }
 
+/// Why Cairn's entry in `text`, an agent's hook or plugin file, is in a form known to fail on
+/// Windows. It only reads the text, so it cannot say that a hook runs. The version and the
+/// variable are what setup would go by.
+pub(crate) fn hook_problem(
+    agent: &str,
+    text: &str,
+    windows: bool,
+    claude_version: impl FnOnce() -> Option<[u32; 3]>,
+    grok_shell: Option<String>,
+) -> Option<&'static str> {
+    const VERBATIM_PATH: &str = r"hook names cairn with a \\?\ path";
+    if !windows {
+        return None;
+    }
+    // The plugin files carry the program's path as a JSON string.
+    let plugin_line = match agent {
+        "opencode" => Some("const EXE = "),
+        "hermes" => Some("EXE, CONFIG = "),
+        _ => None,
+    };
+    if let Some(start) = plugin_line {
+        let value = text.lines().find_map(|line| line.strip_prefix(start))?;
+        return value.contains(r"\\\\?\\").then_some(VERBATIM_PATH);
+    }
+    let root = jsonc::read(text).ok()?.value;
+    let mut handlers = Vec::new();
+    managed_handlers(&root, &mut handlers);
+    let verbatim = |command: &Value| command.as_str().is_some_and(|c| c.contains(r"\\?\"));
+    if handlers
+        .iter()
+        .any(|h| verbatim(&h["command"]) || verbatim(&h["commandWindows"]))
+    {
+        return Some(VERBATIM_PATH);
+    }
+    match agent {
+        "codex" => handlers
+            .iter()
+            .any(|h| h["commandWindows"].is_null())
+            .then_some("hook has no command for Windows"),
+        "claude" => (handlers.iter().any(|h| h["args"].is_null())
+            && claude_version().is_none_or(|version| version >= EXEC_FORM_SINCE))
+        .then_some("hook is in the shell form, which needs Git Bash"),
+        "grok" | "antigravity" => {
+            let posix = command_shell(agent, windows, grok_shell) == Quoting::Posix;
+            handlers
+                .iter()
+                .filter_map(|h| h["command"].as_str())
+                .any(|command| command.starts_with('\'') != posix)
+                .then_some("hook command is quoted for another shell")
+        }
+        _ => None,
+    }
+}
+
+/// Every handler of Cairn's in a hooks file, however a host nests them.
+fn managed_handlers<'a>(value: &'a Value, found: &mut Vec<&'a Value>) {
+    if value["command"].is_string() && command_line(value).contains(MANAGED_FLAG) {
+        found.push(value);
+    }
+    match value {
+        Value::Array(values) => values.iter().for_each(|v| managed_handlers(v, found)),
+        Value::Object(fields) => fields.values().for_each(|v| managed_handlers(v, found)),
+        _ => {}
+    }
+}
+
 /// The 0.1.5 hook entries ran `<config dir>/hook/run-hook`, a wrapper with no
 /// `--cairn-managed` flag that execs the deleted Python script.
 fn legacy_run_hook(handler: &Value) -> bool {
@@ -764,7 +830,7 @@ fn parse_version(output: &str) -> Option<[u32; 3]> {
 }
 
 /// The version of the `claude` on `PATH`, if there is one and it says.
-fn claude_version(home: &Path) -> Option<[u32; 3]> {
+pub(crate) fn claude_version(home: &Path) -> Option<[u32; 3]> {
     let mut command = Command::new(which("claude")?);
     command.arg("--version").current_dir(home);
     let (status, output) = output_within(&mut command)?;
