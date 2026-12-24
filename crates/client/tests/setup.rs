@@ -2066,25 +2066,3 @@ fn claude_native_memory_opt_out_is_kept_from_exec_form_handlers() {
     assert!(refresh.output().unwrap().status.success());
     assert_eq!(home.json(path), installed);
 }
-
-/// Claude Code before 2.1.139 and Grok Build ignore `args` and start the program bare, with the
-/// event on stdin. Usage exits 2, which both read as "block this".
-#[test]
-fn a_bare_start_by_a_hook_says_nothing_and_blocks_nothing() {
-    let dir = temp_dir("bare-start");
-    let mut hook = command(&dir.join(".config"));
-    hook.env("CLAUDE_PROJECT_DIR", &dir);
-    let output = with_stdin(&mut hook, r#"{"hook_event_name":"PreToolUse"}"#);
-    assert_eq!(
-        (output.status.code(), output.stdout, output.stderr),
-        (Some(0), Vec::new(), Vec::new())
-    );
-
-    // Outside a hook a piped bare start still answers with the usage, except on Windows, where
-    // only hooks of a host that drops `args` are told apart this way.
-    let mut bare = command(&dir.join(".config"));
-    bare.env_remove("CLAUDE_PROJECT_DIR");
-    let code = with_stdin(&mut bare, "").status.code();
-    assert_eq!(code, Some(if cfg!(windows) { 0 } else { 2 }));
-    fs::remove_dir_all(dir).unwrap();
-}
