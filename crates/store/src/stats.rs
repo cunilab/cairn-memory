@@ -2,7 +2,7 @@
 //! visibility rule as every other read; nothing here compares with an older version.
 
 use crate::memory::{visible, visible_even_if_expired};
-use crate::usage::unmuted;
+use crate::usage::{never_used, unmuted, was_pushed};
 use crate::{Result, Store};
 use cairn_core::account::{DeviceHealth, DeviceStatus, device_health};
 use cairn_core::id::now_seconds;
@@ -12,6 +12,14 @@ use std::collections::BTreeMap;
 
 /// Kinds a person expects to be reused: the ones the "never used" and link ratios talk about.
 const DURABLE: &str = "('decision','rule','gotcha','procedure','fact')";
+
+/// Active, durable memories `m` that no agent has used. The query joins `usage u`.
+pub(crate) fn durable_unused(person: &str) -> String {
+    format!(
+        "(m.status = 'active' AND m.stale_cause IS NULL AND m.kind IN {DURABLE} AND {})",
+        never_used(person)
+    )
+}
 
 /// The benchmark card: the committed v2 run `bench/after-0.1.6-embed-v2.json` (2,000 distractor
 /// memories, 43 questions). A unit test keeps these equal to the file.
@@ -77,9 +85,12 @@ pub struct UsedMemory {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Clone, Debug, Serialize)]
 pub struct UsageReport {
-    /// Durable, active memories no agent has fetched.
+    /// Durable, active memories no agent has used: never fetched, and no automatic card used.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub never_fetched: i64,
+    /// Those of `never_fetched` that Cairn has shown automatically in this person's sessions.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub never_used_shown: i64,
     /// Memories fetched in the last 30 days.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub fetched_30d: i64,
@@ -410,10 +421,14 @@ impl Store {
             days,
         };
 
+        let unused = durable_unused("$1");
+        let pushed = was_pushed("$1");
         let usage_counts = sqlx::query(&format!(
             "SELECT
                (SELECT count(*) FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
-                 WHERE {vis} AND m.status = 'active' AND m.stale_cause IS NULL AND m.kind IN {DURABLE} AND coalesce(u.fetched, 0) = 0) AS never_fetched,
+                 WHERE {vis} AND {unused}) AS never_fetched,
+               (SELECT count(*) FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
+                 WHERE {vis} AND {unused} AND {pushed}) AS never_used_shown,
                (SELECT count(*) FROM memories m JOIN usage u ON u.memory_id = m.memory_id
                  WHERE {vis} AND u.last_used_at > now() - interval '30 days') AS fetched_30d,
                (SELECT count(*) FROM usage_votes v JOIN memories m ON m.memory_id = v.memory_id
@@ -445,6 +460,7 @@ impl Store {
         .collect::<Result<Vec<_>>>()?;
         let usage = UsageReport {
             never_fetched: usage_counts.try_get("never_fetched")?,
+            never_used_shown: usage_counts.try_get("never_used_shown")?,
             fetched_30d: usage_counts.try_get("fetched_30d")?,
             helpful_30d: usage_counts.try_get("helpful_30d")?,
             top,

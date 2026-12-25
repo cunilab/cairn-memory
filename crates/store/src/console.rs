@@ -8,7 +8,9 @@ use crate::memory::{
     MEMORY_SELECT_WITH_DETAIL, TRUST_SQL, active_project_memory, collection_memory, owned,
     search_matches, status_match_sql, visible_with_archive,
 };
-use crate::view::PinQuota;
+use crate::stats::durable_unused;
+use crate::usage::{never_used, was_pushed};
+use crate::view::{PinQuota, ScopeCounts};
 use crate::{Result, Store, StoreError};
 use cairn_core::memory::{Kind, Memory, Scope, TrustLevel};
 use cairn_core::retrieve::brief::{PERSONAL_PIN_QUOTA, PROJECT_PIN_QUOTA};
@@ -20,6 +22,19 @@ pub enum ConsoleMatch {
     Exact,
     Related,
 }
+
+/// Whether agents used a memory. `Never` and `Shown` count the same rows as the dashboard's
+/// `never_fetched` and `never_used_shown`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsoleUse {
+    Used,
+    Never,
+    /// Never used, though Cairn has shown it automatically.
+    Shown,
+}
+
+/// Rows of each scope in a grouped page.
+const GROUP_ROWS: i64 = 5;
 
 #[derive(Clone, Debug)]
 pub struct ConsoleFilter {
@@ -33,6 +48,9 @@ pub struct ConsoleFilter {
     pub q: Option<String>,
     pub mode: ConsoleMatch,
     pub pinned: bool,
+    pub used: Option<ConsoleUse>,
+    /// The first rows of every scope in one page, when more than one scope has rows.
+    pub grouped: bool,
     pub page: i64,
     pub page_size: i64,
     pub see_forgotten: bool,
@@ -46,6 +64,9 @@ pub struct ConsoleRows {
     pub page: i64,
     pub page_size: i64,
     pub total: i64,
+    /// Rows per scope under the same filters, whatever scope is chosen.
+    pub scopes: ScopeCounts,
+    pub grouped: bool,
     pub quotas: Vec<PinQuota>,
 }
 
@@ -81,6 +102,17 @@ fn scope_sql(filter: &ConsoleFilter) -> String {
     }
 }
 
+fn use_sql(used: Option<ConsoleUse>) -> String {
+    match used {
+        None => "TRUE".to_owned(),
+        Some(ConsoleUse::Used) => format!("NOT {}", never_used("$1")),
+        Some(ConsoleUse::Never) => durable_unused("$1"),
+        Some(ConsoleUse::Shown) => {
+            format!("{} AND {}", durable_unused("$1"), was_pushed("$1"))
+        }
+    }
+}
+
 fn where_sql(filter: &ConsoleFilter) -> String {
     let predicate = match filter.mode {
         ConsoleMatch::Related => search_matches("websearch_to_tsquery('english', $7)"),
@@ -94,8 +126,10 @@ fn where_sql(filter: &ConsoleFilter) -> String {
            AND ($6::text IS NULL OR m.repo_branch = $6)
            AND ($7::text IS NULL OR {predicate})
            AND ($8::text IS NULL OR ({TRUST_SQL}) = $8)
-           AND (NOT $9 OR m.pinned_at IS NOT NULL)",
+           AND (NOT $9 OR m.pinned_at IS NOT NULL)
+           AND {used}",
         scope = scope_sql(filter),
+        used = use_sql(filter.used),
     )
 }
 
@@ -152,32 +186,71 @@ impl Store {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)
             .await?;
-        let total: i64 = bind(
+        let every_scope = ConsoleFilter {
+            scope: None,
+            ..filter.clone()
+        };
+        let mut scopes = ScopeCounts::default();
+        for row in bind(
             &format!(
-                "SELECT count(*)::bigint AS total FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id WHERE {where_sql}"
+                "SELECT m.scope, count(*)::bigint AS total FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id WHERE {where_sql} GROUP BY m.scope"
             ),
             person_id,
-            filter,
+            &every_scope,
             &statuses,
         )
-        .fetch_one(&mut *tx)
+        .fetch_all(&mut *tx)
         .await?
-        .try_get("total")?;
+        {
+            let total: i64 = row.try_get("total")?;
+            match row.try_get::<String, _>("scope")?.as_str() {
+                "personal" => scopes.personal = total,
+                "project" => scopes.project = total,
+                _ => scopes.global = total,
+            }
+        }
+        let total = match filter.scope {
+            Some(Scope::Personal) => scopes.personal,
+            Some(Scope::Project) => scopes.project,
+            Some(Scope::Global) => scopes.global,
+            None => scopes.personal + scopes.project + scopes.global,
+        };
+        let filled = [scopes.personal, scopes.project, scopes.global]
+            .into_iter()
+            .filter(|count| *count > 0)
+            .count();
+        let grouped = filter.grouped && filter.scope.is_none() && filled > 1;
         let pages = if total == 0 {
             1
         } else {
             (total + filter.page_size - 1) / filter.page_size
         };
-        let page = filter.page.min(pages);
+        let page = if grouped { 1 } else { filter.page.min(pages) };
         let offset = (page - 1) * filter.page_size;
+        let order = order_sql(filter);
+        let (picked, order) = if grouped {
+            (
+                format!(
+                    "m.memory_id IN (SELECT ranked.memory_id FROM (
+                        SELECT m.memory_id, row_number() OVER (PARTITION BY m.scope ORDER BY {order}) AS place
+                          FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
+                          LEFT JOIN projects proj ON proj.project_id = m.project_id
+                         WHERE {where_sql}) ranked WHERE ranked.place <= {GROUP_ROWS})"
+                ),
+                format!(
+                    "array_position(ARRAY['personal', 'project', 'global'], m.scope), {order}"
+                ),
+            )
+        } else {
+            (where_sql, order.to_owned())
+        };
         let rows = bind(
             &format!(
                 "{MEMORY_SELECT_WITH_DETAIL}
                  LEFT JOIN projects proj ON proj.project_id = m.project_id
-                 WHERE {where_sql}
+                 WHERE {picked}
                  ORDER BY {order}
-                 LIMIT $10 OFFSET $11",
-                order = order_sql(filter),
+                 LIMIT $10 OFFSET $11"
             ),
             person_id,
             filter,
@@ -203,6 +276,8 @@ impl Store {
             page,
             page_size: filter.page_size,
             total,
+            scopes,
+            grouped,
             quotas,
         })
     }

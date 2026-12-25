@@ -264,8 +264,20 @@ export function Dashboard() {
             </ul>
           ) : null}
         </Section>
-        <Section title="Durable memories never used" description="All time">
-          <p className="text-2xl font-semibold tabular-nums">{stats.usage.never_fetched.toLocaleString()}</p>
+        <Section title="Durable memories never used" description="All time. A memory can help without being opened, so this is not a list to clean up.">
+          <p className="text-2xl font-semibold tabular-nums">
+            <Link href="/memories?use=never" className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">
+              {stats.usage.never_fetched.toLocaleString()}
+            </Link>
+          </p>
+          {stats.usage.never_fetched > 0 ? (
+            <p className="mt-1 text-sm text-muted-foreground tabular-nums">
+              <Link href="/memories?use=shown" className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">
+                {stats.usage.never_used_shown.toLocaleString()} shown to your agents
+              </Link>
+              , {(stats.usage.never_fetched - stats.usage.never_used_shown).toLocaleString()} not shown yet.
+            </p>
+          ) : null}
         </Section>
         <Section title="By kind" description="Memories by kind. Select one to list them.">
           {kinds.length === 0 ? (

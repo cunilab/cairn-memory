@@ -138,6 +138,18 @@ pub struct PinQuota {
     pub limit: i64,
 }
 
+/// Memories per scope.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ScopeCounts {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub personal: i64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub project: i64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub global: i64,
+}
+
 struct Extra {
     project_name: Option<String>,
     project_archived: bool,

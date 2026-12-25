@@ -1,4 +1,4 @@
-import { CircleAlertIcon, CircleCheckIcon, ReplaceIcon } from "lucide-react";
+import { CircleAlertIcon, CircleCheckIcon, FolderIcon, GlobeIcon, ReplaceIcon, UserIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { MemoryView } from "@/lib/generated/MemoryView";
@@ -13,11 +13,19 @@ export function RoleBadge({ role }: { role: string }) {
   return <Badge variant={role === "owner" ? "brand" : "outline"}>{label(role)}</Badge>;
 }
 
+const SCOPE_ICON = { personal: UserIcon, project: FolderIcon, global: GlobeIcon } as const;
+
 export function ScopeBadge({ scope }: { scope: string | null | undefined }) {
   if (!scope) {
     return <span className="text-muted-foreground">—</span>;
   }
-  return <Badge variant={scope === "project" ? "secondary" : "outline"}>{label(scope)}</Badge>;
+  const Icon = SCOPE_ICON[scope as keyof typeof SCOPE_ICON];
+  return (
+    <Badge variant={scope === "project" ? "secondary" : "outline"}>
+      {Icon ? <Icon aria-hidden /> : null}
+      {label(scope)}
+    </Badge>
+  );
 }
 
 export function KindBadge({ kind }: { kind: string | null | undefined }) {

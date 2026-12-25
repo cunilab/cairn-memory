@@ -16,7 +16,7 @@ The [glossary](../glossary.md#web-console) defines the records and tools you see
 | Section | Purpose |
 | --- | --- |
 | **Overview** | What needs attention, memory health, and recent usage. |
-| **Memories** | Exact phrase search by default, with a Related mode. Tabs sit above search. All and Pinned tabs, row pins, and one "where" label. |
+| **Memories** | Exact phrase search by default, with a Related mode. Tabs sit above search. All and Pinned tabs, row pins, and a scope badge on each row. |
 | **Projects** | Project rows, then a project overview, memories, sessions, and settings. **Connect a repository** is a header button. |
 | **Skills** | Library, Suggestions, and Archived. **New skill** is a header button. This Library is shared skills, not global memories. |
 | **Activity** | System events, account audit, and background jobs. System events use the same pager as the other lists. |
@@ -26,7 +26,11 @@ The [glossary](../glossary.md#web-console) defines the records and tools you see
 
 Search matches the exact phrase in one field and highlights it. Pinned shows personal and project quotas (3 and 4). Every list uses the same numbered pager, with 25, 50, or 100 rows. Phones show `2 / 5`. Row links share one look. The list does not append with Load more.
 
-On Overview, **Tokens delivered** has its own date range. **Memory use · 30 days** stays on the last 30 days. **Durable memories never used** is a separate lifetime count.
+On Overview, **Tokens delivered** has its own date range. **Memory use · 30 days** stays on the last 30 days. **Durable memories never used** is a separate lifetime count. It opens the list of those memories, and says how many of them were shown to your agents.
+
+The Memories page starts with the five newest of each [scope](../glossary.md#scope): Personal, Project and Global, each with who can read it. **Show all** or a scope button lists one scope. When only one scope has memories, and with any filter or search, the page is one numbered list.
+
+Each row says how often Cairn showed the memory to your agents and how often one used it, such as `Shown 7× · used 3×`. A use is a fetch, a memory saved in its place, or an automatic card that was opened, voted helpful or stopped an error. A memory can also help without being opened, so "never used" is not a reason to remove it. The **Use** filter lists used memories, durable ones never used, and those shown but never used.
 
 The Overview health card ends with one report line, `Not pushed automatically: N new (wait for a helpful vote), N muted (always 0 from 0.1.24), N still live with a wrong vote.` It counts active memories you can see that are not stale, because automatic recall skips them. The line is a report: the console has no curation screen. A memory in two groups counts in each. An owner's own wrong vote withdraws the memory from this count immediately by marking it stale.
 
@@ -34,7 +38,7 @@ The Overview health card ends with one report line, `Not pushed automatically: N
 - **Muted**: always empty from 0.1.24, which no longer mutes a memory that nobody fetched ([Recall layers](memory/layers.md#automatic-recall)).
 - **Voted wrong**: one wrong vote that has not made the memory [stale](../glossary.md#stale). It leaves the group when the voter changes the vote to helpful, or a correction supersedes the memory. Wrong votes from two people, or one from the owner, make it stale, and the stale part of the line above counts it instead.
 
-The memories "where" label is the project name, Global, Personal, or `Personal · only in <project>`. The status filter lists Active, Stale (label), Superseded, and Held. An administrator also sees Forgotten. The default Memories list and its search box leave out a [held](../glossary.md#held) note. Choosing Held shows those notes. Every held note matches New in the trust filter. After acceptance, the trust filter uses the active note’s rank and usage. Open a note you own and select **Accept held note** to make it active. A proposed correction also updates the previous version if you still have access and it is still current. The memory sheet shows usage as "seen in search". The memory list and sheet show lifecycle and trust side by side, with separate pin, stale and mute markers. A held note stays out of Relationships and the overview counts. The session page still lists it, and that row shows a Held badge.
+Beside the scope badge, a row names the project, or `only in <project>` for a personal memory that applies in one place. The status filter lists Active, Stale (label), Superseded, and Held. An administrator also sees Forgotten. The default Memories list and its search box leave out a [held](../glossary.md#held) note. Choosing Held shows those notes. Every held note matches New in the trust filter. After acceptance, the trust filter uses the active note’s rank and usage. Open a note you own and select **Accept held note** to make it active. A proposed correction also updates the previous version if you still have access and it is still current. The memory sheet shows usage as "seen in search". The memory list and sheet show lifecycle and trust side by side, with separate pin, stale and mute markers. A held note stays out of Relationships and the overview counts. The session page still lists it, and that row shows a Held badge.
 
 The account audit shows names for visible subjects, with a button to copy the subject ID. Long subject names wrap. If the subject is gone or inaccessible, the row shows its ID. On phones, the Activity tabs wrap and the subject and acting device appear below the action.
 
