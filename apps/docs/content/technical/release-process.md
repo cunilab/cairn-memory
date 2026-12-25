@@ -50,9 +50,17 @@ Version numbers follow semantic versioning (`vMAJOR.MINOR.PATCH`) defined in the
 
 The GitHub Pages workflow automatically builds the tagged documentation site at `https://cunilab.github.io/cairn-memory/` upon push of a stable release tag.
 
+It builds the documentation of every release since 0.1.23, each from its own tag, so a new release needs no extra step:
+
+- `/v0-1-23/` holds the docs of that release, unchanged except for the version list on top.
+- Addresses without a version, such as `/docs/users/`, open the newest release that has the page.
+
+To build the same site locally, fetch the tags and run `python3 scripts/build_docs_versions.py OUTPUT`.
+
 ## Decisions and why
 
 - Single-source versioning ensures alignment between Rust crates, the web console, and container tags.
+- Each release keeps its own documentation, because installed servers and clients stay on old versions. Builds come from tags, so the repository holds no copies of old pages. The cost is that a page of a released version cannot be corrected later.
 - Client updaters verify release checksums against staged temporary files before replacing active binaries.
 
 ## How clients update

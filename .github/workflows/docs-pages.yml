@@ -47,19 +47,14 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: apps/docs/package-lock.json
-      - name: Build and check the Pages export
-        working-directory: apps/docs
+      - name: Build and check the docs of every release since 0.1.23
         env:
           NEXT_PUBLIC_BASE_PATH: ${{ steps.pages.outputs.base_path }}
           NEXT_PUBLIC_SITE_ORIGIN: ${{ steps.pages.outputs.origin }}
-        run: |
-          npm ci
-          npm run typecheck
-          npm run build
-          npm run check:export
+        run: python3 scripts/build_docs_versions.py "$RUNNER_TEMP/site"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          path: apps/docs/out
+          path: ${{ runner.temp }}/site
 
   deploy:
     needs: build

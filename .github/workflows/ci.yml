@@ -528,6 +528,7 @@ jobs:
       - run: python3 scripts/validate_phase0.py
       - run: python3 scripts/check_update_assets.py
       - run: python3 scripts/check_web_version.py
+      - run: python3 scripts/test_build_docs_versions.py
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
