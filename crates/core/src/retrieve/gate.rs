@@ -51,6 +51,46 @@ pub fn relevance(g: &GateInput) -> f32 {
     }
 }
 
+/// The lowest relevance an automatic prompt card needs from the search score alone.
+pub const PROMPT_RELEVANCE_MIN: f32 = 0.60;
+/// Share of the prompt's word weight (rare words weigh more) that lets a note speak up. Set on 24
+/// task prompts and 59 off-topic ones over the bench corpus, without a model: see
+/// `bench/prompt-recall-0.1.24.md`.
+pub const PROMPT_WEIGHT_MIN: f32 = 0.35;
+/// One rare word in common is a coincidence too often.
+const PROMPT_SHARED_MIN: usize = 2;
+/// A second card needs this share of the best card's score.
+pub const PROMPT_SECOND_CARD: f32 = 0.7;
+
+/// The words one text of the prompt shares with a note.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SharedWords {
+    pub count: usize,
+    /// `count` over the words of the text.
+    pub coverage: f32,
+    /// The same share with every word weighted by how rare it is in the store.
+    pub weight: f32,
+}
+
+/// The score of a note for an automatic prompt card, or `None` when it stays quiet. A task prompt
+/// has many words that no note has, so plain coverage stays low for the right note. Rare words
+/// count more here. The score never falls when the shared words or the cosine rise.
+pub fn prompt_relevance(g: &GateInput, shared: SharedWords) -> Option<f32> {
+    let search = relevance(g);
+    let search = (keep(g) && search >= PROMPT_RELEVANCE_MIN).then_some(search);
+    let words = (shared.count >= PROMPT_SHARED_MIN
+        && shared.weight >= PROMPT_WEIGHT_MIN
+        && g.cosine.is_none_or(|cosine| cosine >= COSINE_WITH_WORDS))
+    .then_some(shared.weight);
+    [search, words].into_iter().flatten().reduce(f32::max)
+}
+
+/// How much a prompt word says about a note that has it: `notes` in the store, `with_word` of them
+/// with the word. A word no note has weighs as much as a word one note has.
+pub fn word_weight(notes: i64, with_word: i64) -> f32 {
+    (1.0 + notes.max(1) as f32 / with_word.max(1) as f32).ln()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,6 +110,62 @@ mod tests {
         assert!(keep(&input(false, 0.0, Some(COSINE_STRONG))));
         // Some shared words do not lower the cosine bar.
         assert!(!keep(&input(false, 0.2, Some(0.30))));
+    }
+
+    #[test]
+    fn a_prompt_score_never_falls_when_the_match_gets_better() {
+        let steps = [0.0, 0.1, 0.2, 0.35, 0.41, 0.5, 0.6, 0.7, 0.8, 1.0];
+        let cosines: Vec<Option<f32>> = steps.iter().copied().map(Some).collect();
+        let score = |coverage: f32, cosine| {
+            let shared = SharedWords {
+                count: (coverage * 10.0) as usize,
+                coverage,
+                weight: coverage,
+            };
+            prompt_relevance(&input(false, coverage, cosine), shared).unwrap_or(0.0)
+        };
+        for pair in steps.windows(2) {
+            for &cosine in cosines.iter().chain(&[None]) {
+                assert!(
+                    score(pair[1], cosine) >= score(pair[0], cosine),
+                    "{pair:?} {cosine:?}"
+                );
+            }
+        }
+        for pair in cosines.windows(2) {
+            for coverage in steps {
+                assert!(
+                    score(coverage, pair[1]) >= score(coverage, pair[0]),
+                    "{pair:?} {coverage}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_task_prompt_needs_two_shared_words_with_enough_weight() {
+        let words = |count, weight| SharedWords {
+            count,
+            coverage: 0.2,
+            weight,
+        };
+        let quiet = input(false, 0.2, None);
+        assert_eq!(prompt_relevance(&quiet, words(2, 0.36)), Some(0.36));
+        assert_eq!(prompt_relevance(&quiet, words(2, 0.34)), None);
+        assert_eq!(prompt_relevance(&quiet, words(1, 0.9)), None);
+        // With a vector, the same words still need some meaning in common.
+        assert_eq!(
+            prompt_relevance(&input(false, 0.2, Some(0.30)), words(3, 0.6)),
+            None
+        );
+        assert!(prompt_relevance(&input(false, 0.2, Some(0.40)), words(3, 0.6)).is_some());
+    }
+
+    #[test]
+    fn a_rare_word_weighs_more_and_an_unknown_word_weighs_as_a_rare_one() {
+        assert!(word_weight(200, 1) > word_weight(200, 50));
+        assert_eq!(word_weight(200, 0), word_weight(200, 1));
+        assert_eq!(word_weight(0, 0), word_weight(1, 1));
     }
 
     #[test]

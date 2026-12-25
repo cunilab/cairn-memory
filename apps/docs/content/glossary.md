@@ -211,7 +211,7 @@ A helpful or wrong vote. Memory votes affect confidence, and skill votes apply t
 
 ### Muting
 
-The automatic suppression of a repeatedly shown memory that goes unused. Rules and preferences are never muted. A muted note still shows when its own file is opened, if it belongs to this project or to no project. A muted note from another project stays muted. A match on only the folder or a symbol stays muted. A search hit does not count as a use and does not revive a muted card. A `memory_get`, a helpful vote, or an agent save that supersedes the record does. A pushed note shows its id, so an agent can do the first two. [Delivery rules](users/memory/layers.md#delivery-rules-and-budgeting)
+Before 0.1.24, a memory shown in three sessions and never fetched was hidden from automatic recall. That rule is gone: a card that says enough needs no fetch. The 0.1.24 migration brings back every memory it had muted. A `wrong` vote still stops automatic cards. [Delivery rules](users/memory/layers.md#delivery-rules-and-budgeting)
 
 ### Seen
 
@@ -237,7 +237,7 @@ The second part of the brief shows the latest eligible current status with its I
 
 ### Here
 
-Cards delivered when relevant to a file, command, failure, or prompt. A session ledger limits repeat delivery and counts cards against the session budget. A command warning does not block the failure card for that memory. The failure card is once per error. Each memory on a note shows its id after its title. Each of these notes ends with the line `(end of Cairn notes)` inside its 300 bytes. A line break in the memory text becomes a space.
+Cards delivered when relevant to a file, command, failure, or prompt. A session ledger limits repeat delivery and counts cards against the session budget. A command warning does not block the failure card for that memory. The failure card is once per error. Each memory on a note shows its id after its title. Each of these notes ends with the line `(end of Cairn notes)` inside its byte limit: 900 bytes for a prompt note, 300 for the others. A line break in the memory text becomes a space.
 
 ### Search
 

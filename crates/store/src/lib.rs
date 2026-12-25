@@ -210,6 +210,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0044_rule_deliveries",
         include_str!("../../../migrations/0044_rule_deliveries.sql"),
     ),
+    (
+        "0045_prompt_recall",
+        include_str!("../../../migrations/0045_prompt_recall.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on

@@ -8,6 +8,7 @@ pub mod filter;
 pub mod gate;
 pub mod graph;
 pub mod hybrid;
+pub mod language;
 pub mod pack;
 pub mod prompt;
 pub mod query;

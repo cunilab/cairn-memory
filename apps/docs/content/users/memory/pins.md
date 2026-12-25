@@ -24,5 +24,5 @@ A [pin](../../glossary.md#pin) puts an owned personal or project memory at the f
 - **Brief priority and layout**: Always splits its 900-byte budget (600 bytes on legacy clients) evenly between personal and current-project pins (oldest first within each scope), with unused room spilling over to the other side.
 - **Overflow visibility**: When all eligible pins cannot fit in Always, the brief reports `"N more pinned not shown"`, and the console displays quota usage and both counts, such as **Always · 3 shown, 2 omitted**.
 - **Existing pins over cap**: Pins saved above the quota before updating stay pinned until unpinned; new pins are blocked once a quota is reached.
-- **Bypass muting**: Pinned memories are exempt from automatic muting. A search hit does not count as a use and does not bring a muted memory back. A `memory_get`, a helpful vote, or an agent save that supersedes the record does.
+- **Always in the brief**: A pin shows whether or not anyone fetches it.
 - **Exclusions**: Archived projects, forgotten memories, and superseded records are excluded from Always. A superseded record keeps the text it had. A superseded pin retains its slot until unpinned.

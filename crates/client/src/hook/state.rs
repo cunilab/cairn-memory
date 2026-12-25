@@ -171,6 +171,14 @@ impl SessionState {
         }
     }
 
+    /// Compaction took the earlier cards out of the agent's context, so each may be asked for again.
+    pub fn cards_left_context(&mut self) {
+        self.prompt_budget_spent = false;
+        self.last_prompt_recall = None;
+        self.topics.clear();
+        self.topics_injected = 0;
+    }
+
     pub fn remember_edit(&mut self, path: &str) {
         if !self.edited.iter().any(|seen| seen == path) && self.edited.len() < EDITED_MAX {
             self.edited.push(path.to_owned());

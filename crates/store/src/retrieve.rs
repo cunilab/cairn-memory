@@ -5,8 +5,8 @@ use crate::memory::{
 };
 use crate::skill::prompt_skill;
 use crate::usage::{
-    Lookup, SESSION_PUSH_LIMIT, SESSION_RECALL_BUDGET, SessionShown, already_shown, finish_push,
-    repeat_error, unmuted,
+    Lookup, SESSION_PUSH_LIMIT, SESSION_RECALL_BUDGET, SessionShown, already_shown, compact_shown,
+    finish_push, repeat_error, unmuted,
 };
 use crate::view::PinSummary;
 use crate::{Result, Store, StoreError};
@@ -19,14 +19,15 @@ use cairn_core::process::embed::validate_vector;
 use cairn_core::process::entities;
 use cairn_core::process::entities::module_of;
 use cairn_core::retrieve::brief::{
-    BriefBudget, PERSONAL_PIN_QUOTA, PROJECT_PIN_QUOTA, SessionBrief, card_age, l0_pin_fit,
-    session_brief, topic_card, topic_notes,
+    BriefBudget, PERSONAL_PIN_QUOTA, PROJECT_PIN_QUOTA, PROMPT_MAX_BYTES, SessionBrief, card_age,
+    l0_pin_fit, session_brief, topic_card, topic_notes,
 };
 use cairn_core::retrieve::command::{error_tail, first_error_line};
 use cairn_core::retrieve::filter::{Filter, matches};
-use cairn_core::retrieve::gate::{self, GateInput};
+use cairn_core::retrieve::gate::{self, GateInput, PROMPT_RELEVANCE_MIN, SharedWords};
 use cairn_core::retrieve::graph::{Graph, GraphFilter, build, node_cap};
 use cairn_core::retrieve::hybrid::{CANDIDATES_PER_CHANNEL, POOL, fuse};
+use cairn_core::retrieve::language::{content_words, is_indonesian};
 use cairn_core::retrieve::pack::{Cards, Hit, pack, sort_best_first};
 use cairn_core::retrieve::prompt::{named_preference, sentences};
 use cairn_core::retrieve::rank::{adjust, adjust_with};
@@ -38,8 +39,6 @@ use std::collections::{HashMap, HashSet};
 
 /// Fused hits whose neighbours are added to the candidate pool.
 const NEIGHBOUR_SEEDS: usize = 32;
-// The normal gate admits half-coverage and cosine-only hits. A push needs stronger evidence.
-const PROMPT_RELEVANCE_MIN: f32 = 0.60;
 /// A paraphrase can qualify if both its full-note cosine and its independently embedded title
 /// match. The coding gate includes a neighbouring job-scheduling question that passes this
 /// full-note threshold but fails the title check.
@@ -84,9 +83,59 @@ pub struct Candidate {
     pub cosine: Option<f32>,
     /// Share of the query's lexemes the memory's text contains, 0.0..=1.0.
     pub coverage: f32,
-    /// Coverage and cosine against each prompt sentence, in order; empty unless prompt recall
+    /// The words the query shares with the memory, weighted by rarity for prompt recall.
+    shared: SharedWords,
+    /// Shared words and cosine against each prompt sentence, in order; empty unless prompt recall
     /// passed sentences.
-    pub sentences: Vec<(f32, Option<f32>)>,
+    sentences: Vec<(SharedWords, Option<f32>)>,
+}
+
+/// One word of a query: its stem in the stored English index, or both stems when the query is
+/// Indonesian. Either one in a memory is a match.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Term {
+    english: Option<String>,
+    indonesian: Option<String>,
+}
+
+/// The words of a query, then of each prompt sentence. `weights` is empty unless prompt recall
+/// asked for them.
+#[derive(Default)]
+struct QueryWords {
+    texts: Vec<Vec<Term>>,
+    indonesian: bool,
+    weights: HashMap<Term, f32>,
+}
+
+impl QueryWords {
+    fn shared(
+        &self,
+        text: usize,
+        english: &HashSet<&str>,
+        indonesian: &HashSet<&str>,
+    ) -> SharedWords {
+        let terms = &self.texts[text];
+        let weight = |term: &Term| self.weights.get(term).copied().unwrap_or(1.0);
+        let (mut count, mut found, mut total) = (0, 0.0, 0.0);
+        for term in terms {
+            total += weight(term);
+            let has = |stem: &Option<String>, words: &HashSet<&str>| {
+                stem.as_deref().is_some_and(|stem| words.contains(stem))
+            };
+            if has(&term.english, english) || has(&term.indonesian, indonesian) {
+                count += 1;
+                found += weight(term);
+            }
+        }
+        if count == 0 {
+            return SharedWords::default();
+        }
+        SharedWords {
+            count,
+            coverage: count as f32 / terms.len() as f32,
+            weight: found / total,
+        }
+    }
 }
 
 /// One sentence of a prompt with its query vector (`None` without an embedding model).
@@ -103,6 +152,12 @@ pub struct Trace {
     pub entity_hit: bool,
     pub kept: bool,
 }
+
+/// The Indonesian word stems of a memory; `memories_indonesian_idx` has the same expression.
+const INDONESIAN_VECTOR: &str =
+    "to_tsvector('indonesian', m.title || ' ' || m.summary || ' ' || m.reason)";
+/// Rows counted to weigh one prompt word. A word this common says little either way.
+const WORD_COUNT_CAP: i64 = 500;
 
 /// Most rows one lexical leg reads before ranking (see `lexical_sql`).
 pub const LEXICAL_MATCH_CAP: i64 = 2000;
@@ -188,21 +243,25 @@ impl Narrow {
 
     fn sql(&self, alias: &str, person: &str, first: usize) -> String {
         if self.prompt_session.is_some() {
+            // The brief lists a rule by its title. A prompt that matches it may still bring the whole
+            // lesson, once, if its summary says more. A pin was in the brief with its summary.
             let session = first + 1;
             let fact_path = first + 2 + usize::from(self.chat.is_some());
             let fact_command = fact_path + 1;
             let fact_agent = fact_path + 2;
             return format!(
-                " AND (({alias}.scope = 'personal' AND {alias}.kind IN ('preference','rule'))
-                       OR ({alias}.scope = 'project' AND {alias}.project_id = ${first}
-                           AND {alias}.kind IN ('rule','decision','gotcha','procedure')))
+                " AND ({alias}.scope = 'personal'
+                       OR ({alias}.scope = 'project' AND {alias}.project_id = ${first}))
+                  AND {alias}.kind NOT IN ('handoff','status')
                   AND {alias}.status = 'active' AND {alias}.stale_cause IS NULL AND {alias}.rank <> 'candidate'
                   AND ({alias}.scope <> 'personal' OR NOT {alias}.applies_here OR {alias}.project_id IS NOT DISTINCT FROM ${first})
                   AND NOT EXISTS (SELECT 1 FROM usage u WHERE u.memory_id = {alias}.memory_id AND u.wrong > 0)
                   AND {}
                   AND NOT EXISTS (SELECT 1 FROM session_shown s
                        WHERE s.person_id = {person} AND s.session_id = ${session}
-                         AND s.memory_id = {alias}.memory_id){}
+                         AND s.memory_id = {alias}.memory_id AND s.compacted_at IS NULL
+                         AND ({alias}.pinned_at IS NOT NULL OR s.source NOT IN ('brief','brief_mcp')
+                              OR rtrim(lower({alias}.summary), '. ') = rtrim(lower({alias}.title), '. '))){}
                   AND ({alias}.kind <> 'rule' OR NOT EXISTS (SELECT 1 FROM memory_sessions ms
                        WHERE ms.person_id = {person} AND ms.session_id = ${session}
                          AND ms.memory_id = {alias}.memory_id AND ms.role = 'saved'))
@@ -536,6 +595,24 @@ pub fn lexical_sql(narrow: &Narrow) -> String {
     )
 }
 
+/// Memories that share an Indonesian stem in `$2` with the query. Same scope, cap and order as
+/// `lexical_sql`.
+fn indonesian_sql(narrow: &Narrow) -> String {
+    let scope = searchable("m", "$1", "$3");
+    let narrowed = narrow.sql("m", "$1", 5);
+    format!(
+        "WITH q AS (
+           SELECT string_agg(plainto_tsquery('simple', stem)::text, ' | ')::tsquery AS terms
+             FROM unnest($2::text[]) AS stem),
+         hit AS MATERIALIZED (
+           SELECT m.memory_id FROM memories m, q
+            WHERE {INDONESIAN_VECTOR} @@ q.terms AND {scope}{narrowed} LIMIT {LEXICAL_MATCH_CAP})
+         SELECT m.memory_id, ts_rank_cd({INDONESIAN_VECTOR}, q.terms, 32)::float4 AS score
+           FROM hit JOIN memories m USING (memory_id), q
+          ORDER BY score DESC, m.created_at DESC, m.memory_id LIMIT $4"
+    )
+}
+
 /// Aliases are searched only when the 0.1.9 bench clears the ship rule. It did not (v2 weak 9/14,
 /// not 14/14), so alias rows are stored while their embedding and search are paused. See `bench/aliases-0.1.9.md`.
 pub const ALIASES_IN_SEARCH: bool = false;
@@ -704,6 +781,9 @@ impl Store {
                 });
             }
         }
+        if filter.recorded_from.is_none() && filter.recorded_to.is_none() {
+            hits = self.current_versions(person_id, hits, filter).await?;
+        }
         hits = current_project_first(hits, filter);
         if filter.kind == Some(Kind::Handoff) {
             hits = one_handoff_per_checkout(hits);
@@ -714,6 +794,70 @@ impl Store {
             self.mark_seen(&ids).await?;
         }
         Ok(cards)
+    }
+
+    /// Puts the current version in the place of each replaced memory, once. The old one matched the
+    /// query, but its text is no longer true, and the new one may use other words. A chain with no
+    /// current version the person can search, or whose current version was voted wrong, keeps its old
+    /// card, labelled as before. A search by
+    /// recorded time asks for history and skips this.
+    async fn current_versions(
+        &self,
+        person_id: &str,
+        hits: Vec<Hit>,
+        filter: &Filter,
+    ) -> Result<Vec<Hit>> {
+        let old: Vec<&str> = hits
+            .iter()
+            .filter(|hit| {
+                hit.memory.status == Status::Superseded && hit.memory.kind != Kind::Handoff
+            })
+            .map(|hit| hit.memory.id.as_str())
+            .collect();
+        if old.is_empty() {
+            return Ok(hits);
+        }
+        let pairs: Vec<(String, String)> = sqlx::query_as(
+            "WITH RECURSIVE up(origin, id) AS (
+                 SELECT id, id FROM unnest($1::text[]) AS id
+                 UNION
+                 SELECT up.origin, l.source_id
+                   FROM up JOIN links l ON l.target_id = up.id AND l.relation = 'supersedes')
+             SELECT DISTINCT ON (up.origin) up.origin, m.memory_id
+               FROM up JOIN memories m ON m.memory_id = up.id
+              WHERE m.status = 'active' AND m.stale_cause IS DISTINCT FROM 'feedback'
+              ORDER BY up.origin, m.created_at DESC, m.memory_id",
+        )
+        .bind(&old)
+        .fetch_all(&self.pool)
+        .await?;
+        let heads: Vec<String> = pairs.iter().map(|(_, head)| head.clone()).collect();
+        // Only what the person may read comes back.
+        let current: HashMap<String, Memory> = self
+            .memories_by_ids(person_id, &heads)
+            .await?
+            .into_iter()
+            .filter(|memory| {
+                matches(memory, filter)
+                    && cairn_core::retrieve::filter::within_selectors(memory, filter)
+            })
+            .map(|memory| (memory.id.clone(), memory))
+            .collect();
+        let head_of: HashMap<String, String> = pairs.into_iter().collect();
+        let mut seen = HashSet::new();
+        Ok(hits
+            .into_iter()
+            .map(|mut hit| {
+                if let Some(memory) = head_of
+                    .get(&hit.memory.id)
+                    .and_then(|head| current.get(head))
+                {
+                    hit.memory = memory.clone();
+                }
+                hit
+            })
+            .filter(|hit| seen.insert(hit.memory.id.clone()))
+            .collect())
     }
 
     /// Every fused candidate with its gate inputs and whether the gate keeps it, for calibration.
@@ -772,7 +916,16 @@ impl Store {
             narrow.for_prompt(session, facts);
         }
         let sentences = prompt_session.map_or(&[][..], |(_, _, sentences)| sentences);
-        let lexical = self
+        let words = self
+            .query_words(
+                person_id,
+                &projects,
+                query,
+                sentences,
+                prompt_session.is_some(),
+            )
+            .await?;
+        let mut lexical = self
             .lexical_candidates_in(
                 person_id,
                 &projects,
@@ -782,6 +935,14 @@ impl Store {
                 expand_lexical,
             )
             .await?;
+        if words.indonesian {
+            let stems = self
+                .indonesian_candidates(person_id, &projects, &words.texts[0], per_channel, &narrow)
+                .await?;
+            // A stem match says more here than an exact match on an Indonesian function word.
+            lexical.retain(|(id, _)| !stems.iter().any(|(stem, _)| stem == id));
+            lexical.splice(0..0, stems);
+        }
         // Only names the query itself contains can pass the gate; the open files, symbols and
         // commands of the work context are one more ranked channel (closeness), never a pass.
         let names = entity_names(&[query], &WorkContext::default());
@@ -828,7 +989,7 @@ impl Store {
                 person_id,
                 &projects,
                 &ids,
-                query,
+                &words,
                 vector,
                 sentences,
                 prompt_session.is_none(),
@@ -856,8 +1017,121 @@ impl Store {
         query: &str,
         vector: Option<&[f32]>,
     ) -> Result<Vec<Candidate>> {
-        self.load_candidates_inner(person_id, projects, ids, query, vector, &[], true)
+        let words = self
+            .query_words(person_id, projects, query, &[], false)
+            .await?;
+        self.load_candidates_inner(person_id, projects, ids, &words, vector, &[], true)
             .await
+    }
+
+    /// Splits the query and each prompt sentence into terms. With `weigh`, each term also gets a
+    /// weight from how many of the person's searchable memories have it.
+    async fn query_words(
+        &self,
+        person_id: &str,
+        projects: &[String],
+        query: &str,
+        sentences: &[Sentence],
+        weigh: bool,
+    ) -> Result<QueryWords> {
+        let indonesian = is_indonesian(query);
+        let texts: Vec<String> = std::iter::once(query)
+            .chain(sentences.iter().map(|(text, _)| text.as_str()))
+            .map(|text| {
+                if indonesian {
+                    content_words(text)
+                } else {
+                    text.to_owned()
+                }
+            })
+            .collect();
+        let rows: Vec<(i64, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT s.ord, t.english, t.indonesian
+               FROM unnest($1::text[]) WITH ORDINALITY AS s(text, ord)
+              CROSS JOIN LATERAL (
+                SELECT lexeme AS english, NULL::text AS indonesian
+                  FROM unnest(to_tsvector('english', s.text)) WHERE NOT $2
+                UNION
+                SELECT (tsvector_to_array(to_tsvector('english', w)))[1],
+                       (tsvector_to_array(to_tsvector('indonesian', w)))[1]
+                  FROM unnest(string_to_array(s.text, ' ')) AS w WHERE $2) AS t
+              WHERE t.english IS NOT NULL OR t.indonesian IS NOT NULL
+              ORDER BY s.ord, t.english, t.indonesian",
+        )
+        .bind(&texts)
+        .bind(indonesian)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut words = QueryWords {
+            texts: vec![Vec::new(); texts.len()],
+            indonesian,
+            weights: HashMap::new(),
+        };
+        for (ord, english, indonesian) in rows {
+            words.texts[ord as usize - 1].push(Term {
+                english,
+                indonesian,
+            });
+        }
+        if weigh {
+            // The sentences hold no word that the whole prompt lacks.
+            let terms = &words.texts[0];
+            let (total, counts): (i64, Vec<i64>) = sqlx::query_as(&format!(
+                "SELECT (SELECT count(*) FROM memories m WHERE {scope}),
+                        (SELECT coalesce(array_agg(n ORDER BY t.ord), '{{}}')
+                           FROM unnest($3::text[], $4::text[]) WITH ORDINALITY AS t(english, indonesian, ord)
+                          CROSS JOIN LATERAL (
+                            SELECT count(*) AS n FROM (
+                              SELECT 1 FROM memories m
+                               WHERE ({english} OR {INDONESIAN_VECTOR} @@ plainto_tsquery('simple', t.indonesian))
+                                 AND {scope} LIMIT {WORD_COUNT_CAP}) AS has) AS c)",
+                scope = searchable("m", "$1", "$2"),
+                english = search_matches("plainto_tsquery('simple', t.english)"),
+            ))
+            .bind(person_id)
+            .bind(projects)
+            .bind(terms.iter().map(|term| term.english.as_deref()).collect::<Vec<_>>())
+            .bind(terms.iter().map(|term| term.indonesian.as_deref()).collect::<Vec<_>>())
+            .fetch_one(&self.pool)
+            .await?;
+            words.weights = terms
+                .iter()
+                .cloned()
+                .zip(
+                    counts
+                        .iter()
+                        .map(|&with_word| gate::word_weight(total, with_word)),
+                )
+                .collect();
+        }
+        Ok(words)
+    }
+
+    /// The full-text channel for an Indonesian query, on Indonesian stems.
+    async fn indonesian_candidates(
+        &self,
+        person_id: &str,
+        projects: &[String],
+        terms: &[Term],
+        limit: i64,
+        narrow: &Narrow,
+    ) -> Result<Vec<(String, f32)>> {
+        let stems: Vec<&str> = terms
+            .iter()
+            .filter_map(|term| term.indonesian.as_deref())
+            .collect();
+        scored(
+            narrow
+                .bind(
+                    sqlx::query(&indonesian_sql(narrow))
+                        .bind(person_id)
+                        .bind(&stems)
+                        .bind(projects)
+                        .bind(limit),
+                )
+                .fetch_all(&self.pool)
+                .await?,
+        )
     }
 
     #[allow(clippy::too_many_arguments)] // the sentences ride the same query; a struct would only rename them
@@ -866,7 +1140,7 @@ impl Store {
         person_id: &str,
         projects: &[String],
         ids: &[String],
-        query: &str,
+        words: &QueryWords,
         vector: Option<&[f32]>,
         sentences: &[Sentence],
         with_attachments: bool,
@@ -887,47 +1161,34 @@ impl Store {
             }
         };
         let cosine = format!(
-            "CASE WHEN $4::vector IS NULL THEN NULL ELSE (1 - {})::float4 END",
-            nearest("$4::vector")
+            "CASE WHEN $3::vector IS NULL THEN NULL ELSE (1 - {})::float4 END",
+            nearest("$3::vector")
         );
-        // The same two measures for each prompt sentence ($6 texts, $7 vectors, '' for none), in
-        // sentence order, in this one query.
+        // The cosine for each prompt sentence ($5 vectors, '' for none), in sentence order.
         let sentence_cosine = nearest("v.t::vector");
         let rows = sqlx::query(&format!(
-            "WITH q AS (SELECT coalesce(array_agg(DISTINCT lexeme), '{{}}') AS lx
-                          FROM unnest(to_tsvector('english', $3)))
-             , sq AS (SELECT s.ord,
-                             (SELECT coalesce(array_agg(DISTINCT lexeme), '{{}}')
-                                FROM unnest(to_tsvector('english', s.t))) AS lx
-                        FROM unnest($6::text[]) WITH ORDINALITY AS s(t, ord))
-             {MEMORY_COLUMNS},
+            "{MEMORY_COLUMNS},
                     {cosine} AS cosine,
-                    CASE WHEN cardinality(q.lx) = 0 THEN 0::float4 ELSE
-                      ((SELECT count(*) FROM unnest({SEARCH_VECTOR}) t WHERE t.lexeme = ANY(q.lx))::float4
-                        / cardinality(q.lx))::float4 END AS coverage,
-                    (SELECT coalesce(array_agg(CASE WHEN cardinality(sq.lx) = 0 THEN 0::float4 ELSE
-                              ((SELECT count(*) FROM unnest({SEARCH_VECTOR}) t WHERE t.lexeme = ANY(sq.lx))::float4
-                                / cardinality(sq.lx))::float4 END ORDER BY sq.ord), '{{}}')
-                       FROM sq) AS sentence_coverage,
+                    tsvector_to_array({SEARCH_VECTOR}) AS english_words,
+                    CASE WHEN $6 THEN tsvector_to_array({INDONESIAN_VECTOR}) ELSE '{{}}' END AS indonesian_words,
                     (SELECT coalesce(array_agg(CASE WHEN v.t = '' THEN NULL
                               ELSE (1 - {sentence_cosine})::float4 END ORDER BY v.ord), '{{}}')
-                       FROM unnest($7::text[]) WITH ORDINALITY AS v(t, ord)) AS sentence_cosine
-               FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id, q
+                       FROM unnest($5::text[]) WITH ORDINALITY AS v(t, ord)) AS sentence_cosine
+               FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
               WHERE m.memory_id = ANY($2) AND {}",
-            searchable("m", "$1", "$5")
+            searchable("m", "$1", "$4")
         ))
         .bind(person_id)
         .bind(ids)
-        .bind(query)
         .bind(vector.map(vector_text))
         .bind(projects)
-        .bind(sentences.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>())
         .bind(
             sentences
                 .iter()
                 .map(|(_, vector)| vector.as_deref().map(vector_text).unwrap_or_default())
                 .collect::<Vec<_>>(),
         )
+        .bind(words.indonesian)
         .fetch_all(&self.pool)
         .await?;
         let (sources, mut memories): (Vec<_>, Vec<_>) = rows
@@ -947,13 +1208,22 @@ impl Store {
             .into_iter()
             .zip(memories)
             .map(|(row, memory)| {
-                let coverage: Vec<f32> = row.try_get("sentence_coverage")?;
                 let cosine: Vec<Option<f32>> = row.try_get("sentence_cosine")?;
+                let english: Vec<String> = row.try_get("english_words")?;
+                let indonesian: Vec<String> = row.try_get("indonesian_words")?;
+                let english = english.iter().map(String::as_str).collect();
+                let indonesian = indonesian.iter().map(String::as_str).collect();
+                let shared = words.shared(0, &english, &indonesian);
                 Ok(Candidate {
                     memory,
                     cosine: row.try_get("cosine")?,
-                    coverage: row.try_get("coverage")?,
-                    sentences: coverage.into_iter().zip(cosine).collect(),
+                    coverage: shared.coverage,
+                    shared,
+                    sentences: cosine
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, cosine)| (words.shared(i + 1, &english, &indonesian), cosine))
+                        .collect(),
                 })
             })
             .collect()
@@ -1081,6 +1351,7 @@ impl Store {
             vector,
             sentences,
             agent,
+            PROMPT_MAX_BYTES,
             async |titles| Some(vec![false; titles.len()]),
         )
         .await
@@ -1096,6 +1367,7 @@ impl Store {
         vector: Option<&[f32]>,
         sentences: &[Sentence],
         agent: Option<&str>,
+        max_bytes: usize,
         verify_titles: impl AsyncFnOnce(&[(&str, &[f32])]) -> Option<Vec<bool>>,
     ) -> Result<(String, bool)> {
         let facts = RecallFacts {
@@ -1143,27 +1415,27 @@ impl Store {
                 Some(gate::relevance(&input).max(gate::ENTITY_RELEVANCE))
             } else {
                 let each = candidate.sentences.iter().zip(sentences).map(
-                    |(&(coverage, cosine), (_, vector))| {
+                    |(&(shared, cosine), (_, vector))| {
                         let input = GateInput {
                             entity_hit: false,
-                            coverage,
+                            coverage: shared.coverage,
                             cosine,
                         };
-                        (input, vector.as_deref())
+                        (input, shared, vector.as_deref())
                     },
                 );
                 let mut best_paraphrase = None;
-                let relevance = std::iter::once((input, vector))
+                let relevance = std::iter::once((input, candidate.shared, vector))
                     .chain(each)
-                    .filter_map(|(input, vector)| {
-                        if input.coverage == 0.0
-                            && let (Some(cosine), Some(vector)) = (input.cosine, vector)
+                    .filter_map(|(input, shared, vector)| {
+                        // Whatever the words in common: sharing one must not be worse than none.
+                        if let (Some(cosine), Some(vector)) = (input.cosine, vector)
                             && cosine >= PARAPHRASE_COSINE_MIN
                             && best_paraphrase.is_none_or(|(best, _)| cosine > best)
                         {
                             best_paraphrase = Some((cosine, vector));
                         }
-                        gate::keep(&input).then(|| gate::relevance(&input))
+                        gate::prompt_relevance(&input, shared)
                     })
                     .max_by(f32::total_cmp);
                 if let Some((cosine, vector)) = best_paraphrase {
@@ -1171,9 +1443,7 @@ impl Store {
                 }
                 relevance
             };
-            if let Some(relevance) =
-                relevance.filter(|relevance| *relevance >= PROMPT_RELEVANCE_MIN)
-            {
+            if let Some(relevance) = relevance {
                 ranked.push((relevance * (1.0 + adjust(memory, &context, now)), memory));
             }
         }
@@ -1197,6 +1467,9 @@ impl Store {
             return Ok((String::new(), false));
         }
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if let Some(&(best, _)) = ranked.first() {
+            ranked.retain(|(score, _)| *score >= best * gate::PROMPT_SECOND_CARD);
+        }
 
         // Rank outside the lock, then recheck the session ledger and mute state before committing.
         let mut tx = self.pool.begin().await?;
@@ -1261,7 +1534,7 @@ impl Store {
                 age.as_str(),
             )
         }));
-        let (text, count) = cairn_core::retrieve::brief::prompt_notes(&notes);
+        let (text, count) = cairn_core::retrieve::brief::prompt_notes(&notes, max_bytes);
         let skill_shown = count > 0 && skill.is_some();
         if let Some((id, ..)) = skill.filter(|_| skill_shown) {
             sqlx::query("INSERT INTO session_skill_shown (person_id, session_id, skill_id) VALUES ($1, $2, $3)")
@@ -1334,6 +1607,13 @@ impl Store {
             None
         };
         let mut tx = self.pool.begin().await?;
+        // A retry asks again for a first brief. Only a real compaction drops the earlier cards.
+        if compact
+            && matches!(from, BriefFrom::Hook | BriefFrom::OrderedHook)
+            && let Some(session_id) = session_id
+        {
+            compact_shown(&mut tx, person_id, session_id).await?;
+        }
         let SessionShown {
             ids: shown,
             withheld,
