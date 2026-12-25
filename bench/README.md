@@ -44,7 +44,7 @@ Nine `real_use` cases in the same fixture match how people and agents really wri
 | `ra1` | a note whose `applies_when` command matches none of its entities, then that command fails | nothing pushed | nothing pushed; step 2 adds a save-reply line only |
 | `lw1` to `lw3` | long off-topic prompts of 64, 85 and 99 words; the last uses job and queue words about a print shop | nothing pushed | nothing pushed |
 
-The notes behind these cases are saved through `/remember`, the route agents use, so the save hints apply. The result records each save reply and each note's rank. A fixture note that names a path that does not exist turns stale and is never pushed, so the load fails when any coding note is stale. `c14` fails the run if its target is not muted before the final read. The coding fixture prompts fit within the hook’s 1,024-byte request. These cases isolate recall quality from request clipping.
+The notes behind these cases are saved through `/remember`, the route agents use, so the save hints apply. The result records each save reply and each note's rank. A fixture note that names a path that does not exist turns stale and is never pushed, so the load fails when any coding note is stale. `c14` reads three unrelated files first: unused cards must not hide the note on the opened file. The coding fixture prompts fit within the hook’s 1,024-byte request. These cases isolate recall quality from request clipping.
 
 ```sh
 python3 scripts/bench.py --coding --label before-0.1.12 \

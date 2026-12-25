@@ -29,6 +29,10 @@ Safely upgrade the Cairn server, console, and client devices across release vers
    - After `cairn update` to 0.1.21, open Codex once and trust the changed Cairn hook; until then Codex stops every new session at "Hooks need review". See [Codex setup](agents/codex.md).
 5. **Verify with doctor**: Run `cairn doctor` on each machine. Confirm that project memories appear in the console and resolve in agent search queries.
 
+## Upgrading to 0.1.24
+
+Back up, then upgrade the server, the web console and each device. 0.1.24 runs migration 0045, which adds a column and an index and clears the mutes. Building the index blocks saves for a moment on a large store. A client before 0.1.24 works with the new server and keeps getting prompt notes of up to 300 bytes. See [0.1.24](releases/0.1.24.md).
+
 ## Upgrading to 0.1.23
 
 0.1.23 runs no migration, and the requests between client and server did not change. Devices can update while the server and the web console are still on 0.1.22. Coming from 0.1.21 or older, follow [Upgrading to 0.1.22](#upgrading-to-0122) first.

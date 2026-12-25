@@ -70,9 +70,9 @@ Inspect memory confidence metrics in the web console sheet:
 
 - **Shown**: Brief and topic pushes.
 - **Used** (`fetched`): A `memory_get`, or an agent save that supersedes the record.
-- **[Seen](../../glossary.md#seen)**: Search hits. A search hit does not count as a use and does not bring a muted memory back.
+- **[Seen](../../glossary.md#seen)**: Search hits. A search hit does not count as a use.
 - **Detail**: Requests for full long-form technical content.
 
-Rules and preferences are never muted. A `memory_get`, a helpful vote, or an agent save that supersedes the record brings a muted memory back. See [Recall layers](layers.md).
+No memory is hidden for going unused. See [Recall layers](layers.md).
 
 See [Recall layers](layers.md) for automatic recall eligibility and muting rules.

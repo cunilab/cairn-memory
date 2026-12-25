@@ -393,12 +393,19 @@ async fn supersede_and_graph() {
     let device = app.device(&admin, "d").await;
     let old = save(&app, &device, json!({"kind": "decision", "title": "Cache sessions in Redis", "summary": "Sessions live in Redis.", "reason": "speed and the test says why", "scope": "personal"})).await;
     let new = save(&app, &device, json!({"kind": "decision", "title": "Cache sessions in Postgres", "summary": "Sessions moved to Postgres.", "reason": "one datastore", "scope": "personal", "supersedes": old})).await;
-    // Both stay in search. The replacement ranks above the superseded card.
+    // Search shows the replacement alone. A search by recorded time shows both, the new one first.
     let search = app
         .post("search", json!({"query": "cache sessions"}), &device)
         .await;
-    assert_eq!(ids(&search)[0], new);
-    assert!(ids(&search).contains(&old));
+    assert_eq!(ids(&search), std::slice::from_ref(&new));
+    let search = app
+        .post(
+            "search",
+            json!({"query": "cache sessions", "recorded_from": "2026-01-01"}),
+            &device,
+        )
+        .await;
+    assert_eq!(ids(&search), [new.clone(), old.clone()]);
     let old_card = search["results"]
         .as_array()
         .unwrap()
@@ -450,7 +457,8 @@ async fn supersede_and_graph() {
         ),
         (Some("active"), Some(new.as_str()), Some("feedback"))
     );
-    // A labelled memory stays in search. Its card omits the active status and names the cause.
+    // A labelled memory stays in search. Its card omits the active status and names the cause. The
+    // version it replaced comes back, since the new one may be the mistake.
     let search = app
         .post("search", json!({"query": "cache sessions"}), &device)
         .await;
@@ -1206,7 +1214,6 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
         .await["project_id"]
         .clone();
     let context = json!({"project_id": project, "files": ["src/push.rs"]});
-    // A project decision: preferences are never muted (0.1.16), decisions still are.
     let id = save(
         &app,
         &device,
@@ -1295,41 +1302,31 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
             text.contains(&format!("(id {id})")) && !text.contains("(why:"),
             "{text}"
         );
-        assert!(text.len() <= 300 && text.matches("(end of Cairn notes)").count() == 1);
+        assert!(text.len() <= 900 && text.matches("(end of Cairn notes)").count() == 1);
         assert_eq!(
             stored(person.clone(), session.to_owned(), query.to_owned()).await,
             ""
         );
     }
-    assert_eq!(
-        stored(person.clone(), "muted".to_owned(), query.to_owned()).await,
-        ""
-    );
-    let brief = app
-        .post(
-            "session/brief",
-            json!({"session_id":"muted", "context": context}),
-            &device,
-        )
-        .await;
+    // Three sessions that never fetched the card do not hide it from the next one.
     assert!(
-        !brief["brief"].as_str().unwrap().contains("Sol means"),
-        "{brief}"
+        stored(person.clone(), "push-d".to_owned(), query.to_owned())
+            .await
+            .contains("Sol means")
     );
     let topic = app
         .post(
             "session/topic",
             json!({
-                "session_id":"muted", "path":"src/push.rs", "context": context
+                "session_id":"push-e", "path":"src/push.rs", "context": context
             }),
             &device,
         )
         .await;
-    // Prompt recall and the brief stay muted. The opened file still shows its own note.
     assert!(topic.to_string().contains("Sol means"), "{topic}");
     let before = app.get(&format!("memories/{id}"), &admin).await;
-    // The file topic is a push, so the three prompt pushes become four.
-    assert_eq!(before["usage"]["pushed"], 4);
+    // The file topic is a push, so the four prompt pushes become five.
+    assert_eq!(before["usage"]["pushed"], 5);
     assert_eq!(before["usage"]["push_used"], 0);
     let records: i64 = sqlx::query_scalar("SELECT count(*) FROM lookup_log")
         .fetch_one(app.db.store.pool())
@@ -1349,23 +1346,18 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
         )
         .await;
     assert_eq!(ids(&search), std::slice::from_ref(&id));
-    // 0.1.16: a search hit is only seen, so the card stays muted.
-    assert_eq!(
-        stored(person.clone(), "revived".to_owned(), query.to_owned()).await,
-        ""
-    );
-    let get = json!({"ids":[id], "session_id":"revived"});
+    let get = json!({"ids":[id], "session_id":"fetched"});
     for _ in 0..2 {
         app.post("get", get.clone(), &device).await;
     }
-    // Gets in a session that never showed the card each credit one use and unmute it.
+    // Gets in a session that never showed the card each credit one use.
     assert!(
-        stored(person.clone(), "revived-again".to_owned(), query.to_owned())
+        stored(person.clone(), "push-f".to_owned(), query.to_owned())
             .await
             .contains("Sol means")
     );
     let view = app.get(&format!("memories/{id}"), &admin).await;
-    assert_eq!(view["usage"]["pushed"], 5);
+    assert_eq!(view["usage"]["pushed"], 6);
     assert_eq!(view["usage"]["push_used"], 2);
     assert_eq!(view["trust_level"], before["trust_level"]);
 
@@ -1390,7 +1382,7 @@ async fn prompt_recall_learns_per_person_across_push_sources() {
     let shared = format!("memories/{project_rule}");
     assert_eq!(app.get(&shared, &admin).await["usage"]["push_used"], 1);
     assert_eq!(app.get(&shared, &member).await["usage"]["push_used"], 0);
-    // Muting is per person: the member still gets the project decision.
+    // The counts are per person, and the member gets the project decision too.
     let member_id = app.get("auth/me", &member).await["person_id"]
         .as_str()
         .unwrap()
@@ -1523,7 +1515,7 @@ async fn prompt_recall_narrows_candidates_before_the_hybrid_limit() {
     );
     assert_eq!(text.matches("(id mem_").count(), 2, "{text}");
     assert!(!text.contains("(why:"), "{text}");
-    assert!(text.len() <= 300);
+    assert!(text.len() <= 900);
     let (again, _) = app
         .db
         .store
@@ -1536,7 +1528,11 @@ async fn prompt_recall_narrows_candidates_before_the_hybrid_limit() {
         )
         .await
         .unwrap();
-    assert_eq!(again, "");
+    // Two notes a prompt. The third match comes with the next one.
+    assert!(
+        again.contains("Fact about opal") && again.matches("(id mem_").count() == 1,
+        "{again}"
+    );
     app.finish().await;
 }
 
@@ -3092,5 +3088,43 @@ async fn rule_cards_reserve_nothing_past_the_deadline() {
         .unwrap();
     assert_eq!(reserved, 0);
     poll_until_shown(&app, "session/rule-cards", &body, &device, &id).await;
+    app.finish().await;
+}
+
+/// A client before 0.1.24 drops a prompt note over 300 bytes, so the server keeps to that for it.
+#[tokio::test]
+async fn a_prompt_note_fits_what_the_client_can_print() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("note-size").await;
+    let device = app.device(&admin, "note-size").await;
+    let summary = "The gateway refuses a file over 25 MB with status 413, and the client shows an empty page. Split larger files with the multipart endpoint, which has no limit of its own.";
+    save(
+        &app,
+        &device,
+        json!({
+            "kind": "fact", "title": "Gateway upload limit", "summary": summary,
+            "reason": "Support saw empty pages after large uploads.",
+        }),
+    )
+    .await;
+    for (version, whole) in [("0.1.23", false), ("0.1.24", true), ("0.2.0", true)] {
+        let (status, reply) = app
+            .send_with(
+                "POST",
+                "session/prompt-recall",
+                json!({
+                    "session_id": format!("size-{version}"),
+                    "prompt": "What is the upload limit of the gateway?",
+                    "context": {},
+                }),
+                Some(&device),
+                &[("user-agent", &format!("cairn/{version} (claude; hook)"))],
+            )
+            .await;
+        assert_eq!(status, 200, "{reply}");
+        let text = reply["text"].as_str().unwrap();
+        assert_eq!(text.contains(summary), whole, "{version}: {text}");
+        assert!(!text.is_empty() && (whole || text.len() <= 300), "{text}");
+    }
     app.finish().await;
 }
