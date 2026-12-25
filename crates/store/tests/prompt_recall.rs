@@ -1,0 +1,384 @@
+//! Prompt recall as people write: long task prompts, plain facts, changed facts, compaction and
+//! Indonesian.
+
+use cairn_core::capture::WorkContext;
+use cairn_core::retrieve::brief::{BriefBudget, PROMPT_MAX_BYTES};
+use cairn_core::retrieve::filter::Filter;
+use cairn_store::Store;
+use cairn_store::testing::{TestDb, save_input};
+use serde_json::json;
+
+/// A unit vector whose cosine to axis 0 is `weight`.
+fn tilted(weight: f32) -> Vec<f32> {
+    let mut v = vec![0.0; 384];
+    v[0] = weight;
+    v[1] = (1.0 - weight * weight).sqrt();
+    v
+}
+
+async fn project(store: &Store, person: &str, name: &str) -> WorkContext {
+    let (project, _) = store
+        .init_project(person, &format!("local:{name}"), Some(name))
+        .await
+        .unwrap();
+    WorkContext {
+        project_id: Some(project.project_id),
+        ..WorkContext::default()
+    }
+}
+
+async fn save(
+    store: &Store,
+    person: &str,
+    work: &WorkContext,
+    kind: &str,
+    title: &str,
+    summary: &str,
+) -> String {
+    let fields = match kind {
+        "decision" => json!({"context": "It came up in earlier work."}),
+        "gotcha" => json!({"fix": "Follow the summary."}),
+        _ => json!({}),
+    };
+    let scope = if work.project_id.is_some() {
+        "project"
+    } else {
+        "personal"
+    };
+    store
+        .save(
+            person,
+            save_input(json!({
+                "kind": kind, "scope": scope, "title": title, "summary": summary,
+                "reason": "It came up in earlier work here.", "fields": fields,
+            })),
+            work,
+        )
+        .await
+        .unwrap()
+        .id
+}
+
+/// Ordinary notes, so that a word's rarity means something.
+async fn fill(store: &Store, person: &str, work: &WorkContext) {
+    for (what, who) in [
+        ("catalog", "Bima"),
+        ("audit", "Sari"),
+        ("menu", "Joko"),
+        ("fleet", "Rina"),
+        ("kiosk", "Tono"),
+        ("stock", "Wati"),
+        ("search", "Agus"),
+        ("refund", "Lina"),
+    ] {
+        let summary =
+            format!("{who} looks after the {what} screens and answers questions on them.");
+        save(
+            store,
+            person,
+            work,
+            "fact",
+            &format!("Who looks after {what}"),
+            &summary,
+        )
+        .await;
+    }
+}
+
+async fn recall(
+    store: &Store,
+    person: &str,
+    session: &str,
+    work: &WorkContext,
+    prompt: &str,
+) -> String {
+    store
+        .prompt_recall(person, session, work.clone(), prompt, None)
+        .await
+        .unwrap()
+        .0
+}
+
+#[tokio::test]
+async fn a_task_prompt_brings_a_whole_fact_and_an_off_topic_one_brings_nothing() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "task-prompt").await;
+    fill(store, &me, &work).await;
+    let summary = "The gateway refuses a file over 25 MB with status 413, and the client shows an empty page. Split larger files with the multipart endpoint, which has no limit of its own.";
+    let id = save(store, &me, &work, "fact", "Gateway upload limit", summary).await;
+
+    let prompt = "Let people attach a video to a support ticket. Use the upload code we already have, and tell them when the gateway will not take the file.";
+    let text = recall(store, &me, "s1", &work, prompt).await;
+    assert!(text.contains(&format!("(id {id})")), "{text}");
+    assert!(text.contains(summary), "the lesson was cut: {text}");
+    assert!(text.len() <= PROMPT_MAX_BYTES);
+    // Once per session.
+    assert_eq!(recall(store, &me, "s1", &work, prompt).await, "");
+    for quiet in [
+        "Write a birthday message for a friend who likes climbing.",
+        "Make the function return an empty list when the folder doesn't exist.",
+    ] {
+        assert_eq!(recall(store, &me, "s2", &work, quiet).await, "", "{quiet}");
+    }
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_personal_fact_answers_its_owner_and_nobody_else() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let (ana, budi) = (db.person("ana").await, db.person("budi").await);
+    let work = WorkContext::default();
+    fill(store, &ana, &work).await;
+    fill(store, &budi, &work).await;
+    let summary = "Ana picks the children up from school every Friday and is home by 15:30.";
+    save(store, &ana, &work, "fact", "Friday school pick-up", summary).await;
+    let prompt = "Plan my Friday afternoon around the school pick-up, please.";
+    assert!(
+        recall(store, &ana, "a", &work, prompt)
+            .await
+            .contains(summary)
+    );
+    assert_eq!(recall(store, &budi, "b", &work, prompt).await, "");
+    db.finish().await;
+}
+
+/// Sharing a word with the note used to be worse than sharing none.
+#[tokio::test]
+async fn one_shared_word_does_not_hide_a_note_with_the_same_meaning() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "dead-zone").await;
+    fill(store, &me, &work).await;
+    let summary = "Invoices over 20 MB fail because the proxy cuts the request body.";
+    let id = save(store, &me, &work, "gotcha", "Large invoices fail", summary).await;
+    let item = store
+        .embed_items(std::slice::from_ref(&id))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.alias_ord.is_none())
+        .unwrap();
+    store
+        .upsert_embedding(&id, &item.source_hash, &tilted(0.5))
+        .await
+        .unwrap();
+    let query = tilted(1.0);
+    for (session, prompt) in [
+        ("none", "Why does sending big bills break so often lately"),
+        ("one", "Why does sending big invoices break so often lately"),
+    ] {
+        let (text, _) = store
+            .prompt_recall_with_semantics(
+                &me,
+                session,
+                work.clone(),
+                prompt,
+                Some(&query),
+                &[],
+                None,
+                PROMPT_MAX_BYTES,
+                async |titles| Some(vec![true; titles.len()]),
+            )
+            .await
+            .unwrap();
+        assert!(text.contains(&id), "{session}: {text}");
+    }
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_rule_listed_by_title_still_brings_its_whole_lesson_once() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "title-first").await;
+    fill(store, &me, &work).await;
+    let summary =
+        "Every migration starts with SET lock_timeout = '3s', or the deploy waits behind a report.";
+    let id = save(
+        store,
+        &me,
+        &work,
+        "rule",
+        "Migrations set a lock timeout",
+        summary,
+    )
+    .await;
+    let brief = store
+        .brief(&me, &work, Some("s"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(brief.memory_ids.contains(&id));
+    let prompt = "Write the migrations for the new address columns and set them up for the deploy.";
+    assert!(
+        recall(store, &me, "s", &work, prompt)
+            .await
+            .contains(summary)
+    );
+    assert_eq!(recall(store, &me, "s", &work, prompt).await, "");
+
+    // The brief already said all of this one. A save refuses such a summary, but old rows have it.
+    let title = "Review the staging manifests before a rollout";
+    let id = save(store, &me, &work, "rule", title, "Read both of them first.").await;
+    sqlx::query("UPDATE memories SET summary = title || '.' WHERE memory_id = $1")
+        .bind(&id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let brief = store
+        .brief(&me, &work, Some("s2"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(brief.memory_ids.contains(&id));
+    let text = recall(store, &me, "s2", &work, title).await;
+    assert!(!text.contains(&id), "{text}");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_card_returns_after_compaction_and_frees_its_slot() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "compaction").await;
+    fill(store, &me, &work).await;
+    save(
+        store,
+        &me,
+        &work,
+        "fact",
+        "Report server port",
+        "The report server answers on port 9191.",
+    )
+    .await;
+    let prompt = "Which port does the report server answer on?";
+    assert!(
+        recall(store, &me, "s", &work, prompt)
+            .await
+            .contains("9191")
+    );
+    assert_eq!(recall(store, &me, "s", &work, prompt).await, "");
+    // Eight cards spend the session.
+    sqlx::query(
+        "INSERT INTO session_shown (person_id, session_id, memory_id, source)
+         SELECT $1, 's', memory_id, 'topic' FROM memories WHERE title LIKE 'Who looks after%'",
+    )
+    .bind(&me)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert!(store.push_budget_spent(&me, "s").await.unwrap());
+    store
+        .brief_for(&me, &work, Some("s"), BriefBudget::Extended, true)
+        .await
+        .unwrap();
+    assert!(!store.push_budget_spent(&me, "s").await.unwrap());
+    assert!(
+        recall(store, &me, "s", &work, prompt)
+            .await
+            .contains("9191")
+    );
+    assert_eq!(recall(store, &me, "s", &work, prompt).await, "");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn search_shows_the_current_version_of_a_replaced_note() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "replaced").await;
+    fill(store, &me, &work).await;
+    let old = save(
+        store,
+        &me,
+        &work,
+        "fact",
+        "Report server is on port 8081",
+        "The report server is reports.internal, port 8081.",
+    )
+    .await;
+    let new = store
+        .save(
+            &me,
+            save_input(json!({
+                "kind": "fact", "scope": "project", "title": "Nightly numbers machine moved",
+                "summary": "Infra moved the machine that makes the nightly numbers: it answers on 9191 now.",
+                "reason": "Infra told us this morning.", "supersedes": old,
+            })),
+            &work,
+        )
+        .await
+        .unwrap()
+        .id;
+    let search = async |filter: Filter| {
+        store
+            .search(&me, "report server port", None, 5, 1200, &filter)
+            .await
+            .unwrap()
+            .results
+    };
+    let here = Filter {
+        context: Some(work.clone()),
+        ..Filter::default()
+    };
+    let cards = search(here.clone()).await;
+    assert_eq!(cards.iter().filter(|card| card.id == new).count(), 1);
+    assert!(cards.iter().all(|card| card.id != old), "{cards:?}");
+    // A search by recorded time still finds the old one.
+    let history = search(Filter {
+        recorded_from: Some(0),
+        ..here
+    })
+    .await;
+    assert!(history.iter().any(|card| card.id == old), "{history:?}");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn an_indonesian_prompt_finds_other_forms_of_its_words() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "bahasa").await;
+    fill(store, &me, &work).await;
+    let summary = "Penyimpanan laporan dibatasi 30 hari, jadi laporan lama harus diunduh dulu.";
+    save(
+        store,
+        &me,
+        &work,
+        "fact",
+        "Batas penyimpanan laporan",
+        summary,
+    )
+    .await;
+    save(
+        store,
+        &me,
+        &work,
+        "fact",
+        "Jadwal rapat mingguan",
+        "Rapat tim diadakan untuk semua orang setiap Senin dan tidak lebih dari satu jam.",
+    )
+    .await;
+    // `menyimpan` and `penyimpanan` share only their stem.
+    let prompt = "Tolong buat tombol untuk menyimpan pelaporan yang sudah dibuat";
+    let text = recall(store, &me, "s", &work, prompt).await;
+    assert!(text.contains(summary) && !text.contains("Rapat"), "{text}");
+    // Only function words in common.
+    let quiet = "Tolong jelaskan untuk semua orang apa yang tidak bisa dimakan kucing";
+    assert_eq!(recall(store, &me, "s2", &work, quiet).await, "");
+    db.finish().await;
+}

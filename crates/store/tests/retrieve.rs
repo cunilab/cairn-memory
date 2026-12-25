@@ -1,7 +1,7 @@
 use cairn_core::capture::WorkContext;
 use cairn_core::memory::{EntityKind, Relation, Scope, Status};
 use cairn_core::process::jobs::JobKind;
-use cairn_core::retrieve::brief::BriefBudget;
+use cairn_core::retrieve::brief::{BriefBudget, PROMPT_MAX_BYTES};
 use cairn_core::retrieve::graph::GraphFilter;
 use cairn_core::retrieve::hybrid::fuse;
 use cairn_store::retrieve::{ALIASES_IN_SEARCH, Narrow, RecallFacts};
@@ -2414,7 +2414,11 @@ async fn superseded_is_searchable_ranked_below_and_labelled() {
             Some(&tilted(1.0, 1)),
             5,
             1200,
-            &Filter::default(),
+            // Only a search by recorded time shows the old version beside the new one.
+            &Filter {
+                recorded_from: Some(0),
+                ..Filter::default()
+            },
         )
         .await
         .unwrap();
@@ -3459,7 +3463,6 @@ async fn command_error_uses_settle_and_revoke_without_overwriting_explicit_use()
     assert_eq!(state("resolved").await.unwrap(), (false, false, true));
 
     assert!(!recall("explicit").await.unwrap().is_empty());
-    assert!(recall("muted").await.unwrap().is_empty());
     store
         .record_push_use(
             &person,
@@ -4280,7 +4283,7 @@ async fn search_hit_does_not_use_a_push() {
             .unwrap();
         assert!(
             brief.memory_ids.contains(&id),
-            "{session} lost the gotcha before muting: {}",
+            "{session} lost the gotcha: {}",
             brief.text
         );
     }
@@ -4302,14 +4305,14 @@ async fn search_hit_does_not_use_a_push() {
             .fetch_one(store.pool())
             .await
             .unwrap();
-    assert_eq!(row, (0, true), "a search hit does not use or unmute a push");
+    assert_eq!(row, (0, false), "a search hit does not use a push");
     let later = store
         .brief(&me, &context, Some("d4"), BriefBudget::Extended)
         .await
         .unwrap();
     assert!(
-        !later.memory_ids.contains(&id),
-        "the gotcha stayed unmuted: {}",
+        later.memory_ids.contains(&id),
+        "three unused pushes hid the gotcha: {}",
         later.text
     );
     db.finish().await;
@@ -4371,7 +4374,7 @@ async fn rule_and_preference_are_never_muted() {
 }
 
 #[tokio::test]
-async fn gotcha_three_unused_pushes_is_muted() {
+async fn a_gotcha_stays_after_three_unused_pushes() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -4392,7 +4395,7 @@ async fn gotcha_three_unused_pushes_is_muted() {
                 "kind": "gotcha",
                 "title": "Amber latch gotcha",
                 "summary": "The amber latch sticks when the build cache is warm.",
-                "reason": "The test needs a gotcha that mutes after three pushes.",
+                "reason": "The test needs a gotcha that nobody fetches.",
                 "fields": {"fix": "Reset the amber latch and retry the build."}
             })),
             &context,
@@ -4422,14 +4425,14 @@ async fn gotcha_three_unused_pushes_is_muted() {
         .fetch_one(store.pool())
         .await
         .unwrap();
-    assert!(muted);
+    assert!(!muted, "a card that says enough needs no fetch");
     let later = store
         .brief(&me, &context, Some("f4"), BriefBudget::Extended)
         .await
         .unwrap();
     assert!(
-        !later.memory_ids.contains(&id),
-        "a gotcha with three unused pushes stayed in the brief: {}",
+        later.memory_ids.contains(&id),
+        "three unused pushes hid the gotcha: {}",
         later.text
     );
     db.finish().await;
@@ -5506,7 +5509,7 @@ async fn prompt_recall_puts_more_than_34_bytes_of_summary_on_one_card() {
     );
     assert!(text.contains(&format!("(id {})", saved.id)), "{text}");
     assert!(
-        text.ends_with("(end of Cairn notes)") && text.len() <= 300,
+        text.ends_with("(end of Cairn notes)") && text.len() <= PROMPT_MAX_BYTES,
         "{text}"
     );
     db.finish().await;
@@ -5545,6 +5548,7 @@ async fn prompt_paraphrase_checks_a_second_candidate_after_a_title_mismatch() {
             Some(&tilted(1.0, 1)),
             &[],
             None,
+            PROMPT_MAX_BYTES,
             async |titles| {
                 Some(
                     titles
@@ -5582,6 +5586,7 @@ async fn prompt_paraphrase_checks_a_second_candidate_after_a_title_mismatch() {
                 Some(&tilted(1.0, 1)),
                 &[],
                 None,
+                PROMPT_MAX_BYTES,
                 async |titles| has_title.then(|| vec![false; titles.len()]),
             )
             .await

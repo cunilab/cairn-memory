@@ -5,12 +5,12 @@ use crate::error::{ApiError, ApiResult};
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use cairn_core::account::ClientKind;
+use cairn_core::account::{ClientKind, version_older};
 use cairn_core::capture::{ChatContext, WorkContext, redact_sensitive_content};
 use cairn_core::instructions::MAX_INSTRUCTION_BYTES;
 use cairn_core::memory::{Kind, Relation, Scope};
 use cairn_core::project::model::TEST_PROJECT_ABOUT;
-use cairn_core::retrieve::brief::BriefBudget;
+use cairn_core::retrieve::brief::{BriefBudget, PROMPT_MAX_BYTES, TOPIC_MAX_BYTES};
 use cairn_core::retrieve::command::ERROR_TAIL_MAX_BYTES;
 use cairn_core::retrieve::filter::Filter;
 use cairn_core::retrieve::graph::{Graph, GraphFilter};
@@ -70,6 +70,15 @@ fn hook_agent(headers: &HeaderMap) -> Option<String> {
         return None;
     }
     info.agent
+}
+
+/// A client before 0.1.24 drops a prompt note over 300 bytes instead of printing it.
+fn prompt_max_bytes(headers: &HeaderMap) -> usize {
+    let version = super::instructions::client_info(headers).and_then(|info| info.version);
+    match version {
+        Some(version) if !version_older(&version, "0.1.24") => PROMPT_MAX_BYTES,
+        _ => TOPIC_MAX_BYTES,
+    }
 }
 
 fn five() -> usize {
@@ -918,6 +927,7 @@ pub async fn prompt_recall(
                 embedding.as_deref(),
                 &sentences,
                 hook_agent(&headers).as_deref(),
+                prompt_max_bytes(&headers),
                 async |titles| {
                     let model = state.embeddings.as_ref()?;
                     let texts: Vec<_> = titles.iter().map(|(title, _)| *title).collect();

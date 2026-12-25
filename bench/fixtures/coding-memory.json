@@ -381,7 +381,7 @@
     },
     {
       "id": "c14",
-      "kind": "own_file_after_mute",
+      "kind": "own_file_after_unused_pushes",
       "query": "src/jobs/quartz_queue.rs",
       "gold": ["file-quartz"],
       "setup_reads": [
@@ -389,7 +389,6 @@
         "src/jobs/unrelated_bakery.rs",
         "src/jobs/unrelated_cinema.rs"
       ],
-      "muted_before": ["file-quartz"],
       "hook": {"event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "src/jobs/quartz_queue.rs"}}
     },
     {

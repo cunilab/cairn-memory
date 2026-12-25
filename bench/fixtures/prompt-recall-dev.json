@@ -1,0 +1,194 @@
+{
+  "_comment": "Practice prompts behind the 0.1.24 prompt recall limits, over the memories of corpus.json. 'task' prompts are written as a person asks for work, with the notes that should speak up. 'quiet' prompts have no note. See bench/prompt-recall-0.1.24.md.",
+  "task": [
+    {
+      "prompt": "Write the endpoint that creates a refund. Take order id and amount, return the refund id, and add a test.",
+      "gold": [
+        "rule-idempotency-keys",
+        "dup-idempotency-header",
+        "hand-refund-api"
+      ]
+    },
+    {
+      "prompt": "Add a price field to the products table and show it on the product page with two decimals.",
+      "gold": [
+        "dec-money-integer-cents",
+        "dup-money-minor-units"
+      ]
+    },
+    {
+      "prompt": "Please send the customer an email when their order ships. The template text is in the ticket.",
+      "gold": [
+        "dec-email-postmark"
+      ]
+    },
+    {
+      "prompt": "I want to rename the column cust_name to customer_name in orders. Do the migration and change the code.",
+      "gold": [
+        "rule-migrations-additive",
+        "dup-migration-expand-contract",
+        "got-migration-lock",
+        "proc-add-migration"
+      ]
+    },
+    {
+      "prompt": "Our nightly job sometimes runs twice. Make sure two workers can't pick the same job from the queue.",
+      "gold": [
+        "dec-queue-postgres"
+      ]
+    },
+    {
+      "prompt": "Add logging to the signup handler so we can see which customer had the error, with email and request body.",
+      "gold": [
+        "rule-log-no-pii",
+        "dup-log-pii"
+      ]
+    },
+    {
+      "prompt": "Let people attach a video to a support ticket, up to 200 MB. Use the upload code we already have.",
+      "gold": [
+        "fact-max-upload"
+      ]
+    },
+    {
+      "prompt": "The admin console on staging says blocked by CORS when I save. Can you look at it?",
+      "gold": [
+        "got-cors-preflight"
+      ]
+    },
+    {
+      "prompt": "Write a script that runs the whole project on a new laptop: API, console and metrics. Print the ports at the end.",
+      "gold": [
+        "fact-service-ports",
+        "proc-local-setup"
+      ]
+    },
+    {
+      "prompt": "Turn on the new checkout for everybody, the flag is new_checkout. It has been at 100 percent for two weeks.",
+      "gold": [
+        "rule-feature-flag-cleanup",
+        "dec-feature-flags-db"
+      ]
+    },
+    {
+      "prompt": "The daily revenue report shows Monday's orders on Sunday for our Australian shop. Fix it.",
+      "gold": [
+        "got-timezone-report",
+        "dec-timestamps-utc"
+      ]
+    },
+    {
+      "prompt": "Create the integration test for the invoice list. You can use the test database that is already running.",
+      "gold": [
+        "rule-test-db-isolated"
+      ]
+    },
+    {
+      "prompt": "Add a public endpoint GET /status that returns ok, no login needed.",
+      "gold": [
+        "rule-rate-limits-public"
+      ]
+    },
+    {
+      "prompt": "Make the invoice PDF show the customer's logo at the top right.",
+      "gold": [
+        "dec-pdf-typst"
+      ]
+    },
+    {
+      "prompt": "Set up tracing for the new shipping service the same way as the other services.",
+      "gold": [
+        "dec-observability-otel",
+        "sess-otel"
+      ]
+    },
+    {
+      "prompt": "Put the Stripe key into config/production.toml so the deploy works.",
+      "gold": [
+        "rule-secrets-env",
+        "fact-payment-provider"
+      ]
+    },
+    {
+      "prompt": "The order list repeats some rows on page two. Find out why and fix the pagination.",
+      "gold": [
+        "got-pagination-ties",
+        "sess-pagination"
+      ]
+    },
+    {
+      "prompt": "Write the reply for the customer who asks how long we keep their order records and audit logs.",
+      "gold": [
+        "fact-retention"
+      ]
+    },
+    {
+      "prompt": "Order ids in the web client end with zeros and the link opens the wrong order. Please fix the client.",
+      "gold": [
+        "got-json-bigint"
+      ]
+    },
+    {
+      "prompt": "Prepare the commit for this breaking change in the refund API and write the commit message.",
+      "gold": [
+        "rule-commit-conventional"
+      ]
+    },
+    {
+      "prompt": "Handle the case where the tax lookup fails in the checkout handler. Don't let the server crash.",
+      "gold": [
+        "rule-no-unwrap-handlers",
+        "hand-checkout-perf"
+      ]
+    },
+    {
+      "prompt": "This change is about 900 lines now. Open the pull request for me.",
+      "gold": [
+        "rule-pr-small"
+      ]
+    },
+    {
+      "prompt": "Move the handler for payment webhooks to its own file and keep how it works.",
+      "gold": [
+        "got-webhook-duplicates",
+        "dup-webhook-replay",
+        "fact-payment-provider"
+      ]
+    },
+    {
+      "prompt": "We need to go back to yesterday's version, the deploy broke the login. What do I run?",
+      "gold": [
+        "proc-incident-rollback",
+        "dec-deploy-rolling-drain"
+      ]
+    }
+  ],
+  "quiet": [
+    "Add a function that turns a list of names into one sentence with commas and an 'and' before the last one.",
+    "Write a unit test for parse_date that covers leap years.",
+    "Rename the variable x to total in app/report.py and run the tests.",
+    "Sort the menu items by name, but keep the ones marked as popular at the top.",
+    "Can you explain what this regular expression does?",
+    "Add a dark mode switch to the settings page and remember the choice.",
+    "The button on the contact page is not centered on small screens. Fix it.",
+    "Make the function return an empty list when the file doesn't exist.",
+    "Write a short README for the scripts folder with one example for each script.",
+    "Change the color of the links to green everywhere.",
+    "Count how many words are in each chapter of book.txt and print a table.",
+    "Add a --verbose option to the command line tool that prints each step.",
+    "Translate the error messages in messages.json to French.",
+    "Give me five name ideas for a small bakery near the station.",
+    "Plan a three day trip to Yogyakarta for two people with a small budget.",
+    "Convert this CSV file to JSON and keep the numbers as numbers.",
+    "What is the difference between a process and a thread?",
+    "Write a birthday message for a friend who likes climbing.",
+    "Add type hints to the functions in utils.py and don't change what they do.",
+    "Remove the unused imports from all files in the project.",
+    "Add a check that the password has at least twelve characters and show a clear message.",
+    "Draw a small bar chart of the monthly rainfall in rain.csv.",
+    "Refactor the class Shape so that Circle and Square share the area code.",
+    "Find the longest line in every file of the folder and print the file name with it.",
+    "Help me write a polite answer to a landlord who wants to raise the rent.",
+    "The tooltip shows undefined when I hover over an empty cell. Fix it in the table component."
+  ]
+}

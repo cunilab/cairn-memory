@@ -889,19 +889,27 @@ fn topic_card_reports_shown_and_total_under_the_byte_budget() {
 fn prompt_notes_keep_full_ids_and_share_room_for_summaries() {
     let title = "Specific title with meaningful words beyond its first several terms ".repeat(5);
     let summary = "Recovery takes a snapshot before swapping the volumes 🚀 ".repeat(4);
-    for count in 1..=2 {
+    for (count, max_bytes) in [
+        (1, TOPIC_MAX_BYTES),
+        (2, TOPIC_MAX_BYTES),
+        (1, PROMPT_MAX_BYTES),
+        (2, PROMPT_MAX_BYTES),
+    ] {
         let notes = [
             (ID_A, title.as_str(), summary.as_str(), "", "3d"),
             (ID_B, title.as_str(), summary.as_str(), "", "2mo"),
         ];
-        let (text, shown) = prompt_notes(&notes[..count]);
+        let (text, shown) = prompt_notes(&notes[..count], max_bytes);
+        assert!(text.len() <= max_bytes, "{}", text.len());
         assert_eq!(shown, count, "{text}");
         assert_eq!(
             text.matches(": Recovery takes a snapshot").count(),
             count,
             "{text}"
         );
-        assert_ids_whole(&text, &[ID_A, ID_B], shown);
+        for id in &[ID_A, ID_B][..count] {
+            assert!(text.contains(&format!("(id {id})")), "{text}");
+        }
     }
 }
 
@@ -909,7 +917,7 @@ fn prompt_notes_keep_full_ids_and_share_room_for_summaries() {
 fn single_prompt_note_keeps_its_short_title_with_a_long_summary() {
     let title = "Switch the mirror during deploy";
     let summary = "Change the mirror only after the first rollback drill has verified recovery.";
-    let (text, shown) = prompt_notes(&[(ID_A, title, summary, "", "0d")]);
+    let (text, shown) = prompt_notes(&[(ID_A, title, summary, "", "0d")], TOPIC_MAX_BYTES);
     assert_eq!(shown, 1);
     assert!(text.contains(&format!("- {title} (id {ID_A})")), "{text}");
     assert!(
@@ -917,6 +925,23 @@ fn single_prompt_note_keeps_its_short_title_with_a_long_summary() {
         "{text}"
     );
     assert_ids_whole(&text, &[ID_A], shown);
+}
+
+#[test]
+fn two_prompt_notes_of_the_suggested_length_stay_whole() {
+    let title = "t".repeat(80);
+    let first = format!("{}end one.", "a".repeat(232));
+    let second = format!("{}end two.", "b".repeat(232));
+    let (text, shown) = prompt_notes(
+        &[
+            (ID_A, title.as_str(), first.as_str(), "", "3d"),
+            (ID_B, title.as_str(), second.as_str(), "", "12mo"),
+        ],
+        PROMPT_MAX_BYTES,
+    );
+    assert_eq!(shown, 2);
+    assert!(text.contains(&first) && text.contains(&second), "{text}");
+    assert!(text.ends_with(NOTE_END));
 }
 
 #[test]

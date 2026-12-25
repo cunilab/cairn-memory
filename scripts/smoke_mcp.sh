@@ -128,6 +128,8 @@ try:
     newer = dict(record, title="Scoped record v2", summary="This typed RPC record replaces the previous version.", supersedes=saved["id"])
     newer_id = result_json(call(32, "tools/call", {"name":"memory_save", "arguments":newer}))["id"]
     rows = result_json(call(7, "tools/call", {"name": "memory_search", "arguments": {"query": "scoped record typed RPC", "limit": 5}}))["results"]
+    assert [m["id"] for m in rows] == [newer_id], rows
+    rows = result_json(call(34, "tools/call", {"name": "memory_search", "arguments": {"query": "scoped record typed RPC", "limit": 5, "recorded_from": "2026-01-01"}}))["results"]
     ids = [m["id"] for m in rows]
     assert ids[0] == newer_id and saved["id"] in ids, ids
     old_card = next(m for m in rows if m["id"] == saved["id"])

@@ -113,7 +113,7 @@ fn save_with_a_reason() {
     assert_eq!(again["deduplicated"], true);
 }
 
-/// Scenario 3: a correction is a save with `supersedes`; both stay searchable and the new one ranks first.
+/// Scenario 3: a correction is a save with `supersedes`; search shows the new one, and the old one by recorded time.
 #[test]
 fn correct_via_supersedes() {
     let Some(server) = Server::start() else {
@@ -144,19 +144,21 @@ fn correct_via_supersedes() {
             && link["target"] == old.as_str()),
         "{links:?}"
     );
+    let ids = |found: &Value| -> Vec<String> {
+        found["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|card| card["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
     let found = mcp.ok("memory_search", json!({"query": "skip locked"}));
-    let ids: Vec<_> = found["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|card| card["id"].as_str().unwrap())
-        .collect();
-    let new_at = ids.iter().position(|id| *id == new.as_str());
-    let old_at = ids.iter().position(|id| *id == old.as_str());
-    assert!(
-        new_at.is_some() && old_at.is_some() && new_at.unwrap() < old_at.unwrap(),
-        "{ids:?}"
+    assert_eq!(ids(&found), std::slice::from_ref(&new));
+    let found = mcp.ok(
+        "memory_search",
+        json!({"query": "skip locked", "recorded_from": "2026-01-01"}),
     );
+    assert_eq!(ids(&found), [new.clone(), old.clone()]);
     let old_card = found["results"]
         .as_array()
         .unwrap()

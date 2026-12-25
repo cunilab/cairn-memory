@@ -109,7 +109,6 @@ def self_check():
     assert by_id["c14"]["gold"] == ["file-quartz"] and hook_eligible(by_id["c14"])
     assert setup[-1] != "src/jobs/quartz_queue.rs" and "src/jobs/quartz_queue.rs" in owned
     assert all(path not in owned for path in setup)
-    assert by_id["c14"]["muted_before"] == ["file-quartz"]
     real_use_check(spec, by_key)
     # A shared path merges; a weak query stays alone; one group in a stratum is current.
     toy = coding_groups({
@@ -663,13 +662,6 @@ def _hook_case(exe, config, repo, env, git_env, question, ids, titles, sql, pers
         _run_hook(exe, config, repo, env, session, {
             "event": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": path},
         })
-    # The setup reads must really have muted the target, or the final read tests nothing.
-    for key in question.get("muted_before") or []:
-        muted = sql(f"SELECT muted FROM cairn.push_usage WHERE person_id = '{_sql_ident(person, 'person id')}' "
-                    f"AND memory_id = '{_sql_ident(ids[key], 'memory id')}'")
-        if muted != "t":
-            raise RuntimeError(f"{question['id']}: {key} is not muted after the setup reads (push_usage muted={muted!r}); "
-                               "the final read would not test the own-file exception")
     session = f"coding-{question['id']}"
     # The first prompt takes the brief. Score only the next event, so the brief is not a hit,
     # unless the question is about the brief itself (`score_brief`).

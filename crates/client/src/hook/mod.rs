@@ -39,6 +39,7 @@ use cairn_core::process::distill::{
 use cairn_core::process::entities::{
     ENTITY_CAP, command_prefixes, command_signature, is_symbol, normalize_command,
 };
+use cairn_core::retrieve::brief::PROMPT_MAX_BYTES;
 use cairn_core::retrieve::command::error_tail;
 use cairn_core::retrieve::prompt::{bounded_query, should_recall};
 use event::{Capture, Payload};
@@ -978,7 +979,10 @@ impl Hook<'_> {
                 // Grok's fixtures send PreCompact, and it drops SessionStart output.
                 self.with_state(|state| {
                     state.saw_prompt = true;
-                    state.restore_after_compact |= self.agent == "grok";
+                    if self.agent == "grok" {
+                        state.restore_after_compact = true;
+                        state.cards_left_context();
+                    }
                 });
                 if let Some(generation) = self
                     .with_state(|s| s.worked.then_some(s.generation))
@@ -1228,7 +1232,11 @@ impl Hook<'_> {
     fn start(&self) -> Option<String> {
         state::sweep(&self.state_dir());
         self.with_state(|state| {
-            state.saw_prompt |= matches!(self.payload.text("source"), Some("resume" | "compact"));
+            let source = self.payload.text("source");
+            state.saw_prompt |= matches!(source, Some("resume" | "compact"));
+            if source == Some("compact") {
+                state.cards_left_context();
+            }
         });
         // A normal startup does not fetch the brief. Compaction does,
         // without taking or clearing the first-prompt claim. Grok drops this output, so the
@@ -1858,7 +1866,7 @@ impl Hook<'_> {
                 self.with_state(|state| state.prompt_budget_spent = true);
             }
             let text = reply["text"].as_str()?;
-            (!text.is_empty() && text.len() <= inject::TOPIC_MAX_BYTES).then(|| text.to_owned())
+            (!text.is_empty() && text.len() <= PROMPT_MAX_BYTES).then(|| text.to_owned())
         });
         (
             join_cards(recalled, text.and_then(|text| self.name_card(text))),

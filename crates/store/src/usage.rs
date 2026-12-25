@@ -3,7 +3,7 @@
 
 use crate::memory::visible;
 use crate::{Result, Store};
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 /// Rows older than this are dropped by the idle sweep.
 pub const RETRIEVAL_RETENTION_DAYS: i64 = 120;
@@ -14,6 +14,7 @@ pub(crate) const SESSION_PUSH_LIMIT: usize = 8;
 /// cancelled ones, whose card may still be on its way.
 pub(crate) const SESSION_RECALL_BUDGET: &str = "SELECT memory_id AS id FROM session_shown
       WHERE person_id = $1 AND session_id = $2 AND source NOT IN ('brief', 'brief_mcp')
+        AND compacted_at IS NULL
      UNION
      SELECT skill_id FROM session_skill_shown WHERE person_id = $1 AND session_id = $2
      UNION
@@ -104,44 +105,11 @@ impl Store {
     }
 }
 
-/// An explicit lookup after muting restores eligibility, as does any use of a push.
-/// A rule or a preference is never muted.
-fn should_mute(kind: &str, pushed: i32, used: i32, revived: bool) -> bool {
-    if kind == "rule" || kind == "preference" {
-        return false;
-    }
-    pushed >= 3 && used == 0 && !revived
-}
-
-#[cfg(test)]
-mod tests;
-
+/// `push_usage.muted` is no longer set: a card that was not fetched may have said enough. The
+/// column stays for a 0.1.23 server on the same database.
 pub(crate) fn unmuted(memory: &str, person: &str) -> String {
     format!("({memory}.pinned_at IS NOT NULL OR {memory}.kind IN ('rule','preference') OR NOT EXISTS (SELECT 1 FROM push_usage pu
                           WHERE pu.person_id = {person} AND pu.memory_id = {memory}.memory_id AND pu.muted))")
-}
-
-async fn refresh_mutes(
-    db: &mut PgConnection,
-    person_id: &str,
-    counts: Vec<(String, String, i32, i32, bool)>,
-) -> Result<()> {
-    let mute: Vec<_> = counts
-        .into_iter()
-        .filter_map(|(id, kind, pushed, used, revived)| {
-            should_mute(&kind, pushed, used, revived).then_some(id)
-        })
-        .collect();
-    if !mute.is_empty() {
-        sqlx::query(
-            "UPDATE push_usage SET muted = true WHERE person_id = $1 AND memory_id = ANY($2)",
-        )
-        .bind(person_id)
-        .bind(mute)
-        .execute(db)
-        .await?;
-    }
-    Ok(())
 }
 
 impl Store {
@@ -252,7 +220,7 @@ pub(crate) async fn repeat_error(
     session_id: &str,
     source: &str,
 ) -> Result<()> {
-    let counts = sqlx::query_as(
+    sqlx::query(
         "WITH old AS MATERIALIZED (
              SELECT memory_id, inferred_use FROM session_shown
               WHERE person_id = $1 AND session_id = $2 AND source = $3 AND NOT error_repeated
@@ -265,17 +233,14 @@ pub(crate) async fn repeat_error(
                  RETURNING s.memory_id, old.inferred_use
          )
          UPDATE push_usage pu SET used = used - 1 FROM repeated r
-          WHERE pu.person_id = $1 AND pu.memory_id = r.memory_id AND r.inferred_use
-          RETURNING pu.memory_id,
-              (SELECT kind FROM memories WHERE memory_id = pu.memory_id),
-              pushed, used, revived",
+          WHERE pu.person_id = $1 AND pu.memory_id = r.memory_id AND r.inferred_use",
     )
     .bind(person_id)
     .bind(session_id)
     .bind(source)
-    .fetch_all(&mut **tx)
+    .execute(&mut **tx)
     .await?;
-    refresh_mutes(tx, person_id, counts).await
+    Ok(())
 }
 
 pub(crate) async fn settle_errors(
@@ -378,7 +343,8 @@ pub(crate) async fn already_shown(
     };
     let at = lock_push_ledger(tx, person_id).await?;
     let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT memory_id FROM session_shown WHERE person_id = $1 AND session_id = $2
+        "SELECT memory_id FROM session_shown
+          WHERE person_id = $1 AND session_id = $2 AND compacted_at IS NULL
          UNION ALL
          SELECT skill_id FROM session_skill_shown WHERE person_id = $1 AND session_id = $2",
     )
@@ -405,6 +371,25 @@ pub(crate) async fn already_shown(
     })
 }
 
+/// The host compacted the conversation: the cards shown so far left the agent's context. They may be
+/// shown again and take no slot until then. Their rows keep the usage counts.
+pub(crate) async fn compact_shown(
+    tx: &mut Transaction<'_, Postgres>,
+    person_id: &str,
+    session_id: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE session_shown SET compacted_at = now()
+          WHERE person_id = $1 AND session_id = $2 AND compacted_at IS NULL
+            AND source NOT IN ('brief', 'brief_mcp')",
+    )
+    .bind(person_id)
+    .bind(session_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// Commit both the reservation and its usage counter for exactly the cards that fit. `read_at` is a
 /// time from before the cards were read: a rule text published after it counts as not seen.
 pub(crate) async fn finish_push(
@@ -417,30 +402,27 @@ pub(crate) async fn finish_push(
 ) -> Result<()> {
     if !ids.is_empty() {
         if let Some(session_id) = session_id {
-            let counts = sqlx::query_as(
+            sqlx::query(
                 // Only a new wording of a rule comes back for a memory already in the ledger.
                 "WITH shown AS (
                      INSERT INTO session_shown (person_id, session_id, memory_id, source, shown_at)
                      SELECT $1, $2, id, $4, $5::timestamptz FROM unnest($3::text[]) AS id ORDER BY id
                      ON CONFLICT (person_id, session_id, memory_id)
-                     DO UPDATE SET shown_at = EXCLUDED.shown_at, source = EXCLUDED.source
+                     DO UPDATE SET shown_at = EXCLUDED.shown_at, source = EXCLUDED.source,
+                         compacted_at = NULL
                      RETURNING memory_id
                  )
                  INSERT INTO push_usage (person_id, memory_id, pushed)
                  SELECT $1, memory_id, 1 FROM shown ORDER BY memory_id
-                 ON CONFLICT (person_id, memory_id) DO UPDATE SET pushed = push_usage.pushed + 1
-                 RETURNING memory_id,
-                     (SELECT kind FROM memories WHERE memory_id = push_usage.memory_id),
-                     pushed, used, revived",
+                 ON CONFLICT (person_id, memory_id) DO UPDATE SET pushed = push_usage.pushed + 1",
             )
             .bind(person_id)
             .bind(session_id)
             .bind(ids)
             .bind(source)
             .bind(read_at)
-            .fetch_all(&mut *tx)
+            .execute(&mut *tx)
             .await?;
-            refresh_mutes(&mut tx, person_id, counts).await?;
         }
         let scope = visible("m", "$1");
         sqlx::query(&format!(
