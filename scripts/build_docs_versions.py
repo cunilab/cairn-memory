@@ -24,6 +24,14 @@ FIRST = (0, 1, 23)
 STABLE = re.compile(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 
 
+# Room for the version list, there before the script runs. On a wide screen the list stays on top, and
+# Fumadocs moves its own sticky parts down by --fd-banner-height. Its home page header doesn't, so it moves here.
+SPACE = (
+    "<style>body{padding-top:2.75rem}"
+    "@media(min-width:48rem){:root{--fd-banner-height:2.75rem}#nd-nav{top:2.75rem}}</style>"
+)
+
+
 def folder(version):
     # Next.js takes a last part with a dot for a file and leaves out the closing slash.
     return "v" + version.replace(".", "-")
@@ -56,8 +64,7 @@ def routes(site):
 
 def add_switch(site, version, latest):
     head = (
-        "<style>body{padding-top:2.75rem}</style>"
-        f'<script src="{BASE}/version-switch.js" data-version="{version}" data-folder="{folder(version)}" defer></script>'
+        SPACE + f'<script src="{BASE}/version-switch.js" data-version="{version}" data-folder="{folder(version)}" defer></script>'
     )
     if version != latest:
         head += '<meta name="robots" content="noindex">'

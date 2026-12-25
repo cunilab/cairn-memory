@@ -22,6 +22,7 @@
         align-items: center; justify-content: center; gap: .25rem .75rem; padding: 0 1rem; font-size: .875rem;
         color: var(--color-fd-foreground); background: var(--color-fd-muted);
         border-bottom: 1px solid var(--color-fd-border); }
+      @media (min-width: 48rem) { nav { position: fixed; z-index: 40; } }
       select { height: 2rem; margin-left: .375rem; padding: 0 .375rem; font: inherit; font-weight: 600;
         color: inherit; background: var(--color-fd-background); border: 1px solid var(--color-fd-border);
         border-radius: .375rem; }
