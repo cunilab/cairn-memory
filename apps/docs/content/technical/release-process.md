@@ -55,6 +55,8 @@ It builds the documentation of every release since 0.1.23, each from its own tag
 - `/v0-1-23/` holds the docs of that release, unchanged except for the version list on top.
 - Addresses without a version, such as `/docs/users/`, open the newest release that has the page.
 
+To publish again without a release, run the **Publish documentation** workflow by hand on `main` with the newest release tag. The pages still come from the tags. Only the version list and the build script come from `main`.
+
 To build the same site locally, fetch the tags and run `python3 scripts/build_docs_versions.py OUTPUT`.
 
 ## Decisions and why
