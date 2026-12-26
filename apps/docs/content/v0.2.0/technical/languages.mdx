@@ -10,11 +10,12 @@ description: "Today's search model is mainly English. How 0.2.0 chooses one for 
 ```mermaid
 flowchart TD
   accTitle: Choosing the search model
-  accDescr: Two candidate models and today's model run on the same test set. A candidate that passes in Indonesian and other English words, and loses nothing in English, is built into the server image. If none passes, the promise becomes English and Indonesian words plus exact names.
+  accDescr: The chosen model multilingual-e5-small, a second one to compare, and today's model run on the same test set. If the chosen model passes in Indonesian and other English words, and loses nothing in English, it is built into the server image. If it fails, today's model stays, and the promise is English and Indonesian words plus exact names.
   A[Today’s model] --> T[Same test set]
-  B[Two candidates] --> T
+  B[multilingual-e5-small] --> T
+  C[A second one, to compare] --> T
   T --> P{Better, and fast enough?}
-  P -->|yes| N[New model in 0.2.0]
+  P -->|yes| N[multilingual-e5-small in 0.2.0]
   P -->|no| K[Keep today’s model]
 ```
 
@@ -24,7 +25,7 @@ flowchart TD
 | --- | --- | --- |
 | Exact names: files, commands, errors | Any language | Any language |
 | Words | English, and Indonesian word forms | The same. Other languages with spaces between words: words as written |
-| Meaning | all-MiniLM-L6-v2, trained mainly on English | The model that passes the test below |
+| Meaning | all-MiniLM-L6-v2, trained mainly on English | multilingual-e5-small, if it passes the test below. Else as today |
 
 **Until the test has passed, Cairn promises English and Indonesian only.**
 
@@ -40,7 +41,7 @@ flowchart TD
 
 File sizes are from the model pages, December 2026. Speed, memory and quality in Cairn are **not measured yet**.
 
-Both have 384 numbers, so the column type stays the same. Proposed: start with `multilingual-e5-small`, 8-bit. [D9](../decisions.mdx#d9)
+Both have 384 numbers, so the column type stays the same. Decided: `multilingual-e5-small`, 8-bit, if it passes the test. Else today's model stays. The other one only shows how good the result is. If it alone passes, that is a new decision. [D9](../decisions.mdx#d9)
 
 ## The test
 

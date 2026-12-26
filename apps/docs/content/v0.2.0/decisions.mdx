@@ -1,22 +1,24 @@
 ---
 id: CM-20-DECISIONS
-title: "Open decisions"
+title: "Decisions"
 status: draft
-description: "What the owner must choose. Each has a recommendation. Until then the other pages show the recommended way as proposed."
+description: "What the owner chose for 0.2.0, what else was possible, and what each choice means."
 ---
 
-# Open decisions
+# Decisions
+
+**Decided by the owner on 2026-12-26: all 13 as recommended.** The other options stay here, so you can see why. Two carry a condition: [9](#d9) and [11](#d11).
 
 ```mermaid
 flowchart LR
-  accTitle: Which decisions come first
+  accTitle: When each decision is needed
   accDescr: Decisions 3, 11 and 12 are needed before the first tests. Decisions 1, 2, 4, 6, 7, 8 and 13 are needed before the core. Decision 9 follows from the search model test and is needed before row 14 of the build plan. Decision 10 is needed before row 20, and decision 5 before row 33.
   A[Tests: 3, 11, 12] --> B[Core: 1, 2, 4, 6, 7, 8, 13] --> C[Then: 9, 10, 5]
 ```
 
-**Quick answer:** “All as recommended”, or the numbers you want to change.
+Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the numbers: limits and pass marks are still starting values.
 
-| | Question | Recommended | Before [row](./plan.mdx) |
+| | Question | Chosen | Before [row](./plan.mdx) |
 | --- | --- | --- | --- |
 | [1](#d1) | Does a code always mean the same words? | Yes | 7 |
 | [2](#d2) | May Cairn decide a clash by itself? | No, it only asks | 9 |
@@ -26,9 +28,9 @@ flowchart LR
 | [6](#d6) | May an agent make a rule? | No, only your words | 7 |
 | [7](#d7) | Two people say different things. Who wins? | The later one | 9 |
 | [8](#d8) | Where do 0.2 memories live? | In new tables | 6 |
-| [9](#d9) | Which search model? | multilingual-e5-small, if it passes | 14 |
+| [9](#d9) | Which search model? | multilingual-e5-small, **if it passes the test** | 14 |
 | [10](#d10) | An installer for Windows? | Yes | 20 |
-| [11](#d11) | Are the pass marks right? | Yes, look again after the first tests | 1 |
+| [11](#d11) | Are the pass marks right? | Yes, **and look again after the four tests** | 1 |
 | [12](#d12) | Where is 0.2.0 built? | On `main`, switched off | 1 |
 | [13](#d13) | One team or several on a server? | Several | 6 |
 
@@ -36,14 +38,14 @@ flowchart LR
 
 | Option | Effect |
 | --- | --- |
-| **Yes** (recommended) | A new answer gets a new code. The old code leads to it. An agent never has an old text under a new meaning |
+| **Yes** (chosen) | A new answer gets a new code. The old code leads to it. An agent never has an old text under a new meaning |
 | No, the code stays | You remember one code for a topic. An agent can hold an old text and not know it |
 
 ## 2. May Cairn decide a clash by itself? [#d2]
 
 | Option | Effect |
 | --- | --- |
-| **No, it only asks the agent** (recommended) | No fact is lost. Sometimes two answers are shown until an agent settles them |
+| **No, it only asks the agent** (chosen) | No fact is lost. Sometimes two answers are shown until an agent settles them |
 | Yes, when words are very similar | Fewer questions. In the 0.1.16 test this would have dropped 306 of 2,000 different facts |
 
 ## 3. What may the start of a session cost? [#d3]
@@ -52,7 +54,7 @@ flowchart LR
 
 | Option | Effect |
 | --- | --- |
-| **Up to 4,000 tokens in two parts** (recommended) | About 80 rules always arrive whole. Lessons come too when they take at most 1,500 tokens |
+| **Up to 4,000 tokens in two parts** (chosen) | About 80 rules always arrive whole. Lessons come too when they take at most 1,500 tokens |
 | Up to 2,000 tokens | Cheaper. With 50 rules some wait or are missing, and lessons are not at the start |
 | No limit | Agents cut the text, and nobody sees which rules are gone |
 
@@ -60,19 +62,19 @@ flowchart LR
 
 | Option | Effect |
 | --- | --- |
-| **Only on the default branch, not older than the last time it held** (recommended) | A side branch or an old copy changes nothing for others |
+| **Only on the default branch, not older than the last time it held** (chosen) | A side branch or an old copy changes nothing for others |
 | At once, everywhere | Simple. One branch could hide what is true on another |
 | Never, only in the checkout | Safest. A search in the app would show old facts as current |
 
 ## 5. May a memory be deleted? [#d5]
 
-The project's rule today: Cairn never loses data, and “forget” only marks.
+In 0.1 the rule is: Cairn never loses data, and “forget” only marks. In 0.2.0 it is: **Cairn never deletes a memory by itself.**
 
 | Option | Effect |
 | --- | --- |
-| **Yes: only the person who saved it, in the app, with the code typed again** (recommended) | You can remove a private fact or a password for real. After you left, nobody can. The rule becomes: “Cairn never deletes a memory by itself” |
+| **Yes: only the person who saved it, in the app, with the code typed again** (chosen) | You can remove a private fact or a password for real. After you left, nobody can |
 | Yes, and also the project's owner | Works after the writer has left. The owner could delete what a teammate saved |
-| No, only forget | The rule stays as it is. A password stays in the database, unless its shape is known |
+| No, only forget | The rule of 0.1 stays. A password stays in the database, unless its shape is known |
 | Only blank the words that you mark | The memory stays, without the secret. More work to build |
 
 ## 6. May an agent make a rule? [#d6]
@@ -81,7 +83,7 @@ Every rule costs tokens in every session.
 
 | Option | Effect |
 | --- | --- |
-| **No, only your own words make one** (recommended) | Rules stay few and yours. What an agent finds out becomes a lesson |
+| **No, only your own words make one** (chosen) | Rules stay few and yours. What an agent finds out becomes a lesson |
 | Yes, as in 0.1 | Good habits spread faster. The list of rules grows without you |
 
 An agent without hooks can't make rules then, and neither can a program from 0.1: its rules are saved as lessons. You can, in the app or with `cairn save --rule`.
@@ -92,7 +94,7 @@ An agent without hooks can't make rules then, and neither can a program from 0.1
 
 | Option | Effect |
 | --- | --- |
-| **The later one** (recommended) | Works without a meeting. The history shows both names |
+| **The later one** (chosen) | Works without a meeting. The history shows both names |
 | The project's owner | Clear, but the owner must speak for a change to count |
 | Nobody, both are shown | Agents get two answers until the people agree |
 
@@ -100,40 +102,44 @@ An agent without hooks can't make rules then, and neither can a program from 0.1
 
 | Option | Effect |
 | --- | --- |
-| **In new tables beside the old ones** (recommended) | The way back to 0.1 is simple. The database is larger during 0.2 |
+| **In new tables beside the old ones** (chosen) | The way back to 0.1 is simple. The database is larger during 0.2 |
 | In the old tables, with new columns | Less to copy. The way back is hard to prove |
 
 ## 9. Which search model? [#d9]
 
+**Condition:** it must pass [the test](./technical/languages.mdx#the-test) in row 4 of the [build plan](./plan.mdx). If it fails, today's model stays.
+
 | Option | Effect |
 | --- | --- |
-| **multilingual-e5-small, 8-bit, if it passes [the test](./technical/languages.mdx#the-test)** (recommended) | Search by meaning in about 100 languages. The server image grows by about 45 MB. Speed isn't measured yet |
+| **multilingual-e5-small, 8-bit, if it passes** (chosen) | Search by meaning in about 100 languages. The server image grows by about 45 MB. Speed isn't measured yet |
 | Keep today's model | Nothing changes. The docs promise English and Indonesian words only |
 
 ## 10. An installer for Windows? [#d10]
 
 | Option | Effect |
 | --- | --- |
-| **Yes, a PowerShell script** (recommended) | One command, as on macOS and Linux |
+| **Yes, a PowerShell script** (chosen) | One command, as on macOS and Linux |
 | No | Windows keeps the longer steps in the README |
 
 ## 11. Are the pass marks right? [#d11]
 
+**Condition:** after rows 1 to 4 of the [build plan](./plan.mdx), the owner looks at them again.
+
 | Option | Effect |
 | --- | --- |
-| **Start with [these](./passmarks.mdx), look again after the four tests** (recommended) | The first four pull requests show if they are possible, before the big build |
-| Choose others | Say which number |
+| **Start with [these](./passmarks.mdx), look again after the four tests** (chosen) | The first four pull requests show if they are possible, before the big build |
+| Choose others | Other numbers, also without a measurement behind them |
 
 ## 12. Where is 0.2.0 built? [#d12]
 
 | Option | Effect |
 | --- | --- |
-| **On `main`, switched off until the release** (recommended) | Small pull requests, and 0.1 fixes can still be released. The new code is reached only with `CAIRN_V2=1` |
+| **On `main`, switched off until the release** (chosen) | Small pull requests, and 0.1 fixes can still be released. The new code is reached only with `CAIRN_V2=1` |
 | On a long branch | `main` stays clean. One very large merge at the end |
 
 ## 13. One team or several on a server? [#d13]
 
 | Option | Effect |
 | --- | --- |
-| **Several** (recommended) | A freelancer can keep two clients apart. Slightly more to explain |
+| **Several** (chosen) | A freelancer can keep two clients apart. Slightly more to explain |
 | One, with everyone in it | Simpler. Every account reads every team rule |
