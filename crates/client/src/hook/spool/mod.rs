@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -56,7 +56,7 @@ fn optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 
 fn sync_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    return File::open(path)?.sync_all();
+    return fs::File::open(path)?.sync_all();
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
