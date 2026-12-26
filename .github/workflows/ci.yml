@@ -117,7 +117,7 @@ jobs:
       - run: cargo build --locked -p cairn-client -p cairn-server
       - run: cargo test --locked -p cairn-client --lib --no-run
       - if: runner.os == 'Windows'
-        run: cargo test --locked -p cairn-client --lib hook::spool::
+        run: 'cargo test --locked -p cairn-client --lib hook::spool::'
       # --version and update --check of the real binary against a local release listing (no network).
       - if: runner.os == 'Windows'
         run: cargo test --locked -p cairn-client --test update
