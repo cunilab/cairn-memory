@@ -16,14 +16,14 @@ stateDiagram-v2
   accTitle: The five states of a memory
   accDescr: A saved memory is current, or waiting when its writer is unsure, the session is automated, or a person's words would have to give way. Waiting becomes current when an agent or person confirms it. Current becomes disputed when its check breaks for everyone or somebody says it is wrong, and current again when it holds or is confirmed. Current, waiting or disputed becomes replaced when another memory takes its place. Current, waiting or disputed becomes retired when a person forgets it or its end date passes. A person can restore a retired memory.
   [*] --> current: saved
-  [*] --> waiting: unsure, automated, needs a person
+  [*] --> waiting: unsure
   waiting --> current: confirmed
-  current --> disputed: check broke, said wrong
-  disputed --> current: holds again, confirmed
+  current --> disputed: broke, wrong
+  disputed --> current: holds
   current --> replaced: new answer
-  waiting --> replaced: same as another
+  waiting --> replaced: same
   disputed --> replaced: new answer
-  current --> retired: forgotten, end date
+  current --> retired: forgotten, ended
   retired --> current: restored
 ```
 
@@ -31,7 +31,7 @@ stateDiagram-v2
 | --- | --- | --- |
 | `current` | Yes, if its check holds in this checkout | Yes |
 | `waiting` | No | Yes, marked, with the reason |
-| `disputed` | No | Yes, marked, with the reason |
+| `disputed` | No. For a rule, the opening [names its code](recall.mdx#paused) | Yes, marked, with the reason |
 | `replaced` | No | No. Its place goes to the memory that replaced it. With `as_of`, yes |
 | `retired` | No | No. `memory_get` finds it |
 
@@ -43,11 +43,11 @@ stateDiagram-v2
 | --- | --- | --- |
 | Save as `current` | Yes, in a space it may write | Yes |
 | `replaced`, for an agent's words | Yes | Yes |
-| `replaced`, for a person's words | Only with newer words of a person, or a check that holds while the old one is broken | Yes |
+| `replaced`, for a person's words | Only with newer words of a person. A lesson also when its check is broken and the new one's holds | Yes |
 | `disputed` through `wrong` | Yes. For a person's words only with `said` | Yes |
 | `current` through `right` | Yes, but not the automated session that saved it | Yes |
 | `retired` through `forget`, and `restore` | Only with `said` | Yes |
-| Erase | Never | The person who saved it, or the owner of the project. [D5](../decisions.mdx#d5) |
+| Erase | Never | Only the one who saved it, only in the app. [D5](../decisions.mdx#d5) |
 | Any change because of age, few uses or similar words | Never | Never |
 
 A repeated change that is already true answers 200 and changes nothing.
@@ -78,14 +78,19 @@ Codes: 4 characters give 1,048,576 names. When a new code collides, the server t
 What a person said has more weight than what an agent found out. So Cairn doesn't take an agent's word for it:
 
 1. The agent sends the exact words in `said`.
-2. The server looks for them in the messages it recorded in this session. Upper and lower case and spaces don't count.
-3. Found: the memory is marked as said by this person. Not found: reply `said_not_found`, and nothing is saved.
+2. Hooks send messages a little later. So `cairn` first sends the ones of this session that still wait in the outbox.
+3. The server looks for the words in the messages of this session. Upper and lower case and spaces don't count.
+4. Found: the memory is marked as said by this person. Not found: reply `said_not_found`, and nothing is saved.
 
 | Case | Result |
 | --- | --- |
 | The agent has no hooks, so no messages are recorded | `said_not_found`. The person uses `cairn save --rule` or the app |
+| After 2 seconds a message still waits | `said_not_sent`. Nothing is saved, and the agent sends the same save again |
+| The words are in the part of a message over 8 KB, which isn't recorded | `said_not_found` |
 | The person typed `cairn save` in a terminal, or used the app | Their words, without `said` |
 | The message holds a secret | It is compared after redaction, on both sides |
+
+**This proves that the person typed the words in this session. It doesn't prove that they meant this memory.** An agent could quote “yes, do it” for any rule. So the quote stands beside the memory, in `memory_get` and in the app, every change is logged, and the person can undo it.
 
 ## Rules and lessons
 

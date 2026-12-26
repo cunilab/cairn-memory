@@ -38,6 +38,7 @@ check  limits.toml: upload_max = "50MB"
 | Number | Up to 3. All must hold |
 | Commands | **Never.** A check only reads a file. A memory can't make Cairn run anything |
 | Where | Only for memories of a project |
+| Added later | `memory_settle` with `right` and `check`, when the memory has none. It must hold now |
 
 The file's content never leaves the computer. The server gets the result and the commit.
 
@@ -69,7 +70,7 @@ The same three conditions bring a memory back from `disputed` to `current` when 
 flowchart LR
   accTitle: Correcting a broken memory
   accDescr: When an agent opens the file of a broken check, it gets the old memory with a note that the check broke. It reads the file and saves the new answer, which replaces the old one.
-  O[Opens limits.toml] --> N[Gets old memory] --> R[Reads file] --> S[Saves new answer]
+  O[Opens file] --> N[Gets old memory] --> S[Saves new one]
 ```
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
@@ -79,7 +80,7 @@ h2vu may be old: limits.toml has no line with
      If you know the new answer, save it with replaces h2vu.
 ```
 
-This note also comes when the memory was shown earlier in the session. Until an agent opens the file, the memory stays hidden here.
+For a rule, the note says to ask the person. This note also comes when the memory was shown earlier in the session. Until an agent opens the file, the memory stays hidden here.
 
 ## A new answer on a side branch [#replace]
 

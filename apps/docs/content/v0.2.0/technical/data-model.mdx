@@ -8,17 +8,17 @@ description: "The new tables, how 0.1 memories are copied, and the way back."
 # Data model and the move from 0.1
 
 ```mermaid
-erDiagram
+flowchart LR
   accTitle: The new tables of 0.2
   accDescr: A space holds many items. An item has checks, names and one vector. Pairs connect two items that may disagree. A delivery notes one item shown or held back in one session. Teams have members. Work belongs to a person and may belong to a project.
-  spaces ||--o{ items : holds
-  items ||--o{ item_checks : "proved by"
-  items ||--o{ item_names : mentions
-  items ||--o| item_vectors : "has"
-  items ||--o{ pairs : "clash in"
-  items ||--o{ deliveries : "shown in"
-  teams ||--o{ team_members : has
-  teams ||--o| spaces : owns
+  TE[teams] --> TM[team_members]
+  TE --> SP[spaces]
+  SP --> I[items]
+  I --> C[item_checks]
+  I --> N[item_names]
+  I --> V[item_vectors]
+  I --> P[pairs]
+  I --> D[deliveries]
 ```
 
 The 0.1 tables stay, and 0.2 doesn't write to its `memories` table. Accounts, devices, projects, members, sessions, observations, jobs and skills are used by both.
@@ -84,14 +84,14 @@ The files start at the next free number in `migrations/`. `scripts/check_migrati
 flowchart LR
   accTitle: The move from 0.1
   accDescr: cairn up --update makes a backup, starts the 0.2 server, which adds tables and copies the memories. It looks for pairs that may disagree, makes new vectors, compares the counts, and only then reports success.
-  B[Backup] --> T[Tables] --> C[Copy] --> P[Pairs] --> V[Vectors] --> N[Compare]
+  B[Backup] --> C[Copy] --> P[Pairs] --> V[Vectors] --> N[Count]
 ```
 
 The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it from copying twice.
 
 | 0.1 | 0.2.0 |
 | --- | --- |
-| `rule`, `preference`, and every pinned memory | Rule. Rules and preferences count as said by their owner on their last change |
+| `rule`, `preference`, and every pinned memory | Rule. Rules and preferences count as said by their owner on their last change, although an agent may have written them. [D6](../decisions.mdx#d6) |
 | `decision`, `gotcha`, `procedure`, `fact`, `note` | Lesson |
 | The newest active `status` of a place | Lesson with the topic `Status` |
 | `handoff` of the last 30 days | Work |
@@ -114,6 +114,13 @@ The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it 
 | Longer | The title | Summary, reason, detail, fields |
 
 So no word is lost. `more` may hold 16,000 characters for copied memories.
+
+**Checks.** 0.1 has none to copy, so nothing tests a copied memory at first. The 0.1 search for files that are gone from the default branch ends too. A memory gets a check in two ways:
+
+1. An agent opens a file that the memory names. It comes with the line `no check yet`, and the agent answers `right` with a `check`.
+2. A new answer with a check replaces it.
+
+One that names no file may never get a check.
 
 **Pairs.** The copied memories are compared with each other by the [same points](saving.mdx#how-it-picks). Found pairs are open, nothing is hidden, and agents settle them when they meet them. Two rules of yours that disagree are among them: the later one wins.
 

@@ -19,10 +19,10 @@ flowchart TD
   end
   subgraph SV[Your server]
     SE[Server] --> DB[(Memories)]
-    AP[App] --> SE
+    SE --- AP[App]
   end
   CA --> SE
-  PE[You] --> AP
+  AP --- PE[You]
 ```
 
 ## The memory

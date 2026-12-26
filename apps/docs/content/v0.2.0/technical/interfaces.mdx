@@ -46,6 +46,7 @@ Reply: `{"code", "state", "same_as"?, "may_clash": [{"code", "answer", "said_by_
 | `choice` | Needed, see below |
 | `other` | The other code. Needed for `replaces`, `same`, `both`, `unsure` when more than one pair is open |
 | `said` | The person's exact words |
+| `check` | With `right`: adds checks to a memory that has none. The words and the code stay |
 
 | About | `choice` | Result |
 | --- | --- | --- |
@@ -92,7 +93,7 @@ Reply: whole memories with `code`, `answer`, `space`, `state`, `reason`, `checke
 | `save "…"` | `--topic`, `--rule`, `--stop`, `--instead-of`, `--check`, `--more`, `--replaces`, `--space`, `--until` | Any computer |
 | `search "…"` | `--topic`, `--rules`, `--as-of`, `--limit` | Any computer |
 | `get <code>` | — | Any computer |
-| `settle <code> <choice> [other]` | `erase` prints a link to the app | Any computer |
+| `settle <code> <choice> [other]` | `--check` with `right`. `erase` prints a link to the app | Any computer |
 | `work` | `--share`, `--done` | Any computer |
 | `why <code>` | — | Any computer |
 | `update` | `--check` | Any computer |
@@ -145,7 +146,7 @@ The reply holds up to twice the room of the moment, so that `cairn` can still fi
 | Page | Shows |
 | --- | --- |
 | Changes | Each change with its reason. Nothing waits for you |
-| Memories | Search, history, forget, erase, share |
+| Memories | Search, history, the person's quote, forget, erase, share |
 | Projects | Members, team, open work |
 | Skills | As in 0.1 |
 | You | Password, computers, invitations you got, your report |
@@ -160,11 +161,11 @@ The 0.1 routes and tools keep working during all of 0.2 and read and write the 0
 
 | 0.1 call | Becomes |
 | --- | --- |
-| `remember`, `memory_save` | `POST /memories`. `rule` and `preference` become a rule without the mark “a person said it”. Text as in [the move](data-model.mdx#move) |
+| `remember`, `memory_save` | `POST /memories`, always as a lesson, also for `rule` and `preference`: 0.1 can't send a person's words. [D6](../decisions.mdx#d6). Text as in [the move](data-model.mdx#move) |
 | `supersedes` | `replaces` |
 | `contradicts` | An open pair |
-| `feedback` with `wrong` / `helpful` | `wrong` / `right` |
-| `forget` | `forget` |
+| `feedback` with `wrong` / `helpful` | `wrong` / `right`. `wrong` for a person's words: `needs_person` |
+| `forget` | `wrong`, because `forget` needs a person's words. 0.1 programs get the reply of 0.1 and don't see the memory again |
 | `session/brief`, prompt, topic and command recall | The same moments, inside the old size limits |
 | `mem_…` IDs | Found through `old_id` |
 

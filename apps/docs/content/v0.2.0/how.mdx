@@ -24,7 +24,7 @@ description: "One memory is one short answer. It names the mistake it prevents, 
 | State | What it means | Does the agent get it by itself? |
 | --- | --- | --- |
 | <span className="tag current">Current</span> | It counts now. | Yes, if its check holds here |
-| <span className="tag waiting">Waiting</span> | Its writer wasn’t sure, or it would replace something a person said. | No. A search shows it and says why |
+| <span className="tag waiting">Waiting</span> | Its writer wasn’t sure, or it would replace a person’s words without proof. | No. A search shows it and says why |
 | <span className="tag disputed">Disputed</span> | Its check broke for everyone, or someone said it’s wrong. | No. A search shows it and says why |
 | <span className="tag old">Replaced</span> | A newer answer took its place. | No. You get the newer one |
 | <span className="tag old">Retired</span> | Someone forgot it, or its end date passed. | No. You can bring it back |
@@ -37,7 +37,7 @@ A memory never changes its state because it is old or rarely used.
 | --- | --- |
 | Two answers disagree | The agent at work. If it can’t tell, the next agent that meets them |
 | A file changes | The next agent that opens it |
-| Something you said is no longer true | You, by saying so in any conversation |
+| Something you said is no longer true | You, by saying so. For a lesson also an agent, when a file proves it |
 | A password got into a memory | Cairn blanks the shapes it knows. You change the password |
 | Hooks, jobs or backups fail | Cairn, for [a fixed list of faults](./technical/operations.mdx#repairs). It names the rest |
 

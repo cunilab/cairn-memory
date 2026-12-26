@@ -85,10 +85,13 @@ A rule of usual length takes about 45 tokens (estimate: 160 characters, its code
 3. Lessons: the newest first.
 4. Topics: at most 100 tokens, the largest first, then `and 12 more`.
 
-When rules are left out, the opening ends with one line, and `cairn doctor` and the app show the same count:
+### Rules that are left out [#paused]
+
+No rule is missing without a word. The opening ends with one line for rules that didn't fit, and one for rules that are `disputed` or whose check is broken here. It names up to 10 codes, then counts. `cairn doctor` and the app show the same:
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 7 more rules didn’t fit: memory_search with rules_only
+2 rules are paused, in doubt: n8pj, b6ny. memory_get says why
 ```
 
 ## Finding for a moment

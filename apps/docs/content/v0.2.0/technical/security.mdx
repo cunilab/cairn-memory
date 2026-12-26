@@ -45,14 +45,14 @@ It finds shapes, not meaning. A password that looks like a normal word is not fo
 
 | | Forget | Erase |
 | --- | --- | --- |
-| Who | You, or an agent with your exact words | Only you, in the app. An agent can't |
+| Who | You, or an agent with your exact words | Only the person who saved it, in the app. An agent can't |
 | Words | Stay | Deleted: answer, more, topic, proof, checks, `said`, names, vector, and the recorded message it came from |
 | What is left | Everything | The code, the times, who erased it |
 | 0.1 copy | Stays as it is | Its text is blanked too |
 | Undo | `restore` | None |
 | Out of reach | — | Backups, and what an agent has already read |
 
-**Open decision.** A rule of this project says that Cairn never loses data and that “forget” only marks. Erase is an exception to it, so the owner must decide: [D5](../decisions.mdx#d5).
+**Open decision.** A rule of this project says that Cairn never loses data and that “forget” only marks. Erase is an exception to it, so the owner must decide if it exists and who may do it: [D5](../decisions.mdx#d5).
 
 ## What is stored
 
@@ -71,4 +71,5 @@ It finds shapes, not meaning. A password that looks like a normal word is not fo
 | A person with access to the database or its backups | They can read everything. Choose the server's owner with care |
 | An agent that ignores a memory, or a `stop` rule by writing the command another way | A real guard, such as a protected branch |
 | A program on your computer that runs as you | It can read the device key. It can't erase or manage people with it |
+| An agent that quotes your words for something you didn't mean, such as “yes, do it” | `said` proves the words, [not the meaning](memory-model.mdx#said). The quote is shown beside the memory, and the change is logged and can be undone |
 | An agent that pretends to be you in a terminal | It could forget a memory or save a rule. Both are logged with the computer's name and can be undone |

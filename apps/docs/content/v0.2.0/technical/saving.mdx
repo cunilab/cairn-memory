@@ -11,16 +11,16 @@ description: "What happens on a save, how Cairn finds older memories that may di
 flowchart TD
   accTitle: What happens on a save
   accDescr: The cairn program checks the limits, removes secrets and tests the check in this checkout. The server refuses invalid saves. The same words return the existing code. Otherwise the memory is stored at once and the server looks for up to three older memories that may disagree. If it finds some, the reply asks the agent about them. Without an answer both stay visible and the pair stays open. An answer closes it.
-  A[memory_save] --> B{Limits, secrets, check}
-  B -->|bad| X[Refused, with the reason]
+  A[memory_save] --> B{Limits, check}
+  B -->|bad| X[Refused]
   B -->|good| C{Same words?}
-  C -->|yes| D[Reply with the old code]
+  C -->|yes| D[Old code]
   C -->|no| E[Stored]
   E --> F{May clash?}
   F -->|no| G[Done]
   F -->|yes| H[Ask, up to 3]
   H -->|answer| I[Settled]
-  H -->|no answer| J[Pair stays open. Both are shown]
+  H -->|no answer| J[Both shown]
 ```
 
 **Cairn never decides that two memories mean the same.** It only picks what to ask about. A wrong pick costs one question of about 100 tokens. It never costs a memory.
@@ -90,7 +90,7 @@ At most one open pair is shown for each message or file.
 | --- | --- | --- | --- |
 | Agent | Agent | Both shown | Yes |
 | Person | Agent | Both shown, “said by a person” on the newer | Yes |
-| Agent | Person | Both shown, “said by a person” on the older | Only when the old one's check is broken and the new one's holds. Otherwise `replaces` makes the new one `waiting`, and the reply says whom to ask |
+| Agent | Person | Both shown, “said by a person” on the older | A lesson: only when the old one's check is broken and the new one's holds. A rule: no. Otherwise `replaces` makes the new one `waiting`, and the reply says whom to ask |
 | Person | The same person | Both shown, “the later one counts” | Yes, the later one wins |
 | Person | Another person | Both shown with both names, “the later one counts” | Yes, the later one wins. [D7](../decisions.mdx#d7) |
 
@@ -108,6 +108,7 @@ So two old statements of yours that disagree don't stay forever. The next agent 
 | `check_fails` | 400 | The check doesn't hold in this checkout | Correct the check |
 | `check_has_secret` | 400 | Redaction would change the check | Choose another line |
 | `said_not_found` | 400 | The words aren't in this session's messages | Save it as a lesson, or ask the person |
+| `said_not_sent` | From `cairn` | A message of this session is still on its way | Send the same save again |
 | `needs_person` | 403 | `wrong`, `forget` or `restore` on something that needs a person's words | Ask the person in the conversation, and send `said` |
 | `not_found` | 404 | The code doesn't exist, or you may not read it | |
 | `already_replaced` | 409 | Another agent was faster. Holds the current code | Compare with the current one |
