@@ -1,0 +1,31 @@
+---
+id: CM-DRAFT-OPTIONS
+title: "Settings"
+status: draft
+description: "You rarely need these. cairn up fills in the first four."
+---
+
+# Settings
+
+## Server
+
+| Name | Meaning |
+| --- | --- |
+| `CAIRN_DATABASE_URL` | Where the database is. Needed. |
+| `CAIRN_PUBLIC_URL` | The address that agents use. The app shows it in setup commands. In Docker, always set it. |
+| `CAIRN_EMBEDDING_MODEL_DIR` | The folder with the search model. The Docker image has it built in. Without it, search only matches words. |
+| `CAIRN_API_URL` | For the app only: where the server is, inside Docker. |
+| `CAIRN_SCHEMA` | The name of Cairn’s part of the database. Normally `cairn`. |
+
+## Each computer
+
+| Name | Meaning |
+| --- | --- |
+| `CAIRN_CONFIG` | Another settings file. Normally `~/.config/cairn/config.json`. |
+| `CAIRN_NO_NUDGE=1` | No reminder to save at the end of a turn |
+| `CAIRN_CAPTURE_ASSISTANT=1` | Also records what the agent answers |
+| `CAIRN_SESSION_ORIGIN=automation` | For scripts and CI, so that they don’t change your own work |
+| `CAIRN_NO_UPDATE_CHECK=1` | No daily line about a new release |
+| `.cairnignore` | A file in a project’s top folder. Cairn stays out of it. |
+
+All of these exist in 0.1.23.

@@ -1,0 +1,38 @@
+---
+id: CM-DRAFT-AGENTS
+title: "Your agents"
+status: draft
+description: "One command connects all the agents on a computer. Each needs a restart, and Codex needs one more step."
+---
+
+# Your agents
+
+```console title="Works today"
+$ cairn setup
+Choose the agents that should use Cairn.
+up/down move, space tick, enter apply, esc cancel
+> [x] Claude Code      found
+  [x] Codex            found
+  [-] OpenCode         not found: no opencode on PATH
+```
+
+| Agent | After setup | Good to know |
+| --- | --- | --- |
+| Claude Code | Restart. `/mcp` lists cairn. | Saves to Cairn instead of its own memory files. On Windows, use Claude Code 2.1.139 or newer. |
+| Codex | Type `/hooks` once and trust Cairn’s hooks. | Until you do, the hooks don’t run. |
+| OpenCode | Restart. | Needs OpenCode 2. Version 1 isn’t supported. |
+| Grok Build | Restart. | Gets the opening with its first tool result, not with your first message. |
+| Antigravity CLI | Restart. | Can’t get its memories back after it shortens a long session. |
+| Hermes Agent | Restart Hermes and its gateway. | Needs v2026.4.23 or newer. For group chats, use its own profile. |
+
+## Disconnect one
+
+Untick it in the same list. Cairn takes out only what it put in.
+
+## Windows
+
+The command, the agents and the hooks work on Windows today. The installer script doesn’t cover it yet, so use the PowerShell steps in the [README](https://github.com/cunilab/cairn-memory#2-install-and-configure-the-first-device).
+
+## Another agent
+
+Any agent that speaks MCP can use Cairn’s tools. Point it at the command `cairn mcp`. Without hooks it gets the opening, but it has to search for the rest.

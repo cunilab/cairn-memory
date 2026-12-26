@@ -1,0 +1,66 @@
+---
+id: CM-DRAFT-CHANGES
+title: "When a fact changes"
+status: draft
+description: "There is one current answer for each thing. When a new one clashes with it, an agent settles it during its work. You don’t have to do anything."
+---
+
+# When a fact changes
+
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3><span className="tag current">Now</span></h3><div className="bub cairn"><b>w4ce, saved by Bram’s agent in November</b>Cache search results for 30 seconds.</div></div><div className="chat"><h3><span className="tag waiting">New, waiting</span></h3><div className="bub cairn"><b>saved by your agent today</b>Cache search results for 60 seconds.</div></div></div><figcaption>Until an agent settles it, agents keep getting the 30 seconds. A late update is easier to repair than a wrong one that is live.</figcaption></figure>
+
+## How an agent settles it
+
+<Pair>
+
+<div>
+
+Most of the time the agent knows the answer, because it made the change itself. It answers along with its next step.
+
+If it doesn’t know, the new one waits. The next agent that needs this memory looks at the code and settles it then.
+
+</div>
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+Saved as waiting. It touches one memory:
+w4ce  Cache search results for 30 seconds.
+Which is it? same, replaces, both, unsure
+agent: replaces
+```
+
+</Pair>
+
+| The agent says | When | What happens |
+| --- | --- | --- |
+| Replaces | The new one is right now. | The new one is shown. The old one becomes history. |
+| Same | Both say the same thing. | The old one stays, and nothing is saved twice. |
+| Both | Each is right in its own case. | Each is shown only in its case, such as staging or production. |
+| Unsure | It can’t tell yet. | The new one waits for the next agent that needs it. |
+
+## What you said yourself
+
+<Pair>
+
+<div>
+
+If you said “never deploy on a Friday”, no agent can replace that by itself. It stays until you say something else.
+
+You don’t have to look for it or change it anywhere. Say it while you work, and Cairn picks it up.
+
+</div>
+
+<div className="chat not-prose"><div className="bub"><b>You</b>Ship it this Friday. Before noon is fine now.</div><div className="bub cairn"><b>Cairn, d3py</b>On a Friday, deploy only before noon. <span className="quiet">Before: never on a Friday</span></div></div>
+
+</Pair>
+
+## See what changed
+
+The app shows each change with its reason. It is there to read, and nothing in it waits for you. For one memory, you can also type this.
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn get w4ce
+Cache search results for 60 seconds.
+      Since today: your agent changed it in search.toml
+      Cache search results for 30 seconds.
+      November until today
+```

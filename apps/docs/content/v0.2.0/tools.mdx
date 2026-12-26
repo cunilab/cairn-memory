@@ -1,0 +1,32 @@
+---
+id: CM-DRAFT-TOOLS
+title: "Tools for agents"
+status: draft
+description: "Your agent calls these by itself, through MCP. You need this page only if you build an agent or a script."
+---
+
+# Tools for agents
+
+| Tool | Job | What it takes |
+| --- | --- | --- |
+| `memory_save` | Saves one thing a new agent would get wrong | `answer` (needed, 240 characters), `more`, `instead_of`, `replaces`, `proof`, `check`, `rule`, `space`, `until` |
+| `memory_settle` | Settles a clash while the agent works, or says that a memory helped or was wrong | `code`, `choice`, `other`, `when` |
+| `memory_search` | Finds whole memories | `query`, `about`, `as_of` (a date) |
+| `memory_get` | Reads one with its proof and history | `code` |
+| `work_update` | Keeps the goal and the next step | `goal`, `done`, `next`, `open`, `state` |
+
+## Example
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+memory_save
+{
+  "answer": "Run make db-up before npm test. Without the
+             database the tests hang for ten minutes.",
+  "instead_of": "npm test",
+  "proof": ["command: npm test"]
+}
+reply
+Saved as p2xd.
+```
+
+The skill tools from 0.1 stay as they are. Programs that use the 0.1 tools keep working during 0.2.

@@ -108,8 +108,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          printf 'Upgrade the server and every client together. Read the [release notes for %s](https://github.com/cunilab/cairn-memory/blob/%s/apps/docs/content/users/releases/%s.md) before upgrading. [Read on the docs site](https://cunilab.github.io/cairn-memory/docs/users/releases/%s/).\n\n' \
-            "$version" "$GITHUB_REF_NAME" "$version" "$version" > "$RUNNER_TEMP/release-notes.md"
+          printf 'Upgrade the server and every client together. Read the [release notes for %s](https://github.com/cunilab/cairn-memory/blob/%s/apps/docs/content/v%s/users/releases/%s.md) before upgrading. [Read on the docs site](https://cunilab.github.io/cairn-memory/docs/users/releases/%s/).\n\n' \
+            "$version" "$GITHUB_REF_NAME" "$version" "$version" "$version" > "$RUNNER_TEMP/release-notes.md"
           cat >> "$RUNNER_TEMP/release-notes.md" <<'NOTES'
           Upgrading from 0.1.5 needs a fresh database and `cairn setup`. Read the [0.1.6 upgrade notes](https://cunilab.github.io/cairn-memory/docs/users/releases/0.1.6/). The assets `cairn_hook.py`, `cairn_outbox.py` and `cairn_instructions.txt` are stubs that let a 0.1.5 `cairn update` finish.
 
