@@ -1,0 +1,104 @@
+---
+id: CM-20-CHECKS
+title: "Checks and branches"
+status: draft
+description: "How a memory is tested against your files, and why one branch can't hide what is true on another."
+---
+
+# Checks and branches
+
+A check names a file and a text that must be in it. `cairn` tests it **in your checkout, just before it shows the memory**. It doesn't matter who changed the file: an agent, an editor or `git pull`.
+
+```mermaid
+flowchart TD
+  accTitle: One check, two results
+  accDescr: Just before a memory is shown, cairn looks for the text in the file of this checkout. If it is there, the memory is shown. If not, the memory is left out in this checkout. Only a break on the clean default branch, in a commit that includes the one where the check last held, makes the memory disputed for everyone.
+  M[About to show k7fq] --> T{Is the text in the file here?}
+  T -->|yes| S[Shown]
+  T -->|no| H[Hidden in this checkout]
+  H --> D{Default branch, file unchanged, not older than the last time it held?}
+  D -->|no| O[Others still get it]
+  D -->|yes| X[Disputed for everyone]
+```
+
+## A check
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+check  limits.toml: upload_max = "50MB"
+       file ───┘    └─── text in one line of it
+```
+
+| Rule | Value |
+| --- | --- |
+| Form | `<path>: <text>`, split at the first `: `. In JSON: `{"path", "has"}` |
+| Path | Inside the project. No `..`, no absolute path, no link that leads out |
+| Text | 1 to 200 characters in one line. Runs of spaces count as one |
+| Without text | `{"path"}` alone: the file must exist |
+| File | Up to 1 MB of text |
+| Number | Up to 3. All must hold |
+| Commands | **Never.** A check only reads a file. A memory can't make Cairn run anything |
+| Where | Only for memories of a project |
+
+The file's content never leaves the computer. The server gets the result and the commit.
+
+## Results
+
+| Result | When | In this checkout |
+| --- | --- | --- |
+| `holds` | Every text is there | Shown |
+| `broken` | A text or the file is missing | Hidden, with the reason in `cairn why` |
+| `unknown` | No checkout, no time, file too large | Shown, marked `not checked` |
+
+## When it counts for everyone
+
+All three must be true. Else the result stays in that checkout.
+
+| Condition | How `cairn` tests it | Without it |
+| --- | --- | --- |
+| The checkout is on the default branch | The project's default branch, `main` or `master` when none is set | A side branch would hide what is true on `main` |
+| The file has no local change | `git diff --quiet HEAD -- <path>` | A half-finished edit would hide it |
+| The commit isn't older than the last one where the check held | `git merge-base --is-ancestor <held_commit> HEAD` | A teammate who hasn't pulled would hide a new fact |
+
+`held_commit` is the newest commit on the default branch where the check held. It is empty until the first such report. While it is empty, a break never counts for everyone.
+
+The same three conditions bring a memory back from `disputed` to `current` when its check holds again.
+
+## Who corrects it
+
+```mermaid
+flowchart LR
+  accTitle: Correcting a broken memory
+  accDescr: When an agent opens the file of a broken check, it gets the old memory with a note that the check broke. It reads the file and saves the new answer, which replaces the old one.
+  O[An agent opens limits.toml] --> N[Gets the old memory and what broke] --> R[Reads the file] --> S[Saves the new answer]
+```
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+h2vu may be old: limits.toml has no line with
+     upload_max = "20MB"
+     It said: Uploads are limited to 20 MB.
+     If you know the new answer, save it with replaces h2vu.
+```
+
+This note also comes when the memory was shown earlier in the session. Until an agent opens the file, the memory stays hidden here.
+
+## A new answer on a side branch [#replace]
+
+| Where you are | Before the merge | After the merge |
+| --- | --- | --- |
+| On the side branch | The new answer | The new answer |
+| Anywhere else | The old answer | The new answer |
+
+`replaces` on a side branch stores the branch name on the new memory. Both stay `current`, and recall picks by the branch of the checkout. The old one becomes `replaced` for everyone when one of these is reported from the default branch:
+
+1. The branch is merged, found with `git branch --merged`, as in 0.1.
+2. The new memory has a check, and it holds there. This covers squash merges.
+3. An agent or person answers `right` for the new memory on the default branch.
+
+A branch that is never merged never changes anything for others. A new memory that replaces nothing counts on every branch.
+
+## What this can't do
+
+- A memory without a check is never tested.
+- After `git pull` in the middle of a session, an agent still has the text it read before. Cairn tells it when it opens the file, not earlier.
+- A text can stay in a file and mean something else. Choose the line that carries the fact.
+- Outside Git, a result counts only on that computer.

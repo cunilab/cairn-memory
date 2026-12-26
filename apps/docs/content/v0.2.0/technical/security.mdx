@@ -1,0 +1,74 @@
+---
+id: CM-REF-005
+title: "Security and privacy"
+status: draft
+description: "Keys, invitations, secrets, erasing, and what Cairn does not protect against."
+---
+
+# Security and privacy
+
+```mermaid
+flowchart LR
+  accTitle: Three keys, three powers
+  accDescr: A device key lets agents read and write the memories of one person. A browser session lets this person also manage computers and erase. Commands on the server itself, inside its container, let the administrator manage people. A device key can never do the last two.
+  D[Device key] --> A[Memories of one person]
+  B[Browser session] --> A
+  B --> C[Computers, erase]
+  S[Commands on the server] --> P[People, backups, password reset]
+```
+
+## Keys
+
+| Key | Made by | Kept as | Ends |
+| --- | --- | --- | --- |
+| Device key | `cairn join`, approved in the browser | SHA-256 on the server. On the computer in `config.json`, readable only by you | When you switch the computer off, or the account closes |
+| Browser session | Sign-in with email and password | SHA-256 | Sign-out, end date, password reset |
+| Password | At least 12 bytes, as in 0.1 | Argon2 | — |
+| Invitation | `cairn invite`, or the app | SHA-256 of 32 random bytes | After its first use, or 24 hours |
+| Join code | `cairn join` | 8 characters such as `FERN-4821`, for your eyes only. The key goes to the waiting computer, not into the browser | 10 minutes, or 5 wrong tries |
+
+- **Wrong passwords slow down, they never lock.** Each wrong answer for an account doubles the wait: 1, 2, 4, up to 8 seconds. A stranger can slow your sign-in, but can't shut you out.
+- `cairn up --domain` makes the account before the server can be reached from outside.
+- Agents refuse an address without HTTPS, except on the same computer, as in 0.1.
+
+## Secrets
+
+| When | What happens |
+| --- | --- |
+| Before sending | `cairn` blanks known shapes, as [today](hooks/index.md#redaction) |
+| Before storing | The server does it again |
+| After an update that knows new shapes | A job goes once over all stored text: `items`, 0.1 `memories`, observations, works. A find becomes `[REDACTED]`, and the owner gets one line in the next opening and in the app |
+
+It finds shapes, not meaning. A password that looks like a normal word is not found. Backups made earlier still hold it. Only you can change the secret itself.
+
+## Forget and erase [#erase]
+
+| | Forget | Erase |
+| --- | --- | --- |
+| Who | You, or an agent with your exact words | Only you, in the app. An agent can't |
+| Words | Stay | Deleted: answer, more, topic, proof, checks, `said`, names, vector, and the recorded message it came from |
+| What is left | Everything | The code, the times, who erased it |
+| 0.1 copy | Stays as it is | Its text is blanked too |
+| Undo | `restore` | None |
+| Out of reach | — | Backups, and what an agent has already read |
+
+**Open decision.** A rule of this project says that Cairn never loses data and that “forget” only marks. Erase is an exception to it, so the owner must decide: [D5](../decisions.mdx#d5).
+
+## What is stored
+
+| Data | Kept |
+| --- | --- |
+| Observations: messages up to 8 KB, commands that change something, errors, the start of an edit | 30 days. 7 days after a session has ended and been read |
+| Memories and `item_log` | Until you erase the memory |
+| `deliveries` | 7 days |
+| Nightly backups | 7 nights |
+
+## Not protected
+
+| Risk | What helps |
+| --- | --- |
+| A member of a project saves something false or harmful | Memories are shown as data, not instructions. Each names who saved it. Give accounts only to people you trust |
+| A person with access to the database or its backups | They can read everything. Choose the server's owner with care |
+| An agent that ignores a memory, or a `stop` rule by writing the command another way | A real guard, such as a protected branch |
+| A program on your computer that runs as you | It can read the device key. It can't erase or manage people with it |
+| An agent that pretends to be you in a terminal | It could forget a memory or save a rule. Both are logged with the computer's name and can be undone |

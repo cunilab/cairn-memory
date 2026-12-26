@@ -7,40 +7,38 @@ description: "One memory is one short answer. It names the mistake it prevents, 
 
 # How it works
 
-<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>The mistake</h3><p className="small quiet">When it speaks</p><div className="bub cmd"><i>curl -F file=@big.mov</i><br />413 too large</div></div><div className="chat"><h3>The answer</h3><p className="small quiet">What it says</p><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</div></div><div className="chat"><h3>The check</h3><p className="small quiet">When it must stop</p><div className="bub cmd">limits.toml still says<br /><em>upload_max = "50MB"</em></div></div></div> <figcaption>If someone changes that line in <code>limits.toml</code>, Cairn hides the memory before an agent can act on it.</figcaption></figure>
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>The mistake</h3><p className="small quiet">When it speaks</p><div className="bub cmd"><i>curl -F file=@big.mov</i><br />413 too large</div></div><div className="chat"><h3>The answer</h3><p className="small quiet">What it says</p><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</div></div><div className="chat"><h3>The check</h3><p className="small quiet">When it must stop</p><div className="bub cmd">limits.toml still says<br /><em>upload_max = "50MB"</em></div></div></div> <figcaption>Cairn reads that line in your files just before it shows the memory. If the line is gone, the memory stays hidden.</figcaption></figure>
 
 ## The life of one memory
 
-Go through it one step at a time.
-
 <StepThrough label="The life of one memory">
-<li><div className="pic"><div className="mem"><div><code>…</code><span className="tag none">Not saved yet</span></div><p>An upload failed, a smaller file worked.</p></div></div><div><h3>Something surprises the agent</h3><p>An upload fails with “413 too large”. A smaller file works. That is worth keeping, because the next agent would make the same mistake.</p><p>Things that the code already says are not worth keeping.</p></div></li>
-<li><div className="pic"><div className="mem"><div><code>k7fq</code><span className="tag current">Current</span></div><p>Uploads are limited to 20 MB.</p><p className="chk">Check: limits.toml says 20MB</p></div></div><div><h3>It saves one line</h3><p>When it applies, what to do, and why. It points at the proof and doesn’t copy it.</p><Term title="Planned for 0.2.0. Doesn’t work yet">{"k7fq  Uploads are limited to 20 MB.\nproof  curl … → 413 Payload Too Large\ncheck  limits.toml: upload_max = \"20MB\""}</Term></div></li>
-<li><div className="pic"><div className="mem"><div><code>k7fq</code><span className="tag checked">Checked today</span></div><p>Uploads are limited to 20 MB.</p><p className="chk ok">Check: limits.toml still says 20MB</p></div></div><div><h3>Normal work checks it</h3><p>Someone’s agent opens <code>limits.toml</code>. The line is still there, so the memory keeps its place. This costs the agent no tokens.</p></div></li>
-<li><div className="pic"><div className="mem"><div><code>k7fq</code><span className="tag disputed">Disputed, hidden</span></div><p>Uploads are limited to 20 MB.</p><p className="chk bad">Check: limits.toml now says 50MB</p></div></div><div><h3>The line changes</h3><p>A teammate raises the limit to 50 MB. The check breaks. The memory is hidden at once, and a search says what broke.</p><Term title="Planned for 0.2.0. Doesn’t work yet">{"k7fq  hidden, its check broke\nlimits.toml now says upload_max = \"50MB\""}</Term></div></li>
-<li><div className="pic"><div className="mem"><div><code>k7fq</code><span className="tag current">Current</span></div><p>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</p><p className="chk ok">Check: limits.toml says 50MB</p><p className="hist">Before: 20 MB, until today</p></div></div><div><h3>A new answer takes its place</h3><p>The next agent that opens the file reads it again and saves the new limit. You do nothing. Agents get only the new answer. The old one stays below it as history, and you can still ask what was true in November.</p><Term title="Planned for 0.2.0. Doesn’t work yet">{"k7fq  Uploads are limited to 50 MB. Larger\n      files go through the chunk endpoint.\n      Uploads are limited to 20 MB."}</Term></div></li>
-<li><div className="pic"><div className="mem"><div><code>k7fq</code><span className="tag old">Retired</span></div><p>Hidden from agents. You can bring it back, unless you erase it.</p></div></div><div><h3>Or it ends</h3><p><b>Forget</b> hides it, and you can undo that. <b>Erase</b> deletes the words, the history and the proof. See <Go href="./privacy.mdx">what leaves your computer</Go>.</p></div></li>
+<li><div className="pic"><div className="mem"><div><code>h2vu</code><span className="tag current">Current</span></div><p>Uploads are limited to 20 MB.</p><p className="chk">Check: limits.toml says 20MB</p></div></div><div><h3>Something surprises the agent, and it saves one line</h3><p>An upload fails with “413 too large”. The next agent would make the same mistake, so this is worth keeping.</p></div></li>
+<li><div className="pic"><div className="mem"><div><code>h2vu</code><span className="tag checked">Checked</span></div><p>Uploads are limited to 20 MB.</p><p className="chk ok">Check: limits.toml still says 20MB</p></div></div><div><h3>It is tested each time</h3><p>Before Cairn shows it, it looks for the line in the files of this checkout. This costs the agent no tokens.</p></div></li>
+<li><div className="pic"><div className="mem"><div><code>h2vu</code><span className="tag none">Hidden here</span></div><p>Uploads are limited to 20 MB.</p><p className="chk bad">Check: no such line on branch bigger-uploads</p></div></div><div><h3>A teammate tries 50 MB on a branch</h3><p>On that branch the memory is hidden. On <code>main</code> it is still true, and everyone else still gets it.</p></div></li>
+<li><div className="pic"><div className="mem"><div><code>h2vu</code><span className="tag disputed">Disputed</span></div><p>Uploads are limited to 20 MB.</p><p className="chk bad">Check: no such line on main</p></div></div><div><h3>The branch is merged</h3><p>Now the line is gone on <code>main</code> too. The memory is hidden for everyone. A search still finds it and says why.</p></div></li>
+<li><div className="pic"><div className="mem"><div><code>k7fq</code><span className="tag current">Current</span></div><p>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</p><p className="chk ok">Check: limits.toml says 50MB</p><p className="hist">Before, h2vu: 20 MB</p></div></div><div><h3>A new answer takes its place</h3><p>The next agent that opens the file sees what broke, and saves the new limit. You do nothing. The old answer stays as history.</p></div></li>
 </StepThrough>
-
-## Who does what [#jobs]
-
-Cairn never gives you a list to work through. The app shows what happened, and that is all it is for.
-
-| What happens | Who takes care of it |
-| --- | --- |
-| Two answers clash | The agent that is working. If it isn’t sure, the next agent that needs the memory. |
-| A file changes | The next agent that opens it. It reads the file and corrects the memory. |
-| A memory is shown but never used | Cairn. In a bigger project it stops showing it, and a search still finds it. |
-| Cairn itself makes a mistake | Cairn. It repairs the fault, checks that the repair worked, and takes it back if it didn’t. |
-| Something you said is no longer true | You, by saying so in any normal conversation. Until then it stays. |
-| A password or key got into a memory | Cairn removes it and tells you once. Only you can change the password itself. |
 
 ## The five states
 
 | State | What it means | Does the agent get it by itself? |
 | --- | --- | --- |
-| <span className="tag current">Current</span> | The one answer that counts now. | Yes |
-| <span className="tag checked">Checked</span> | Current, and a file or a person agreed with it. | Yes |
-| <span className="tag waiting">Waiting</span> | It clashes with an older answer, and no agent has settled it yet. | No, the older one stays |
-| <span className="tag disputed">Disputed</span> | Its check broke, or someone said it’s wrong. | No. A search shows it and says why |
-| <span className="tag old">Replaced or retired</span> | History. | No, only when you ask for history |
+| <span className="tag current">Current</span> | It counts now. | Yes, if its check holds here |
+| <span className="tag waiting">Waiting</span> | Its writer wasn’t sure, or it would replace something a person said. | No. A search shows it and says why |
+| <span className="tag disputed">Disputed</span> | Its check broke for everyone, or someone said it’s wrong. | No. A search shows it and says why |
+| <span className="tag old">Replaced</span> | A newer answer took its place. | No. You get the newer one |
+| <span className="tag old">Retired</span> | Someone forgot it, or its end date passed. | No. You can bring it back |
+
+A memory never changes its state because it is old or rarely used.
+
+## Who does what [#jobs]
+
+| What happens | Who takes care of it |
+| --- | --- |
+| Two answers disagree | The agent at work. If it can’t tell, the next agent that meets them |
+| A file changes | The next agent that opens it |
+| Something you said is no longer true | You, by saying so in any conversation |
+| A password got into a memory | Cairn blanks the shapes it knows. You change the password |
+| Hooks, jobs or backups fail | Cairn, for [a fixed list of faults](./technical/operations.mdx#repairs). It names the rest |
+
+The design behind this page: [memory model](./technical/memory-model.mdx) and [checks and branches](./technical/checks.mdx).

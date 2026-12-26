@@ -2,76 +2,54 @@
 id: CM-DRAFT-FIX
 title: "Something’s wrong"
 status: draft
-description: "Start with cairn doctor. In 0.2.0 it repairs what it can, and names only what you must do yourself."
+description: "Start with cairn doctor. Then look up what you see."
 ---
 
 # Something’s wrong
 
+<ol className="line not-prose"><li><b>cairn doctor</b><span>says what is wrong</span></li><li><b>The first fail</b><span>repair it first, others often go with it</span></li><li><b>Restart the agent</b><span>it loads Cairn only when it starts</span></li></ol>
+
 <Pair>
 
-<div>
-
-## In 0.2.0
-
-**repaired** is done. **you** is a step that Cairn can’t take, with the command for it.
-
-</div>
+```console title="Works today"
+$ cairn doctor
+ok    server  /health 200
+warn  semantic  disabled; search is
+      keyword only
+fail  device  device token rejected
+      (HTTP 401)
+```
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 $ cairn doctor
 ok        server  answers
 repaired  hooks   Claude Code’s was missing
-you       key     this computer is switched off.
-                  Connect it: cairn join
+you       key     this computer is switched
+                  off. Connect it: cairn join
 ```
 
 </Pair>
 
-<Pair>
+In 0.2.0, **repaired** is done and **you** is a step that Cairn can’t take. It repairs [a fixed list of faults](./technical/operations.mdx#repairs), tests each repair, and puts the old file back if the test fails.
 
-<div>
-
-## In 0.1.23
-
-It checks, and you repair. **ok** is fine. **warn** still works, with something missing. **fail** is what to repair, and the line says how.
-
-Repair the first **fail** first. The ones below it often go away with it.
-
-</div>
-
-```console title="Works today"
-$ cairn doctor
-ok    config  ~/.config/cairn/config.json
-ok    server  /health 200
-warn  semantic  disabled; search is keyword only
-fail  device  device token rejected (HTTP 401)
-ok    agents  claude MCP entry present
-ok    hooks  claude hook present
-```
-
-</Pair>
-
-## Find what you see
+## The server
 
 <details open>
 <summary>“Connection refused”, or the server doesn’t answer</summary>
 
-The server isn’t running, or the address is wrong. On one computer, start it again. On a team’s server, open its address in a browser first.
+Start it again, in the folder with your `compose.yaml`. On a team’s server, open its address in a browser first.
 
 ```console title="Works today"
-$ docker compose ps
 $ docker compose up -d
 $ docker compose logs --tail 30 server
 ```
 
-Run them in the folder with your `compose.yaml`.
-
 </details>
 
 <details>
-<summary>“plain http is allowed only for loopback hosts”</summary>
+<summary>“plain http is allowed only for loopback hosts”, or “HTTP 404” with a page of HTML</summary>
 
-Agents need HTTPS for any address that isn’t this computer. If the address is `http://server:3111`, the app showed you a name that exists only inside Docker. Use this one:
+The address is wrong. Agents use the **server’s** address: `http://localhost:3111` on this computer, or `https://your-domain/agent`. Port 3000 is the app, and `http://server:3111` exists only inside Docker.
 
 ```console title="Works today"
 $ cairn setup http://localhost:3111
@@ -80,30 +58,32 @@ $ cairn setup http://localhost:3111
 </details>
 
 <details>
-<summary>“HTTP 404” with a page of HTML behind it</summary>
+<summary>“device token rejected (HTTP 401)”</summary>
 
-That is the app’s address, port 3000. Agents use the server’s address: port 3111 on this computer, or your domain with `/agent` at the end.
+This computer’s key was switched off or replaced. In the app, open Settings, Devices, choose Rotate token, and run `cairn setup` with the new token. In 0.2.0: `cairn join <address>`.
 
 </details>
 
 <details>
-<summary>“device token rejected (HTTP 401)”</summary>
+<summary>I forgot the administrator’s password</summary>
 
-This computer’s key was switched off or replaced. Join again. In 0.1.23, open Settings, Devices, choose Rotate token, and run `cairn setup` with the new token.
+Reset it on the server itself.
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn join http://localhost:3111
+$ cairn people reset sam@example.com
 ```
 
 </details>
 
+## The memories
+
 <details>
 <summary>My agent acts as if Cairn isn’t there</summary>
 
-1. Close the agent and open it again. It loads Cairn only when it starts.
+1. Close the agent and open it again.
 2. In Codex, type `/hooks` and trust Cairn’s hooks.
 3. Look for a `.cairnignore` file in the project’s top folder.
-4. Run `cairn doctor` in that folder.
+4. On Windows, “not configured” in Git Bash: [use PowerShell](./agents.mdx#windows).
 
 </details>
 
@@ -117,7 +97,7 @@ Check three things: the same server address, the same `.cairn/project.json`, and
 <details>
 <summary>It knows something, but didn’t say it</summary>
 
-Cairn notices this when an agent has to search for something it could have been told, and repairs it. If you’re curious, ask why. The usual reason is a file that changed.
+Ask why. The usual reason is a file that changed.
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 $ cairn why r9mt
@@ -135,22 +115,7 @@ Tell your agent what is right, in your own words. It saves the new answer, and t
 <details>
 <summary>I saved a password by mistake</summary>
 
-**Change the password.** Only you can do that, and an agent or a backup may have it already. Cairn removes the ones it recognises by itself. For any other, tell your agent to erase it, or type this.
-
-```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn settle k7fq erase
-```
-
-</details>
-
-<details>
-<summary>I forgot the administrator’s password</summary>
-
-Reset it on the server itself. Only someone who can already run commands there can do this.
-
-```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn people reset sam@example.com
-```
+**Change the password.** Only you can do that, and an agent or a backup may have it already. Then [forget or erase](./privacy.mdx#forget-or-erase) the memory.
 
 </details>
 

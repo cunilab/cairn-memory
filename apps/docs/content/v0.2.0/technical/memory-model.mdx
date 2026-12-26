@@ -1,0 +1,110 @@
+---
+id: CM-20-MODEL
+title: "Memory model"
+status: draft
+description: "The fields of a memory, its five states, and who may change them."
+---
+
+# Memory model
+
+One memory is one short answer. **A code always means the same words.** A new answer is a new memory with its own code, and the old code leads to it.
+
+## States
+
+```mermaid
+stateDiagram-v2
+  accTitle: The five states of a memory
+  accDescr: A saved memory is current, or waiting when its writer is unsure, the session is automated, or a person's words would have to give way. Waiting becomes current when an agent or person confirms it. Current becomes disputed when its check breaks for everyone or somebody says it is wrong, and current again when it holds or is confirmed. Current, waiting or disputed becomes replaced when another memory takes its place. Current, waiting or disputed becomes retired when a person forgets it or its end date passes. A person can restore a retired memory.
+  [*] --> current: saved
+  [*] --> waiting: unsure, automated, needs a person
+  waiting --> current: confirmed
+  current --> disputed: check broke, said wrong
+  disputed --> current: holds again, confirmed
+  current --> replaced: new answer
+  waiting --> replaced: same as another
+  disputed --> replaced: new answer
+  current --> retired: forgotten, end date
+  retired --> current: restored
+```
+
+| State | Shown by itself? | In a search? |
+| --- | --- | --- |
+| `current` | Yes, if its check holds in this checkout | Yes |
+| `waiting` | No | Yes, marked, with the reason |
+| `disputed` | No | Yes, marked, with the reason |
+| `replaced` | No | No. Its place goes to the memory that replaced it. With `as_of`, yes |
+| `retired` | No | No. `memory_get` finds it |
+
+**Checked** is a mark on a current memory, not a state. **Hidden here** is the result of a check in one checkout, not a state either. See [Checks and branches](checks.mdx).
+
+## Who may change a state
+
+| Change | An agent | A person, in the app or a terminal |
+| --- | --- | --- |
+| Save as `current` | Yes, in a space it may write | Yes |
+| `replaced`, for an agent's words | Yes | Yes |
+| `replaced`, for a person's words | Only with newer words of a person, or a check that holds while the old one is broken | Yes |
+| `disputed` through `wrong` | Yes. For a person's words only with `said` | Yes |
+| `current` through `right` | Yes, but not the automated session that saved it | Yes |
+| `retired` through `forget`, and `restore` | Only with `said` | Yes |
+| Erase | Never | The person who saved it, or the owner of the project. [D5](../decisions.mdx#d5) |
+| Any change because of age, few uses or similar words | Never | Never |
+
+A repeated change that is already true answers 200 and changes nothing.
+
+## Fields
+
+| Field | Type and limit | Needed | Meaning |
+| --- | --- | --- | --- |
+| `code` | 4 characters, `a`–`z` and `2`–`7`. Given by the server | — | Its name. Unique on the server and never used twice |
+| `answer` | Text, 1–240 characters | Yes | When it applies, what to do, and why |
+| `more` | Text, up to 8,000 characters. Copied memories: up to 16,000 | No | Long steps. Only `memory_get` shows it |
+| `topic` | Text, 1–40 characters | Yes | One or two words, such as `Uploads`. Compared without upper and lower case |
+| `rule` | True or false, default false | No | True: must always be followed |
+| `said` | Text, up to 300 characters | For a rule | The person's exact words. See [below](#said) |
+| `instead_of` | Up to 3 commands of 128 bytes | No | The mistake: what the agent runs just before it needs this |
+| `stop` | True or false, default false | No | Blocks the command in `instead_of`. Needs `said` |
+| `check` | Up to 3 [checks](checks.mdx) | No | What would prove it wrong |
+| `proof` | Up to 5 texts of 300 characters | No | What the writer saw: a command, an error, a link |
+| `until` | Date | No | The day it ends, such as a code freeze. Only when the source names the day |
+| `space` | `project`, `me`, `team`, `chat`, `library` | No | Default: see [Spaces and access](spaces.mdx#defaults) |
+
+Text that is too long is refused with its length. Cairn never cuts a memory.
+
+Codes: 4 characters give 1,048,576 names. When a new code collides, the server tries again. After 100,000 memories it gives 5 characters.
+
+## A person said it [#said]
+
+What a person said has more weight than what an agent found out. So Cairn doesn't take an agent's word for it:
+
+1. The agent sends the exact words in `said`.
+2. The server looks for them in the messages it recorded in this session. Upper and lower case and spaces don't count.
+3. Found: the memory is marked as said by this person. Not found: reply `said_not_found`, and nothing is saved.
+
+| Case | Result |
+| --- | --- |
+| The agent has no hooks, so no messages are recorded | `said_not_found`. The person uses `cairn save --rule` or the app |
+| The person typed `cairn save` in a terminal, or used the app | Their words, without `said` |
+| The message holds a secret | It is compared after redaction, on both sides |
+
+## Rules and lessons
+
+| | Rule | Lesson |
+| --- | --- | --- |
+| What | Must always be followed | Everything else |
+| Who makes one | Only a person's words. [D6](../decisions.mdx#d6) | Any agent or person |
+| When it comes | At every start | At every start in a small project, else when it fits |
+
+## Work
+
+Work is not a memory. It is a goal that changes until it is done.
+
+| Field | Limit |
+| --- | --- |
+| `code` | Like a memory's code |
+| `goal`, `next` | 240 characters each |
+| `done`, `open`, `dead_end` | Up to 10 lines of 200 characters each |
+| `state` | `active`, `quiet` (no change for 7 days) or `done` |
+| `shared` | False: only you. True: everyone in the project |
+
+If an agent never calls `work_update`, Cairn builds the work from the session, as 0.1 does with a handoff: the first request, the `Next:`, `Open:` and `Dead end:` lines, and the edited files. Automated sessions never change your work.

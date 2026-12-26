@@ -2,30 +2,12 @@
 id: CM-DRAFT-SAVE
 title: "Save and find"
 status: draft
-description: "Your agent does both by itself. The commands below are there if you want them. You never need them."
+description: "Your agent does both by itself. The commands are there if you want them. You never need them."
 ---
 
 # Save and find
 
-<Pair>
-
-<div>
-
-## What your agent saves
-
-It asks itself one question: **would a new teammate get this wrong?**
-
-If the code already says it, it leaves it out.
-
-</div>
-
-| It saves | It leaves out |
-| --- | --- |
-| “Run `make db-up` before `npm test`” | “The tests are in `tests/`” |
-| “We chose UTC because two countries use this” | “Dates are stored in the `orders` table” |
-| “Never deploy on a Friday” | “I ran the deploy at 14:20” |
-
-</Pair>
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>Worth saving</h3><div className="bub cairn">Run <code>make db-up</code> before <code>npm test</code></div><div className="bub cairn">We chose UTC because two countries use this</div><div className="bub cairn">Never deploy on a Friday</div></div><div className="chat"><h3>Not worth saving</h3><div className="bub">The tests are in <code>tests/</code></div><div className="bub">Dates are stored in the <code>orders</code> table</div><div className="bub">I ran the deploy at 14:20</div></div></div><figcaption>The agent asks itself: would a new teammate get this wrong? What the code already says is left out.</figcaption></figure>
 
 <Pair>
 
@@ -33,15 +15,16 @@ If the code already says it, it leaves it out.
 
 ## Save
 
-To be sure that something is kept, say it: “Remember that staging runs on port 4100.” Your agent writes the memory and adds the check.
+To be sure, say it: “Remember that staging runs on port 4100.”
 
-A memory has three parts in one or two sentences: **when** it applies, **what** to do, and **why**. The limit is 240 characters. Longer steps go in `--more`.
+A memory says **when** it applies, **what** to do and **why**, in at most 240 characters. Long steps go in `--more`. If it ends on a known day, such as a code freeze, the agent adds that day.
 
 </div>
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn save "Staging runs on port 4100, not 4000.
-  It moved in November." \
+$ cairn save "Staging runs on port 4100,
+  not 4000. It moved in November." \
+  --topic Staging \
   --check 'deploy/staging.yml: port: 4100'
 Saved as w8kd in Shop.
 ```
@@ -54,17 +37,17 @@ Saved as w8kd in Shop.
 
 ## Find
 
-You get whole memories, best first. No second step to read them.
+You get whole memories, best first.
 
-Searching in your own words works in many languages, Indonesian included. Names of files, commands and people always match exactly.
+Names of files, commands and errors match in any language. Your own words work in English and Indonesian. More languages come [if a new search model passes its test](./technical/languages.mdx).
 
 </div>
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 $ cairn search "staging address"
-w8kd  Staging runs on port 4100, not 4000.
-      It moved in November.
-      Shop · checked today in deploy/staging.yml
+w8kd  Staging runs on port 4100, not
+      4000. It moved in November.
+      Shop · checked here just now
 ```
 
 </Pair>
@@ -73,20 +56,24 @@ w8kd  Staging runs on port 4100, not 4000.
 
 <div>
 
-## Does it help?
+## Correct
 
-Cairn sees that by itself: did the agent do something else after it got the memory? You rate nothing.
+Say what is right in your own words. The new answer counts, and the wrong one becomes history.
 
-If a memory is wrong, say what is right in your own words. Your agent saves the new answer, and the wrong one becomes history.
+You rate nothing. Cairn can’t see if a memory helped, so it doesn’t claim to.
 
 </div>
 
-<div className="chat not-prose"><div className="bub"><b>You</b>No, staging is on 4200 since yesterday.</div><div className="bub cairn"><b>Cairn, w8kd</b>Staging runs on port 4200. <span className="quiet">Before: 4100</span></div></div>
+<div className="chat not-prose"><div className="bub"><b>You</b>No, staging is on 4200 since yesterday.</div><div className="bub cairn"><b>Cairn, z5hr</b>Staging runs on port 4200. <span className="quiet">Before, w8kd: 4100</span></div></div>
 
 </Pair>
 
 ## Rules and lessons
 
-There are two kinds. A **rule** must always be followed, so every session starts with it. A **lesson** is everything else. In a small project all of them come at the start too. In a bigger one, a lesson comes when it fits the work.
+| | Rule | Lesson |
+| --- | --- | --- |
+| Example | “Never deploy on a Friday” | “Staging runs on port 4100” |
+| Who makes one | Only you, with your own words | Any agent, or you |
+| When your agent gets it | At every start | At the start in a small project, else when it fits |
 
 <div className="next not-prose"><Go className="btn go" href="./changes.mdx">When a fact changes</Go><Go className="btn" href="./sees.mdx">What your agent gets</Go></div>

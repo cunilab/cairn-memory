@@ -2,28 +2,30 @@
 id: CM-DRAFT-COMMANDS
 title: "Commands"
 status: draft
-description: "You need the first four to set up. After that, Cairn and your agents do the work, and the rest is there if you’re curious."
+description: "You need the first four to set up. After that, Cairn and your agents do the work."
 ---
 
 # Commands
 
-| Command | What it does | Today, in 0.1.23? |
+<ol className="line not-prose"><li><b>cairn up</b><span>starts everything, once</span></li><li><b>cairn init</b><span>once in each project</span></li><li><b>cairn doctor</b><span>if something’s wrong</span></li></ol>
+
+| Command | What it does | Today, in 0.1.24? |
 | --- | --- | --- |
 | `cairn up` | Starts the server, makes the account, connects your agents | No |
 | `cairn join <address>` | Connects this computer to a server | No. Use a token from Settings |
 | `cairn setup` | Chooses which agents use Cairn | Yes |
 | `cairn init ["name"]` | Turns Cairn on in a project | Yes |
-| `cairn doctor` | Checks every part, and repairs what it can | It checks, you repair |
+| `cairn doctor` | Checks every part, and repairs [what it can](./technical/operations.mdx#repairs) | It checks, you repair |
 | `cairn save "…"` | Saves one memory | With a JSON record only |
 | `cairn search "…"` | Finds memories | Yes |
 | `cairn get <code>` | One memory with its proof and history | With the long ID |
-| `cairn settle <code> …` | For agents: settles a clash. For you: `forget` or `erase` | Partly: `feedback`, `forget` |
+| `cairn settle <code> …` | Settles a clash, or `right`, `wrong`, `forget`, `restore`. `erase` opens the app | Partly: `feedback`, `forget` |
 | `cairn work` | Shows your open work | No |
 | `cairn why <code>` | Says why a memory wasn’t shown | No |
-| `cairn invite`, `cairn people` | Lets people in and out | In the app only, and not out |
-| `cairn backup <file>` | Makes one more backup now. The nightly ones need no command | [By hand](./backup.mdx) |
+| `cairn invite`, `cairn people` | On the server: lets people in and out | In the app only, and not out |
+| `cairn backup <file>` | On the server: makes one more backup now | [By hand](./backup.mdx) |
 | `cairn update` | Updates the command on this computer | Yes |
 | `cairn import claude-memory` | Copies Claude Code’s own memory files | Yes |
-| `cairn uninstall` | Takes Cairn off this computer | [By hand](./removing.mdx) |
+| `cairn uninstall` | Takes Cairn off this computer | [By hand](./agents.mdx#disconnect) |
 
-Add `--help` to any command to see its options. The commands under “No” are planned. Their names can still change.
+Add `--help` to any command to see its options. The commands under “No” are planned. All options: [interfaces](./technical/interfaces.mdx#commands).

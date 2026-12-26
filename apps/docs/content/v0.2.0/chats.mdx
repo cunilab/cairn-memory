@@ -7,7 +7,7 @@ description: "In a chat, Cairn looks at who is in the room before it says anythi
 
 # Chats and groups
 
-<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>Private chat with Sari</h3><div className="bub"><b>Sari</b>I’m vegetarian, by the way. And don’t tell the others about the birthday.</div><div className="bub cairn"><b>Kept for Sari only</b>Vegetarian. Planning a surprise birthday.</div></div><div className="chat"><h3>Group: Sari, Dimas, Budi</h3><div className="bub"><b>Budi</b>Book dinner for us.</div><div className="bub"><b>Agent</b>Does anyone have wishes for the food?</div></div></div><figcaption>The agent asks, because what Sari said in private never shows in a group. Not even that something is being held back.</figcaption></figure>
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>Private chat with Sari</h3><div className="bub"><b>Sari</b>I’m vegetarian, by the way. And don’t tell the others about the birthday.</div><div className="bub cairn"><b>Kept for Sari only</b>Vegetarian. Planning a surprise birthday.</div></div><div className="chat"><h3>Group: Sari, Dimas, Budi</h3><div className="bub"><b>Budi</b>Book dinner for us.</div><div className="bub"><b>Agent</b>Does anyone have wishes for the food?</div></div></div><figcaption>What Sari said in private never shows in a group. The agent isn’t even told that something is held back.</figcaption></figure>
 
 ## What a chat can read
 
@@ -17,12 +17,14 @@ description: "In a chat, Cairn looks at who is in the room before it says anythi
 | A group where everyone is in the project | This chat and its project |
 | Any other group, or one that Cairn can’t check | This chat only |
 
-The library is open to everyone on the server, so every chat can use it.
+The library is open to everyone on the server, so every chat can search it.
 
 ## Link a chat to a project
 
 An owner of the project who is also in the chat says so there: “this chat is about Shop”. If someone joins who isn’t in the project, the project closes to the group with the next message.
 
 <Callout>
-**Not possible yet:** the Hermes add-on must first tell Cairn who is in the group. Until then, a linked group reads its own chat only.
+**Needed first:** the Hermes add-on must tell Cairn who is in the group. It doesn’t do that today. Until then, a linked group reads its own chat only.
 </Callout>
+
+The design: [chats](./technical/spaces.mdx#chats).

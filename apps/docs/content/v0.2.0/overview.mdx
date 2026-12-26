@@ -1,0 +1,46 @@
+---
+id: CM-DRAFT-OVERVIEW
+title: "Cairn 0.2.0 on one page"
+status: draft
+description: "The whole plan in two pictures. Start here, then follow a link."
+---
+
+# Cairn 0.2.0 on one page
+
+## The system
+
+```mermaid
+flowchart LR
+  accTitle: The whole of Cairn 0.2.0
+  accDescr: On each computer, coding agents talk to the cairn program through hooks and tools. cairn compares memories with the files of the project and talks to your own server. The server keeps every memory in one database and finds the right ones. People open the app in a browser to see what happened. Nothing goes to any other service.
+  subgraph PC[Each computer]
+    AG[Claude Code, Codex, …] -->|hooks and tools| CA[cairn]
+    FI[Project files] -->|still true?| CA
+  end
+  subgraph SV[Your server]
+    SE[Server finds and asks] --> DB[(All memories)]
+    AP[App] --> SE
+  end
+  CA --> SE
+  PE[You, in a browser] --> AP
+```
+
+## The memory
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>1. Saved once</h3><div className="bub cairn"><b>k7fq, in project Shop</b>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</div><p className="small quiet">One short answer. One place decides who reads it.</p></div><div className="chat"><h3>2. Kept true</h3><div className="bub cmd">limits.toml still says<br /><em>upload_max = "50MB"</em></div><p className="small quiet">Tested in your files before it is shown. If a newer answer disagrees, the agent at work decides.</p></div><div className="chat"><h3>3. Shown when it helps</h3><div className="bub cmd">$ curl -F file=@big.mov<br /><i>413 too large</i></div><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB. …</div><p className="small quiet">At the start, or at the moment of the mistake.</p></div></div><figcaption>An agent saves what a new teammate would get wrong. Cairn keeps it true, and tells the next agent in time.</figcaption></figure>
+
+## The ideas
+
+| Idea | In one line | More |
+| --- | --- | --- |
+| One answer | A memory is 1 or 2 sentences. A new answer replaces the old one, which becomes history | [How it works](./how.mdx) |
+| Rules and lessons | A rule comes at every start. A lesson comes when it fits | [What your agent gets](./sees.mdx) |
+| Checks | A line in a file proves a memory, in your branch, right now | [How it works](./how.mdx) |
+| Clashes | Cairn asks the agent at work. It never decides by itself, and never asks you to review a list | [When a fact changes](./changes.mdx) |
+| Spaces | You, a project, a team, a chat, everyone. Each memory is in one | [Who can read what](./who.mdx) |
+| Work | Your goal and next step follow you | [Continue anywhere](./work.mdx) |
+| Your server | One command starts it, updates it and backs it up | [A server for your team](./server.mdx) |
+
+## Where to go next
+
+<div className="ways not-prose"> <Go href="./decisions.mdx"><b>Decide</b><span>What the owner must choose, with a recommendation for each.</span></Go> <Go href="./plan.mdx"><b>See the order of building</b><span>Every planned pull request, its page and its pass mark.</span></Go> <Go href="./passmarks.mdx"><b>Know when it is good enough</b><span>The numbers that 0.2.0 must reach.</span></Go> <Go href="./technical/index.mdx"><b>Build it</b><span>Exact names, limits and errors, for people and agents.</span></Go> <Go href="./from01.mdx"><b>Move from 0.1</b><span>What is copied, and the way back.</span></Go> <Go href="./limits.mdx"><b>Know the limits</b><span>What Cairn can’t do.</span></Go> </div>

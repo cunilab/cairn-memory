@@ -1,0 +1,80 @@
+---
+id: CM-20-SPACES
+title: "Spaces and access"
+status: draft
+description: "Every memory lives in exactly one space. How Cairn decides who may read and write there."
+---
+
+# Spaces and access
+
+```mermaid
+flowchart TD
+  accTitle: The five spaces
+  accDescr: Your own space holds what only you read. A project space is read by its members. A team space is read by the team and counts in all projects of the team. A chat space is read only in that chat. The library is read by every account on the server.
+  ME[me: only you]
+  T[team: its members] --> P[project: its members]
+  C[chat: this chat]
+  L[library: every account]
+```
+
+| Space | Who reads and writes | How you get in |
+| --- | --- | --- |
+| `me` | You | Your account |
+| `project` | Its members | The committed `.cairn/project.json` and an account on the server. The first message joins you |
+| `team` | Its members | `cairn invite … --team`, by the administrator |
+| `chat` | Whoever is in the chat, only there | The chat itself |
+| `library` | Everyone reads and adds. The writer or the administrator changes | An account. Shown only by a search |
+
+**Access is tested on every read and every change, in the store, inside the same query.** A memory you may not read answers `not_found`, never “forbidden”, so its existence doesn't leak.
+
+## Where a memory goes [#defaults]
+
+| Where the agent works | Default | Memories that can be shown |
+| --- | --- | --- |
+| A project folder | `project` | Project, its team, your own |
+| Any other folder | `me` | Your own |
+| A chat | `chat` | See [Chats](#chats) |
+
+A lesson saved with `space: "me"` in a project folder is shown only in that project. A rule of yours counts everywhere. That is how 0.1 does it too.
+
+## Teams
+
+| Fact | Value |
+| --- | --- |
+| Make one | The administrator, with the first `cairn invite … --team "Tidewater"` |
+| Give it a project | The project's owner, if in the team: `cairn init "Shop" --team "Tidewater"` |
+| A project's team | None or one |
+| Team rule against your own | The team's rule comes first in the opening, under “Team rules, these win”. Outside the team's projects yours counts |
+
+## Moving and sharing
+
+A memory never moves. Sharing makes a copy in the other space, without `proof` and `said`. The copy is a new memory with its own code.
+
+## Leaving
+
+| What happens | Access | What they saved |
+| --- | --- | --- |
+| `cairn people remove … --project` | Ends at once. The project file alone doesn't let them back in | Stays in the project |
+| `cairn people remove … --team` | Ends at once, projects stay | Stays in the team |
+| `cairn people close` | Sign-in and all computers stop at once | Shared ones stay. Their own stay closed to everyone |
+
+A removed person is listed in `project_removed`, because the project file would let them join again. The owner undoes it with `cairn invite … --project`.
+
+## Chats [#chats]
+
+```mermaid
+flowchart TD
+  accTitle: What an agent may use in a chat
+  accDescr: If only the person can see the answer, the agent may use the chat, its project and team, and the person's own memories. In a group whose members are all known and all in the project, it may use the chat and its project. In any other group it may use only the chat.
+  Q{Who sees the answer?}
+  Q -->|only you| A[Chat, project, team, your own]
+  Q -->|a group| K{All known, and all in the project?}
+  K -->|yes| B[Chat and project]
+  K -->|no| C[This chat only]
+```
+
+- The program that runs the chat sends the list of participants with every request. No list, or an unknown person in it: “this chat only”.
+- A chat is linked to a project by a project owner who is in the chat. The link is tested again with every message.
+- Cairn stores a hash of the chat's ID, not the ID, as in 0.1.
+- When something is left out in a group, the agent isn't told, so it can't mention it.
+- **Needed first:** the Hermes add-on must send the participants. It doesn't today.

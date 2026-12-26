@@ -1,0 +1,136 @@
+---
+id: CM-20-DECISIONS
+title: "Open decisions"
+status: draft
+description: "What the owner must choose. Each has a recommendation. Until then the other pages show the recommended way as proposed."
+---
+
+# Open decisions
+
+```mermaid
+flowchart LR
+  accTitle: Which decisions come first
+  accDescr: Decisions 1, 2, 3, 4, 6, 11 and 12 are needed before the first building blocks. Decisions 7, 8 and 9 are needed before the move. Decisions 5, 10 and 13 can wait until their own pull request.
+  A[Before building: 1, 2, 3, 4, 6, 11, 12] --> B[Before the move: 7, 8, 9] --> C[Later: 5, 10, 13]
+```
+
+**Quick answer:** “All as recommended”, or the numbers you want to change.
+
+| | Question | Recommended |
+| --- | --- | --- |
+| [1](#d1) | Does a code always mean the same words? | Yes |
+| [2](#d2) | May Cairn decide a clash by itself? | No, it only asks |
+| [3](#d3) | What may the start of a session cost? | Up to 4,000 tokens |
+| [4](#d4) | When does a broken check hide a memory for everyone? | Only on the default branch |
+| [5](#d5) | May a memory be deleted? | Yes, only by you, in the app |
+| [6](#d6) | May an agent make a rule? | No, only your words |
+| [7](#d7) | Two people say different things. Who wins? | The later one |
+| [8](#d8) | Where do 0.2 memories live? | In new tables |
+| [9](#d9) | Which search model? | multilingual-e5-small, if it passes |
+| [10](#d10) | An installer for Windows? | Yes |
+| [11](#d11) | Are the pass marks right? | Yes, look again after the first tests |
+| [12](#d12) | Where is 0.2.0 built? | On `main`, switched off |
+| [13](#d13) | One team or several on a server? | Several |
+
+## 1. Does a code always mean the same words? [#d1]
+
+| Option | Effect |
+| --- | --- |
+| **Yes** (recommended) | A new answer gets a new code. The old code leads to it. An agent never has an old text under a new meaning |
+| No, the code stays | You remember one code for a topic. An agent can hold an old text and not know it |
+
+## 2. May Cairn decide a clash by itself? [#d2]
+
+| Option | Effect |
+| --- | --- |
+| **No, it only asks the agent** (recommended) | No fact is lost. Sometimes two answers are shown until an agent settles them |
+| Yes, when words are very similar | Fewer questions. In the 0.1.16 test this would have dropped 306 of 2,000 different facts |
+
+## 3. What may the start of a session cost? [#d3]
+
+You have 40 to 50 rules. They alone take about 2,000 tokens.
+
+| Option | Effect |
+| --- | --- |
+| **Up to 4,000 tokens in two parts** (recommended) | About 80 rules always arrive whole. Lessons come too when they take at most 1,500 tokens |
+| Up to 2,000 tokens | Cheaper. With 50 rules some wait or are missing, and lessons are not at the start |
+| No limit | Agents cut the text, and nobody sees which rules are gone |
+
+## 4. When does a broken check hide a memory for everyone? [#d4]
+
+| Option | Effect |
+| --- | --- |
+| **Only on the default branch, not older than the last time it held** (recommended) | A side branch or an old copy changes nothing for others |
+| At once, everywhere | Simple. One branch could hide what is true on another |
+| Never, only in the checkout | Safest. A search in the app would show old facts as current |
+
+## 5. May a memory be deleted? [#d5]
+
+Your rule today: Cairn never loses data, and “forget” only marks.
+
+| Option | Effect |
+| --- | --- |
+| **Yes: only you, only in the app, with the code typed again** (recommended) | You can remove a private fact or a password for real. The rule becomes: “Cairn never deletes a memory by itself” |
+| No, only forget | The rule stays as it is. A password stays in the database, unless its shape is known |
+| Only blank the words that you mark | The memory stays, without the secret. More work to build |
+
+## 6. May an agent make a rule? [#d6]
+
+Every rule costs tokens in every session.
+
+| Option | Effect |
+| --- | --- |
+| **No, only your own words make one** (recommended) | Rules stay few and yours. What an agent finds out becomes a lesson |
+| Yes, as in 0.1 | Good habits spread faster. The list of rules grows without you |
+
+An agent without hooks can't make rules then. You can, in the app or with `cairn save --rule`.
+
+## 7. Two people say different things. Who wins? [#d7]
+
+| Option | Effect |
+| --- | --- |
+| **The later one** (recommended) | Works without a meeting. The history shows both names |
+| The project's owner | Clear, but the owner must speak for a change to count |
+| Nobody, both are shown | Agents get two answers until the people agree |
+
+## 8. Where do 0.2 memories live? [#d8]
+
+| Option | Effect |
+| --- | --- |
+| **In new tables beside the old ones** (recommended) | The way back to 0.1 is simple. The database is larger during 0.2 |
+| In the old tables, with new columns | Less to copy. The way back is hard to prove |
+
+## 9. Which search model? [#d9]
+
+| Option | Effect |
+| --- | --- |
+| **multilingual-e5-small, 8-bit, if it passes [the test](./technical/languages.mdx#the-test)** (recommended) | Search by meaning in about 100 languages. The server image grows by about 45 MB. Speed isn't measured yet |
+| Keep today's model | Nothing changes. The docs promise English and Indonesian words only |
+
+## 10. An installer for Windows? [#d10]
+
+| Option | Effect |
+| --- | --- |
+| **Yes, a PowerShell script** (recommended) | One command, as on macOS and Linux |
+| No | Windows keeps the longer steps in the README |
+
+## 11. Are the pass marks right? [#d11]
+
+| Option | Effect |
+| --- | --- |
+| **Start with [these](./passmarks.mdx), look again after the four tests** (recommended) | The first four pull requests show if they are possible, before the big build |
+| Choose others | Say which number |
+
+## 12. Where is 0.2.0 built? [#d12]
+
+| Option | Effect |
+| --- | --- |
+| **On `main`, switched off until the release** (recommended) | Small pull requests, and 0.1 fixes can still be released. The new code is reached only with `CAIRN_V2=1` |
+| On a long branch | `main` stays clean. One very large merge at the end |
+
+## 13. One team or several on a server? [#d13]
+
+| Option | Effect |
+| --- | --- |
+| **Several** (recommended) | A freelancer can keep two clients apart. Slightly more to explain |
+| One, with everyone in it | Simpler. Every account reads every team rule |

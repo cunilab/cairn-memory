@@ -1,0 +1,64 @@
+---
+id: CM-20-LANG
+title: "Languages"
+status: draft
+description: "Today's search model is mainly English. How 0.2.0 chooses one for more languages, and what is promised until then."
+---
+
+# Languages
+
+```mermaid
+flowchart LR
+  accTitle: Choosing the search model
+  accDescr: Two candidate models and today's model run on the same test set. A candidate that passes in Indonesian and other English words, and loses nothing in English, is built into the server image. If none passes, the promise becomes English and Indonesian words plus exact names.
+  T[Same test set] --> A[Today's model]
+  T --> B[Two candidates]
+  A --> P{Better, and fast enough?}
+  B --> P
+  P -->|yes| N[New model in 0.2.0]
+  P -->|no| K[Keep today's model, promise less]
+```
+
+## Today and planned
+
+| Search by | 0.1.24 | 0.2.0 |
+| --- | --- | --- |
+| Exact names: files, commands, errors | Any language | Any language |
+| Words | English, and Indonesian word forms | The same. Other languages with spaces between words: words as written |
+| Meaning | all-MiniLM-L6-v2, trained mainly on English | The model that passes the test below |
+
+**Until the test has passed, Cairn promises English and Indonesian only.**
+
+## The candidates
+
+| | Today: all-MiniLM-L6-v2 | [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) | [paraphrase-multilingual-MiniLM-L12-v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) |
+| --- | --- | --- | --- |
+| Model file | 90 MB | 118 MB (8-bit), 470 MB (full) | 118 MB (8-bit), 470 MB (full) |
+| Tokenizer file | 0.7 MB | 17 MB | 9 MB |
+| Numbers in one vector | 384 | 384 | 384 |
+| Licence | Apache 2.0 | MIT | Apache 2.0 |
+| Special | — | Needs `query: ` or `passage: ` before the text | — |
+
+File sizes are from the model pages, December 2026. Speed, memory and quality in Cairn are **not measured yet**.
+
+Both have 384 numbers, so the column type stays the same. Proposed: start with `multilingual-e5-small`, 8-bit. [D9](../decisions.mdx#d9)
+
+## The test
+
+| Pass mark | Compared with today's model |
+| --- | --- |
+| Indonesian: the right memory is in the first 5 results | At least 8 of 10 questions |
+| Other English words | At least 8 of 10 questions |
+| English questions that work today (`bench` v1, v2, coding) | No floor goes down |
+| Questions with no right answer | Stay empty as often as today |
+| Slowest 5 of 100 hook recalls | Under 500 ms, the limit of today's bench |
+| `amd64` and `arm64` | The same first result |
+
+The limits for “close in meaning” are measured again for the chosen model. Limits of the old model mustn't be copied: each model spreads its scores differently.
+
+## Changing the model
+
+1. Vectors for 0.2 memories are stored with the name of their model.
+2. After a change, a job makes new vectors, 8 at a time. Search uses names and words for a memory until its vector is ready.
+3. Vectors of different models are never compared.
+4. The vectors in the 0.1 tables stay untouched, so the way back works.

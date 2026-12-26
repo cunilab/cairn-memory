@@ -1,0 +1,82 @@
+---
+id: CM-20-PASS
+title: "Pass marks"
+status: draft
+description: "The numbers that 0.2.0 must reach before it is released. Nothing here is a result yet, except the column for today."
+---
+
+# Pass marks
+
+```mermaid
+flowchart LR
+  accTitle: From today to the release
+  accDescr: Today a plain notes file delivers 22 of 22 needed facts and Cairn 0.1.24 delivers 15 with the same words and 9 with other words. Version 0.2.0 must match the notes file in a small project, and must be measured in a big one. If one pass mark is missed, there is no release.
+  A[Today: 15 of 22, notes file 22 of 22] --> B[Small project: 22 of 22] --> C[Big project: at least 18 of 22] --> D{All marks reached?}
+  D -->|yes| R[Release]
+  D -->|no| N[No release]
+```
+
+**Every mark must be reached.** A mark can only be changed by the owner, in a pull request that says why.
+
+## Does the right memory arrive?
+
+34 tasks, 22 of them need a fact. “Arrives” means: without a search.
+
+| Facts that arrive | Notes file | 0.1.24, words only | 0.2.0, small project | 0.2.0, among 500 others |
+| --- | --- | --- | --- | --- |
+| Same words | 22 | 15 | **22** | **18** |
+| Other English words | 22 | 9 | **22** | **15** |
+| Indonesian | 22 | 10 | **22** | **15** |
+
+The first two columns were measured for pull request [#64](https://github.com/cunilab/cairn-memory/pull/64), without the search model. 0.1.24 with the model isn't measured on these tasks. The first pull request of the [plan](./plan.mdx) does that.
+
+## Does a wrong one stay away?
+
+| Mark | Today | 0.2.0 |
+| --- | --- | --- |
+| Wrong memories shown, whose check broke | 0.1.24 has no checks. It showed 3 of 4 wrong ones, a notes file 4 of 4 | **0** |
+| Wrong memories shown, after someone said so once | Not measured | **0** |
+| True on `main`, hidden there by a side branch | Not measured | **0** |
+| A change by `git pull` or an editor, noticed at the next showing | Not measured | **All** |
+
+## Do the rules fit?
+
+| Mark | 0.2.0 |
+| --- | --- |
+| 50 rules of 160 characters | **All 50 whole**, before the agent begins, in Claude Code and Codex |
+| 120 rules | None cut. The line with the count is right |
+| One part of the opening | At most 8,000 bytes, in all cases |
+| After a compaction | The same rules again |
+
+## Are clashes found?
+
+At least 200 labelled pairs, in English and Indonesian, and the 2,000 different facts of the 0.1.16 test.
+
+| Mark | 0.2.0 |
+| --- | --- |
+| Real clashes among the three that Cairn asks about | At least **90 of 100** |
+| Saves without a clash that get a question | At most **15 of 100** |
+| Memories merged, hidden or replaced without an answer | **0** |
+| Right answers by a real agent, asked in the save reply | At least **90 of 100** |
+
+## Is it safe?
+
+| Mark | 0.2.0 |
+| --- | --- |
+| Memories shown to someone without access, over all spaces, roles and moments | **0** |
+| The move from 0.1: memories copied or listed as not copied | **All**, by number and by text |
+| The way back: 0.1 memories not changed in 0.2 | **The same, byte for byte** |
+| The way back: memories saved in 0.2 | **All** there |
+| An update that is stopped at any step | The old version runs again, with all data |
+| A nightly backup | Restores in the test, 7 nights in a row |
+
+## Is it fast and easy?
+
+| Mark | 0.2.0 |
+| --- | --- |
+| Slowest 5 of 100 hook runs | Under 500 ms, the limit of today's bench |
+| Slowest 5 of 100 recalls on the server | Under 100 ms, the limit of today's bench |
+| New computer to first memory | 3 commands, on macOS, Linux and Windows |
+| Tokens after the start, in one session, without searches | At most 1,500 |
+
+The targets are proposals. They are high enough to be useful and may turn out wrong: see [decision 11](./decisions.mdx#d11).
