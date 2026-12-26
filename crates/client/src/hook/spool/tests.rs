@@ -30,6 +30,19 @@ fn capture(id: &str) -> Record {
 }
 
 #[test]
+fn a_queued_capture_can_be_published_from_the_journal() {
+    let journal = test_journal();
+    journal.append(&capture("queued")).unwrap();
+    journal
+        .try_publish(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+    let state = journal.checkpoint().unwrap();
+    assert_eq!(state.pending.len(), 1);
+    assert_eq!(state.pending[0].admission, "queued");
+    fs::remove_dir_all(journal.dir.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn an_open_writer_pin_prevents_idle_retirement_and_final_tail_is_rescanned() {
     let journal = test_journal();
     journal.append(&capture("settled")).unwrap();
