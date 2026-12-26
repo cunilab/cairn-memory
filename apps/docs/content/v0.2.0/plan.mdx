@@ -1,0 +1,114 @@
+---
+id: CM-20-PLAN
+title: "Build plan"
+status: draft
+description: "The order of building 0.2.0: small tests first, then 33 small pull requests. Each one names its page and its pass mark."
+---
+
+# Build plan
+
+```mermaid
+flowchart TD
+  accTitle: The order of building
+  accDescr: Four small tests on data come first. Their numbers can still change the design. Then the core: tables, saving, checks, recall and work. The move from 0.1, running a server, and teams build on the core and can go on side by side. Chats come after teams. The release test is last.
+  T[A. Four tests on data, 1 to 4] --> G{Are the numbers good?}
+  G -->|no| D[Change the design and these pages] --> T
+  G -->|yes| C[B. The core, 5 to 16]
+  C --> M[C. The move and the way back, 17 to 19]
+  C --> R[D. Run a server, 20 to 27]
+  R --> P[E. People and the app, 28 to 34]
+  P --> H[F. Chats, 35 and 36]
+  M --> X[G. Release test, 37]
+  H --> X
+```
+
+## Rules for every pull request
+
+1. **A pull request that changes behaviour updates its docs page in the same pull request.** It also changes its status here.
+2. It says before, after, and how it was tested. Its pass mark runs in CI where that is possible.
+3. It stays small: one row, one topic, readable in about 20 minutes. If it grows, split the row first.
+4. New code can't be reached until the release, unless `CAIRN_V2=1` is set. So 0.1 fixes can go out at any time. [Decision 12](./decisions.mdx#d12)
+5. If the code can't do what the page says, stop and change the page first. Ask the owner if a decision changes.
+
+D1 to D13 under “Needs” are [decisions](./decisions.mdx) of the owner. All are made. Two carry a condition: D9 needs a passed test 4, and D11 a second look at the pass marks after tests 1 to 4. An agent that starts a row reads three pages: the row's page, the [pass marks](./passmarks.mdx) and [Development](./technical/contributing.md).
+
+## A. Tests on data
+
+The riskiest parts first. No product code, only scripts in `bench/` and pure functions in `crates/core`.
+
+| | Builds | Must match | Needs | Pass mark | Status |
+| --- | --- | --- | --- | --- | --- |
+| 1 | The 34 tasks in `bench/`, in 3 wordings. Score 0.1.24 with its model, and a notes file | [Pass marks](./passmarks.mdx) | [D11](./decisions.mdx#d11), [D12](./decisions.mdx#d12) | The numbers of #64 come out again without the model | Not started |
+| 2 | **Fitting the rules**: fill the opening with 10, 50, 83 and 120 rules. Show it to real Claude Code and Codex | [Recall](./technical/recall.mdx#the-opening) | [D3](./decisions.mdx#d3) | All 50 whole in both agents, before the first step | Not started |
+| 3 | **Finding clashes**: 200 labelled pairs, the points, the 2,000 different facts | [Saving and clashes](./technical/saving.mdx#how-it-picks) | — | 90 of 100 found, at most 15 of 100 asked without need | Not started |
+| 4 | **Search model**: two candidates against today's | [Languages](./technical/languages.mdx#the-test) | 1 | The table on that page | Not started |
+
+## B. The core
+
+| | Builds | Must match | Needs | Pass mark | Status |
+| --- | --- | --- | --- | --- | --- |
+| 5 | One settings folder on Windows, also in Git Bash | [Operations](./technical/operations.mdx#where-the-settings-are) | — | Set up in PowerShell, `cairn doctor` is fine in Git Bash | Not started |
+| 6 | New tables, `spaces`, and access inside each query | [Data model](./technical/data-model.mdx), [Spaces](./technical/spaces.mdx) | 1 to 4, [D8](./decisions.mdx#d8), [D13](./decisions.mdx#d13) | 0 memories shown without access, all roles and spaces | Not started |
+| 7 | Save, get and the five states. `cairn save`, `get`, `settle` | [Memory model](./technical/memory-model.mdx), [Save and find](./save.mdx) | 6, [D1](./decisions.mdx#d1), [D6](./decisions.mdx#d6) | Each line of “Who may change a state” has a test | Not started |
+| 8 | `said`: a person's exact words, with waiting messages sent first | [A person said it](./technical/memory-model.mdx#said) | 7 | Invented words are refused. A true quote right after the message is found, also when the outbox is full. Each case of the table has a test | Not started |
+| 9 | Clashes: ask, answer, open pairs | [Saving](./technical/saving.mdx), [When a fact changes](./changes.mdx) | 3, 8, [D2](./decisions.mdx#d2), [D7](./decisions.mdx#d7) | 0 hidden without an answer. 90 of 100 right answers by an agent | Not started |
+| 10 | Checks in the checkout. Adding one to an old memory | [Checks](./technical/checks.mdx) | 7 | 0 shown with a broken check. `git pull` is noticed | Not started |
+| 11 | Branches: breaks for everyone, new answers on a side branch | [Checks](./technical/checks.mdx#when-it-counts-for-everyone) | 9, 10, [D4](./decisions.mdx#d4) | 0 true memories hidden on `main` | Not started |
+| 12 | Recall: the opening | [What your agent gets](./sees.mdx), [Recall](./technical/recall.mdx#the-opening) | 2, 10 | The marks for rules | Not started |
+| 13 | Recall: the four moments, `stop`, limits for a session | [Recall](./technical/recall.mdx#the-moments) | 12 | 18, 15 and 15 of 22 among 500 others, with 14 | Not started |
+| 14 | The chosen search model in the server | [Languages](./technical/languages.mdx) | 4, 6, [D9](./decisions.mdx#d9) | The same numbers as in test 4 | Not started |
+| 15 | `memory_search`, `as_of`, topics, `cairn why` | [Interfaces](./technical/interfaces.mdx), [Recall](./technical/recall.mdx#why) | 13 | Each reason in the table has a test | Not started |
+| 16 | Work, `cairn work` | [Continue anywhere](./work.mdx), [Work](./technical/memory-model.mdx#work) | 6 | Goal and next step arrive on a second computer. CI sessions change nothing | Not started |
+
+## C. The move and the way back
+
+| | Builds | Must match | Needs | Pass mark | Status |
+| --- | --- | --- | --- | --- | --- |
+| 17 | Copy from 0.1, with pairs | [Move from 0.1](./from01.mdx), [The move](./technical/data-model.mdx#move) | 9, 16 | All copied or listed, by number and text | Not started |
+| 18 | 0.1 tools and routes on 0.2 memories | [Programs from 0.1](./technical/interfaces.mdx#programs-from-01) | 13, 17 | The smoke tests of 0.1.24 pass with a 0.1.24 client | Not started |
+| 19 | The way back | [The way back](./technical/data-model.mdx#the-way-back) | 17 | Unchanged memories are the same byte for byte. All new ones are there | Not started |
+
+## D. Run a server
+
+| | Builds | Must match | Needs | Pass mark | Status |
+| --- | --- | --- | --- | --- | --- |
+| 20 | `install.sh`, `install.ps1` | [Quickstart](./start.mdx), [Install](./technical/operations.mdx#install) | 5, [D10](./decisions.mdx#d10) | A wrong checksum installs nothing. Works on 3 systems | Not started |
+| 21 | `cairn up` on one computer | [Quickstart](./start.mdx), [Operations](./technical/operations.mdx#cairn-up) | 7 | A clean computer in 3 commands. Stopped at each step, it goes on | Not started |
+| 22 | `cairn join`, and its page in the app | [Computers and teammates](./team.mdx), [Operations](./technical/operations.mdx#cairn-join) | 21 | A code is refused after 10 minutes or 5 wrong tries | Not started |
+| 23 | Nightly backup, its test, second place | [Update and back up](./backup.mdx), [Backups](./technical/operations.mdx#backups) | 21 | A damaged backup is noticed | Not started |
+| 24 | `cairn up --update`, and back if it fails | [Update and back up](./backup.mdx), [Operations](./technical/operations.mdx#update-and-back) | 23 | Stopped at any step, the old version runs with all data | Not started |
+| 25 | `--domain`, HTTPS, `--restore`, slower sign-in | [A server for your team](./server.mdx), [Security](./technical/security.mdx) | 23 | No account can be made from outside. A stranger can't lock you out | Not started |
+| 26 | Repairs by `cairn doctor` and the server | [Something's wrong](./fix.mdx), [Repairs](./technical/operations.mdx#repairs) | 21 | Each fault in the list is repaired, and taken back when the test fails | Not started |
+| 27 | `cairn uninstall` | [Your agents](./agents.mdx), [Operations](./technical/operations.mdx#taking-it-away) | 21 | The settings of all agents are as before | Not started |
+
+## E. People and the app
+
+| | Builds | Must match | Needs | Pass mark | Status |
+| --- | --- | --- | --- | --- | --- |
+| 28 | Invitations | [Computers and teammates](./team.mdx), [Keys](./technical/security.mdx#keys) | 25 | A link works once, for one day | Not started |
+| 29 | Close, remove, reset | [Computers and teammates](./team.mdx), [Leaving](./technical/spaces.mdx#leaving) | 28 | Access ends with the next request. The project file doesn't let them back in | Not started |
+| 30 | Teams, team rules, sharing, the library | [Who can read what](./who.mdx), [Teams](./technical/spaces.mdx#teams) | 12, 28 | The access test of row 6, with teams | Not started |
+| 31 | App: Changes, Memories, Projects | [The app](./technical/interfaces.mdx#the-app) | 9, 16 | Works by keyboard, on a phone, light and dark | Not started |
+| 32 | App: You, People, Server | [The app](./technical/interfaces.mdx#the-app) | 23, 29 | The same. A member sees no administrator page | Not started |
+| 33 | Erase. Adds this exception to the old rule in `AGENTS.md` and the code | [What leaves your computer](./privacy.mdx), [Erase](./technical/security.mdx#erase) | 31, [D5](./decisions.mdx#d5) | The words are in no table. A device key is refused | Not started |
+| 34 | Search old text for new shapes of secrets | [What leaves your computer](./privacy.mdx), [Secrets](./technical/security.mdx#secrets) | 17 | Planted secrets are gone from all tables. The owner is told once | Not started |
+
+## F. Chats
+
+| | Builds | Must match | Needs | Pass mark | Status |
+| --- | --- | --- | --- | --- | --- |
+| 35 | The Hermes add-on sends who is in the chat | [Chats and groups](./chats.mdx), [Chats](./technical/spaces.mdx#chats) | 18 | The list is right after someone joins or leaves | Not started |
+| 36 | Chat spaces, link to a project | [Chats and groups](./chats.mdx), [Chats](./technical/spaces.mdx#chats) | 30, 35 | 0 private memories in a group, in all cases of the table | Not started |
+
+## G. Release
+
+| | Builds | Must match | Needs | Pass mark | Status |
+| --- | --- | --- | --- | --- | --- |
+| 37 | All pass marks in one run, `CAIRN_V2` on by default, results on the [benchmarks page](./technical/benchmarks.mdx), “planned” marks removed | [Pass marks](./passmarks.mdx), [What Cairn can't do](./limits.mdx) | All | Every mark is reached | Not started |
+
+## Pages without their own row
+
+| Page | Why |
+| --- | --- |
+| [Overview](./overview.mdx), [How it works](./how.mdx), [Words](./words.mdx) | They explain rows 7 to 13. Each of those rows keeps them right |
+| [Commands](./commands.mdx), [Tools](./tools.mdx), [Settings](./options.mdx) | Every row that adds a command, tool or setting changes them |

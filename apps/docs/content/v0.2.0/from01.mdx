@@ -7,35 +7,47 @@ description: "Your 0.1 memories are copied, not changed. The old ones stay besid
 
 # Move from 0.1
 
-| In 0.1 | In 0.2.0 |
-| --- | --- |
-| Rules and preferences | Rules |
-| Decisions, gotchas, procedures, facts, notes | Lessons, with the extra fields written into the text |
-| Marked stale, or voted wrong | Disputed. Hidden until an agent checks it |
-| Held notes | Waiting. The next agent that needs one settles it |
-| Forgotten | Retired |
-| Handoffs from the last 30 days | Open work |
-| Automatic notes that were never shown | Stay in the old table |
-| Votes and usage counts | Not copied |
-
-## What feels different
-
 <figure className="scene not-prose"><div className="duo"><div className="chat"><h3>0.1.23, real output</h3><div className="bub cairn"><b>Cairn prompt</b>cargo test hangs when Postgres is… (id mem_euiyqsc25vwipxsv4ynec7lnga): Start the database first with… [0d]</div></div><div className="chat"><h3>0.2.0, planned</h3><div className="bub cairn"><b>c4rg</b>Start the database with docker compose up -d db before cargo test. Without it the tests hang.</div></div></div><figcaption>The whole answer comes the first time, so the agent doesn’t need a second step to read it.</figcaption></figure>
 
 ## One command
 
-Run it on the server. It backs up, updates and copies your memories by itself.
+Run it on the server. It backs up, updates, copies your memories and compares the numbers.
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 $ cairn up --update
 ```
 
-Computers on 0.1 keep working with a 0.2 server, so update each one when it suits you.
+Computers on 0.1.24 keep working with a 0.2 server. Agents there can save lessons, but no rules.
 
-## Old memories that clash
+## What becomes what
 
-You don’t have to go through them. When an agent needs one of them, it settles the clash then. What you said yourself stays as it is, until you say something else in a conversation.
+| In 0.1 | In 0.2.0 |
+| --- | --- |
+| Rules, preferences and pinned memories | Rules |
+| Decisions, gotchas, procedures, facts, notes | Lessons |
+| Marked stale, or voted wrong | Disputed: hidden until an agent confirms it |
+| Held notes | Waiting |
+| Replaced, forgotten | Replaced, retired |
+| Handoffs from the last 30 days | Open work |
+| Automatic notes that nobody ever saw | Stay in the old table |
+| Votes and usage counts | Not copied |
 
-## The way back
+A long summary moves to “more”, and the title becomes the answer. No word is lost.
 
-Stop 0.2, start the last 0.1 server, and it finds its own memories as it left them. What you saved in 0.2 comes back through an export. This return trip must pass a test before 0.2.0 is released.
+## Old memories that disagree
+
+You don’t have to go through them. When an agent meets two that may disagree, it gets both and settles them. Of two rules you made yourself, the later one counts.
+
+## Old memories have no check
+
+So after the move, no file proves or hides them. When an agent opens a file that one of them names, Cairn asks it to add a check. A memory that names no file stays without one.
+
+## The way back [#back]
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn up --back-to-0.1
+```
+
+It starts the last 0.1 server, which finds its own memories. What you saved or corrected in 0.2 is added to them, with its dates. This return must pass a test before 0.2.0 is released.
+
+The design: [the move, step by step](./technical/data-model.mdx#move).

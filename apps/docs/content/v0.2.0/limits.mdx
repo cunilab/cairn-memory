@@ -7,13 +7,17 @@ description: "Know these before you rely on it."
 
 # What Cairn can’t do
 
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>With a check</h3><div className="bub cairn"><b>w8kd</b>Staging runs on port 4100.</div><div className="bub cmd"><em>deploy/staging.yml says 4100</em></div><p className="small quiet">Hidden as soon as the file says something else.</p></div><div className="chat"><h3>Without a check</h3><div className="bub cairn"><b>m3ta</b>The client wants invoices in Dutch.</div><div className="bub cmd"><i>nothing to compare with</i></div><p className="small quiet">Shown until someone says it is wrong.</p></div></div><figcaption>A memory without a check is only as right as whoever saved it.</figcaption></figure>
+
 | Limit | What that means |
 | --- | --- |
-| It can’t spot a well-written lie | A memory without a check is only as right as the person or agent who saved it. Agents add a check where a file can prove it. |
 | In a small project, a wrong memory is shown too | Everything comes at the start, as with a notes file. Say what is right, and the wrong one is replaced. |
+| It can miss a clash | It asks about pairs that look related. Two that share no word, name, file or meaning are not found. |
+| It can’t know what you meant | Cairn proves that you typed the words an agent quotes, not that you meant this memory. The quote stands beside it, and you can undo it. |
 | It can’t make an agent obey | A memory is information. For something that must never happen, use a real guard, such as a protected branch. |
 | A warning can come one step late | By default it arrives right after a command ran. If the damage would be real, tell your agent “stop this command next time”. |
-| It can’t take back what was read | Erase cleans the server, not an agent’s open session or your backups. |
+| It can’t change what was read | After `git pull` in the middle of a session, the agent still has the old text until it opens the file. Erase doesn’t reach it either. |
+| It can’t see if a memory helped | It counts mistakes that weren’t repeated, and searches for something it could have told. Nothing more. |
 | Secrets can slip through | Blanking knows common shapes only. Keep secrets out of your messages. |
-| An agent without hooks has to search | It gets the opening, but none of the later moments. |
-| Chinese, Japanese and Thai have no word search | Search by meaning and exact names still works there. |
+| An agent without hooks has to search | None of the later moments reach it. |
+| Languages | Your own words work in English and Indonesian until a new model passes its test. Chinese, Japanese and Thai have no word search. |

@@ -7,22 +7,27 @@ description: "Backups run by themselves every night. An update is one command on
 
 # Update and back up
 
-<ol className="line not-prose"><li><b>Back up</b><span>the database, first</span></li><li><b>Update</b><span>the server and the app</span></li><li><b>Check</b><span>that it works, or go back</span></li></ol>
+<ol className="line not-prose"><li><b>Back up</b><span>the database, and test the backup</span></li><li><b>Update</b><span>the server and the app</span></li><li><b>Check</b><span>that it works, or go back</span></li></ol>
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 $ cairn up --update
 Backup made and tested
 Server and app: 0.2.0 to 0.2.1
 Works: saved a memory, found it again
-If the new version doesn’t start, Cairn puts
-the old one and its data back.
 ```
 
-Your computers keep working with the newer server for all of 0.2. Run `cairn update` on one when it suits you.
+If the new version doesn’t start, Cairn starts the old one again. Your computers keep working with a newer server for all of 0.2. Run `cairn update` on one when it suits you.
 
-## By hand, in 0.1.23
+| Backup | In 0.2.0 |
+| --- | --- |
+| When | Every night, and before each update |
+| Tested | Each one is restored into an empty second database and counted |
+| Kept | The last 7 nights, on the server, and in your second place if you named one |
+| If it fails | Cairn tries again three times, then tells the administrator |
 
-Today you do this yourself: back up first, then the server, then each computer. These work now, in the folder with your `compose.yaml`. If you use the setup from 0.1.23, the names are the same.
+## By hand, today
+
+Back up first, then the server, then each computer. Run these in the folder with your `compose.yaml`.
 
 ```console title="Works today"
 $ umask 077
@@ -33,9 +38,10 @@ $ cairn update && cairn doctor
 
 The backup holds everyone’s memories. Keep it as private as the server.
 
-## Try a restore, in 0.1.23
+<details>
+<summary>Try a restore by hand</summary>
 
-In 0.2.0, Cairn does this after each backup. Today you do it by hand. It puts the backup in a second, empty database beside the real one.
+It puts the backup in a second, empty database beside the real one.
 
 ```console title="Works today"
 $ docker compose exec -T db createdb -U cairn drill
@@ -44,6 +50,6 @@ $ docker compose exec -T db psql -U cairn -d drill -c "select count(*) from cair
 $ docker compose exec -T db dropdb -U cairn drill
 ```
 
-## Going back
+</details>
 
-An update can change the database, and no command changes it back later. To return to an older release, restore the backup from before the update.
+The design: [operations](./technical/operations.mdx). From 0.2 back to 0.1: [the way back](./from01.mdx#back).

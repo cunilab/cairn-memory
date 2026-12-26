@@ -7,26 +7,39 @@ description: "Your agent calls these by itself, through MCP. You need this page 
 
 # Tools for agents
 
+```mermaid
+flowchart LR
+  accTitle: The five tools
+  accDescr: memory_save keeps an answer. If it may clash with an older one, memory_settle says which one counts. memory_search and memory_get read. work_update keeps the goal and the next step.
+  SA[memory_save] -->|may clash| SE[memory_settle]
+  FI[memory_search] -->|one in full| GE[memory_get]
+  WO[work_update]
+```
+
 | Tool | Job | What it takes |
 | --- | --- | --- |
-| `memory_save` | Saves one thing a new agent would get wrong | `answer` (needed, 240 characters), `more`, `instead_of`, `replaces`, `proof`, `check`, `rule`, `space`, `until` |
-| `memory_settle` | Settles a clash while the agent works, or says that a memory helped or was wrong | `code`, `choice`, `other`, `when` |
-| `memory_search` | Finds whole memories | `query`, `about`, `as_of` (a date) |
+| `memory_save` | Saves one thing a new agent would get wrong | `answer`, `topic`, `more`, `rule`, `said`, `instead_of`, `stop`, `check`, `proof`, `replaces`, `space`, `until` |
+| `memory_settle` | Says which of two counts, or that one is right or wrong | `code`, `choice`, `other`, `said`, `check` |
+| `memory_search` | Finds whole memories | `query`, `topic`, `rules_only`, `as_of`, `projects`, `limit` |
 | `memory_get` | Reads one with its proof and history | `code` |
-| `work_update` | Keeps the goal and the next step | `goal`, `done`, `next`, `open`, `state` |
+| `work_update` | Keeps the goal and the next step | `goal`, `next`, `done`, `open`, `dead_end`, `state`, `shared`, `code` |
 
 ## Example
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 memory_save
 {
-  "answer": "Run make db-up before npm test. Without the
-             database the tests hang for ten minutes.",
-  "instead_of": "npm test",
-  "proof": ["command: npm test"]
+  "answer": "Run make db-up before npm test.
+    Without the database the tests hang
+    for ten minutes.",
+  "topic": "Testing",
+  "instead_of": ["npm test"],
+  "proof": ["npm test: no answer for 10 minutes"]
 }
 reply
 Saved as p2xd.
 ```
 
 The skill tools from 0.1 stay as they are. Programs that use the 0.1 tools keep working during 0.2.
+
+Exact types, limits, replies and errors: [interfaces](./technical/interfaces.mdx).

@@ -3,7 +3,9 @@
   "describes": {
     "version": "0.1.24",
     "paths": [
-      "technical/",
+      "technical/hooks/",
+      "technical/http-api",
+      "technical/benchmarks",
       "users/",
       "glossary"
     ]
@@ -11,28 +13,33 @@
   "pictures": true,
   "nav": [
     {
-      "text": "Quickstart",
-      "path": "start"
+      "text": "Overview",
+      "path": "overview"
     },
     {
-      "text": "Fix a problem",
-      "path": "fix"
+      "text": "Decisions",
+      "path": "decisions"
     },
     {
-      "text": "Commands",
-      "path": "commands"
+      "text": "Build plan",
+      "path": "plan"
     }
   ],
   "home": {
     "actions": [
       {
-        "text": "Quickstart",
-        "path": "start"
+        "text": "See the whole plan",
+        "path": "overview"
       },
       {
-        "text": "See how it works",
-        "path": "how"
+        "text": "Quickstart",
+        "path": "start"
       }
     ]
-  }
+  },
+  "stays": [
+    "technical/contributing",
+    "technical/rust-idioms",
+    "technical/release-process"
+  ]
 }

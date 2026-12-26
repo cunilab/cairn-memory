@@ -14,6 +14,8 @@ type Settings = {
   draft?: boolean;
   /** Pages of a draft that still describe an earlier version, by the start of their path. */
   describes?: { version: string; paths: string[] };
+  /** Pages of a draft that are true today and stay so, by the start of their path. */
+  stays?: string[];
 };
 
 export type Version = Settings & { version: string; folder: string };

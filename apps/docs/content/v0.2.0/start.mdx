@@ -2,13 +2,13 @@
 id: CM-DRAFT-START
 title: "Quickstart"
 status: draft
-description: "Three commands on macOS or Linux. You need Docker, running. For Windows, see your agents."
+description: "Three commands. You need Docker, running."
 ---
 
 # Quickstart
 
 <Callout>
-Two looks, everywhere in these docs. A **dashed** block is planned and doesn’t work yet. A plain block works today, and has a Copy button.
+A **dashed** block is planned and doesn’t work yet. A plain block works today, and has a Copy button.
 </Callout>
 
 <Pair>
@@ -17,9 +17,9 @@ Two looks, everywhere in these docs. A **dashed** block is planned and doesn’t
 
 ## 1. Install the command
 
-The installer downloads one file, checks it against the release’s checksum, and puts it in `~/.local/bin`. It never uses sudo.
+It downloads one file, checks it against the release’s checksum, and puts it in `~/.local/bin`. It never uses sudo.
 
-It is short, so you can read it first. There is no build for Intel Macs.
+There is no build for Intel Macs. For Windows, see [your agents](./agents.mdx#windows).
 
 </div>
 
@@ -39,14 +39,9 @@ Installed cairn 0.2.0 in ~/.local/bin
 
 ## 2. Start it
 
-It asks for your email and does the rest:
+It asks for your email and does the rest. Only this computer can reach the server. Your password is made for you and saved in a private file.
 
-- starts the server, only for this computer
-- makes you the administrator, with a strong password saved in a private file
-- connects every agent it finds here
-- saves a memory, finds it again, and takes it away
-
-If a step fails, it stops there and says why.
+If a step fails, it stops there and says why. Run it again to go on.
 
 </div>
 
@@ -54,7 +49,8 @@ If a step fails, it stops there and says why.
 $ cairn up
 Your email [sam@example.com]:
 1. Server: running at http://localhost:3111
-2. Account: sam@example.com is the administrator
+2. Account: sam@example.com is the
+   administrator
 3. Agents:
    Claude Code connected
    Codex connected. Type /hooks in Codex once
@@ -72,7 +68,7 @@ Cairn works.
 
 ## 3. Turn it on in a project
 
-This writes one small file, `.cairn/project.json`. Commit it if your team uses Cairn too. It holds the project’s name and ID, and no secret.
+This writes one small file, `.cairn/project.json`, with the project’s name and ID and no secret. Commit it if your team uses Cairn too.
 
 Then close your agent and open it again, so it loads Cairn.
 

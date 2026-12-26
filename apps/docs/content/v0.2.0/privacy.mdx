@@ -7,7 +7,9 @@ description: "Everything goes to your own Cairn server and nowhere else. No outs
 
 # What leaves your computer
 
-<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Stays on this computer</h3><div className="bub">The files you open</div><div className="bub">What your agent answers, except lines that start with Next, Open or Dead end</div><div className="bub">Commands that only read, such as <code>ls</code></div></div><div className="chat"><h3>Goes to your server</h3><div className="bub">Your messages, up to 8 KB each</div><div className="bub">The start of the new text in an edit, up to 1 KB, and the file’s name</div><div className="bub">Commands that change something, and errors</div></div><div className="chat"><h3>Is blanked first</h3><div className="bub cmd">password=<i>[REDACTED]</i></div><div className="bub cmd">Bearer <i>[REDACTED]</i></div><div className="bub">Keys from GitHub, AWS, Slack, Stripe, Google, npm, GitLab, Anthropic and OpenAI</div></div></div><figcaption>Blanking happens on your computer, and again on the server. It knows common shapes of secrets, not every one. If Cairn finds one later, it removes it and tells you once, because only you can change that secret.</figcaption></figure>
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Stays on this computer</h3><div className="bub">The files you open</div><div className="bub">What your agent answers, except lines that start with Next, Open or Dead end</div><div className="bub">Commands that only read, such as <code>ls</code></div></div><div className="chat"><h3>Goes to your server</h3><div className="bub">Your messages, up to 8 KB each</div><div className="bub">The start of the new text in an edit, up to 1 KB, and the file’s name</div><div className="bub">Commands that change something, and errors</div><div className="bub">If a check held, and in which commit</div></div><div className="chat"><h3>Is blanked first</h3><div className="bub cmd">password=<i>[REDACTED]</i></div><div className="bub cmd">Bearer <i>[REDACTED]</i></div><div className="bub">Keys from GitHub, AWS, Slack, Stripe, Google, npm, GitLab, Anthropic and OpenAI</div></div></div><figcaption>Blanking happens on your computer, and again on the server. It knows shapes of secrets, not every secret.</figcaption></figure>
+
+**When an update learns a new shape**, Cairn looks once through everything it has stored, blanks what it finds and tells you once. It can’t find a password that looks like a normal word, and it can’t change old backups.
 
 ## How long it is kept
 
@@ -20,11 +22,17 @@ description: "Everything goes to your own Cairn server and nowhere else. No outs
 
 ## Forget or erase
 
-Tell your agent “forget this” or “erase this”. These commands do the same.
-
-<div className="duo not-prose"><div className="scene" style={{marginTop: '14px'}}><h3 style={{marginTop: '0'}}>Forget</h3><p>Hides it from agents. The words stay in the database, and you can undo it.</p><Term title="Planned for 0.2.0. Doesn’t work yet">{"$ cairn settle k7fq forget"}</Term></div><div className="scene" style={{marginTop: '14px'}}><h3 style={{marginTop: '0'}}>Erase</h3><p>Deletes the words, the history, the proof, and the message it came from. There is no undo.</p><Term title="Planned for 0.2.0. Doesn’t work yet">{"$ cairn settle k7fq erase"}</Term></div></div>
+| | Forget | Erase |
+| --- | --- | --- |
+| How | Tell your agent, or `cairn settle k7fq forget` | Only you, in the app, and only what you or your agents saved. An agent can’t |
+| The words | Hidden from agents, still stored | Deleted, with the proof and the message they came from |
+| Undo | Yes | No |
 
 Erase can’t reach old backups, or what an agent has already read.
+
+<Callout>
+**Cairn never deletes a memory by itself.** In 0.1 nobody can delete one. In 0.2.0 erase is the one exception. See [decision 5](./decisions.mdx#d5).
+</Callout>
 
 ## Keep a folder out
 
