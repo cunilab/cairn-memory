@@ -1,0 +1,38 @@
+{
+  "draft": true,
+  "describes": {
+    "version": "0.1.24",
+    "paths": [
+      "technical/",
+      "users/",
+      "glossary"
+    ]
+  },
+  "pictures": true,
+  "nav": [
+    {
+      "text": "Quickstart",
+      "path": "start"
+    },
+    {
+      "text": "Fix a problem",
+      "path": "fix"
+    },
+    {
+      "text": "Commands",
+      "path": "commands"
+    }
+  ],
+  "home": {
+    "actions": [
+      {
+        "text": "Quickstart",
+        "path": "start"
+      },
+      {
+        "text": "See how it works",
+        "path": "how"
+      }
+    ]
+  }
+}

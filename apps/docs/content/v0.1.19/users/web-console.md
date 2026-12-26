@@ -1,0 +1,80 @@
+---
+id: CM-DOC-USERS-WEB-CONSOLE
+title: "Web console"
+status: accepted
+description: "Find memories, skills, sessions, jobs, device settings and administrator Fixes."
+---
+
+# Web console
+
+Browser interface for inspecting memories, managing projects and devices, reviewing audit logs, and applying fixes.
+
+The [glossary](../glossary.md#web-console) defines the records and tools you see in the console.
+
+## Navigate the console
+
+| Section | Purpose |
+| --- | --- |
+| **Overview** | What needs attention, memory health, and recent usage. |
+| **Memories** | Exact phrase search by default, with a Related mode. Tabs sit above search. All and Pinned tabs, row pins, and one "where" label. |
+| **Projects** | Project rows, then a project overview, memories, sessions, and settings. **Connect a repository** is a header button. |
+| **Skills** | Library, Suggestions, and Archived. **New skill** is a header button. This Library is shared skills, not global memories. |
+| **Activity** | System events, account audit, and background jobs. System events use the same pager as the other lists. |
+| **Relationships** | Desktop graph and a relationship list. Phones use the list. |
+| **Fixes** | Admin queue grouped by who can act next. Open from Overview or the admin section. History uses the same pager. |
+| **Settings** | Your account (devices, profile, data) and administration (accounts, agent instructions). |
+
+Search matches the exact phrase in one field and highlights it. Pinned shows personal and project quotas (3 and 4). Every list uses the same numbered pager, with 25, 50, or 100 rows. Phones show `2 / 5`. Row links share one look. The list does not append with Load more.
+
+The memories "where" label is the project name, Global, Personal, or `Personal · only in <project>`. The status filter lists Active, Stale (label), Superseded, and Held. An administrator also sees Forgotten. The default Memories list and its search box leave out a [held](../glossary.md#held) note. Choosing Held shows those notes. The memory sheet shows usage as "seen in search". Audit Subject shows a visible memory’s title and links project ids. A held note stays out of Relationships and the overview counts. The session page still lists it, and that row shows a Held badge.
+
+*Session save counts track new records created during a session window. The summary reads `N sessions, M with a handoff, K with saves`. A session is "open" or "not processed". A project Overview shows the 5 newest sessions. The session page has a header, URL tabs, and an empty state. Project owners edit the project session instruction on the project page. That instruction is the full copy the hook delivers. The marked block in an agent file is only the pointer line.*
+
+A memory sheet with no detail says "No detail". The summary stays short. Extra context goes in detail. Administrators add or edit that text from **Rewrite memory** (up to 8,000 characters). Saving a rewrite, including a detail-only edit, stores a new version. An empty detail clears it on that version. The previous version keeps the detail it had. **Forget memory** asks `Forget '<title>'? Agents and search will no longer see it. Cairn keeps the record as history.` The title stays "Forget this memory?" and the button stays "Forget memory". A replaced handoff names the old task and links its id. That link opens the replaced handoff in the same sheet.
+
+The owner uses **Edit about** on the project page. `about` is one line, at most 240 bytes, and Cairn redacts it. A name that starts with `E2E ` marks a test project. It shows like any other project until you archive it. Archiving a test project says that its handoffs are forgotten.
+
+Skill history says "by you" or "by another person".
+
+## Fixes
+
+The **Fixes** panel highlights detected issues. It uses the shared filters, loading, error, and time components.
+
+```mermaid
+flowchart TD
+  accTitle: Fix from detection to a result
+  accDescr: A detector opens a pending fix. Apply queues a device fix, or finishes a server fix. The device then reports done or failed. Ignore is available while the fix is pending, queued, or failed. Apply marks it resolved when the problem is already gone.
+  D[Detector] --> P[Pending]
+  P -->|device apply| Q[Queued]
+  P -->|server apply| SD[Done]
+  P -->|server error| FL[Failed]
+  P -->|ignore| IG[Ignored]
+  P -->|already gone| RS[Resolved]
+  Q -->|device succeeds| SD
+  Q -->|device fails| FL
+  Q -->|ignore| IG
+  FL -->|device apply| Q
+  FL -->|server apply works| SD
+  FL -->|ignore| IG
+```
+
+- **Apply or ignore**: Administrators can apply fixes directly or dismiss false positives.
+- **Device fixes**: Apply locally via `cairn fixes apply [id]`, `cairn doctor`, or `cairn init`.
+- **Issue titles**:
+  - **F1**: Review a project with no saves
+  - **F2**: Review a stale memory
+  - **F3**: Review a memory whose files are gone
+  - **F4**: Reconnect a device
+  - **F5**: Update an agent
+  - **F6**: Review project membership
+  - **F7**: Review a merged memory
+  - **F8**: Review search setup
+  - **F9**: Review possible secret exposure
+  - **F10**: Review a noisy project
+  - **F11**: Review a repeated phrase
+  - **F12**: Review an unused memory
+  - **F13**: Review a lesson agents keep re-learning
+
+F13 is a copy-prompt card for a memory saved 3 or more times. Only exact duplicates can raise a memory's proof count. See [Trust and corrections](memory/trust.md).
+
+See [Accounts and authentication](../technical/security.md) and [Trust and corrections](memory/trust.md).

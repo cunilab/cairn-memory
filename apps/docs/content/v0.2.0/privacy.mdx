@@ -1,0 +1,34 @@
+---
+id: CM-DRAFT-PRIVACY
+title: "What leaves your computer"
+status: draft
+description: "Everything goes to your own Cairn server and nowhere else. No outside service, no AI model on the server."
+---
+
+# What leaves your computer
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Stays on this computer</h3><div className="bub">The files you open</div><div className="bub">What your agent answers, except lines that start with Next, Open or Dead end</div><div className="bub">Commands that only read, such as <code>ls</code></div></div><div className="chat"><h3>Goes to your server</h3><div className="bub">Your messages, up to 8 KB each</div><div className="bub">The start of the new text in an edit, up to 1 KB, and the file’s name</div><div className="bub">Commands that change something, and errors</div></div><div className="chat"><h3>Is blanked first</h3><div className="bub cmd">password=<i>[REDACTED]</i></div><div className="bub cmd">Bearer <i>[REDACTED]</i></div><div className="bub">Keys from GitHub, AWS, Slack, Stripe, Google, npm, GitLab, Anthropic and OpenAI</div></div></div><figcaption>Blanking happens on your computer, and again on the server. It knows common shapes of secrets, not every one. If Cairn finds one later, it removes it and tells you once, because only you can change that secret.</figcaption></figure>
+
+## How long it is kept
+
+| What | Kept for |
+| --- | --- |
+| Raw records of a session | 30 days, or 7 days once the session has ended and been read |
+| Memories | Until you erase them. Age alone never removes one. |
+| Backups | As long as you keep them |
+
+## Forget or erase
+
+Tell your agent “forget this” or “erase this”. These commands do the same.
+
+<div className="duo not-prose"><div className="scene" style={{marginTop: '14px'}}><h3 style={{marginTop: '0'}}>Forget</h3><p>Hides it from agents. The words stay in the database, and you can undo it.</p><Term title="Planned for 0.2.0. Doesn’t work yet">{"$ cairn settle k7fq forget"}</Term></div><div className="scene" style={{marginTop: '14px'}}><h3 style={{marginTop: '0'}}>Erase</h3><p>Deletes the words, the history, the proof, and the message it came from. There is no undo.</p><Term title="Planned for 0.2.0. Doesn’t work yet">{"$ cairn settle k7fq erase"}</Term></div></div>
+
+Erase can’t reach old backups, or what an agent has already read.
+
+## Keep a folder out
+
+```console title="Works today"
+$ touch .cairnignore
+```
+
+With this file in the project’s top folder, Cairn records nothing there. It also adds nothing there.

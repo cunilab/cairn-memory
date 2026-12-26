@@ -466,3 +466,57 @@ body:has(.diagram-dialog[open]) {
   outline: 2px solid var(--color-fd-ring);
   outline-offset: 2px;
 }
+
+/* The version list. On a wide screen it stays on top, and Fumadocs moves its own sticky parts down by
+   --fd-banner-height. Its home page header doesn't, so it moves here. */
+.version-bar {
+  display: flex;
+  height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding-inline: 1rem;
+  font-size: 0.875rem;
+  background: var(--color-fd-muted);
+  border-bottom: 1px solid var(--color-fd-border);
+}
+
+.version-bar select {
+  height: 2rem;
+  margin-inline-start: 0.375rem;
+  padding-inline: 0.375rem;
+  font-weight: 600;
+  background: var(--color-fd-background);
+  border: 1px solid var(--color-fd-border);
+  border-radius: 0.375rem;
+}
+
+.version-bar a,
+.version-page a {
+  color: var(--color-fd-primary);
+  text-decoration: underline;
+}
+
+.version-page {
+  display: grid;
+  gap: 1rem;
+  max-width: 42rem;
+  margin: 3rem auto;
+  padding-inline: 1rem;
+}
+
+@media (width >= 48rem) {
+  :root:has(.version-bar) {
+    --fd-banner-height: 2.75rem;
+  }
+
+  .version-bar {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+  }
+
+  #nd-nav {
+    top: var(--fd-banner-height, 0);
+  }
+}

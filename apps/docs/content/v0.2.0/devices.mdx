@@ -1,0 +1,46 @@
+---
+id: CM-DRAFT-DEVICES
+title: "Add another computer"
+status: draft
+description: "Your memories live on the server, so a second computer only has to join it."
+---
+
+# Add another computer
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Laptop</h3><div className="bub cmd">cairn<br />Claude Code</div></div><div className="chat"><h3>Your server</h3><div className="bub cairn"><b>All memories</b>one copy, one place</div></div><div className="chat"><h3>Desktop</h3><div className="bub cmd">cairn<br />Codex</div></div></div><figcaption>Each computer has its own key. You can switch one off without touching the others.</figcaption></figure>
+
+<Pair>
+
+<div>
+
+## Join
+
+Install the command, then join. Approve the code in a browser where you are signed in.
+
+</div>
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn join https://cairn.example.com
+Open cairn.example.com/join and check the code:
+   FERN-4821
+```
+
+</Pair>
+
+<Pair>
+
+<div>
+
+## Did you start on one computer?
+
+`cairn up` opens Cairn to that computer only. Another one can’t reach it. [Move it to a server](./server.mdx) first. Your memories come along.
+
+</div>
+
+<div>
+
+**Lost a computer?** In the app, open You, then Computers, and switch it off. Its key stops working at once.
+
+</div>
+
+</Pair>

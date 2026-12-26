@@ -1,0 +1,28 @@
+---
+id: CM-DRAFT-WHO
+title: "Who can read what"
+status: draft
+description: "Every memory lives in exactly one space. The space decides who reads it. Nothing else does."
+---
+
+# Who can read what
+
+| Space | Sam, owner of Shop | Lee, member of Shop | Kim, has an account only |
+| --- | --- | --- | --- |
+| Sam’s own<br /><span className="small quiet">“Answer in short sentences”</span> | Reads and changes | No | No |
+| Project Shop<br /><span className="small quiet">“Staging runs on port 4100”</span> | Reads and changes | Reads and changes | No |
+| Team Tidewater<br /><span className="small quiet">“Staging first, then production”</span> | Reads and changes, if in the team | Reads and changes, if in the team | No |
+| A chat<br /><span className="small quiet">“We meet at 19:00”</span> | Only if in the chat | Only if in the chat | Only if in the chat |
+| Library<br /><span className="small quiet">Skills and facts for everyone</span> | Reads | Reads | Reads |
+
+## Where a new memory goes
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>In a project folder</h3><div className="bub cairn"><b>Shop</b>the project</div></div><div className="chat"><h3>In any other folder</h3><div className="bub cairn"><b>Only you</b>your own space</div></div><div className="chat"><h3>In a chat</h3><div className="bub cairn"><b>This chat</b>nowhere else</div></div></div><figcaption>To put it somewhere else, say so: “save this for the whole team”, or add <code>--space</code>.</figcaption></figure>
+
+## Move or share one
+
+Sharing a private memory makes a copy for the team, without your private proof. Yours stays yours.
+
+## What the administrator sees
+
+The administrator runs the server, so they manage accounts and see its records. They don’t find your own memories in the app. But whoever can open the database or its backups can read everything in it. If that person isn’t someone you trust, don’t use their server.

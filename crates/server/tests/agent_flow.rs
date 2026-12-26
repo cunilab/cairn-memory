@@ -20,7 +20,7 @@ fn full_note() -> Value {
         "summary": "A full item may set fields, evidence and scope.",
         "reason": "The server validates each item as a SaveInput.",
         "fields": {"source": "the release notes"},
-        "evidence": ["apps/docs/content/users/index.mdx"],
+        "evidence": ["apps/docs/content/v0.1.24/users/index.mdx"],
         "scope": "personal"
     })
 }

@@ -1,0 +1,68 @@
+---
+id: CM-DRAFT-SERVER
+title: "A server for your team"
+status: draft
+description: "You need a Linux server with Docker, and a domain name that points at it."
+---
+
+# A server for your team
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: '1fr 1fr 1fr'}}><div className="chat"><h3>From outside</h3><div className="bub"><b>People</b>https://cairn.acme.dev</div><div className="bub"><b>Agents</b>https://cairn.acme.dev/agent</div></div><div className="chat"><h3>The door</h3><div className="bub cairn"><b>Caddy</b>Gets the HTTPS certificate and sends each to the right place</div></div><div className="chat"><h3>Inside, closed to the internet</h3><div className="bub cmd">web, the app</div><div className="bub cmd">server</div><div className="bub cmd">db, the database</div></div></div><figcaption>Agents refuse an address without HTTPS, except on the same computer.</figcaption></figure>
+
+<Pair>
+
+<div>
+
+## Set it up
+
+Run this on the server. The account is made **before** the door opens, so no stranger can become the administrator.
+
+</div>
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn up --domain cairn.acme.dev
+1. Server: running
+2. Account: sam@acme.dev is the administrator
+3. HTTPS: certificate ready
+4. Backup: every night, the last 7 are kept.
+   Made one now and restored it as a test
+Open https://cairn.acme.dev
+```
+
+</Pair>
+
+<Pair>
+
+<div>
+
+## Move a computer’s Cairn here
+
+Memories, accounts and keys come along.
+
+</div>
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+laptop$ cairn backup cairn.dump
+server$ cairn up --domain cairn.acme.dev \
+          --restore cairn.dump
+laptop$ cairn setup --url \
+          https://cairn.acme.dev/agent
+```
+
+</Pair>
+
+## What it looks after
+
+- It makes a backup every night, and tries to restore it in a second, empty database.
+- It slows down an address that keeps trying to sign in.
+- It renews the certificate.
+
+It tells the administrator only if one of these fails and it can’t repair it.
+
+<Callout>
+**One thing it can’t do alone.** The backups are on the same server. If its disk dies, they die too. Name a second place once, and Cairn copies each backup there: `cairn up --backup-to <place>`. This is planned too.
+</Callout>
+
+## With your own proxy or database
+
+Use PostgreSQL 17 with pgvector 0.8.0 or newer. Ubuntu 24.04’s own pgvector package is 0.6.0, which is too old. Send `/agent/` to the server on port 3111 with `/agent` cut off, and all else to the app on port 3000. The names of the settings are in [Settings](./options.mdx).

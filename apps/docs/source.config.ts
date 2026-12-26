@@ -1,7 +1,11 @@
 import { remarkMdxMermaid } from 'fumadocs-core/mdx-plugins';
 import { defineConfig, defineDocs } from 'fumadocs-mdx/config';
 
-export const docs = defineDocs({ dir: 'content' });
+export const docs = defineDocs({
+  dir: 'content',
+  docs: { files: ['v*/**/*.{md,mdx}'] },
+  meta: { files: ['v*/**/meta.json'] },
+});
 
 export default defineConfig({
   mdxOptions: {
