@@ -14,15 +14,15 @@ flowchart TD
   accTitle: The whole of Cairn 0.2.0
   accDescr: On each computer, coding agents talk to the cairn program through hooks and tools. cairn compares memories with the files of the project and talks to your own server. The server keeps every memory in one database and finds the right ones. People open the app in a browser to see what happened. Nothing goes to any other service.
   subgraph PC[Each computer]
-    AG[Claude Code, Codex, …] -->|hooks and tools| CA[cairn]
-    FI[Project files] -->|still true?| CA
+    AG[Agents] --> CA[cairn]
+    FI[Files] --> CA
   end
   subgraph SV[Your server]
-    AP[App] --> SE[Server finds and asks]
-    SE --> DB[(All memories)]
+    SE[Server] --> DB[(Memories)]
+    AP[App] --> SE
   end
   CA --> SE
-  PE[You, in a browser] --> AP
+  PE[You] --> AP
 ```
 
 ## The memory
