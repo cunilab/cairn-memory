@@ -7,9 +7,9 @@ use axum::Json;
 use axum::extract::{Query, State};
 use cairn_core::memory::literal::{self, LiteralMatch};
 use cairn_core::memory::{Kind, Scope, TrustLevel};
-use cairn_store::console::{ConsoleFilter, ConsoleMatch};
+use cairn_store::console::{ConsoleFilter, ConsoleMatch, ConsoleUse};
 use cairn_store::memory::StatusFilter;
-use cairn_store::view::{MemoryView, PinQuota};
+use cairn_store::view::{MemoryView, PinQuota, ScopeCounts};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -22,6 +22,9 @@ pub struct ConsoleQuery {
     page_size: Option<i64>,
     sort: Option<String>,
     pinned: Option<bool>,
+    #[serde(rename = "use")]
+    used: Option<String>,
+    grouped: Option<bool>,
     scope: Option<Scope>,
     kind: Option<Kind>,
     #[serde(rename = "projectId", alias = "project_id")]
@@ -52,6 +55,11 @@ pub struct ConsolePage {
     pub page_size: i64,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub total: i64,
+    /// Rows per scope under the same filters, whatever scope is chosen.
+    pub scopes: ScopeCounts,
+    /// The page holds the first rows of every scope. Asked for with `grouped`, and false when only
+    /// one scope has rows.
+    pub grouped: bool,
     pub quotas: Vec<PinQuota>,
 }
 
@@ -78,6 +86,13 @@ pub async fn memories(
         None | Some("") | Some("exact") => ConsoleMatch::Exact,
         Some("related") => ConsoleMatch::Related,
         Some(_) => return Err(ApiError::invalid("match must be exact or related")),
+    };
+    let used = match query.used.as_deref() {
+        None | Some("") => None,
+        Some("used") => Some(ConsoleUse::Used),
+        Some("never") => Some(ConsoleUse::Never),
+        Some("shown") => Some(ConsoleUse::Shown),
+        Some(_) => return Err(ApiError::invalid("use must be used, never or shown")),
     };
     let q = match query.q.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(
@@ -111,6 +126,8 @@ pub async fn memories(
                 q: q.clone(),
                 mode,
                 pinned: query.pinned.unwrap_or(false),
+                used,
+                grouped: query.grouped.unwrap_or(false),
                 page,
                 page_size,
                 see_forgotten: account.is_admin && status == Some("forgotten"),
@@ -153,6 +170,8 @@ pub async fn memories(
         page: rows.page,
         page_size: rows.page_size,
         total: rows.total,
+        scopes: rows.scopes,
+        grouped: rows.grouped,
         quotas: rows.quotas,
     }))
 }

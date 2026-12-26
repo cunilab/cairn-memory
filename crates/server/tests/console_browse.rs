@@ -573,3 +573,171 @@ async fn sql(app: &App, query: &str) {
         .await
         .unwrap();
 }
+
+fn with_scope(mut body: Value, scope: &str) -> Value {
+    body["scope"] = json!(scope);
+    body
+}
+
+#[tokio::test]
+async fn scopes_are_counted_and_grouped() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let member = app.member(&admin, "member").await;
+    let device = app.device(&admin, "laptop").await;
+    let member_device = app.device(&member, "member-laptop").await;
+    let mut personal = Vec::new();
+    for n in 0..7 {
+        personal.push(
+            app.save(
+                &device,
+                with_scope(
+                    rule(
+                        &format!("Personal grouped rule {n}"),
+                        &format!("Personal text number {n} for the groups."),
+                    ),
+                    "personal",
+                ),
+            )
+            .await,
+        );
+    }
+
+    // One scope with rows: the numbered pages stay.
+    let alone = app
+        .get("console/memories?grouped=true&pageSize=25", &admin)
+        .await;
+    assert_eq!(alone["grouped"], false, "{alone}");
+    assert_eq!(ids(&alone).len(), 7);
+
+    let global = app
+        .save(
+            &device,
+            with_scope(
+                rule(
+                    "Shared grouped rule",
+                    "Everyone on the server can read this.",
+                ),
+                "global",
+            ),
+        )
+        .await;
+    app.save(
+        &member_device,
+        with_scope(
+            rule("Member grouped rule", "Only the member can read this one."),
+            "personal",
+        ),
+    )
+    .await;
+
+    let page = app
+        .get("console/memories?grouped=true&page=3&pageSize=25", &admin)
+        .await;
+    assert_eq!(page["grouped"], true, "{page}");
+    assert_eq!(page["page"], 1);
+    assert_eq!(page["total"], 8);
+    assert_eq!(
+        page["scopes"],
+        json!({"personal": 7, "project": 0, "global": 1})
+    );
+    let shown = ids(&page);
+    assert_eq!(shown.len(), 6, "five personal rows, then the global one");
+    let mut newest: Vec<String> = personal[2..].to_vec();
+    newest.reverse();
+    assert_eq!(shown[..5], newest[..]);
+    assert_eq!(shown[5], global);
+
+    // A chosen scope pages its own rows, and the counts still cover every scope.
+    let chosen = app
+        .get("console/memories?grouped=true&scope=personal", &admin)
+        .await;
+    assert_eq!(chosen["grouped"], false);
+    assert_eq!(chosen["total"], 7);
+    assert_eq!(chosen["scopes"], page["scopes"]);
+    // The counts follow the other filters.
+    let searched = app.get("console/memories?q=Shared%20grouped", &admin).await;
+    assert_eq!(
+        searched["scopes"],
+        json!({"personal": 0, "project": 0, "global": 1})
+    );
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn use_filter_matches_the_dashboard_numbers() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let fetched = app
+        .save(
+            &device,
+            rule("Fetched once rule", "An agent opened this one."),
+        )
+        .await;
+    let shown = app
+        .save(
+            &device,
+            rule("Shown only rule", "Cairn showed it and nobody used it."),
+        )
+        .await;
+    let helped = app
+        .save(
+            &device,
+            rule(
+                "Card that helped rule",
+                "Its card stopped an error without a fetch.",
+            ),
+        )
+        .await;
+    let quiet = app
+        .save(
+            &device,
+            rule("Never shown rule", "Nothing has asked for this one yet."),
+        )
+        .await;
+    app.post("get", json!({"ids": [fetched]}), &device).await;
+    for (id, used) in [(&shown, 0), (&helped, 1)] {
+        sql(
+            &app,
+            &format!(
+                "INSERT INTO push_usage (person_id, memory_id, pushed, used)
+                 SELECT owner_id, memory_id, 4, {used} FROM memories WHERE memory_id = '{id}'
+                 ON CONFLICT (person_id, memory_id) DO UPDATE SET pushed = 4, used = {used}"
+            ),
+        )
+        .await;
+    }
+
+    let list = async |used: &str| {
+        let page = app
+            .get(&format!("console/memories?use={used}"), &admin)
+            .await;
+        let mut found = ids(&page);
+        found.sort();
+        found
+    };
+    let sorted = |mut ids: Vec<String>| {
+        ids.sort();
+        ids
+    };
+    assert_eq!(list("used").await, sorted(vec![fetched, helped]));
+    assert_eq!(
+        list("never").await,
+        sorted(vec![shown.clone(), quiet.clone()])
+    );
+    assert_eq!(list("shown").await, vec![shown]);
+    let stats = app.get("stats", &admin).await;
+    assert_eq!(stats["usage"]["never_fetched"], 2);
+    assert_eq!(stats["usage"]["never_used_shown"], 1);
+    let (status, _) = app
+        .send(
+            "GET",
+            "console/memories?use=sometimes",
+            json!(null),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(status, 400);
+    app.finish().await;
+}
