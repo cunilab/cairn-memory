@@ -18,10 +18,12 @@ H1_PATTERN = re.compile(r"^# (.+)$", re.MULTILINE)
 
 def validate_markdown(root: Path) -> list[str]:
     errors: list[str] = []
-    content = root / "apps" / "docs" / "content"
+    docs = root / "apps" / "docs"
+    # content/ is the current release, draft-<version>/ a planned one.
+    folders = [docs / "content", *docs.glob("draft-*")]
     indexes = [root / "README.md", root / "docs" / "README.md"]
     files = indexes + sorted(
-        path for path in content.rglob("*") if path.suffix in {".md", ".mdx"}
+        path for folder in folders for path in folder.rglob("*") if path.suffix in {".md", ".mdx"}
     )
     ids: dict[str, str] = {}
 

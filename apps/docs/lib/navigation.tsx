@@ -1,5 +1,5 @@
 import type { BaseLayoutProps } from 'fumadocs-ui/layouts/shared';
-import { basePath, repository } from './site';
+import { basePath, draft, repository } from './site';
 
 export const navigation = {
   nav: {
@@ -11,7 +11,12 @@ export const navigation = {
       </span>
     ),
   },
-  links: [
+  links: draft ? [
+    { text: 'Quickstart', url: '/docs/start/' },
+    { text: 'Fix a problem', url: '/docs/fix/' },
+    { text: 'Commands', url: '/docs/commands/' },
+    { text: 'GitHub', url: repository, external: true },
+  ] : [
     { text: 'Users', url: '/docs/users/', active: 'nested-url' },
     { text: 'Technical', url: '/docs/technical/', active: 'nested-url' },
     { text: 'Glossary', url: '/docs/glossary/' },

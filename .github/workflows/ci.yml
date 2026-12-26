@@ -543,3 +543,14 @@ jobs:
           npm run typecheck
           npm run build
           npm run check:export
+      - name: Build and validate the draft for the planned release, if there is one
+        working-directory: apps/docs
+        env:
+          NEXT_PUBLIC_BASE_PATH: /cairn-memory
+        run: |
+          for draft in draft-*/; do
+            [ -d "$draft" ] || continue
+            export CAIRN_DOCS_CONTENT="${draft%/}"
+            npm run build
+            npm run check:export
+          done

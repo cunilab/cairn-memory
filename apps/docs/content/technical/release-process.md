@@ -50,19 +50,32 @@ Version numbers follow semantic versioning (`vMAJOR.MINOR.PATCH`) defined in the
 
 The GitHub Pages workflow automatically builds the tagged documentation site at `https://cunilab.github.io/cairn-memory/` upon push of a stable release tag.
 
-It builds the documentation of every release since 0.1.23, each from its own tag, so a new release needs no extra step:
+It builds the documentation of every release since 0.1.11, each from its own tag, so a new release needs no extra step:
 
 - `/v0-1-23/` holds the docs of that release, unchanged except for the version list on top.
 - Addresses without a version, such as `/docs/users/`, open the newest release that has the page.
+- `/older/` links to the files of the releases before 0.1.11, which had no documentation site.
 
-To publish again without a release, run the **Publish documentation** workflow by hand on `main` with the newest release tag. The pages still come from the tags. Only the version list and the build script come from `main`.
+### Draft for a planned release
+
+A folder `apps/docs/draft-<version>/`, such as `draft-0.2.0`, holds pages for a release that isn't built yet. They come from the commit that is published, are marked as a draft on every page, stay out of search engines, and never open from an address without a version. To see them while you write:
+
+```sh
+cd apps/docs && CAIRN_DOCS_CONTENT=draft-0.2.0 npm run dev
+```
+
+The draft leaves the site by itself once its version is tagged. In the pull request for that release, move the pages that are now true into `content/` and delete the folder.
+
+### Publish again
+
+To publish again without a release, run the **Publish documentation** workflow by hand on `main` with the newest release tag. The pages still come from the tags. Only the version list, the build script and a draft come from `main`.
 
 To build the same site locally, fetch the tags and run `python3 scripts/build_docs_versions.py OUTPUT`.
 
 ## Decisions and why
 
 - Single-source versioning ensures alignment between Rust crates, the web console, and container tags.
-- Each release keeps its own documentation, because installed servers and clients stay on old versions. Builds come from tags, so the repository holds no copies of old pages. The cost is that a page of a released version cannot be corrected later.
+- Each release keeps its own documentation, because installed servers and clients stay on old versions. Builds come from tags, so the repository holds no copies of released pages. The cost is that a page of a released version cannot be corrected later.
 - Client updaters verify release checksums against staged temporary files before replacing active binaries.
 
 ## How clients update

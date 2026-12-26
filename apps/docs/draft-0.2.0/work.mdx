@@ -1,0 +1,23 @@
+---
+id: CM-DRAFT-WORK
+title: "Continue your work anywhere"
+status: draft
+description: "Your goal and next step follow you to another folder, branch, computer or agent."
+---
+
+# Continue your work anywhere
+
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>Laptop, 17:40, Claude Code</h3><div className="bub"><b>Agent, as it stops</b>The cart page is done. Next: the payment page.</div><div className="bub cairn"><b>Cairn keeps</b>Goal: rewrite checkout<br />Done: cart page<br />Next: payment page<br />Dead end: mocking the clock, the ORM ignores it</div></div> <div className="chat"><h3>Desktop, next morning, Codex</h3><div className="bub"><b>You</b>Continue.</div><div className="bub cairn"><b>Cairn, at the start</b>Open work: rewrite checkout. Next: payment page. Don’t mock the clock, the ORM ignores it.</div><div className="bub"><b>Agent</b>I’ll start with the payment page.</div></div></div> <figcaption>Nothing is copied by hand. A dead end is kept too, so nobody walks into it again.</figcaption></figure>
+
+## See it
+
+Your agent ends a piece of work when it is done, so there is nothing to tidy up. Work that nobody touches goes quiet by itself.
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn work
+Rewrite checkout · Shop · active
+  next: payment page
+Order import · Shop · quiet since Monday
+```
+
+Your work is private. Say “share this with the team” if someone else should take it over.

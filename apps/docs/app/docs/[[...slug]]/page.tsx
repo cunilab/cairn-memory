@@ -2,7 +2,8 @@ import { notFound } from 'next/navigation';
 import { DocsBody, DocsDescription, DocsPage, DocsTitle } from 'fumadocs-ui/layouts/docs/page';
 import { source } from '@/lib/source';
 import { components } from '@/lib/mdx';
-import { canonicalUrl } from '@/lib/site';
+import { canonicalUrl, draft } from '@/lib/site';
+import { DraftNote } from '@/lib/draft-note';
 
 type Props = { params: Promise<{ slug?: string[] }> };
 
@@ -40,6 +41,7 @@ export default async function Article({ params }: Props) {
     >
       <DocsTitle id={titleId} className="docs-title">{title}</DocsTitle>
       <DocsDescription className="docs-description">{description}</DocsDescription>
+      {draft && <DraftNote />}
       <DocsBody className="docs-copy"><Content components={components(page)} /></DocsBody>
     </DocsPage>
   );

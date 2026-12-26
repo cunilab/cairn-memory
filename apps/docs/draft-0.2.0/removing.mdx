@@ -1,0 +1,80 @@
+---
+id: CM-DRAFT-REMOVING
+title: "Remove people, or Cairn itself"
+status: draft
+description: "Closing an account stops its sign-in and every computer it connected, at once."
+---
+
+# Remove people, or Cairn itself
+
+<Pair>
+
+<div>
+
+## Someone leaves the team
+
+What they saved in projects stays. Their own memories stay closed to everyone, and you can erase them.
+
+</div>
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn people close kim@example.com
+Closed. 2 computers can no longer connect.
+```
+
+</Pair>
+
+<Pair>
+
+<div>
+
+## Someone leaves one project
+
+They keep their account and their other projects.
+
+</div>
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn people remove kim@example.com \
+    --project Shop
+```
+
+</Pair>
+
+<Pair>
+
+<div>
+
+## Take Cairn off a computer
+
+First disconnect the agents, so none of them keeps a hook that is gone. Your memories stay on the server.
+
+By hand today: untick all agents in `cairn setup`, then delete `~/.local/bin/cairn`, `~/.config/cairn` and `~/.local/state/cairn`.
+
+</div>
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn uninstall
+Claude Code disconnected
+Removed the command and its settings
+```
+
+</Pair>
+
+<Pair>
+
+<div>
+
+## Delete everything
+
+This also deletes the database with every memory in it. Make a backup if you may want it back.
+
+</div>
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn uninstall --server --delete-memories
+This deletes 1,204 memories of 3 people.
+Type the server’s name to go on:
+```
+
+</Pair>

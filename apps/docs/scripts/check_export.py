@@ -11,6 +11,7 @@ from xml.etree import ElementTree
 
 APP = Path(__file__).resolve().parents[1]
 OUT = APP / "out"
+CONTENT = APP / (os.environ.get("CAIRN_DOCS_CONTENT") or "content")
 BASE = os.environ.get("NEXT_PUBLIC_BASE_PATH", "/cairn-memory")
 ORIGIN = os.environ.get("NEXT_PUBLIC_SITE_ORIGIN", "https://cunilab.github.io")
 SITE = ORIGIN + BASE
@@ -43,10 +44,10 @@ def route(path):
 
 def expected_routes():
     urls = set()
-    for article in (APP / "content").rglob("*"):
+    for article in CONTENT.rglob("*"):
         if article.suffix not in {".md", ".mdx"}:
             continue
-        path = article.relative_to(APP / "content").with_suffix("")
+        path = article.relative_to(CONTENT).with_suffix("")
         segments = path.parts[:-1] if path.name == "index" else path.parts
         urls.add("/docs/" + "/".join(segments) + "/" if segments else "/")
     return urls

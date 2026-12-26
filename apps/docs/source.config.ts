@@ -1,7 +1,7 @@
 import { remarkMdxMermaid } from 'fumadocs-core/mdx-plugins';
 import { defineConfig, defineDocs } from 'fumadocs-mdx/config';
 
-export const docs = defineDocs({ dir: 'content' });
+export const docs = defineDocs({ dir: process.env.CAIRN_DOCS_CONTENT || 'content' });
 
 export default defineConfig({
   mdxOptions: {

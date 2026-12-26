@@ -1,5 +1,5 @@
 // The version list on top of every page. scripts/build_docs_versions.py adds this one file to all
-// releases, so released docs get new versions in their list without a change to their text.
+// versions, so released docs get new versions in their list without a change to their text.
 {
   const { src, dataset } = document.currentScript;
   const root = new URL('.', src);
@@ -13,8 +13,9 @@
   }
 
   async function show() {
-    const versions = await (await fetch(new URL('versions.json', root))).json();
-    const latest = versions[0];
+    const { latest, older, versions } = await (await fetch(new URL('versions.json', root))).json();
+    const newest = versions.find(({ version }) => version === latest);
+    const here = versions.find(({ version }) => version === dataset.version);
     const bar = document.createElement('div');
     const view = bar.attachShadow({ mode: 'open' });
     view.innerHTML = `<style>
@@ -30,18 +31,22 @@
       :focus-visible { outline: 2px solid var(--color-fd-ring); outline-offset: 2px; }
       </style><nav aria-label="Version"><label>Version <select></select></label></nav>`;
     const select = view.querySelector('select');
-    for (const { version } of versions) {
-      select.add(new Option(version === latest.version ? `${version} (latest)` : version, version,
-        false, version === dataset.version));
+    for (const { version, draft } of versions) {
+      const note = draft ? ' (draft)' : version === latest ? ' (latest)' : '';
+      select.add(new Option(version + note, version, false, version === dataset.version));
     }
-    select.onchange = () => location.assign(address(versions[select.selectedIndex]));
+    if (older) select.add(new Option('Older releases', ''));
+    select.onchange = () => {
+      const chosen = versions[select.selectedIndex];
+      location.assign(chosen ? address(chosen) : `${root.pathname}older/`);
+    };
     // Coming back with the browser's Back button must show this page's version again.
     addEventListener('pageshow', () => { select.value = dataset.version; });
-    if (dataset.version !== latest.version) {
+    if (dataset.version !== latest) {
       const link = document.createElement('a');
-      link.textContent = `Read the docs for ${latest.version}`;
-      link.href = address(latest);
-      link.onpointerdown = link.onfocus = () => { link.href = address(latest); };
+      link.textContent = here.draft ? `Not built yet. Read ${latest}` : `Read the docs for ${latest}`;
+      link.href = address(newest);
+      link.onpointerdown = link.onfocus = () => { link.href = address(newest); };
       view.querySelector('nav').append(link);
     }
     document.body.prepend(bar);

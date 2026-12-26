@@ -1,0 +1,22 @@
+---
+id: CM-DRAFT-HOME
+title: "What one agent learns, the next one knows."
+status: draft
+description: "Cairn is a shared memory for coding agents. It runs on your own computer or server, and it speaks up when an agent is about to repeat a mistake."
+---
+
+# What one agent learns, the next one knows.
+
+<figure className="scene not-prose"><div className="duo talk"> <div className="chat"><h3>Monday, Sam in Claude Code</h3> <div className="bub cmd">$ npm test<br /><i>no answer for 10 minutes</i></div> <div className="bub cmd">$ make db-up && npm test<br /><em>42 passed</em></div> <div className="bub"><b>Claude Code</b>The tests need the database first. I saved that.</div></div> <div className="mid"><b>Cairn</b><span>keeps it as <code>p2xd</code></span><span className="arr" aria-hidden="true">→</span></div> <div className="chat"><h3>Thursday, Lee in Codex</h3> <div className="bub cmd">$ npm test</div> <div className="bub cairn"><b>Cairn, p2xd</b>Run make db-up before npm test. Without the database the tests hang for ten minutes.</div> <div className="bub cmd">$ make db-up && npm test<br /><em>42 passed</em></div></div> </div><figcaption>Lee’s agent never waits the ten minutes. This is an example of how 0.2.0 is planned to work.</figcaption></figure>
+
+## What do you want to do?
+
+<div className="ways not-prose"> <Go href="./start.mdx"><b>Start on this computer</b><span>Three commands, then a memory you can see working.</span></Go> <Go href="./team.mdx"><b>Share it with a team</b><span>One server, one invitation for each person.</span></Go> <Go href="./from01.mdx"><b>Move from 0.1</b><span>What is copied, what changes, and the way back.</span></Go> <Go href="./sees.mdx"><b>See what your agent gets</b><span>The exact text, when it comes, and how many tokens it costs.</span></Go> <Go href="./who.mdx"><b>Check who can read what</b><span>People, teams, projects and chats in one table.</span></Go> <Go href="./fix.mdx"><b>Fix a problem</b><span>Look up what you see, get the command that helps.</span></Go> </div>
+
+## You don’t look after it
+
+There is no list to review, nothing to approve and nothing to sort. Agents settle clashes while they work, and Cairn repairs its own faults. [Who does what](./how.mdx#jobs)
+
+## Is it for you?
+
+<div className="duo not-prose"><div><p><b>Yes, if</b> you use more than one agent or computer, or several people work in the same code, and facts in it change.</p></div> <div><p><b>Maybe not, if</b> you are one person with one project and one agent. A plain notes file in the project is simpler.</p></div></div>

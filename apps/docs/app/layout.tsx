@@ -2,8 +2,9 @@ import type { Metadata } from 'next';
 import { GeistSans } from 'geist/font/sans';
 import { GeistMono } from 'geist/font/mono';
 import { RootProvider } from 'fumadocs-ui/provider/next';
-import { basePath } from '@/lib/site';
+import { basePath, draft } from '@/lib/site';
 import './globals.css';
+import './draft.css';
 
 export const metadata: Metadata = {
   title: { default: 'Cairn Memory', template: '%s | Cairn Memory' },
@@ -13,7 +14,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${GeistSans.variable} ${GeistMono.variable}`} suppressHydrationWarning>
+    <html lang="en" data-draft={draft || undefined} className={`${GeistSans.variable} ${GeistMono.variable}`} suppressHydrationWarning>
       <body>
         <RootProvider search={{ options: {
           type: 'static',
