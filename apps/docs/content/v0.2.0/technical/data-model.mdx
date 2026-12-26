@@ -12,11 +12,11 @@ erDiagram
   accTitle: The new tables of 0.2
   accDescr: A space holds many items. An item has checks, names and one vector. Pairs connect two items that may disagree. A delivery notes one item shown or held back in one session. Teams have members. Work belongs to a person and may belong to a project.
   spaces ||--o{ items : holds
-  items ||--o{ item_checks : "is proved by"
+  items ||--o{ item_checks : "proved by"
   items ||--o{ item_names : mentions
   items ||--o| item_vectors : "has"
-  items ||--o{ pairs : "may clash in"
-  items ||--o{ deliveries : "is shown in"
+  items ||--o{ pairs : "clash in"
+  items ||--o{ deliveries : "shown in"
   teams ||--o{ team_members : has
   teams ||--o| spaces : owns
 ```
@@ -84,7 +84,7 @@ The files start at the next free number in `migrations/`. `scripts/check_migrati
 flowchart LR
   accTitle: The move from 0.1
   accDescr: cairn up --update makes a backup, starts the 0.2 server, which adds tables and copies the memories. It looks for pairs that may disagree, makes new vectors, compares the counts, and only then reports success.
-  B[Backup] --> T[Add tables] --> C[Copy] --> P[Find pairs] --> V[New vectors] --> N[Compare counts]
+  B[Backup] --> T[Tables] --> C[Copy] --> P[Pairs] --> V[Vectors] --> N[Compare]
 ```
 
 The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it from copying twice.

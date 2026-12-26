@@ -8,7 +8,7 @@ description: "The parts of Cairn 0.2.0, what each one does, and the choices behi
 # Architecture
 
 ```mermaid
-flowchart LR
+flowchart TD
   accTitle: The parts of Cairn 0.2.0
   accDescr: On each computer, agents talk to the cairn program through hooks and MCP. The program reads the checkout and sends requests to the Cairn server. People use the app in a browser, which talks to the same server. The server keeps everything in PostgreSQL and runs a small search model. No other service takes part.
   subgraph PC[Each computer]
@@ -16,9 +16,9 @@ flowchart LR
     G[Checkout] -->|checks| C
   end
   subgraph SRV[Your server]
-    S[Server] --> DB[(PostgreSQL)]
-    M[Search model] --- S
-    W[App] --> S
+    W[App] --> S[Server]
+    S --> DB[(PostgreSQL)]
+    S --> M[Search model]
   end
   C -->|HTTPS, device key| S
   P[People] -->|browser| W
@@ -41,8 +41,7 @@ flowchart LR
 flowchart LR
   accTitle: From saving to showing
   accDescr: An agent saves a memory. The server looks for older memories it may clash with and asks the agent. Later a moment in another session asks the server for memories. The cairn program checks them against the files of that checkout, shows the ones that hold, and reports what it showed.
-  S[Save] --> Q[Ask about clashes] --> K[Keep]
-  K --> R[Find for a moment] --> C[Check in the checkout] --> V[Show] --> L[Note what was shown]
+  S[Save] --> Q[Ask] --> R[Find] --> C[Check] --> V[Show] --> L[Note]
 ```
 
 | Step | Page |

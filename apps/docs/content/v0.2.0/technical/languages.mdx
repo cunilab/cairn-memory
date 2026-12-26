@@ -8,15 +8,14 @@ description: "Today's search model is mainly English. How 0.2.0 chooses one for 
 # Languages
 
 ```mermaid
-flowchart LR
+flowchart TD
   accTitle: Choosing the search model
   accDescr: Two candidate models and today's model run on the same test set. A candidate that passes in Indonesian and other English words, and loses nothing in English, is built into the server image. If none passes, the promise becomes English and Indonesian words plus exact names.
-  T[Same test set] --> A[Today's model]
-  T --> B[Two candidates]
-  A --> P{Better, and fast enough?}
-  B --> P
+  A[Today’s model] --> T[Same test set]
+  B[Two candidates] --> T
+  T --> P{Better, and fast enough?}
   P -->|yes| N[New model in 0.2.0]
-  P -->|no| K[Keep today's model, promise less]
+  P -->|no| K[Keep today’s model]
 ```
 
 ## Today and planned

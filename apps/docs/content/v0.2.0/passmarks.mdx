@@ -11,9 +11,9 @@ description: "The numbers that 0.2.0 must reach before it is released. Nothing h
 flowchart LR
   accTitle: From today to the release
   accDescr: Today a plain notes file delivers 22 of 22 needed facts and Cairn 0.1.24 delivers 15 with the same words and 9 with other words. Version 0.2.0 must match the notes file in a small project, and must be measured in a big one. If one pass mark is missed, there is no release.
-  A[Today: 15 of 22, notes file 22 of 22] --> B[Small project: 22 of 22] --> C[Big project: at least 18 of 22] --> D{All marks reached?}
+  A[Today: 15] --> B[Small: 22] --> C[Big: 18] --> D{All?}
   D -->|yes| R[Release]
-  D -->|no| N[No release]
+  D -->|no| N[Wait]
 ```
 
 **Every mark must be reached.** A mark can only be changed by the owner, in a pull request that says why.

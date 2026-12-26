@@ -10,7 +10,7 @@ description: "The whole plan in two pictures. Start here, then follow a link."
 ## The system
 
 ```mermaid
-flowchart LR
+flowchart TD
   accTitle: The whole of Cairn 0.2.0
   accDescr: On each computer, coding agents talk to the cairn program through hooks and tools. cairn compares memories with the files of the project and talks to your own server. The server keeps every memory in one database and finds the right ones. People open the app in a browser to see what happened. Nothing goes to any other service.
   subgraph PC[Each computer]
@@ -18,8 +18,8 @@ flowchart LR
     FI[Project files] -->|still true?| CA
   end
   subgraph SV[Your server]
-    SE[Server finds and asks] --> DB[(All memories)]
-    AP[App] --> SE
+    AP[App] --> SE[Server finds and asks]
+    SE --> DB[(All memories)]
   end
   CA --> SE
   PE[You, in a browser] --> AP

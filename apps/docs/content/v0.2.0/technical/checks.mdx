@@ -13,10 +13,10 @@ A check names a file and a text that must be in it. `cairn` tests it **in your c
 flowchart TD
   accTitle: One check, two results
   accDescr: Just before a memory is shown, cairn looks for the text in the file of this checkout. If it is there, the memory is shown. If not, the memory is left out in this checkout. Only a break on the clean default branch, in a commit that includes the one where the check last held, makes the memory disputed for everyone.
-  M[About to show k7fq] --> T{Is the text in the file here?}
+  M[About to show k7fq] --> T{Text in the file here?}
   T -->|yes| S[Shown]
-  T -->|no| H[Hidden in this checkout]
-  H --> D{Default branch, file unchanged, not older than the last time it held?}
+  T -->|no| H[Hidden here]
+  H --> D{Newest default branch?}
   D -->|no| O[Others still get it]
   D -->|yes| X[Disputed for everyone]
 ```
@@ -69,7 +69,7 @@ The same three conditions bring a memory back from `disputed` to `current` when 
 flowchart LR
   accTitle: Correcting a broken memory
   accDescr: When an agent opens the file of a broken check, it gets the old memory with a note that the check broke. It reads the file and saves the new answer, which replaces the old one.
-  O[An agent opens limits.toml] --> N[Gets the old memory and what broke] --> R[Reads the file] --> S[Saves the new answer]
+  O[Opens limits.toml] --> N[Gets old memory] --> R[Reads file] --> S[Saves new answer]
 ```
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
