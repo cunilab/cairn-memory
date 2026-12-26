@@ -8,7 +8,7 @@
   --mono: var(--font-geist-mono); --r: 0.5rem;
 
   .not-prose :is(h3, b) { font-weight: 600; }
-  .not-prose a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+  .not-prose a:not(.btn) { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
   .not-prose p + p { margin-top: 0.6rem; }
   .not-prose :not(pre) > code { padding: 0.1em 0.35em; border-radius: 5px; font: 0.9em var(--mono); background: color-mix(in srgb, var(--ink) 8%, transparent); }
   .planned { border: 1.5px dashed var(--quiet); background: var(--bg); }
