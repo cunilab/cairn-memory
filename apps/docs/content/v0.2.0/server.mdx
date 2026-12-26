@@ -7,7 +7,7 @@ description: "You need a Linux server with Docker, and a domain name that points
 
 # A server for your team
 
-<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: '1fr 1fr 1fr'}}><div className="chat"><h3>From outside</h3><div className="bub"><b>People</b>https://cairn.acme.dev</div><div className="bub"><b>Agents</b>https://cairn.acme.dev/agent</div></div><div className="chat"><h3>The door</h3><div className="bub cairn"><b>Caddy</b>Gets the HTTPS certificate and sends each to the right place</div></div><div className="chat"><h3>Inside, closed to the internet</h3><div className="bub cmd">web, the app</div><div className="bub cmd">server</div><div className="bub cmd">db, the database</div></div></div><figcaption>Agents refuse an address without HTTPS, except on the same computer.</figcaption></figure>
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: '1fr 1fr 1fr'}}><div className="chat"><h3>From outside</h3><div className="bub"><b>People</b>{'https://cairn.example.com'}</div><div className="bub"><b>Agents</b>{'https://cairn.example.com/agent'}</div></div><div className="chat"><h3>The door</h3><div className="bub cairn"><b>Caddy</b>Gets the HTTPS certificate and sends each to the right place</div></div><div className="chat"><h3>Inside, closed to the internet</h3><div className="bub cmd">web, the app</div><div className="bub cmd">server</div><div className="bub cmd">db, the database</div></div></div><figcaption>Agents refuse an address without HTTPS, except on the same computer.</figcaption></figure>
 
 <Pair>
 
@@ -20,13 +20,13 @@ Run this on the server. The account is made **before** the door opens, so no str
 </div>
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn up --domain cairn.acme.dev
+$ cairn up --domain cairn.example.com
 1. Server: running
-2. Account: sam@acme.dev is the administrator
+2. Account: sam@example.com is the administrator
 3. HTTPS: certificate ready
 4. Backup: every night, the last 7 are kept.
    Made one now and restored it as a test
-Open https://cairn.acme.dev
+Open https://cairn.example.com
 ```
 
 </Pair>
@@ -43,10 +43,10 @@ Memories, accounts and keys come along.
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 laptop$ cairn backup cairn.dump
-server$ cairn up --domain cairn.acme.dev \
+server$ cairn up --domain cairn.example.com \
           --restore cairn.dump
 laptop$ cairn setup --url \
-          https://cairn.acme.dev/agent
+          https://cairn.example.com/agent
 ```
 
 </Pair>

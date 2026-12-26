@@ -26,10 +26,10 @@ export default async function Home({ params }: Props) {
       <HomeLayout {...navigation(version)}>
         <div id="nd-page" tabIndex={-1}>
           <section className="home-hero" aria-labelledby={titleId}>
-            <div className={`mx-auto grid w-full max-w-6xl gap-10 px-5 py-12 sm:px-10 sm:py-20 ${example ? 'lg:grid-cols-[1.28fr_0.72fr] lg:items-center' : ''}`}>
+            <div className={`mx-auto grid w-full max-w-6xl gap-10 px-5 sm:px-10 ${example ? 'py-12 sm:py-20 lg:grid-cols-[1.28fr_0.72fr] lg:items-center' : 'py-10 sm:py-12'}`}>
               <div>
-                <h1 id={titleId} className="max-w-xl text-[clamp(2.6rem,5.6vw,4.25rem)] leading-[1.04] font-semibold tracking-[-0.06em]">{page.data.title}</h1>
-                <p className="mt-5 max-w-lg text-lg leading-relaxed text-fd-muted-foreground">{page.data.description}</p>
+                <h1 id={titleId} className={`${example ? 'max-w-xl' : 'max-w-4xl'} text-[clamp(2.6rem,5.6vw,4.25rem)] leading-[1.04] font-semibold tracking-[-0.06em]`}>{page.data.title}</h1>
+                <p className={`mt-5 text-lg leading-relaxed text-fd-muted-foreground ${example ? 'max-w-lg' : 'max-w-2xl'}`}>{page.data.description}</p>
                 <div className="mt-7 flex flex-wrap items-center gap-x-6 gap-y-3 text-sm font-semibold">
                   {actions.map(({ text, path }, index) => (
                     <Link key={path} href={`/${version.folder}/docs/${path}/`} className={index === 0

@@ -47,7 +47,7 @@ export default async function Article(props: Props) {
       tableOfContentPopover={{ container: { role: 'navigation', 'aria-label': 'On this page' } }}
     >
       <DocsTitle id={titleId} className="docs-title">{title}</DocsTitle>
-      <DocsDescription className="docs-description">{description}</DocsDescription>
+      <DocsDescription className={`docs-description ${version.draft ? 'mb-0' : ''}`}>{description}</DocsDescription>
       <DraftNote version={version} path={page.path} />
       <DocsBody className={version.pictures ? 'docs-copy pictures' : 'docs-copy'}><Content components={components(version, page)} /></DocsBody>
     </DocsPage>

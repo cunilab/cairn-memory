@@ -2,13 +2,11 @@ name: Publish documentation
 
 on:
   push:
+    # GitHub doesn't apply the paths to tags, so every release publishes too.
     tags: ["v*.*.*"]
+    branches: [main]
+    paths: ["apps/docs/**", ".github/workflows/docs-pages.yml", "scripts/check_docs_tag.sh"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Latest stable release tag (vMAJOR.MINOR.PATCH)
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -23,23 +21,24 @@ jobs:
       contents: read
       pages: read
     outputs:
+      tag: ${{ steps.tag.outputs.tag }}
       commit: ${{ steps.tag.outputs.commit }}
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # A manual run publishes the docs on main, so a correction needs no new release.
+          # Always the newest docs, so an older tag or a repeated run can't undo a correction.
+          ref: main
           fetch-depth: 0
-      - name: Require the latest stable release on main
+      - name: Find the latest stable release on main
         id: tag
         env:
-          EVENT_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+          PUSHED_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          PUSHED_SHA: ${{ github.ref_type == 'tag' && github.sha || '' }}
         run: |
-          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
-          bash scripts/check_docs_tag.sh "$TAG" "${EVENT_SHA:-$commit}"
-          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$commit"
-          git merge-base --is-ancestor HEAD origin/main
+          tag=${PUSHED_TAG:-$(bash scripts/check_docs_tag.sh --latest)}
+          commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+          bash scripts/check_docs_tag.sh "$tag" "${PUSHED_SHA:-$commit}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         id: pages
@@ -53,7 +52,7 @@ jobs:
         env:
           NEXT_PUBLIC_BASE_PATH: ${{ steps.pages.outputs.base_path }}
           NEXT_PUBLIC_SITE_ORIGIN: ${{ steps.pages.outputs.origin }}
-          DOCS_LATEST: ${{ env.TAG }}
+          DOCS_LATEST: ${{ steps.tag.outputs.tag }}
         run: |
           npm ci
           npm run typecheck
@@ -80,7 +79,7 @@ jobs:
           fetch-depth: 0
       - name: Recheck the tag before publishing
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: bash scripts/check_docs_tag.sh "$TAG" "$(git rev-parse HEAD)"
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deploy

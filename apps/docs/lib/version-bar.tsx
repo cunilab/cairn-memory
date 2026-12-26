@@ -32,7 +32,7 @@ export function VersionBar({ here, latest, versions, draft }: Props) {
     <nav className="version-bar" aria-label="Version">
       <label>
         Version{' '}
-        <select value={here} onChange={(event) => location.assign(event.target.value ? address(event.target.value) : `${basePath}/older/`)}>
+        <select value={versions.some(({ folder }) => folder === here) ? here : ''} onChange={(event) => location.assign(event.target.value ? address(event.target.value) : `${basePath}/older/`)}>
           {versions.map(({ folder, label }) => <option key={folder} value={folder}>{label}</option>)}
           <option value="">Older releases</option>
         </select>
