@@ -1,4 +1,4 @@
-//! Automated and subagent sessions do not get the Stop ask (apps/docs/content/technical/hooks/index.md).
+//! Automated and subagent sessions do not get the Stop ask (apps/docs/content/v{version}/technical/hooks/index.md).
 
 mod common;
 

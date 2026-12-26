@@ -1,0 +1,28 @@
+---
+id: CM-DOC-USERS-RELEASES-INDEX
+title: "Release notes"
+status: accepted
+description: "Compatibility, migrations and upgrade notes for each version."
+---
+
+# Release notes
+
+Version history, breaking changes, database migrations, and upgrade instructions for Cairn Memory releases.
+
+| Version | Key changes | Upgrade check |
+| --- | --- | --- |
+| [0.1.18](0.1.18.md) | Grok restores the brief after a headless compact, a named project becomes a card, a failed command still shows its gotcha, a worker mark lasts seven days, first-prompt instructions are not corrections | No migration. Server and clients work with 0.1.17 both ways. Back up, then server, web console, then clients. |
+| [0.1.17](0.1.17.md) | applies_when, no new agent preference or note, stale as a label, brief on the first prompt, handoffs, restored brief after compaction, held notes, forget keeps the chain | Migrations 0034, 0035, and 0036; stop 0.1.16 server writers first; server, then web, then clients. |
+| [0.1.16](0.1.16.md) | Smaller session brief, similar-memory save hints, status kind, project about and test projects, teaching field errors, consistent console paging | Migrations 0029–0033; upgrade the server first, then web and clients. |
+| [0.1.15](0.1.15.md) | Console pagination and exact totals, audit text filter, clear Hermes argument errors | Client works with a 0.1.14 server. Upgrade web and server together; no database migrations. |
+| [0.1.14](0.1.14.md) | Hermes CLI and chats get Cairn instructions in the system prompt | Client works with a 0.1.13 server. Restart Hermes and send `/new`. |
+| [0.1.13](0.1.13.md) | Hermes chats are guided to use Cairn tools and skills directly | Client works with a 0.1.12 server; no database changes. |
+| [0.1.12](0.1.12.md) | Hermes gateway tools, improved agent handoffs and recall, larger memory text limits | Migrations 0026–0028; upgrade server and clients together. |
+| [0.1.11](0.1.11.md) | Hermes memory provider, profile cleanup on removal, Dependabot resolution | Requires Hermes ≥ v2026.4.23; refresh each active profile. |
+| [0.1.10](0.1.10.md) | Layered recall (L0–L3), memory trust, pins, global skill library, Claude import | 11 startup migrations; refresh client hooks and instructions. |
+| [0.1.9](0.1.9.md) | Project handoffs, non-Git init, Stop reminder notes, automated Fixes, aliases | 9 startup migrations; run `cairn setup <agent>` after update. |
+| [0.1.8](0.1.8.md) | Stale cause explanations (`feedback` vs `missing`), dot-directory path fix | No migrations; client and server update together. |
+| [0.1.7](0.1.7.md) | Absolute ranking scores, duplicate deduplication, cleaner handoffs | No migrations; client and server update together. |
+| [0.1.6](0.1.6.md) | Rust hooks, 5 MCP tools, local MiniLM embeddings, new web console | **Fresh database required**; breaking schema change from 0.1.5. |
+
+[Upgrade guide](../upgrade.md) · [GitHub release assets](https://github.com/cunilab/cairn-memory/releases)

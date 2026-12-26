@@ -1,0 +1,63 @@
+---
+id: CM-DOC-TECHNICAL-DATA-MODEL
+title: "Data model and migrations"
+status: accepted
+description: "Authoritative records, visibility, retrieval indexes and startup migrations in PostgreSQL."
+---
+
+# Data model and migrations
+
+PostgreSQL is the authoritative store. Cairn isolates tables in the `cairn` schema and installs the `vector` extension in `public`.
+
+```mermaid
+flowchart LR
+  accTitle: Capture and processing records
+  accDescr: A capture session holds redacted observations. Distillation writes candidate notes, held notes from an automated session, and handoffs.
+  Sessions[Sessions] --> Observations[Observations] --> Jobs[Jobs] --> Memories[Memories]
+```
+
+Accounts own device credentials and personal memories. Project membership controls access to [project-scoped memories](../glossary.md#project-scope). A memory can carry an [embedding](../glossary.md#embedding) and link to other memories.
+
+## Owners, members and records
+
+| Record tables | Primary keys and purpose |
+| --- | --- |
+| `accounts`, `devices`, `web_sessions` | Identity and credentials. Passwords and bearer tokens stored as Argon2 / SHA-256 hashes. Single admin enforced. |
+| `projects`, `project_members` | Project registration and membership (`project_id`, `person_id`). `projects.about` is one redacted line, at most 240 bytes, default empty. `projects.is_test` is generated: true when `name` matches `E2E %`. A test project shows like any other project until you archive it. Archiving one also forgets its handoffs. |
+| `memories`, `links` | `memory_id` identifies knowledge. `memories.applies_here` is true for a personal memory saved in a project or chat, except rules and preferences. Links join source and target IDs with a relation such as `supersedes`, `contradicts`, or `relates`. A `supersedes` save that changes the reason or detail inserts a new id (`deduplicated: false`) and leaves the old row superseded with its old text. An exact duplicate returns `deduplicated: true`. Only exact duplicates can raise `proof_count`. Distinct saves have their own ids even when the reply includes a [similarity hint](processing.md#durable-jobs). Kind `status` has no fields. `memories.applies_when` is null, or paths, command prefixes, and agent ids. `memories.stale_cause` is null, `feedback`, or `missing`. Stale is that cause on an active row, not a separate status. A note distilled from an automated session has status `held`. |
+| `entities`, `memories.embedding`, `memory_aliases` | Extracted symbols, commands and `term` entities, 384-dimensional MiniLM vectors, and derived search aliases. A rule stores each all-caps acronym of 3 to 12 characters as a lowercased `term`. |
+| `usage`, `usage_votes`, `session_shown` | `usage.fetched` counts a use (`memory_get` or an agent supersede), `usage.seen` counts search hits, and `usage.shown` counts brief and topic pushes. A search hit is not a use. `seen` starts at 0 when you upgrade. `fetched` totals from before 0.1.16 also include old search hits. Rules and preferences are never muted. `usage_votes` stores feedback. `session_shown` is the per-session recall ledger. |
+| `rule_deliveries` | One row per rule card offered by the confirmed poll: receipt ID, session, memory and rule revision, project and chat hashes, the devices that may acknowledge it and its state (`pending`, `confirmed` or `cancelled`). It holds no rule text. The unconfirmed poll adds a `confirmed` row with no devices when it delivers a card that was cancelled in that scope. Rows are kept and never swept. `memories.rule_revision` and `memories.rule_published_at` move only when a title or summary changes. |
+| `sessions`, `observations` | Capture event store keyed by person and session ID. Deduplicated by event ID. `sessions.run_generation` counts a session's runs, `close_provenance` records how a run closed (`sweep`, `explicit` or `unknown`) and `observations.observation_order` is the order the database stored captures in. Observations expire after 30 days. Captures of ended, distilled sessions are removed after 7 days. That sweep does not delete sessions. |
+| `hook_streams`, `hook_receipts`, `hook_brief_stages` | Ordered delivery from hooks. A stream names the device that may write a session, its installation and writer epochs, and how far the session is committed. A receipt keeps each applied sequence, transport ID, digest and outcome, so a retry is not applied twice. A brief stage holds an ordered brief's redacted context until the first matching capture, or until it expires. `devices.hook_installation_epoch` and `hook_installation_hash` bind the device's installation proof. |
+| `jobs`, `schema_version` | Transactional job queue claims and applied migration history ledger. |
+| `skills`, `skill_versions`, `skill_votes` | Global procedural skill library with immutable revision history. |
+
+Global scope on a memory is the Library. An agent save must pass the Library guard. New Library entries start as candidates, and the Library is not part of the session brief. Short one-word project names are checked when they follow “project”, “repo” or “repository”, with or without quotes.
+
+## Startup migrations
+
+At boot, the server acquires a PostgreSQL advisory lock, checks for legacy pre-0.1.6 tables, ensures `vector` extension availability, and runs unapplied SQL files from `migrations/` in individual transactions.
+
+### Migration rules
+
+- **Additive changes**: New columns must be nullable or supply sensible defaults. Backfills must be idempotent.
+- **No destructive SQL**: `DROP`, `TRUNCATE`, and column drops are blocked by CI unless explicitly allowlisted in `migrations/destructive-allowlist.txt`.
+- Applied migration files are immutable.
+
+Later migrations add the columns and the `status` kind:
+
+- `0029_usage_seen.sql` adds `usage.seen integer NOT NULL DEFAULT 0`.
+- `0030_project_about_test.sql` adds `projects.about text NOT NULL DEFAULT ''` and `projects.is_test boolean GENERATED ALWAYS AS (name LIKE 'E2E %') STORED`.
+- `0031_rule_acronym_terms.sql` backfills `term` entities from rule acronyms.
+- `0032_status_kind.sql` widens `memories_kind_check` to include `status`. The `DROP CONSTRAINT` is allowlisted. It drops no rows and no columns.
+- `0033_applies_here.sql` adds `memories.applies_here boolean NOT NULL DEFAULT false`, then sets it on personal rows that have a project or a chat, except rules and preferences.
+- `0034_applies_when.sql` adds `memories.applies_when jsonb` and `cairn_applies_when`. Null matches every event. A path matches the file exactly, or matches a directory prefix when the selector ends in `/`. A command matches the whole command or a leading token plus a space. An agent matches the integration id. Every supplied dimension must match.
+- `0035_stale_label.sql` refuses a `status = stale` row that has no `stale_cause`, then sets the other stale rows to `active`. It does not change ids, hashes, rank, cause, or timestamps. The status check still allows `stale`, so stop old writers before migrating.
+- `0036_held_notes.sql` widens `memories_status_check` to allow `held` as well as `active`, `stale`, `superseded`, and `forgotten`. The `DROP CONSTRAINT` is allowlisted in `migrations/destructive-allowlist.txt`. It drops no rows and no columns, and it does not rewrite existing rows.
+- `0041_session_runs.sql` adds `sessions.run_generation`, `close_provenance`, `run_nudge_asked` and `run_nudge_saved`, a trigger that marks `unknown` when a server that does not know them ends or reopens a session, and `observations.observation_order` with its index. Existing observations keep no order number.
+- `0042_hook_streams.sql` adds the two `devices` columns, `hook_streams`, `hook_receipts` and `hook_brief_stages`.
+- `0043_hook_close_evidence.sql` adds `hook_receipts.callback_chain` and `hook_brief_stages.transferred_device_id`.
+- `0044_rule_deliveries.sql` adds `memories.rule_revision` and `memories.rule_published_at`, the trigger that sets them when a title or summary changes, and the `rule_deliveries` table. Existing rows keep revision 1 and their creation time.
+
+See [Migration rules](contributing.md#migrations), [Scopes](../users/memory/scopes.md), and [Processing](processing.md).

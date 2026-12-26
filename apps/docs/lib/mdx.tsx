@@ -7,9 +7,10 @@ import { Tab, Tabs } from 'fumadocs-ui/components/tabs';
 import { Steps, Step } from 'fumadocs-ui/components/steps';
 import type { MDXComponents } from 'mdx/types';
 import { render } from 'pele';
-import { source } from './source';
-import { basePath, content, draft, repository } from './site';
+import { sourceOf, type Source } from './source';
 import { StepThrough } from './step-through';
+import { isReleased, type Version } from './versions';
+import { basePath, repository } from './site';
 import { DiagramViewer } from './diagram-viewer';
 
 function Mermaid({ chart }: { chart: string }) {
@@ -33,12 +34,12 @@ function Code({ children, ...props }: ComponentProps<typeof CodeBlock>) {
   return <CodeBlock {...props} allowCopy={!soon} className={soon ? 'planned' : undefined}><Pre>{children}</Pre></CodeBlock>;
 }
 
-function Term({ planned: soon, children }: { planned?: boolean; children: ReactNode }) {
-  const title = soon ? 'Planned for 0.2.0. Doesn’t work yet' : 'Works today';
+function Term({ title, children }: { title: string; children: ReactNode }) {
   return <Code title={title}><code className="block px-4">{children}</code></Code>;
 }
 
-export function components(page: NonNullable<ReturnType<typeof source.getPage>>): MDXComponents {
+export function components(version: Version, page: NonNullable<ReturnType<Source['getPage']>>): MDXComponents {
+  const root = `apps/docs/content/v${version.version}`;
   const link = ({ href, children, ...props }: ComponentProps<'a'>) => {
     if (!href || /^(?:[a-z]+:|#|\/\/)/i.test(href)) {
       return <a href={href} {...props}>{children}</a>;
@@ -47,15 +48,15 @@ export function components(page: NonNullable<ReturnType<typeof source.getPage>>)
     const [target, fragment] = href.split('#', 2);
     const suffix = fragment ? `#${fragment}` : '';
     const path = posix.normalize(posix.join(posix.dirname(page.path), target));
-    const linked = source.getPages().find((candidate) => candidate.path === path);
+    const linked = sourceOf(version).getPages().find((candidate) => candidate.path === path);
     if (linked) return <Link href={linked.url + suffix} {...props}>{children}</Link>;
 
-    const file = posix.normalize(posix.join('apps/docs', content, path));
-    if (file.startsWith('apps/docs/public/')) {
-      return <a href={`${basePath}/${file.slice('apps/docs/public/'.length)}${suffix}`} {...props}>{children}</a>;
+    const file = posix.normalize(posix.join(root, path));
+    if (file.startsWith(`${root}/examples/`)) {
+      return <a href={`${basePath}/${version.folder}/${file.slice(root.length + 1)}${suffix}`} {...props}>{children}</a>;
     }
 
-    return <a href={`${repository}/blob/main/${file}${suffix}`} {...props}>{children}</a>;
+    return <a href={`${repository}/blob/${isReleased(version) ? `v${version.version}` : 'main'}/${file}${suffix}`} {...props}>{children}</a>;
   };
 
   return {
@@ -68,9 +69,9 @@ export function components(page: NonNullable<ReturnType<typeof source.getPage>>)
     // Keep headings in source for GitHub. Layouts render the page title.
     h1: () => null,
     a: link,
-    // For pictures in the draft: HTML in a page doesn't get the components above.
+    // For pictures: HTML in a page doesn't get the components above.
     Go: link,
-    ...(draft && { pre: Code }),
+    ...(version.pictures && { pre: Code }),
     Pair: ({ children }) => <div className="pair">{children}</div>,
     StepThrough,
     Term,

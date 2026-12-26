@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # A manual run on main can publish a release with newer build code than its tag has.
+          # A manual run publishes the docs on main, so a correction needs no new release.
           fetch-depth: 0
       - name: Require the latest stable release on main
         id: tag
@@ -39,6 +39,7 @@ jobs:
           commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
           bash scripts/check_docs_tag.sh "$TAG" "${EVENT_SHA:-$commit}"
           test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$commit"
+          git merge-base --is-ancestor HEAD origin/main
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         id: pages
@@ -47,14 +48,20 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: apps/docs/package-lock.json
-      - name: Build and check the docs of every release, and the draft
+      - name: Build and check the Pages export
+        working-directory: apps/docs
         env:
           NEXT_PUBLIC_BASE_PATH: ${{ steps.pages.outputs.base_path }}
           NEXT_PUBLIC_SITE_ORIGIN: ${{ steps.pages.outputs.origin }}
-        run: python3 scripts/build_docs_versions.py "$RUNNER_TEMP/site"
+          DOCS_LATEST: ${{ env.TAG }}
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm run check:export
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          path: ${{ runner.temp }}/site
+          path: apps/docs/out
 
   deploy:
     needs: build
