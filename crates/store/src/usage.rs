@@ -112,8 +112,10 @@ pub(crate) fn unmuted(memory: &str, person: &str) -> String {
                           WHERE pu.person_id = {person} AND pu.memory_id = {memory}.memory_id AND pu.muted))")
 }
 
-/// No agent has fetched memory `m`, and no automatic card of it was used in `person`'s sessions.
-/// The query joins `usage u`.
+/// Memory `m` is unused for `person`: no agent of anyone has opened or replaced it
+/// (`usage.fetched`), and no automatic card of it was used in `person`'s sessions
+/// (`push_usage.used`, which can rest on an error not coming back, a guess). The query joins
+/// `usage u`.
 pub(crate) fn never_used(person: &str) -> String {
     format!(
         "(coalesce(u.fetched, 0) = 0 AND NOT EXISTS (SELECT 1 FROM push_usage pu

@@ -741,3 +741,370 @@ async fn use_filter_matches_the_dashboard_numbers() {
     assert_eq!(status, 400);
     app.finish().await;
 }
+
+/// The ids a use filter lists, and the scope counts it reports.
+async fn use_list(app: &App, token: &str, used: &str) -> (Vec<String>, Value) {
+    let page = app
+        .get(&format!("console/memories?use={used}"), token)
+        .await;
+    let mut found = ids(&page);
+    found.sort();
+    (found, page["scopes"].clone())
+}
+
+fn sorted(ids: &[&String]) -> Vec<String> {
+    let mut ids: Vec<String> = ids.iter().map(|id| (*id).clone()).collect();
+    ids.sort();
+    ids
+}
+
+/// `(fetched, pushed, push_used)` of one row of the plain list.
+async fn counts(app: &App, token: &str, id: &str) -> (i64, i64, i64) {
+    let page = app.get("console/memories", token).await;
+    let item = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap_or_else(|| panic!("{id} is not listed: {page}"));
+    let number = |name: &str| item["usage"][name].as_i64().unwrap();
+    (number("fetched"), number("pushed"), number("push_used"))
+}
+
+/// Automatic showings and uses of one memory in one account's sessions.
+async fn pushed(app: &App, account: &str, id: &str, pushed: i32, used: i32) {
+    sql(
+        app,
+        &format!(
+            "INSERT INTO push_usage (person_id, memory_id, pushed, used)
+             SELECT person_id, '{id}', {pushed}, {used} FROM accounts
+              WHERE email = '{account}@example.test'
+             ON CONFLICT (person_id, memory_id) DO UPDATE SET pushed = {pushed}, used = {used}"
+        ),
+    )
+    .await;
+}
+
+fn in_project(mut body: Value, project: &str) -> Value {
+    body["scope"] = json!("project");
+    body["context"] = json!({"project_id": project});
+    body
+}
+
+async fn join(app: &App, device: &str, project: &str, repository: &str) {
+    app.post(
+        "projects/init",
+        json!({"project_id": project, "repository": repository}),
+        device,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn shared_memories_count_each_account_apart() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let member = app.member(&admin, "member").await;
+    let device = app.device(&admin, "laptop").await;
+    let member_device = app.device(&member, "member-laptop").await;
+    let project = app.project(&device, "shared-counts").await;
+    join(&app, &member_device, &project, "shared-counts").await;
+    let opened = app
+        .save(
+            &device,
+            in_project(
+                rule(
+                    "Opened by the admin",
+                    "The admin's agent opens this shared rule.",
+                ),
+                &project,
+            ),
+        )
+        .await;
+    let carded = app
+        .save(
+            &device,
+            in_project(
+                rule(
+                    "Card used by the member",
+                    "Nobody opens it, the member's card helped.",
+                ),
+                &project,
+            ),
+        )
+        .await;
+    let quiet = app
+        .save(
+            &device,
+            in_project(
+                rule("Nobody touched this", "No agent has asked for this one."),
+                &project,
+            ),
+        )
+        .await;
+    app.post("get", json!({"ids": [opened]}), &device).await;
+    pushed(&app, "member", &opened, 4, 1).await;
+    pushed(&app, "member", &carded, 2, 1).await;
+    pushed(&app, "admin", &carded, 3, 0).await;
+    let of_project = |count: i64| json!({"personal": 0, "project": count, "global": 0});
+
+    // The open is everyone's; showings and card uses are each account's own.
+    assert_eq!(counts(&app, &admin, &opened).await, (1, 0, 0));
+    assert_eq!(counts(&app, &member, &opened).await, (1, 4, 1));
+    assert_eq!(counts(&app, &admin, &carded).await, (0, 3, 0));
+    assert_eq!(counts(&app, &member, &carded).await, (0, 2, 1));
+    assert_eq!(counts(&app, &admin, &quiet).await, (0, 0, 0));
+    assert_eq!(counts(&app, &member, &quiet).await, (0, 0, 0));
+
+    assert_eq!(
+        use_list(&app, &admin, "used").await,
+        (sorted(&[&opened]), of_project(1))
+    );
+    assert_eq!(
+        use_list(&app, &admin, "never").await,
+        (sorted(&[&carded, &quiet]), of_project(2))
+    );
+    assert_eq!(
+        use_list(&app, &admin, "shown").await,
+        (sorted(&[&carded]), of_project(1))
+    );
+    assert_eq!(
+        use_list(&app, &member, "used").await,
+        (sorted(&[&opened, &carded]), of_project(2))
+    );
+    assert_eq!(
+        use_list(&app, &member, "never").await,
+        (sorted(&[&quiet]), of_project(1))
+    );
+    assert_eq!(
+        use_list(&app, &member, "shown").await,
+        (vec![], of_project(0))
+    );
+
+    for (token, never, shown) in [(&admin, 2, 1), (&member, 1, 0)] {
+        let stats = app.get("stats", token).await;
+        assert_eq!(stats["usage"]["never_fetched"], never, "{stats}");
+        assert_eq!(stats["usage"]["never_used_shown"], shown, "{stats}");
+    }
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn outsiders_see_no_project_rows_or_private_notes() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let member = app.member(&admin, "member").await;
+    let outsider = app.member(&admin, "outsider").await;
+    let device = app.device(&admin, "laptop").await;
+    let member_device = app.device(&member, "member-laptop").await;
+    let outsider_device = app.device(&outsider, "outsider-laptop").await;
+    let project = app.project(&device, "members-only").await;
+    let shared = app
+        .save(
+            &device,
+            in_project(
+                rule("Members only rule", "Only the project's members read this."),
+                &project,
+            ),
+        )
+        .await;
+    let global = app
+        .save(
+            &device,
+            with_scope(
+                rule(
+                    "Rule for every account",
+                    "Everyone on the server reads this.",
+                ),
+                "global",
+            ),
+        )
+        .await;
+    app.save(
+        &member_device,
+        with_scope(
+            rule(
+                "Member personal rule",
+                "Only the member reads this personal one.",
+            ),
+            "personal",
+        ),
+    )
+    .await;
+    let mut chat = with_scope(
+        rule("Member chat rule", "This one stays in the member's chat."),
+        "personal",
+    );
+    chat["context"] = json!({"chat": {
+        "kind": "group", "platform": "telegram", "chat_id_hash": "c".repeat(64)
+    }});
+    let (status, reply) = app
+        .send_with(
+            "POST",
+            "remember",
+            chat,
+            Some(&member_device),
+            &[("user-agent", "cairn/0.1.20 (hermes; hook)")],
+        )
+        .await;
+    assert_eq!(status, 200, "{reply}");
+    let chat_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM memories WHERE chat_id_hash IS NOT NULL")
+            .fetch_one(app.db.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(chat_rows, 1, "the chat note must carry its chat");
+    let own = app
+        .save(
+            &outsider_device,
+            with_scope(
+                rule(
+                    "Outsider personal rule",
+                    "The outsider's own personal note.",
+                ),
+                "personal",
+            ),
+        )
+        .await;
+    pushed(&app, "outsider", &global, 1, 0).await;
+
+    let page = app.get("console/memories?grouped=true", &outsider).await;
+    assert_eq!(ids(&page), [own.clone(), global.clone()]);
+    assert_eq!(
+        page["scopes"],
+        json!({"personal": 1, "project": 0, "global": 1})
+    );
+    assert_eq!(page["total"], 2);
+    assert_eq!(
+        use_list(&app, &outsider, "never").await.0,
+        sorted(&[&own, &global])
+    );
+    assert_eq!(
+        use_list(&app, &outsider, "shown").await.0,
+        sorted(&[&global])
+    );
+    let stats = app.get("stats", &outsider).await;
+    assert_eq!(stats["usage"]["never_fetched"], 2, "{stats}");
+    assert_eq!(stats["usage"]["never_used_shown"], 1, "{stats}");
+
+    // A member of the project reads it, and still not the other person's notes.
+    let page = app.get("console/memories?grouped=true", &admin).await;
+    assert_eq!(ids(&page), [shared, global]);
+    assert_eq!(
+        page["scopes"],
+        json!({"personal": 0, "project": 1, "global": 1})
+    );
+    let stats = app.get("stats", &admin).await;
+    assert_eq!(stats["usage"]["never_fetched"], 2, "{stats}");
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn use_lists_with_non_durable_stale_and_superseded_rows() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let first = app.project(&device, "status-one").await;
+    let second = app.project(&device, "status-two").await;
+    // A status is not durable, and a project keeps one current status.
+    let status = |title: &str, project: &str| {
+        let mut body = in_project(rule(title, "Where the work stands right now."), project);
+        body["kind"] = json!("status");
+        body
+    };
+    let untouched_status = app
+        .save(&device, status("Untouched status row", &first))
+        .await;
+    let opened_status = app
+        .save(&device, status("Opened status row", &second))
+        .await;
+    let stale = app
+        .save(
+            &device,
+            rule("Stale shown rule", "Marked stale after it was shown."),
+        )
+        .await;
+    let old = app
+        .save(
+            &device,
+            rule("Replaced rule, old text", "The deploy window is Monday."),
+        )
+        .await;
+    let mut correction = rule("Replaced rule, new text", "The deploy window is Friday.");
+    correction["supersedes"] = json!(old);
+    let new = app.save(&device, correction).await;
+    app.post("get", json!({"ids": [opened_status]}), &device)
+        .await;
+    pushed(&app, "admin", &stale, 3, 0).await;
+    sql(
+        &app,
+        &format!("UPDATE memories SET stale_cause = 'feedback' WHERE memory_id = '{stale}'"),
+    )
+    .await;
+
+    // Used holds any kind and state; a replacement counts as an open of the old row.
+    assert_eq!(
+        use_list(&app, &admin, "used").await.0,
+        sorted(&[&opened_status, &old])
+    );
+    // Never and shown hold only current, durable rows: no status, stale or superseded one.
+    assert_eq!(use_list(&app, &admin, "never").await.0, sorted(&[&new]));
+    assert_eq!(
+        use_list(&app, &admin, "shown").await.0,
+        Vec::<String>::new()
+    );
+    // The row is still in the plain list, and says it was never used.
+    assert_eq!(counts(&app, &admin, &untouched_status).await, (0, 0, 0));
+    assert_eq!(counts(&app, &admin, &stale).await, (0, 3, 0));
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn row_counts_come_from_the_snapshot_of_the_filter() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let device = app.device(&admin, "laptop").await;
+    let id = app
+        .save(
+            &device,
+            rule(
+                "Shown while the page loads",
+                "Its counts change mid-request.",
+            ),
+        )
+        .await;
+    pushed(&app, "admin", &id, 1, 0).await;
+
+    // Only the read after the list's transaction joins `devices`, so this holds the request
+    // between the filter and the response.
+    let mut lock = app.db.store.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE devices IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let change = async {
+        let mut waited = 0;
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks
+                  WHERE NOT granted AND relation = 'devices'::regclass",
+            )
+            .fetch_one(app.db.store.pool())
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            waited += 1;
+            assert!(waited < 500, "the request never reached the second read");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        pushed(&app, "admin", &id, 9, 9).await;
+        lock.commit().await.unwrap();
+    };
+    let (page, ()) = tokio::join!(app.get("console/memories?use=never", &admin), change);
+    assert_eq!(ids(&page), [id]);
+    assert_eq!(page["items"][0]["usage"]["pushed"], 1, "{page}");
+    assert_eq!(page["items"][0]["usage"]["push_used"], 0, "{page}");
+    app.finish().await;
+}

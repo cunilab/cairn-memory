@@ -163,7 +163,18 @@ pub async fn memories(
     let items = views
         .into_iter()
         .zip(matched)
-        .map(|(view, matched)| ConsoleMemory { view, matched })
+        .map(|(mut view, matched)| {
+            // `memory_views` reads after the list's transaction has ended. The row shows the counts
+            // its filter saw.
+            let (pushed, used) = rows
+                .pushes
+                .get(&view.memory.id)
+                .copied()
+                .unwrap_or_default();
+            view.usage.pushed = pushed;
+            view.usage.push_used = used;
+            ConsoleMemory { view, matched }
+        })
         .collect();
     Ok(Json(ConsolePage {
         items,

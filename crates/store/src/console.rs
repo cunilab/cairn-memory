@@ -15,6 +15,7 @@ use crate::{Result, Store, StoreError};
 use cairn_core::memory::{Kind, Memory, Scope, TrustLevel};
 use cairn_core::retrieve::brief::{PERSONAL_PIN_QUOTA, PROJECT_PIN_QUOTA};
 use sqlx::Row;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConsoleMatch {
@@ -23,8 +24,9 @@ pub enum ConsoleMatch {
     Related,
 }
 
-/// Whether agents used a memory. `Never` and `Shown` count the same rows as the dashboard's
-/// `never_fetched` and `never_used_shown`.
+/// Whether a memory was used: opened or replaced by the agent of anyone who can read it, or an
+/// automatic card of it used in this person's sessions. With no other filter, `Never` and `Shown`
+/// list the rows the dashboard counts as `never_fetched` and `never_used_shown`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConsoleUse {
     Used,
@@ -68,6 +70,9 @@ pub struct ConsoleRows {
     pub scopes: ScopeCounts,
     pub grouped: bool,
     pub quotas: Vec<PinQuota>,
+    /// This person's automatic showings and uses of `memories`, as `(pushed, used)` by memory id,
+    /// read in the same snapshot as the filter and the counts. A memory with none is absent.
+    pub pushes: HashMap<String, (u32, u32)>,
 }
 
 fn literal_predicate(param: &str) -> String {
@@ -260,6 +265,27 @@ impl Store {
         .bind(offset)
         .fetch_all(&mut *tx)
         .await?;
+        let ids = rows
+            .iter()
+            .map(|row| row.try_get::<String, _>("memory_id"))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut pushes = HashMap::new();
+        for row in sqlx::query(
+            "SELECT memory_id, pushed, used FROM push_usage
+              WHERE person_id = $1 AND memory_id = ANY($2)",
+        )
+        .bind(person_id)
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?
+        {
+            let count =
+                |column: &str| -> Result<u32> { Ok(row.try_get::<i32, _>(column)?.max(0) as u32) };
+            pushes.insert(
+                row.try_get("memory_id")?,
+                (count("pushed")?, count("used")?),
+            );
+        }
         // Quotas describe the whole bucket, including when the list filters hide rows.
         let quotas = quotas(&mut tx, person_id, filter.project_id.as_deref()).await?;
         tx.commit().await?;
@@ -279,6 +305,7 @@ impl Store {
             scopes,
             grouped,
             quotas,
+            pushes,
         })
     }
 }

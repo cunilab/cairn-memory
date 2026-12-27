@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 /// Kinds a person expects to be reused: the ones the "never used" and link ratios talk about.
 const DURABLE: &str = "('decision','rule','gotcha','procedure','fact')";
 
-/// Active, durable memories `m` that no agent has used. The query joins `usage u`.
+/// Active, durable memories `m` not used in the sense of `never_used`. The query joins `usage u`.
 pub(crate) fn durable_unused(person: &str) -> String {
     format!(
         "(m.status = 'active' AND m.stale_cause IS NULL AND m.kind IN {DURABLE} AND {})",
@@ -85,10 +85,11 @@ pub struct UsedMemory {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Clone, Debug, Serialize)]
 pub struct UsageReport {
-    /// Durable, active memories no agent has used: never fetched, and no automatic card used.
+    /// Durable, active memories you can read that were not used: no agent of anyone opened or
+    /// replaced them, and no automatic card of them was used in your sessions.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub never_fetched: i64,
-    /// Those of `never_fetched` that Cairn has shown automatically in this person's sessions.
+    /// Those of `never_fetched` that Cairn has shown automatically in your sessions.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub never_used_shown: i64,
     /// Memories fetched in the last 30 days.
