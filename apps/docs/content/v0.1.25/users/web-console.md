@@ -24,13 +24,20 @@ The [glossary](../glossary.md#web-console) defines the records and tools you see
 | **Fixes** | Admin queue grouped by who can act next. Open from Overview or the admin section. History uses the same pager. |
 | **Settings** | Your account (devices, profile, data) and administration (accounts, agent instructions). |
 
-Search matches the exact phrase in one field and highlights it. Pinned shows personal and project quotas (3 and 4). Every list uses the same numbered pager, with 25, 50, or 100 rows. Phones show `2 / 5`. Row links share one look. The list does not append with Load more.
+Search matches the exact phrase in one field and highlights it. Pinned shows personal and project quotas (3 and 4). Every list uses the same numbered pager, with 25, 50, or 100 rows, except the grouped first view of Memories, which has none. Phones show `2 / 5`. Row links share one look. The list does not append with Load more.
 
-On Overview, **Tokens delivered** has its own date range. **Memory use · 30 days** stays on the last 30 days. **Durable memories never used** is a separate lifetime count. It opens the list of those memories, and says how many of them were shown to your agents.
+On Overview, **Tokens delivered** has its own date range. **Memory use · 30 days** stays on the last 30 days. **Durable memories never used** is a separate lifetime count. It opens the list of those memories, and says how many of them were shown to your agents. The list has the same number when no other filter is set.
 
-The Memories page starts with the five newest of each [scope](../glossary.md#scope): Personal, Project and Global, each with who can read it. **Show all** or a scope button lists one scope. When only one scope has memories, and with any filter or search, the page is one numbered list.
+The Memories page starts with up to five per [scope](../glossary.md#scope), in the current order (newest first): Personal, Project and Global, each with who can read it. **Show all** or a scope button lists one scope. When only one scope has memories, and with any filter or search, the page is one numbered list.
 
-Each row says how often Cairn showed the memory to your agents and how often one used it, such as `Shown 7× · used 3×`. A use is a fetch, a memory saved in its place, or an automatic card that was opened, voted helpful or stopped an error. A memory can also help without being opened, so "never used" is not a reason to remove it. The **Use** filter lists used memories, durable ones never used, and those shown but never used.
+Each row has counts about two groups of people, such as `Shown 7×, used 2× · opened 3×`:
+
+- **Shown** and **used** are yours. Shown is how often Cairn showed the memory to your agents by itself. Used is what your agents did with it after that: they opened it, replaced it or voted on it, or the error it was shown for did not come back. That last one is a guess, not proof. An open or a helpful vote in a later session counts too, so used can be higher than shown.
+- **Opened** is everyone's: how often the agents of all who can read the memory opened or replaced it.
+
+One open can count in both, so do not add them. A part that is zero is left out, and a row with nothing says `Never used`, or `Shown 8× · never used`. A memory can also help without being opened, so "never used" is not a reason to remove it.
+
+The **Use** filter and the Overview number follow the same rule: used means opened by anyone, or an automatic card used in your sessions. The filter lists used memories, durable ones never used, and those shown but never used.
 
 The Overview health card ends with one report line, `Not pushed automatically: N new (wait for a helpful vote), N muted (always 0 from 0.1.24), N still live with a wrong vote.` It counts active memories you can see that are not stale, because automatic recall skips them. The line is a report: the console has no curation screen. A memory in two groups counts in each. An owner's own wrong vote withdraws the memory from this count immediately by marking it stale.
 
