@@ -10,7 +10,7 @@ description: "The new tables, how 0.1 memories are copied, and the way back."
 ```mermaid
 flowchart LR
   accTitle: The new tables of 0.2
-  accDescr: A space holds many items. An item has checks, names and one vector. Pairs connect two items that may disagree. A delivery notes one item shown or held back in one session. Teams have projects. Work belongs to a person and may belong to a project.
+  accDescr: A space holds many items. An item has checks, names and one vector. Pairs connect two items that may disagree. A delivery notes one item shown or held back in one session. Teams have projects. A chat space has a list of people. Work belongs to a person and may belong to a project.
   TE --> SP[spaces]
   SP --> I[items]
   I --> C[item_checks]
@@ -24,7 +24,7 @@ The 0.1 tables stay, and 0.2 doesn't write to its `memories` table. Accounts, de
 
 ## New tables
 
-All in the schema `cairn`. Times are `timestamptz`.
+All in the schema `cairn`, 16 tables. As SQL: [tables and access rules](sql.mdx). Times are `timestamptz`.
 
 ### `spaces`
 
@@ -32,6 +32,9 @@ All in the schema `cairn`. Times are `timestamptz`.
 | --- | --- | --- |
 | `space_id` | text, key | `spc_…` |
 | `kind` | text | `me`, `project`, `team`, `chat`, `library` |
+| `chat_account` | text, may be empty | Only for `chat`: the account the chat program signs in with |
+| `linked_project` | text, may be empty | Only for `chat`: the project it is linked to |
+| `people_known_at` | time, may be empty | Only for `chat`: when the last complete list of participants came |
 | `person_id`, `project_id`, `team_id`, `chat_hash` | text | Exactly the one that fits `kind`. All empty for `library`. One row for each |
 
 ### `items`
@@ -57,7 +60,7 @@ All in the schema `cairn`. Times are `timestamptz`.
 | `words` | `tsvector`, made by the database | English, Indonesian and unchanged words |
 | `erased_at` | time, may be empty | [Erase](security.mdx#erase) |
 
-### The others
+### The others [#others]
 
 | Table | Columns |
 | --- | --- |
@@ -65,18 +68,36 @@ All in the schema `cairn`. Times are `timestamptz`.
 | `item_names` | `code`, `kind`, `name`. Kinds as `entities` in 0.1 |
 | `item_vectors` | `code`, `model`, `source_hash`, `vector(384)` |
 | `pairs` | `pair_id`, `older`, `newer`, `points`, `signs`, `state` (`open`, `settled`), `choice`, `settled_by`, `settled_at`. One row for each two codes |
-| `works` | The fields of [Work](memory-model.mdx#work), `person_id`, `project_id`, `updated_at` |
-| `deliveries` | `receipt`, `person_id`, `session_id`, `code`, `moment`, `shown`, `reason`, `at`. Kept 7 days |
+| `works` | The fields of [Work](memory-model.mdx#work), `person_id`, `project_id`, `session_id`, `updated_at` |
+| `deliveries` | `receipt`, `person_id`, `session_id`, `code`, `moment`, `shown`, `reason`, `command` (for a warning), `at`. Kept 7 days |
 | `teams` | `team_id`, `name`. Its members are the members of its projects |
 | `project_removed` | `project_id`, `person_id`, `removed_by`, `at` |
-| `start_links` | `token_hash`, `kind` (`first_account`, `new_password`), `expires_at`, `used_at` |
+| `start_links` | `token_hash`, `kind` (`first_account`, `new_password`, `chat_user`), `person_id` (only for `chat_user`), `expires_at`, `used_at` |
+| `person_days` | `person_id`, `day`, `shown`, `warned`, `avoided`, `came_back`, `had_to_search`, `said_wrong`. Numbers only, never used to choose a memory |
+| `chat_users` | `user_hash`, `person_id`, `linked_at`. One chat user leads to at most one account |
+| `chat_people` | `space_id`, `user_hash`. The last list of participants |
+| `repairs` | `repair_id`, `fault`, `place`, `did`, `worked`, `at`. For the page Fixes. Holds no text of a memory |
 | `item_log` | `code`, `from_state`, `to_state`, `reason`, `person_id`, `device_id`, `at`. Never deleted, holds no text |
 
 New columns in old tables, empty by default: `projects.team_id`, `accounts.closed_at`.
 
+Closing an account sets `closed_at` **and** the status that 0.1 reads. Else a closed person could sign in again after the way back.
+
+### Logins of the database
+
+| Login | Used for | May |
+| --- | --- | --- |
+| The owner | Migrations and backups only | Everything |
+| `cairn_app` | Every request | Only what the rules in the database allow for the person who asks and for everyone who sees the answer. No delete, except through the function for erase |
+| `cairn_jobs` | Jobs: vectors, secrets, repairs | Read the text it must work on. It can't see who said what |
+
+`cairn up` makes the two logins and their passwords. With your own database, the first start makes them, or says which two lines to run if it may not. At its start, the server tests that its login can't go around the rules, and stops if it can.
+
 The files start at the next free number in `migrations/`. `scripts/check_migrations.py` refuses `DROP`, `TRUNCATE` and deleted columns.
 
 ## The move [#move]
+
+**You run one line.** Paste the install line on the server. It backs up, updates, copies your memories and compares the numbers. Computers on 0.1.24 keep working with a 0.2 server: agents there can save lessons, but no rules.
 
 ```mermaid
 flowchart LR
@@ -138,6 +159,8 @@ Server: 0.1.24 is running
 | New in 0.2 | Added with their dates and owners. Rule → `rule`, lesson → `fact`, or `gotcha` with `instead_of` |
 | Forgotten or erased in 0.2 | Forgotten or erased in 0.1 too |
 | Work, teams, pairs | Stay in the 0.2 tables. 0.1 doesn't show them |
+
+**One thing 0.1 can't keep:** it doesn't know that somebody was removed from a project. Anyone removed in 0.2 could come back by working there with their account. So the command names these people, and you can close their accounts first.
 
 It works because 0.1.24 starts on a database with newer migrations: it runs only the ones it knows. A 0.1 server never sees the 0.2 tables.
 

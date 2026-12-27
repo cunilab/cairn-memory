@@ -89,6 +89,7 @@ What a person said has more weight than what an agent found out. So Cairn doesn'
 | The words are in the part of a message over 8 KB, which isn't recorded | `said_not_found` |
 | The person typed `cairn save` in a terminal, or used the app | Their words, without `said` |
 | The message holds a secret | It is compared after redaction, on both sides |
+| In a group chat, somebody else wrote the words, or Cairn doesn’t know who wrote them | `said_not_found`. Only words of the person who speaks count, and only when the chat user is linked to this account. |
 
 **This proves that the person typed the words in this session. It doesn't prove that they meant this memory.** An agent could quote “yes, do it” for any rule. So the quote stands beside the memory, in `memory_get` and in the app, every change is logged, and the person can undo it.
 

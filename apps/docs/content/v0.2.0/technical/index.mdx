@@ -53,7 +53,7 @@ flowchart LR
 | Search in more languages | [Languages](languages.mdx) |
 | Who may read it | [Spaces and access](spaces.mdx) |
 | Exact tools, commands and routes | [Interfaces](interfaces.mdx) |
-| Tables, the move from 0.1, the way back | [Data model](data-model.mdx) |
+| Tables, the move from 0.1, the way back | [Data model](data-model.mdx), [as SQL](sql.mdx) |
 | Keys, secrets, erasing | [Security](security.mdx) |
 | Install, update, back up, repair | [Operations](operations.mdx) |
 
@@ -77,6 +77,7 @@ The order of building is in the [build plan](../plan.mdx).
 | Similar words only pick what to ask about | In the 0.1.16 test, similarity alone would have dropped 306 of 2,000 different facts | Decided, [D2](../decisions.mdx#d2) |
 | All rules are shown, in up to two parts | A rule that is missing without a word is worse than 2,000 more tokens | Decided, [D3](../decisions.mdx#d3) |
 | Checks run in the reader's checkout, just before showing | A branch has its own truth | Decided, [D4](../decisions.mdx#d4) |
+| Access is tested in the server and again in the database | One forgotten filter would show everything | Decided on December 24 |
 | 0.2 keeps its memories in new tables | The 0.1 server finds its own tables as it left them | Decided, [D8](../decisions.mdx#d8) |
 
 ### Kept from 0.1

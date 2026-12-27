@@ -39,7 +39,7 @@ The script from your own server, `https://<your server>/install.sh`, starts no s
 | Step | Does | If it fails |
 | --- | --- | --- |
 | 1 | Looks for a running Docker with Compose 2, free ports 3000 and 3111 | Says what is missing. Nothing was changed |
-| 2 | Writes `server/compose.yaml` and `server/.env` beside `config.json`, readable only by you, with a new database password | Stops |
+| 2 | Writes `server/compose.yaml` and `server/.env` beside `config.json`, readable only by you, with new database passwords, one for each [login](data-model.mdx#logins-of-the-database) | Stops |
 | 3 | Starts `db`, `server`, `web`, `backup`. Waits up to 2 minutes for `/health` | Shows the last 30 lines of the log |
 | 4 | With `--domain`: starts `caddy` and waits for the certificate | Everything stays closed to the outside |
 | 5 | Shows the [start link](security.mdx#keys), and opens it if this computer has a browser. Waits until the first account is made in the app | The link stays good for 24 hours. The same line goes on |
@@ -88,7 +88,7 @@ The install line again, or `cairn up --update`. The app shows the line when ther
 | 3 | Waits up to 2 minutes for `/health`, then saves and finds a memory |
 | 4, only on failure | Starts the old images again. Migrations only add, so the old server can use the same database. If it doesn't start either, the backup is restored |
 
-A 0.2 server works with computers on 0.1.24 or 0.2. Update the server first.
+A 0.2 server works with computers on 0.1.24 or 0.2. Update the server first. A computer with an older `cairn` gets one line in the opening, and the agent there runs `cairn update`.
 
 ## Backups
 
@@ -114,6 +114,8 @@ A 0.2 server works with computers on 0.1.24 or 0.2. Update the server first.
 | A memory has no vector, or one of an old model | Server, each night | Makes it again | The vector is there |
 | A job stopped in the middle | Server | Runs it again, up to 5 times, with longer pauses | It ends |
 | A backup failed | Server | Tries again | The restore test |
+
+Each repair is written down and shown on the page [Fixes](../app.mdx), with nothing to approve.
 
 These need you: a computer that was switched off, a full disk, a wrong address, an agent that must be restarted.
 

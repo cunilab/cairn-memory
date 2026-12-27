@@ -13,18 +13,31 @@ description: "In a chat, Cairn looks at who is in the room before it says anythi
 
 | Who sees the answer | What the agent may use |
 | --- | --- |
-| Only you | This chat, its project and team, and your own memories |
+| Only you, and your chat user is linked to your account | This chat, its project and team, and your own memories |
+| Only you, not linked | This chat only |
 | A group where everyone is in the project | This chat and its project |
 | Any other group, or one that Cairn can’t check | This chat only |
 
 The library is open to everyone on the server, so every chat can search it.
+
+## Why Cairn must know who writes
+
+A chat bot uses one Cairn account for everybody. If Sari writes to Sam’s bot, “your own memories” would be Sam’s. So Cairn looks at the person, not at the bot.
+
+## Link yourself [#link-yourself]
+
+Optional, and once for each chat app. The chat also works without it.
+
+<div className="chat not-prose" style={{maxWidth: '560px'}}><div className="bub cairn"><b>The app: Settings, Profile</b>Write this to the bot in a private chat: <code>link 7K2M-9QXD</code></div><div className="bub"><b>You, to the bot</b>link 7K2M-9QXD</div><div className="bub"><b>Agent</b>This chat is yours now. I can use your own memories here.</div></div>
+
+In a group, only your own words can make a rule for you. What others write there never becomes yours.
 
 ## Link a chat to a project
 
 An owner of the project who is also in the chat says so there: “this chat is about Shop”. If someone joins who isn’t in the project, the project closes to the group with the next message.
 
 <Callout>
-**Needed first:** the Hermes add-on must tell Cairn who is in the group. It doesn’t do that today. Until then, a linked group reads its own chat only.
+**Needed first:** the Hermes add-on must tell Cairn who writes and who is in the group. It does neither today. For Telegram, Slack and Discord no list of people was found yet, so groups there read their own chat only.
 </Callout>
 
 The design: [chats](./technical/spaces.mdx#chats).

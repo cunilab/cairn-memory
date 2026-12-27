@@ -38,7 +38,7 @@ No limit separates the two, so no limit may hide or merge anything.
 
 ## How it picks
 
-The server compares the new memory with the current and waiting ones that the writer can read, in the same space or a wider one. It adds up these points and takes the best three with 3 points or more.
+The server compares the new memory with the current and waiting ones in the same space or a wider one. **It only looks at memories that everyone who sees the answer may read.** So in a group, a private memory never turns up in a question. It adds up these points and takes the best three with 3 points or more.
 
 | Sign | Points | Example |
 | --- | --- | --- |
@@ -72,6 +72,13 @@ Answer with memory_settle: replaces, same, both or unsure.
 
 `memory_save` with `replaces: "w4ce"` answers in advance and saves the question.
 
+| The two are in | `replaces` | `same` | `both`, `unsure` |
+| --- | --- | --- | --- |
+| The same space | Yes | Yes | Yes |
+| A narrower and a wider one, such as yours and the project's | Refused: `other_space` | Yes. The wider one stays, the narrower one leads to it | Yes |
+
+So nobody can take a fact away from a team by replacing it with a private one.
+
 ## When nobody answers
 
 The pair stays open and both memories stay current. **Cairn hides nothing without an answer.** When either one is about to be shown, both come together, the newer one first:
@@ -82,7 +89,7 @@ w4ce  Cache search results for 30 seconds. (November)
       These two may disagree. If you find out, settle x2fa.
 ```
 
-At most one open pair is shown for each message or file.
+At most one open pair is shown for each message or file. If somebody who sees the answer may not read one of the two, only the other one is shown, without the note.
 
 ## Who wins
 
@@ -111,6 +118,7 @@ So two old statements of yours that disagree don't stay forever. The next agent 
 | `said_not_sent` | From `cairn` | A message of this session is still on its way | Send the same save again |
 | `needs_person` | 403 | `wrong`, `forget` or `restore` on something that needs a person's words | Ask the person in the conversation, and send `said` |
 | `not_found` | 404 | The code doesn't exist, or you may not read it | |
+| `other_space` | 400 | `replaces` between two spaces, or `same` towards a narrower one | Save it as its own answer, or choose `both` |
 | `already_replaced` | 409 | Another agent was faster. Holds the current code | Compare with the current one |
 
 Saving and settling run in one transaction and lock both rows. A repeated request with the same content returns the first result.

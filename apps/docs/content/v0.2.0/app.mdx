@@ -1,0 +1,58 @@
+---
+id: CM-20-APP
+title: "The app"
+status: draft
+description: "Everything a person does with Cairn happens here. It informs, and nothing in it waits for you."
+---
+
+# The app
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Memories</h3><div className="bub cairn"><b>Personal, only you</b>Answer in short sentences.</div><div className="bub cairn"><b>Project Shop, 4 people</b>Staging runs on port 4100.</div></div><div className="chat"><h3>Sessions</h3><div className="bub cmd">$ npm install</div><div className="bub cairn"><b>Told at this mistake</b>Use pnpm, not npm.</div></div><div className="chat"><h3>Fixes</h3><div className="bub"><b>Codex on lee-mac</b>Hooks were missing. Cairn wrote them again. <em>It worked</em></div></div></div><figcaption>What Cairn knows, what your agents were told, and what Cairn repaired by itself. There is nothing to approve.</figcaption></figure>
+
+**The look of today's app stays**: the same menu, tables and colors. What changes is what the pages say.
+
+## Pages
+
+| Page | Today, 0.1.24 | In 0.2.0 |
+| --- | --- | --- |
+| Overview | Tokens, and one number for “never used” | How often a warning helped, and how often the mistake came back anyway. Your open work. What Cairn did by itself |
+| Memories | One long list | Grouped: Personal, Project, Team, Chat, Library. Each group says who can read it. Open one for its check, proof, the person's words and its history. Forget, erase, share |
+| Projects | Name, repository, counts | Where the work stopped, its team and its chats. **Members** shows who works there, with Remove and Add back for the owner |
+| Sessions | Start, end, counts | What the agent was told, when, for how many tokens, and what was held back. For the last 7 days |
+| Skills | Library, archived, suggestions | Library and archived |
+| Activity | The same system lines again and again | Each change of a memory, with who and why. Jobs and the audit log stay |
+| Relationships | Dots without names | A map of files, commands and names, with the memories that depend on them |
+| Fixes | A queue where the administrator presses Apply | A record: what was wrong, what Cairn did, and whether it worked. No buttons |
+
+## Settings
+
+| Section | Who | What |
+| --- | --- | --- |
+| Devices | You | Make a token, paste one line, rotate, revoke. The line also installs Cairn, and connects all agents it finds |
+| Profile | You | Password, and a code to [link your chat user](./chats.mdx#link-yourself) |
+| Data | You | Download or load your own memories. What was copied from 0.1, and what wasn't |
+| Accounts | Administrator | Add an account, new password, close |
+| Server | Administrator | Version and the line to update, back up now, download a backup, delete everything |
+
+## Rules for the app
+
+- **Nothing waits for you.** No approvals, no counts of open items, no red dots for things that agents settle.
+- Overview shows a step for you only when nobody else can take it, such as changing a leaked password.
+- It shows one command only: the line to paste on a computer or on the server.
+- Every page works by keyboard, on a phone, light and dark.
+- A member sees no administrator page. Fixes, Accounts and Server are for the administrator.
+- Numbers about use are shown, and never decide which memory an agent gets.
+
+## Where each page reads from
+
+| Page | Tables | Route |
+| --- | --- | --- |
+| Overview | `person_days`, `works`, `item_log` | `GET /overview` |
+| Memories | `items`, `item_checks`, `pairs`, `spaces` | `POST /memories/search`, `GET /memories/{code}` |
+| Projects | `projects`, `teams`, `works`, `project_removed` | The 0.1 routes, `GET /teams` |
+| Sessions | `deliveries` | `GET /sessions/{id}/shown` |
+| Activity | `item_log`, jobs, audit | `GET /changes`, the 0.1 routes |
+| Relationships | `item_names`, `item_checks`, `pairs` | `GET /map` |
+| Fixes | `repairs` | `GET /repairs` |
+
+The design: [routes](./technical/interfaces.mdx#routes) and [tables](./technical/data-model.mdx).

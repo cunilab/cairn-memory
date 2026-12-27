@@ -25,6 +25,8 @@ flowchart LR
 | Browser session | Sign-in with email and password | SHA-256 | Sign-out, end date, password reset |
 | Password | At least 12 bytes, as in 0.1 | Argon2 | — |
 | Start link | The install line on the server, for the first account. `cairn up --new-password`, for a forgotten administrator password | SHA-256 of 32 random bytes. It stands after the `#` of the address, so it isn’t sent or logged with the page | After its first use, or 24 hours. Paste the line again for a new one |
+| Chat code | You, in the app: Settings, Profile. Links your chat user to your account | SHA-256 | After its first use, or 10 minutes |
+| Database logins | `cairn up`. The server uses one that can't go around the [access rules](sql.mdx) | In `server/.env`, readable only by you | With the server |
 
 - **Wrong passwords slow down, they never lock.** Each wrong answer for an account doubles the wait: 1, 2, 4, up to 8 seconds. A stranger can slow your sign-in, but can't shut you out.
 - **Only the start link can make the first account.** Until then the server answers nothing else, so a stranger who finds the address first gets nowhere.
@@ -50,6 +52,7 @@ It finds shapes, not meaning. A password that looks like a normal word is not fo
 | Words | Stay | Deleted: answer, more, topic, proof, checks, `said`, names, vector, and the recorded message it came from |
 | What is left | Everything | The code, the times, who erased it |
 | 0.1 copy | Stays as it is | Its text is blanked too |
+| Older answers | Stay as history | Cairn offers the whole chain. An older answer often holds the same private fact. The ones that somebody else saved are named, and stay. |
 | Undo | `restore` | None |
 | Out of reach | — | Backups, and what an agent has already read |
 
@@ -62,6 +65,8 @@ It finds shapes, not meaning. A password that looks like a normal word is not fo
 | Observations: messages up to 8 KB, commands that change something, errors, the start of an edit | 30 days. 7 days after a session has ended and been read |
 | Memories and `item_log` | Until you erase the memory |
 | `deliveries` | 7 days |
+| `person_days` | Until the account is closed. Numbers only |
+| The list of participants of a chat | Until the next list |
 | Nightly backups | 7 nights |
 
 ## Not protected

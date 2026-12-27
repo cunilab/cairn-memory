@@ -63,7 +63,7 @@ Reply: `{"code", "state", "same_as"?, "may_clash": [{"code", "answer", "said_by_
 | `topic` | Text | All |
 | `rules_only` | True or false | False |
 | `as_of` | Date: what counted on that day | Today |
-| `projects` | Up to 5 project IDs you are a member of | This project |
+| `projects` | Up to 5 project IDs you are a member of. Refused in a group chat: `others_can_read` | This project |
 | `limit` | 1–20 | 5 |
 
 Reply: whole memories with `code`, `answer`, `space`, `state`, `reason`, `checked`, best first, up to 1,200 tokens, then `more`: how many are left.
@@ -78,7 +78,7 @@ Reply: whole memories with `code`, `answer`, `space`, `state`, `reason`, `checke
 
 ## Commands
 
-**Commands are for agents, scripts and the install line. People use [the app](#the-app).** [D14](../decisions.mdx#d14)
+**Commands are for agents, scripts and the install line. People use [the app](../app.mdx).** [D14](../decisions.mdx#d14)
 
 `cairn <command> --help` shows the options. Exit code 0: done. 1: failed, with the reason. 2: wrong use.
 
@@ -122,8 +122,14 @@ All under `/cairn-memory/v2`. **Device** is a device key, **App** a browser sess
 | `POST /start` | The [start link](security.mdx#keys) | Make the first account, load a backup into an empty server, or set a new password |
 | `POST /accounts/{id}/close` | Admin | Close an account. Adding one and a new password: as in 0.1 |
 | `POST /projects/{id}/remove`, `POST /projects/{id}/add-back` | App: project owner, or Admin | Take a person out, let them in again |
-| `POST /projects/{id}/team` | App: project owner | Put the project into a team, or into none |
+| `POST /projects/{id}/team` | App: project owner, or Admin | Put the project into a team, or into none |
+| `POST /chat-users` | App | Make a code that links your chat user to your account. Good for 10 minutes |
 | `GET /changes` | App | What happened, newest first, 50 on a page |
+| `GET /overview` | App | Your totals for each day, open work, what Cairn did by itself |
+| `GET /sessions/{id}/shown` | App | What one of your sessions was told or not told, last 7 days |
+| `GET /map` | App | Names, and the memories you can read that depend on them |
+| `GET /teams` | App | Teams you are in |
+| `GET /repairs` | Admin | For the page Fixes |
 | `GET /server` | Admin | Version, backups, jobs, last repairs |
 | `POST /server/backup`, `GET /server/backups/{name}` | Admin | Make a backup, download one |
 | `POST /server/delete` | Admin | [Delete everything](operations.mdx#taking-it-away). Body: the server’s name, typed |
@@ -139,22 +145,9 @@ The app also serves `/install.sh` and `/install.ps1`, with this server’s addre
 | `text`, `command`, `file`, `error` | What the moment is about, redacted. `text` up to 1,024 bytes, `error` up to 2 KiB |
 | `session_id`, `project_id`, `branch`, `agent`, `chat` | The place |
 
+`chat` holds the hash of the chat, the hash of the speaker, the list of hashes of all participants, and whether the list is complete. A 0.1 server refuses fields it doesn't know, so the server is updated before the chat add-on.
+
 The reply holds up to twice the room of the moment, so that `cairn` can still fill it after a check breaks. `recall/done` with the same `receipt` twice counts once.
-
-## The app
-
-| Page | Shows |
-| --- | --- |
-| Changes | Each change with its reason. Nothing waits for you |
-| Memories | Search, history, the person's quote, forget, erase, share |
-| Projects | Members, with remove and add back. Team, open work |
-| Skills | As in 0.1 |
-| Settings, Devices | Your computers, as in 0.1.24: make a token, the line to paste, rotate, revoke |
-| Settings, Profile | Password, your report |
-| Settings, Accounts | Add, new password, close. Administrator only |
-| Settings, Server | Version and the line to update, backups, repairs, delete everything. Administrator only |
-
-The Fixes page of 0.1 goes away, because `cairn doctor` and the server repair what they can.
 
 ## Programs from 0.1
 
