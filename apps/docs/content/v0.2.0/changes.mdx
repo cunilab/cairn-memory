@@ -2,29 +2,30 @@
 id: CM-DRAFT-CHANGES
 title: "When a fact changes"
 status: draft
-description: "There is one current answer for each thing. When a new one clashes with it, an agent settles it during its work. You don’t have to do anything."
+description: "When a new answer may disagree with an old one, Cairn asks the agent at work. You don’t have to do anything."
 ---
 
 # When a fact changes
 
-<figure className="scene not-prose"><div className="duo"><div className="chat"><h3><span className="tag current">Now</span></h3><div className="bub cairn"><b>w4ce, saved by Bram’s agent in November</b>Cache search results for 30 seconds.</div></div><div className="chat"><h3><span className="tag waiting">New, waiting</span></h3><div className="bub cairn"><b>saved by your agent today</b>Cache search results for 60 seconds.</div></div></div><figcaption>Until an agent settles it, agents keep getting the 30 seconds. A late update is easier to repair than a wrong one that is live.</figcaption></figure>
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>From November</h3><div className="bub cairn"><b>w4ce, saved by Bram’s agent</b>Cache search results for 30 seconds.</div></div><div className="chat"><h3>New, today</h3><div className="bub cairn"><b>x2fa, saved by your agent</b>Cache search results for 60 seconds.</div></div></div><figcaption>Cairn sees that both are about the search cache. It can’t know which one is right, so it asks the agent that just made the change.</figcaption></figure>
 
-## How an agent settles it
+## The agent answers
 
 <Pair>
 
 <div>
 
-Most of the time the agent knows the answer, because it made the change itself. It answers along with its next step.
+Most of the time it knows, because it made the change itself. It answers with its next step.
 
-If it doesn’t know, the new one waits. The next agent that needs this memory looks at the code and settles it then.
+Cairn looks for the same command, the same file, the same topic, shared names and a similar meaning. That can pick a wrong pair, so **it only asks. It never merges or hides anything by itself.**
 
 </div>
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
-Saved as waiting. It touches one memory:
-w4ce  Cache search results for 30 seconds.
-Which is it? same, replaces, both, unsure
+Saved as x2fa. It may clash with:
+w4ce  Cache search results for 30 s.
+Which is it?
+replaces, same, both, unsure
 agent: replaces
 ```
 
@@ -32,10 +33,11 @@ agent: replaces
 
 | The agent says | When | What happens |
 | --- | --- | --- |
-| Replaces | The new one is right now. | The new one is shown. The old one becomes history. |
-| Same | Both say the same thing. | The old one stays, and nothing is saved twice. |
-| Both | Each is right in its own case. | Each is shown only in its case, such as staging or production. |
-| Unsure | It can’t tell yet. | The new one waits for the next agent that needs it. |
+| Replaces | The new one is right. | The new one is shown. The old one becomes history. |
+| Same | Both say the same thing. | The old one stays. |
+| Both | Each is right in its own case. | Both stay. Cairn doesn’t ask about them again. |
+| Unsure | It can’t tell. | The new one waits. The old one stays. |
+| Nothing | It forgot to answer. | Both are shown together, with a note that they may disagree. The next agent settles it. |
 
 ## What you said yourself
 
@@ -43,24 +45,30 @@ agent: replaces
 
 <div>
 
-If you said “never deploy on a Friday”, no agent can replace that by itself. It stays until you say something else.
+If you said “never deploy on a Friday”, that is a rule. No agent can replace it. It stays until you say something else, in any conversation.
 
-You don’t have to look for it or change it anywhere. Say it while you work, and Cairn picks it up.
+A lesson from you, such as a limit, can be replaced by an agent only when a file proves it: its check broke, and the new one’s holds.
+
+If two things you said disagree, **the later one counts**. So old statements don’t pile up, also after the move from 0.1.
 
 </div>
 
-<div className="chat not-prose"><div className="bub"><b>You</b>Ship it this Friday. Before noon is fine now.</div><div className="bub cairn"><b>Cairn, d3py</b>On a Friday, deploy only before noon. <span className="quiet">Before: never on a Friday</span></div></div>
+<div className="chat not-prose"><div className="bub"><b>You</b>Ship it this Friday. Before noon is fine now.</div><div className="bub cairn"><b>Cairn, d3py</b>On a Friday, deploy only before noon. <span className="quiet">Before, b6ny: never on a Friday</span></div></div>
 
 </Pair>
 
+An agent can’t invent your words. Cairn looks for them in the conversation. It could still quote them for the wrong thing, so the quote stands beside the memory, and you can undo it.
+
 ## See what changed
 
-The app shows each change with its reason. It is there to read, and nothing in it waits for you. For one memory, you can also type this.
+The app shows each change with its reason. Nothing there waits for you.
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn get w4ce
-Cache search results for 60 seconds.
-      Since today: your agent changed it in search.toml
-      Cache search results for 30 seconds.
+$ cairn get x2fa
+x2fa  Cache search results for 60 seconds.
+      Since today. Your agent changed search.toml
+w4ce  Cache search results for 30 seconds.
       November until today
 ```
+
+The design: [saving and clashes](./technical/saving.mdx).

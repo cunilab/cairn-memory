@@ -24,10 +24,14 @@ pub(super) fn invalid() -> io::Error {
 }
 
 pub(super) fn private_options() -> OpenOptions {
-    let mut options = OpenOptions::new();
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
+    {
+        let mut options = OpenOptions::new();
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options
+    }
+    #[cfg(not(unix))]
+    OpenOptions::new()
 }
 
 pub(super) fn lock(path: &Path) -> io::Result<Option<File>> {
@@ -602,7 +606,13 @@ impl Journal {
     }
 
     fn read_prefix(&self, checkpoint: &Checkpoint, limit: u64) -> io::Result<Vec<u8>> {
-        let mut file = File::open(self.log(&checkpoint.incarnation))?;
+        let path = self.log(&checkpoint.incarnation);
+        // Windows needs write access to flush the journal. Append access suffices without
+        // allowing overwrites, and this handle only reads and flushes.
+        #[cfg(windows)]
+        let mut file = OpenOptions::new().read(true).append(true).open(path)?;
+        #[cfg(not(windows))]
+        let mut file = File::open(path)?;
         let (session, header_end) = Self::header(file.try_clone()?, &checkpoint.incarnation)?;
         if session != self.session
             || checkpoint.offset < header_end

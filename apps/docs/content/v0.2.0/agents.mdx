@@ -25,14 +25,40 @@ up/down move, space tick, enter apply, esc cancel
 | Antigravity CLI | Restart. | Can’t get its memories back after it shortens a long session. |
 | Hermes Agent | Restart Hermes and its gateway. | Needs v2026.4.23 or newer. For group chats, use its own profile. |
 
-## Disconnect one
-
-Untick it in the same list. Cairn takes out only what it put in.
-
 ## Windows
 
-The command, the agents and the hooks work on Windows today. The installer script doesn’t cover it yet, so use the PowerShell steps in the [README](https://github.com/cunilab/cairn-memory#2-install-and-configure-the-first-device).
+| Where you type | Today | In 0.2.0 |
+| --- | --- | --- |
+| PowerShell | Works | Works |
+| Git Bash | `cairn` can say **“not configured”** after a setup in PowerShell | Works |
+| Installer script | None. Use the PowerShell steps in the [README](https://github.com/cunilab/cairn-memory#2-install-and-configure-the-first-device) | Planned, [decision 10](./decisions.mdx#d10) |
+
+The reason: Git Bash and PowerShell make 0.1 look for its settings in two different folders. **Until 0.2.0, run `cairn` in a normal PowerShell window**, or point Git Bash to the same file:
+
+```console title="Works today"
+$ export CAIRN_CONFIG="$APPDATA/cairn/config.json"
+```
 
 ## Another agent
 
-Any agent that speaks MCP can use Cairn’s tools. Point it at the command `cairn mcp`. Without hooks it gets the opening, but it has to search for the rest.
+Any agent that speaks MCP can use Cairn’s tools with the command `cairn mcp`. Without hooks it has to search, and it can’t make rules: Cairn can’t see your words there.
+
+<Pair>
+
+<div>
+
+## Disconnect
+
+Untick an agent in the same list. Cairn takes out only what it put in.
+
+To take Cairn off the computer, disconnect all agents first, so none keeps a hook that is gone. Today: untick all in `cairn setup`, then delete the program and its settings folder. Your memories stay on the server.
+
+</div>
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn uninstall
+Claude Code disconnected
+Removed the command and its settings
+```
+
+</Pair>

@@ -1,11 +1,13 @@
 ---
 id: CM-DOC-TECHNICAL-HTTP-API
-title: "Server HTTP API"
+title: "Server HTTP API of 0.1"
 status: accepted
 description: "Server paths, authentication, JSON requests and responses for agents and console clients."
 ---
 
-# Server HTTP API
+# Server HTTP API of 0.1
+
+A 0.2 server still answers these routes for programs from 0.1. The new ones are in [Interfaces](interfaces.mdx#routes).
 
 Comprehensive REST API endpoint reference, authentication requirements, JSON payloads, and response status codes.
 
@@ -110,4 +112,4 @@ A server that has these routes says `"rule_cards": true` in `hook-writer/discove
 | --- | --- | --- | --- | --- |
 | `/admin/fixes` | GET | Admin | `group?`, `status?`, `detector?`, `offset?`, `limit?` | Fix list. `group=history` with `offset` pages the history. `limit` is 1–100 and defaults to 25. The response sets `x-total-count`. F13 is "Review a lesson agents keep re-learning", a copy-prompt card for a memory saved 3 or more times. |
 
-See [Deployment layout](deployment.md) and [Authentication](security.md).
+See [Operations](operations.mdx) and [Security](security.mdx).

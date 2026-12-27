@@ -1,0 +1,172 @@
+---
+id: CM-20-API
+title: "Interfaces"
+status: draft
+description: "The exact tools, commands and routes of 0.2.0, with their limits, defaults and errors."
+---
+
+# Interfaces
+
+```mermaid
+flowchart LR
+  accTitle: Four ways into Cairn
+  accDescr: Agents use five MCP tools. Hooks use the recall routes. People type commands. All three go through the cairn program and a device key. The app uses a browser session. Everything ends at the same server routes.
+  T[5 tools] --> C[cairn]
+  H[Hooks] --> C
+  K[Commands] --> C
+  C -->|device key| R[/v2 routes/]
+  A[App] -->|browser session| R
+```
+
+## Tools
+
+`cairn mcp` gives an agent these five, and the four skill tools of 0.1 (`skill_search`, `skill_get`, `skill_save`, `skill_feedback`).
+
+### `memory_save`
+
+| Argument | Type | Default |
+| --- | --- | --- |
+| `answer` | Text, 1–240 | Needed |
+| `topic` | Text, 1–40 | Needed |
+| `more`, `said`, `until` | Text, text, date `YYYY-MM-DD` | None |
+| `rule`, `stop` | True or false | False |
+| `instead_of` | List of up to 3 | None |
+| `check` | List of up to 3 `{"path", "has"}` | None |
+| `proof` | List of up to 5 | None |
+| `replaces` | One code | None |
+| `space` | `project`, `me`, `team`, `chat`, `library` | By place |
+
+Reply: `{"code", "state", "same_as"?, "may_clash": [{"code", "answer", "said_by_person", "date"}]}`. Limits and meaning: [Fields](memory-model.mdx#fields). Errors: [Saving](saving.mdx#errors).
+
+### `memory_settle`
+
+| Argument | Type |
+| --- | --- |
+| `code` | Needed |
+| `choice` | Needed, see below |
+| `other` | The other code. Needed for `replaces`, `same`, `both`, `unsure` when more than one pair is open |
+| `said` | The person's exact words |
+| `check` | With `right`: adds checks to a memory that has none. The words and the code stay |
+
+| About | `choice` | Result |
+| --- | --- | --- |
+| Two memories | `replaces`, `same`, `both`, `unsure` | [The answers](saving.mdx#the-answers) |
+| One memory | `right` | `waiting` or `disputed` becomes `current` |
+| | `wrong` | `current` becomes `disputed` |
+| | `forget`, `restore` | Needs `said`, or a person in a terminal |
+
+### `memory_search`
+
+| Argument | Type | Default |
+| --- | --- | --- |
+| `query` | Text, up to 1,024 bytes | Needed, unless `rules_only` or `topic` is set |
+| `topic` | Text | All |
+| `rules_only` | True or false | False |
+| `as_of` | Date: what counted on that day | Today |
+| `projects` | Up to 5 project IDs you are a member of | This project |
+| `limit` | 1–20 | 5 |
+
+Reply: whole memories with `code`, `answer`, `space`, `state`, `reason`, `checked`, best first, up to 1,200 tokens, then `more`: how many are left.
+
+### `memory_get`
+
+`code`, needed. Reply: all fields, the history (what it replaced and what replaced it, with dates and who), open pairs and the last result of its checks. An ID from 0.1 (`mem_…`) works too.
+
+### `work_update`
+
+`goal`, `next`, `done`, `open`, `dead_end`, `state`, `shared`, `code`. Without `code` it changes the work of this session, or starts one when `goal` is set. `done`, `open` and `dead_end` add lines.
+
+## Commands
+
+`cairn <command> --help` shows the options. Exit code 0: done. 1: failed, with the reason. 2: wrong use.
+
+| Command | Options | Where it works |
+| --- | --- | --- |
+| `up` | `--email`, `--domain`, `--update`, `--restore <file>`, `--backup-to <folder>`, `--back-to-0.1` | On the server |
+| `backup <file>` | — | On the server |
+| `invite <email>` | `--team <name>`, `--project <name>` | On the server |
+| `people` | `close <email>`, `remove <email> --project\|--team <name>`, `reset <email>` | On the server |
+| `join <address>` | `--name <computer>` | Any computer |
+| `setup` | As in 0.1 | Any computer |
+| `init ["name"]` | `--team <name>`, `--about <text>`, `--yes` | A project folder |
+| `doctor` | `--no-repair` | Any computer |
+| `save "…"` | `--topic`, `--rule`, `--stop`, `--instead-of`, `--check`, `--more`, `--replaces`, `--space`, `--until` | Any computer |
+| `search "…"` | `--topic`, `--rules`, `--as-of`, `--limit` | Any computer |
+| `get <code>` | — | Any computer |
+| `settle <code> <choice> [other]` | `--check` with `right`. `erase` prints a link to the app | Any computer |
+| `work` | `--share`, `--done` | Any computer |
+| `why <code>` | — | Any computer |
+| `update` | `--check` | Any computer |
+| `import claude-memory` | `--yes` | Any computer |
+| `uninstall` | `--server --delete-memories` | Any computer, or the server |
+| `mcp`, `hook`, `outbox drain` | As in 0.1. Agents start them | Any computer |
+
+“On the server” means the computer where `cairn up` ran. These commands talk to the server inside its container, so **a device key never gets administrator rights**. Elsewhere, use the app.
+
+`cairn save` in a terminal asks for the topic if it is missing, and counts as a person's words. A JSON record on standard input works as in 0.1.
+
+## Routes
+
+All under `/cairn-memory/v2`. **Device** is a device key, **App** a browser session, **Admin** the administrator's browser session. Errors are `{"error", "code"}` as in 0.1.
+
+| Route | Who | Does |
+| --- | --- | --- |
+| `POST /memories` | Device, App | `memory_save` |
+| `GET /memories/{code}` | Device, App | `memory_get` |
+| `POST /memories/search` | Device, App | `memory_search` |
+| `POST /memories/{code}/settle` | Device, App | `memory_settle` |
+| `POST /memories/{code}/erase` | App | [Erase](security.mdx#erase). Body: the code, typed again |
+| `POST /recall` | Device | Memories for one moment, with checks and a `receipt` |
+| `POST /recall/done` | Device | What was shown, what was held back, results of checks |
+| `POST /checks` | Device | Results of checks outside a recall, merged branches |
+| `GET /why/{code}` | Device, App | The last 7 days for this person |
+| `POST /work`, `GET /work` | Device, App | `work_update`, the list |
+| `POST /join`, `POST /join/poll` | None | Start to connect a computer, ask if it was approved |
+| `POST /join/approve` | App | Approve a code |
+| `POST /invites`, `DELETE /invites/{id}` | Admin | Make or take back an invitation |
+| `POST /invites/accept` | None | Set a password with the invitation |
+| `GET /people`, `POST /people/{id}/close` | Admin | The list, close an account |
+| `POST /projects/{id}/remove`, `POST /teams/{id}/remove` | App: project owner, or Admin | Take a person out |
+| `GET /changes` | App | What happened, newest first, 50 on a page |
+| `GET /server` | Admin | Version, backups, jobs, last repairs |
+
+### `POST /recall`
+
+| Field | Value |
+| --- | --- |
+| `moment` | `opening`, `message`, `mistake`, `file`, `failed` |
+| `part` | 1 or 2, only for `opening` |
+| `text`, `command`, `file`, `error` | What the moment is about, redacted. `text` up to 1,024 bytes, `error` up to 2 KiB |
+| `session_id`, `project_id`, `branch`, `agent`, `chat` | The place |
+
+The reply holds up to twice the room of the moment, so that `cairn` can still fill it after a check breaks. `recall/done` with the same `receipt` twice counts once.
+
+## The app
+
+| Page | Shows |
+| --- | --- |
+| Changes | Each change with its reason. Nothing waits for you |
+| Memories | Search, history, the person's quote, forget, erase, share |
+| Projects | Members, team, open work |
+| Skills | As in 0.1 |
+| You | Password, computers, invitations you got, your report |
+| People | Accounts, teams, invitations. Administrator only |
+| Server | Version, backups, repairs. Administrator only |
+
+The Fixes page of 0.1 goes away, because `cairn doctor` and the server repair what they can.
+
+## Programs from 0.1
+
+The 0.1 routes and tools keep working during all of 0.2 and read and write the 0.2 memories.
+
+| 0.1 call | Becomes |
+| --- | --- |
+| `remember`, `memory_save` | `POST /memories`, always as a lesson, also for `rule` and `preference`: 0.1 can't send a person's words. [D6](../decisions.mdx#d6). Text as in [the move](data-model.mdx#move) |
+| `supersedes` | `replaces` |
+| `contradicts` | An open pair |
+| `feedback` with `wrong` / `helpful` | `wrong` / `right`. `wrong` for a person's words: `needs_person` |
+| `forget` | `wrong`, because `forget` needs a person's words. 0.1 programs get the reply of 0.1 and don't see the memory again |
+| `session/brief`, prompt, topic and command recall | The same moments, inside the old size limits |
+| `mem_…` IDs | Found through `old_id` |
+
+The full list of 0.1 routes is in [Server HTTP API of 0.1](http-api.md).

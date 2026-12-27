@@ -1,63 +1,146 @@
 ---
 id: CM-DOC-TECHNICAL-DATA-MODEL
-title: "Data model and migrations"
-status: accepted
-description: "Authoritative records, visibility, retrieval indexes and startup migrations in PostgreSQL."
+title: "Data model and the move from 0.1"
+status: draft
+description: "The new tables, how 0.1 memories are copied, and the way back."
 ---
 
-# Data model and migrations
-
-PostgreSQL is the authoritative store. Cairn isolates tables in the `cairn` schema and installs the `vector` extension in `public`.
+# Data model and the move from 0.1
 
 ```mermaid
 flowchart LR
-  accTitle: Capture and processing records
-  accDescr: A capture session holds redacted observations. Distillation writes candidate notes, held notes from an automated session, and handoffs.
-  Sessions[Sessions] --> Observations[Observations] --> Jobs[Jobs] --> Memories[Memories]
+  accTitle: The new tables of 0.2
+  accDescr: A space holds many items. An item has checks, names and one vector. Pairs connect two items that may disagree. A delivery notes one item shown or held back in one session. Teams have members. Work belongs to a person and may belong to a project.
+  TE[teams] --> TM[team_members]
+  TE --> SP[spaces]
+  SP --> I[items]
+  I --> C[item_checks]
+  I --> N[item_names]
+  I --> V[item_vectors]
+  I --> P[pairs]
+  I --> D[deliveries]
 ```
 
-Accounts own device credentials and personal memories. Project membership controls access to [project-scoped memories](../glossary.md#project-scope). A memory can carry an [embedding](../glossary.md#embedding) and link to other memories.
+The 0.1 tables stay, and 0.2 doesn't write to its `memories` table. Accounts, devices, projects, members, sessions, observations, jobs and skills are used by both.
 
-## Owners, members and records
+## New tables
 
-| Record tables | Primary keys and purpose |
+All in the schema `cairn`. Times are `timestamptz`.
+
+### `spaces`
+
+| Column | Type | Note |
+| --- | --- | --- |
+| `space_id` | text, key | `spc_…` |
+| `kind` | text | `me`, `project`, `team`, `chat`, `library` |
+| `person_id`, `project_id`, `team_id`, `chat_hash` | text | Exactly the one that fits `kind`. All empty for `library`. One row for each |
+
+### `items`
+
+| Column | Type | Note |
+| --- | --- | --- |
+| `code` | text, key | 4 or 5 characters |
+| `old_id` | text, unique, may be empty | The `mem_…` it was copied from |
+| `space_id` | text | |
+| `only_project` | text, may be empty | A lesson in `me` that is shown only in this project |
+| `rule`, `stop` | boolean, default false | |
+| `answer`, `topic`, `more` | text | Limits as in [Fields](memory-model.mdx#fields). `topic` is empty for copied memories |
+| `instead_of`, `proof` | text list | |
+| `said`, `said_by` | text, may be empty | The words, and the person |
+| `state` | text | `current`, `waiting`, `disputed`, `replaced`, `retired` |
+| `state_reason` | text, may be empty | `unsure`, `automated`, `needs_person`, `check`, `wrong`, `forgotten`, `until` |
+| `replaced_by` | text, may be empty | A code |
+| `replaces_code`, `on_branch` | text, may be empty | For a new answer that counts on a side branch only |
+| `until` | date, may be empty | |
+| `counts_from`, `counts_to` | time | For `as_of`. `counts_to` is empty while it counts |
+| `saved_by`, `device_id`, `agent`, `session_id` | text | Who and where |
+| `answer_hash` | text | Finds the same words again. Unique in one space for `current` and `waiting` |
+| `words` | `tsvector`, made by the database | English, Indonesian and unchanged words |
+| `erased_at` | time, may be empty | [Erase](security.mdx#erase) |
+
+### The others
+
+| Table | Columns |
 | --- | --- |
-| `accounts`, `devices`, `web_sessions` | Identity and credentials. Passwords and bearer tokens stored as Argon2 / SHA-256 hashes. Single admin enforced. |
-| `projects`, `project_members` | Project registration and membership (`project_id`, `person_id`). `projects.about` is one redacted line, at most 240 bytes, default empty. `projects.is_test` is generated: true when `name` matches `E2E %`. A test project shows like any other project until you archive it. Archiving one also forgets its handoffs. |
-| `memories`, `links` | `memory_id` identifies knowledge. `memories.applies_here` is true for a personal memory saved in a project or chat, except rules and preferences. Links join source and target IDs with a relation such as `supersedes`, `contradicts`, or `relates`. A `supersedes` save that changes the reason or detail inserts a new id (`deduplicated: false`) and leaves the old row superseded with its old text. An exact duplicate returns `deduplicated: true`. Only exact duplicates can raise `proof_count`. Distinct saves have their own ids even when the reply includes a [similarity hint](processing.md#durable-jobs). Kind `status` has no fields. `memories.applies_when` is null, or paths, command prefixes, and agent ids. `memories.stale_cause` is null, `feedback`, or `missing`. Stale is that cause on an active row, not a separate status. A note distilled from an automated session has status `held`. |
-| `entities`, `memories.embedding`, `memory_aliases` | Extracted symbols, commands and `term` entities, 384-dimensional MiniLM vectors, and derived search aliases. A rule stores each all-caps acronym of 3 to 12 characters as a lowercased `term`. |
-| `usage`, `usage_votes`, `session_shown` | `usage.fetched` counts a use (`memory_get` or an agent supersede), `usage.seen` counts search hits, and `usage.shown` counts brief and topic pushes. A search hit is not a use. `seen` starts at 0 when you upgrade. `fetched` totals from before 0.1.16 also include old search hits. `usage_votes` stores feedback. `session_shown` is the per-session recall ledger, and `compacted_at` marks the cards that a compaction took out of the agent's context. |
-| `rule_deliveries` | One row per rule card offered by the confirmed poll: receipt ID, session, memory and rule revision, project and chat hashes, the devices that may acknowledge it and its state (`pending`, `confirmed` or `cancelled`). It holds no rule text. The unconfirmed poll adds a `confirmed` row with no devices when it delivers a card that was cancelled in that scope. Rows are kept and never swept. `memories.rule_revision` and `memories.rule_published_at` move only when a title or summary changes. |
-| `sessions`, `observations` | Capture event store keyed by person and session ID. Deduplicated by event ID. `sessions.run_generation` counts a session's runs, `close_provenance` records how a run closed (`sweep`, `explicit` or `unknown`) and `observations.observation_order` is the order the database stored captures in. Observations expire after 30 days. Captures of ended, distilled sessions are removed after 7 days. That sweep does not delete sessions. |
-| `hook_streams`, `hook_receipts`, `hook_brief_stages` | Ordered delivery from hooks. A stream names the device that may write a session, its installation and writer epochs, and how far the session is committed. A receipt keeps each applied sequence, transport ID, digest and outcome, so a retry is not applied twice. A brief stage holds an ordered brief's redacted context until the first matching capture, or until it expires. `devices.hook_installation_epoch` and `hook_installation_hash` bind the device's installation proof. |
-| `jobs`, `schema_version` | Transactional job queue claims and applied migration history ledger. |
-| `skills`, `skill_versions`, `skill_votes` | Global procedural skill library with immutable revision history. |
+| `item_checks` | `code`, `n`, `path`, `has`, `held_commit`, `last_result`, `last_branch`, `last_at` |
+| `item_names` | `code`, `kind`, `name`. Kinds as `entities` in 0.1 |
+| `item_vectors` | `code`, `model`, `source_hash`, `vector(384)` |
+| `pairs` | `pair_id`, `older`, `newer`, `points`, `signs`, `state` (`open`, `settled`), `choice`, `settled_by`, `settled_at`. One row for each two codes |
+| `works` | The fields of [Work](memory-model.mdx#work), `person_id`, `project_id`, `updated_at` |
+| `deliveries` | `receipt`, `person_id`, `session_id`, `code`, `moment`, `shown`, `reason`, `at`. Kept 7 days |
+| `teams`, `team_members` | `team_id`, `name`; `team_id`, `person_id` |
+| `project_removed` | `project_id`, `person_id`, `removed_by`, `at` |
+| `invites` | `invite_id`, `email`, `token_hash`, `team_id`, `project_id`, `expires_at`, `used_at` |
+| `joins` | `join_id`, `user_code`, `poll_hash`, `computer`, `tries`, `expires_at`, `approved_by` |
+| `item_log` | `code`, `from_state`, `to_state`, `reason`, `person_id`, `device_id`, `at`. Never deleted, holds no text |
 
-Global scope on a memory is the Library. An agent save must pass the Library guard. New Library entries start as candidates, and the Library is not part of the session brief. Short one-word project names are checked when they follow “project”, “repo” or “repository”, with or without quotes.
+New columns in old tables, empty by default: `projects.team_id`, `accounts.closed_at`.
 
-## Startup migrations
+The files start at the next free number in `migrations/`. `scripts/check_migrations.py` refuses `DROP`, `TRUNCATE` and deleted columns.
 
-At boot, the server acquires a PostgreSQL advisory lock, checks for legacy pre-0.1.6 tables, ensures `vector` extension availability, and runs unapplied SQL files from `migrations/` in individual transactions.
+## The move [#move]
 
-### Migration rules
+```mermaid
+flowchart LR
+  accTitle: The move from 0.1
+  accDescr: cairn up --update makes a backup, starts the 0.2 server, which adds tables and copies the memories. It looks for pairs that may disagree, makes new vectors, compares the counts, and only then reports success.
+  B[Backup] --> C[Copy] --> P[Pairs] --> V[Vectors] --> N[Count]
+```
 
-- **Additive changes**: New columns must be nullable or supply sensible defaults. Backfills must be idempotent.
-- **No destructive SQL**: `DROP`, `TRUNCATE`, and column drops are blocked by CI unless explicitly allowlisted in `migrations/destructive-allowlist.txt`.
-- Applied migration files are immutable.
+The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it from copying twice.
 
-Later migrations add the columns and the `status` kind:
+| 0.1 | 0.2.0 |
+| --- | --- |
+| `rule`, `preference`, and every pinned memory | Rule. Rules and preferences count as said by their owner on their last change, although an agent may have written them. [D6](../decisions.mdx#d6) |
+| `decision`, `gotcha`, `procedure`, `fact`, `note` | Lesson |
+| The newest active `status` of a place | Lesson with the topic `Status` |
+| `handoff` of the last 30 days | Work |
+| Scope project, personal, chat, global | Space `project`, `me`, `chat`, `library` |
+| `applies_here` | `only_project` |
+| `applies_when.commands` | `instead_of` for a gotcha. For others, only names for finding |
+| Status `active` | `current` |
+| `stale_cause` set, or a `wrong` vote | `disputed` |
+| `held` | `waiting` |
+| `superseded` | `replaced`, with its chain |
+| `forgotten` | `retired` |
+| Notes written by the system that nobody ever saw or fetched | Not copied. They stay in the old table |
+| Votes, uses, trust | Not copied |
 
-- `0029_usage_seen.sql` adds `usage.seen integer NOT NULL DEFAULT 0`.
-- `0030_project_about_test.sql` adds `projects.about text NOT NULL DEFAULT ''` and `projects.is_test boolean GENERATED ALWAYS AS (name LIKE 'E2E %') STORED`.
-- `0031_rule_acronym_terms.sql` backfills `term` entities from rule acronyms.
-- `0032_status_kind.sql` widens `memories_kind_check` to include `status`. The `DROP CONSTRAINT` is allowlisted. It drops no rows and no columns.
-- `0033_applies_here.sql` adds `memories.applies_here boolean NOT NULL DEFAULT false`, then sets it on personal rows that have a project or a chat, except rules and preferences.
-- `0034_applies_when.sql` adds `memories.applies_when jsonb` and `cairn_applies_when`. Null matches every event. A path matches the file exactly, or matches a directory prefix when the selector ends in `/`. A command matches the whole command or a leading token plus a space. An agent matches the integration id. Every supplied dimension must match.
-- `0035_stale_label.sql` refuses a `status = stale` row that has no `stale_cause`, then sets the other stale rows to `active`. It does not change ids, hashes, rank, cause, or timestamps. The status check still allows `stale`, so stop old writers before migrating.
-- `0036_held_notes.sql` widens `memories_status_check` to allow `held` as well as `active`, `stale`, `superseded`, and `forgotten`. The `DROP CONSTRAINT` is allowlisted in `migrations/destructive-allowlist.txt`. It drops no rows and no columns, and it does not rewrite existing rows.
-- `0041_session_runs.sql` adds `sessions.run_generation`, `close_provenance`, `run_nudge_asked` and `run_nudge_saved`, a trigger that marks `unknown` when a server that does not know them ends or reopens a session, and `observations.observation_order` with its index. Existing observations keep no order number.
-- `0042_hook_streams.sql` adds the two `devices` columns, `hook_streams`, `hook_receipts` and `hook_brief_stages`.
-- `0043_hook_close_evidence.sql` adds `hook_receipts.callback_chain` and `hook_brief_stages.transferred_device_id`.
-- `0044_rule_deliveries.sql` adds `memories.rule_revision` and `memories.rule_published_at`, the trigger that sets them when a title or summary changes, and the `rule_deliveries` table. Existing rows keep revision 1 and their creation time.
+**Text.** 0.1 allows 200 characters for a title and 1,000 for a summary. The answer has 240.
 
-See [Migration rules](contributing.md#migrations), [Scopes](../who.mdx), and [Processing](processing.md).
+| Summary | Answer | `more` |
+| --- | --- | --- |
+| Up to 240 characters | The summary | Title, reason, detail, fields |
+| Longer | The title | Summary, reason, detail, fields |
+
+So no word is lost. `more` may hold 16,000 characters for copied memories.
+
+**Checks.** 0.1 has none to copy, so nothing tests a copied memory at first. The 0.1 search for files that are gone from the default branch ends too. A memory gets a check in two ways:
+
+1. An agent opens a file that the memory names. It comes with the line `no check yet`, and the agent answers `right` with a `check`.
+2. A new answer with a check replaces it.
+
+One that names no file may never get a check.
+
+**Pairs.** The copied memories are compared with each other by the [same points](saving.mdx#how-it-picks). Found pairs are open, nothing is hidden, and agents settle them when they meet them. Two rules of yours that disagree are among them: the later one wins.
+
+## The way back
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn up --back-to-0.1
+Backup made and tested
+Added to the 0.1 memories: 214 new, 31 corrections
+Server: 0.1.24 is running
+```
+
+| Memories | After the way back |
+| --- | --- |
+| From 0.1, not changed in 0.2 | Exactly as they were |
+| Corrected in 0.2 | The new answer is added. The old one is marked `superseded`, as 0.1 does with a correction |
+| New in 0.2 | Added with their dates and owners. Rule → `rule`, lesson → `fact`, or `gotcha` with `instead_of` |
+| Forgotten or erased in 0.2 | Forgotten or erased in 0.1 too |
+| Work, teams, pairs | Stay in the 0.2 tables. 0.1 doesn't show them |
+
+It works because 0.1.24 starts on a database with newer migrations: it runs only the ones it knows. A 0.1 server never sees the 0.2 tables.
+
+This return must pass its test before 0.2.0 is released: [pass marks](../passmarks.mdx).

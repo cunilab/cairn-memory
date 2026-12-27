@@ -827,18 +827,22 @@ fn hold_session(spool: &Spool, session: &str, reason: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    const DRIVE: &str = if cfg!(windows) { "C:" } else { "" };
+
     #[test]
     fn an_exec_form_handler_names_its_launcher() {
         let file = std::env::temp_dir().join(cairn_core::id::new_id("launcher-test"));
-        let handler = json!({"type": "command", "command": "/opt/cairn dir/cairn",
-            "args": ["hook", "Stop", "--agent", "claude", "--config", "/c.json", "--cairn-managed"]});
+        let launcher = format!("{DRIVE}/opt/cairn dir/cairn");
+        let handler = json!({"type": "command", "command": launcher,
+            "args": ["hook", "Stop", "--agent", "claude", "--config", format!("{DRIVE}/c.json"), "--cairn-managed"]});
         // The user's own exec-form hook is not one of Cairn's launchers.
-        let other = json!({"type": "command", "command": "/opt/other", "args": ["hook"]});
+        let other =
+            json!({"type": "command", "command": format!("{DRIVE}/opt/other"), "args": ["hook"]});
         let settings = json!({"hooks": {"Stop": [{"hooks": [handler, other]}]}});
         fs::write(&file, settings.to_string()).unwrap();
         assert_eq!(
             launcher_paths("claude", &file).unwrap(),
-            [PathBuf::from("/opt/cairn dir/cairn")]
+            [PathBuf::from(launcher)]
         );
         fs::remove_file(file).unwrap();
     }
@@ -848,12 +852,12 @@ mod tests {
         let file = std::env::temp_dir().join(cairn_core::id::new_id("launcher-test"));
         let handlers: Vec<Value> = [
             // POSIX, PowerShell, cmd.exe and a path that needs no quotes.
-            r#"'/opt/o'"'"'brien/cairn' hook Stop --cairn-managed"#,
-            "& '/opt/o''neil \u{2019}\u{2019}b/cairn' hook Stop --cairn-managed",
-            r#"@"/opt/a hook dir/cairn" hook Stop --cairn-managed"#,
-            "/opt/plain/cairn hook Stop --cairn-managed",
+            format!(r#"'{DRIVE}/opt/o'"'"'brien/cairn' hook Stop --cairn-managed"#),
+            format!("& '{DRIVE}/opt/o''neil \u{2019}\u{2019}b/cairn' hook Stop --cairn-managed"),
+            format!(r#"@"{DRIVE}/opt/a hook dir/cairn" hook Stop --cairn-managed"#),
+            format!("{DRIVE}/opt/plain/cairn hook Stop --cairn-managed"),
             // The quoted word is read whole, whatever it holds.
-            r#"'/opt/my hook o'"'"' hook /cairn' hook Stop --cairn-managed"#,
+            format!(r#"'{DRIVE}/opt/my hook o'"'"' hook /cairn' hook Stop --cairn-managed"#),
         ]
         .iter()
         .map(|command| json!({"type": "command", "command": command}))
@@ -868,7 +872,7 @@ mod tests {
                 "/opt/plain/cairn",
                 "/opt/my hook o' hook /cairn"
             ]
-            .map(PathBuf::from)
+            .map(|path| PathBuf::from(format!("{DRIVE}{path}")))
         );
         fs::remove_file(file).unwrap();
     }
@@ -878,19 +882,26 @@ mod tests {
     fn both_codex_command_fields_name_their_launchers() {
         let file = std::env::temp_dir().join(cairn_core::id::new_id("launcher-test"));
         let read = |windows: &str| {
-            let handler = json!({"command": "'/opt/a/cairn' hook Stop --cairn-managed",
+            let handler = json!({"command": format!("'{DRIVE}/opt/a/cairn' hook Stop --cairn-managed"),
                 "commandWindows": windows});
             fs::write(&file, json!({"Stop": [{"hooks": [handler]}]}).to_string()).unwrap();
             launcher_paths("codex", &file)
         };
         assert_eq!(
-            read("& '/opt/b dir/cairn' hook Stop --cairn-managed").unwrap(),
-            ["/opt/a/cairn", "/opt/b dir/cairn"].map(PathBuf::from)
+            read(&format!(
+                "& '{DRIVE}/opt/b dir/cairn' hook Stop --cairn-managed"
+            ))
+            .unwrap(),
+            ["/opt/a/cairn", "/opt/b dir/cairn"]
+                .map(|path| PathBuf::from(format!("{DRIVE}{path}")))
         );
         let error = read("wrapper --cairn-managed").unwrap_err().to_string();
         assert!(error.contains("wrapper --cairn-managed"), "{error}");
         // A line that is not Cairn's names no launcher.
-        assert_eq!(read("other.exe").unwrap(), [PathBuf::from("/opt/a/cairn")]);
+        assert_eq!(
+            read("other.exe").unwrap(),
+            [PathBuf::from(format!("{DRIVE}/opt/a/cairn"))]
+        );
         fs::remove_file(file).unwrap();
     }
 
@@ -905,7 +916,7 @@ mod tests {
         for command in [
             "wrapper --cairn-managed",
             "relative hook Stop --cairn-managed",
-            "& '/opt/cairn hook Stop --cairn-managed",
+            &format!("& '{DRIVE}/opt/cairn hook Stop --cairn-managed"),
         ] {
             let error = read(json!({"command": command})).unwrap_err().to_string();
             assert!(error.contains(command), "{error}");
@@ -917,7 +928,8 @@ mod tests {
         let error = read(secret).unwrap_err().to_string();
         assert!(!error.contains(&token), "{error}");
         // The retired Python hook has no launcher to verify.
-        let python = json!({"command": "python3 /opt/cairn_hook.py --cairn-managed"});
+        let python =
+            json!({"command": format!("python3 {DRIVE}/opt/cairn_hook.py --cairn-managed")});
         assert_eq!(read(python).unwrap(), Vec::<PathBuf>::new());
         fs::remove_file(file).unwrap();
     }

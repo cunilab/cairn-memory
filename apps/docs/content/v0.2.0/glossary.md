@@ -1,17 +1,19 @@
 ---
 id: CM-DOC-GLOSSARY
-title: "Glossary"
+title: "Words of 0.1"
 status: accepted
-description: "Look up Cairn memory kinds, recall layers, trust labels, and integration terms."
+description: "Terms of Cairn 0.1, for the pages that still describe it. The words of 0.2.0 are on their own page."
 ---
 
-# Glossary
+# Words of 0.1
+
+For 0.2.0, read [Words we use](words.mdx).
 
 ## Records and memory kinds
 
 ### Memory
 
-A saved record with a kind, title, summary, owner, and scope. It can also carry a reason, evidence, detail, and fields specific to its kind. [Kinds and records](how.mdx)
+A saved record with a kind, title, summary, owner, and scope. It can also carry a reason, evidence, detail, and fields specific to its kind.
 
 ### Decision
 
@@ -47,15 +49,15 @@ A memory kind with no fields. It records the current state of one place: the pro
 
 ### Handoff
 
-A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps the uncut source in detail. The summary leads with the task and the next step, then the open-item count, the last run, a file count and the date, within 240 characters. A delegated Orca worker, whose first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, does not replace it. A Grok child session whose event carries `subagentType` does not replace it either. If Orca changes that text, the session is treated like any other. The mark survives a session end for the same session id. Sweep removes it after seven days. When a handoff replaces one that another session wrote after this session started, it stores a [replaced handoff](#replaced-handoff). The brief card adds `Another session also left a handoff: <task> (<id>)`. A session's own checkpoint, an older handoff, and a handoff with the same identity do not. That one stays the one row. A final message can also leave [dead end](#dead-end) lines, `Dead end: what - why`. Those are stored in `dead_ends` and in `detail`. The summary and the brief card do not include them. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps the uncut source in detail. The summary leads with the task and the next step, then the open-item count, the last run, a file count and the date, within 240 characters. A delegated Orca worker, whose first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, does not replace it. A Grok child session whose event carries `subagentType` does not replace it either. If Orca changes that text, the session is treated like any other. The mark survives a session end for the same session id. Sweep removes it after seven days. When a handoff replaces one that another session wrote after this session started, it stores a [replaced handoff](#replaced-handoff). The brief card adds `Another session also left a handoff: <task> (<id>)`. A session's own checkpoint, an older handoff, and a handoff with the same identity do not. That one stays the one row. A final message can also leave [dead end](#dead-end) lines, `Dead end: what - why`. Those are stored in `dead_ends` and in `detail`. The summary and the brief card do not include them.
 
 ### Dead end
 
-A line in the agent's final message, `Dead end: what - why`. Distill stores it in `dead_ends` and in `detail`, capped like next steps. It is not a next step or an open question. The summary and the brief card leave it out. The Stop reminder tells the agent the line. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+A line in the agent's final message, `Dead end: what - why`. Distill stores it in `dead_ends` and in `detail`, capped like next steps. It is not a next step or an open question. The summary and the brief card leave it out. The Stop reminder tells the agent the line.
 
 ### Replaced handoff
 
-The handoff a different session wrote after this session started, when this session's handoff replaces it. The new handoff keeps `replaced_handoff` with that id and task, at most 100 characters, and names it in `detail`. The brief card adds `Another session also left a handoff: <task> (<id>)` inside the Now budget. The summary stays the same. This session's own checkpoint, a handoff older than this session, and a handoff with the same identity store no pointer. That one stays the one row. The replaced row stays superseded and opens by id. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+The handoff a different session wrote after this session started, when this session's handoff replaces it. The new handoff keeps `replaced_handoff` with that id and task, at most 100 characters, and names it in `detail`. The brief card adds `Another session also left a handoff: <task> (<id>)` inside the Now budget. The summary stays the same. This session's own checkpoint, a handoff older than this session, and a handoff with the same identity store no pointer. That one stays the one row. The replaced row stays superseded and opens by id.
 
 ### Evidence
 
@@ -79,7 +81,7 @@ An optional line on a save reply. It names up to two rules or decisions at a cos
 
 ### Similar memory hint
 
-An optional line on a save reply that names an active memory of the same kind and cohort with a matching claim and a cosine similarity of at least 0.85. The save keeps its own record. Only exact duplicates can raise the proof count. See [Trust and corrections](how.mdx).
+An optional line on a save reply that names an active memory of the same kind and cohort with a matching claim and a cosine similarity of at least 0.85. The save keeps its own record. Only exact duplicates can raise the proof count. See
 
 ### Suggest
 
@@ -89,7 +91,7 @@ An optional line on a save reply that offers a personal (not chat) gotcha, fact,
 
 ### Scope
 
-The visibility boundary on a memory: personal, project, or global (the Library). Scope answers who can access a record. A personal memory can also apply only where it was saved. [Projects and scopes](who.mdx)
+The visibility boundary on a memory: personal, project, or global (the Library). Scope answers who can access a record. A personal memory can also apply only where it was saved.
 
 ### Personal scope
 
@@ -117,7 +119,7 @@ The check on an agent's Library save, using only that caller's projects. The tex
 
 ### Project
 
-A memory namespace shared by members on a Cairn server. An account with the project ID in `.cairn/project.json` can join. [Project membership](who.mdx)
+A memory namespace shared by members on a Cairn server. An account with the project ID in `.cairn/project.json` can join.
 
 ### About line
 
@@ -133,7 +135,7 @@ A local copy of a repository. Separate branches or worktrees can carry different
 
 ### Archive
 
-A reversible action that hides a project from agent recall or an archived skill from skill search. Archived records remain stored. [Archive and restore](who.mdx)
+A reversible action that hides a project from agent recall or an archived skill from skill search. Archived records remain stored.
 
 ### Account
 
@@ -141,7 +143,7 @@ A person's identity on the Cairn server. The first account is the sole administr
 
 ### Device token
 
-A revocable bearer credential issued from the web console. The CLI, hooks, and integration authenticate as the token's account and use that account's project memberships. [Device tokens](technical/security.md#device-tokens)
+A revocable bearer credential issued from the web console. The CLI, hooks, and integration authenticate as the token's account and use that account's project memberships.
 
 ### Web session
 
@@ -155,7 +157,7 @@ A tag that limits a gateway's chat-scoped personal record to the originating thr
 
 ### Trust level
 
-A confidence label derived from the record's rank, status, and feedback. [Trust labels](how.mdx)
+A confidence label derived from the record's rank, status, and feedback.
 
 ### New
 
@@ -211,7 +213,7 @@ A helpful or wrong vote. Memory votes affect confidence, and skill votes apply t
 
 ### Muting
 
-Before 0.1.24, a memory shown in three sessions and never fetched was hidden from automatic recall. That rule is gone: a card that says enough needs no fetch. The 0.1.24 migration brings back every memory it had muted. A `wrong` vote still stops automatic cards. [Delivery rules](sees.mdx)
+Before 0.1.24, a memory shown in three sessions and never fetched was hidden from automatic recall. That rule is gone: a card that says enough needs no fetch. The 0.1.24 migration brings back every memory it had muted. A `wrong` vote still stops automatic cards.
 
 ### Seen
 
@@ -221,7 +223,7 @@ A count of search hits on a memory. It is separate from used (`fetched`), which 
 
 ### Recall
 
-Delivery of relevant stored knowledge to an agent. Recall can arrive on the first prompt, or on Grok's first tool result, and again during work. Search is on request. Startup only records the workspace baseline. [Recall layers](sees.mdx)
+Delivery of relevant stored knowledge to an agent. Recall can arrive on the first prompt, or on Grok's first tool result, and again during work. Search is on request. Startup only records the workspace baseline.
 
 ### Session brief
 
@@ -245,7 +247,7 @@ Explicit search, such as an agent calling `memory_search` or a person running `c
 
 ### Pin
 
-An owned personal or project memory selected to lead eligible briefs in Always. [Pin management](save.mdx)
+An owned personal or project memory selected to lead eligible briefs in Always.
 
 ### Card
 
@@ -257,7 +259,7 @@ A card injected when a prompt or a non-Cairn tool result names another of your p
 
 ### Hybrid retrieval
 
-Search that combines lexical, vector, entity, and link evidence. The relevance gate filters weak matches before the reply is packed into a context budget. [Hybrid recall](technical/retrieval.md#hybrid-recall)
+Search that combines lexical, vector, entity, and link evidence. The relevance gate filters weak matches before the reply is packed into a context budget.
 
 ### Lexical match
 
@@ -295,7 +297,7 @@ A redacted event stored for background processing. Observations have a retention
 
 ### Distill
 
-Process observations into candidate notes and handoffs at a checkpoint or session end. The uncut source stays in detail. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
+Process observations into candidate notes and handoffs at a checkpoint or session end. The uncut source stays in detail.
 
 ### Checkpoint
 
@@ -303,11 +305,11 @@ A lifecycle boundary, such as a stop event or pre-compaction, at which Cairn can
 
 ### Restored brief
 
-The brief a host receives once after it compacts the chat. It brings back eligible pins, essentials and rules the session already saw. It starts with "Restored after compaction." When the session has observations, the handoff summary follows, then up to five project paths (`Files: a, b, +N more`). The card is built from those observations and does not wait for distillation. The label and the card add at most 600 bytes. Always, Now and the rules block keep their budgets. If distill has already saved this session's handoff, that handoff is left out of Now and the card is shown instead. Grok sends no compact `SessionStart`. `PreCompact` arms this brief, the flag survives the compact process's `SessionEnd`, and the next tool result in that session delivers it once, in the same process or after a resume. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
+The brief a host receives once after it compacts the chat. It brings back eligible pins, essentials and rules the session already saw. It starts with "Restored after compaction." When the session has observations, the handoff summary follows, then up to five project paths (`Files: a, b, +N more`). The card is built from those observations and does not wait for distillation. The label and the card add at most 600 bytes. Always, Now and the rules block keep their budgets. If distill has already saved this session's handoff, that handoff is left out of Now and the card is shown instead. Grok sends no compact `SessionStart`. `PreCompact` arms this brief, the flag survives the compact process's `SessionEnd`, and the next tool result in that session delivers it once, in the same process or after a resume.
 
 ### Job
 
-A persisted background task such as distilling observations, embedding a memory, linking records, or identifying duplicates. [Durable jobs](technical/processing.md#durable-jobs)
+A persisted background task such as distilling observations, embedding a memory, linking records, or identifying duplicates.
 
 ### Outbox
 
@@ -321,15 +323,15 @@ The coding-memory bench that CI runs on every change. A neutral first prompt tak
 
 ### Skill
 
-A reusable Markdown procedure in a shared, versioned library. Saving the same skill name creates a new immutable revision. [Skills](tools.mdx)
+A reusable Markdown procedure in a shared, versioned library. Saving the same skill name creates a new immutable revision.
 
 ### MCP
 
-Model Context Protocol. Supported agents call Cairn tools through the local `cairn mcp` process, which talks to the Cairn server. [MCP tools](tools.mdx)
+Model Context Protocol. Supported agents call Cairn tools through the local `cairn mcp` process, which talks to the Cairn server.
 
 ### Provider
 
-The Hermes integration that exposes Cairn as the host's native memory provider, with prompt prefetch and memory and skill tools. [Hermes Agent](agents.mdx)
+The Hermes integration that exposes Cairn as the host's native memory provider, with prompt prefetch and memory and skill tools.
 
 ### Gateway
 
@@ -337,7 +339,7 @@ A dedicated Hermes profile for messaging platforms. It tracks per-thread session
 
 ### Web console
 
-The browser interface for inspecting memories, projects, sessions, skills, and devices. The administrator also manages accounts and system Fixes here. [Web console](how.mdx)
+The browser interface for inspecting memories, projects, sessions, skills, and devices. The administrator also manages accounts and system Fixes here.
 
 ### Fixes
 

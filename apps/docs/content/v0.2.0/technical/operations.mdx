@@ -1,0 +1,128 @@
+---
+id: CM-DEPLOY-001
+title: "Operations"
+status: draft
+description: "How install, start, join, update, backup and repair work inside, step by step."
+---
+
+# Operations
+
+```mermaid
+flowchart TD
+  accTitle: What cairn up starts
+  accDescr: cairn up writes a private folder with a compose file and starts four containers. The database is only reachable inside. The server and the app are reachable from this computer. With a domain, a fifth container named Caddy is the only door to the outside.
+  subgraph Folder[Containers of cairn up]
+    CA[caddy, only with a domain] --> WE[web :3000]
+    CA --> SE[server :3111]
+    WE --> SE
+    SE --> DB[(db)]
+    BK[backup] --> DB
+  end
+```
+
+## Install
+
+| | macOS, Linux | Windows |
+| --- | --- | --- |
+| Command | `curl -fsSL …/install.sh \| sh` | `irm …/install.ps1 \| iex`. [D10](../decisions.mdx#d10) |
+| Puts it in | `~/.local/bin/cairn` | `%LOCALAPPDATA%\cairn\bin\cairn.exe` |
+| Checks | The file against `SHA256SUMS` of the release. Wrong: nothing is installed | The same |
+| Administrator rights | Never | Never |
+| Builds | macOS arm64, Linux amd64 and arm64 | amd64 |
+
+## `cairn up`
+
+| Step | Does | If it fails |
+| --- | --- | --- |
+| 1 | Looks for a running Docker with Compose 2, free ports 3000 and 3111 | Says what is missing. Nothing was changed |
+| 2 | Writes `server/compose.yaml` and `server/.env` beside `config.json`, readable only by you, with a new database password | Stops |
+| 3 | Starts `db`, `server`, `web`, `backup`. Waits up to 2 minutes for `/health` | Shows the last 30 lines of the log |
+| 4 | Makes the administrator. The password goes to `server/admin-password` | Stops |
+| 5 | With `--domain`: starts `caddy` and waits for the certificate | Everything stays closed to the outside |
+| 6 | Joins this computer and connects the agents it finds | Names the agent, goes on with the others |
+| 7 | Saves a memory, finds it, takes it away again | Says which part didn't work |
+
+A second `cairn up` goes on where the first one stopped and never overwrites a password. Image versions are written down exactly, never as `latest`.
+
+## `cairn join`
+
+```mermaid
+sequenceDiagram
+  accTitle: Connecting a computer
+  accDescr: cairn asks the server for a code and shows it. The person opens the page in a browser where they are signed in, compares the code and approves. cairn asks every five seconds and gets its key once.
+  participant C as cairn
+  participant S as Server
+  participant B as Your browser
+  C->>S: POST /v2/join
+  S-->>C: FERN-4821
+  B->>S: approve FERN-4821
+  loop every 5 seconds
+    C->>S: POST /v2/join/poll
+  end
+  S-->>C: device key, once
+```
+
+## Where the settings are
+
+| System | Folder | Rule in 0.2.0 |
+| --- | --- | --- |
+| macOS, Linux | `$XDG_CONFIG_HOME/cairn`, else `~/.config/cairn` | As in 0.1 |
+| Windows | `%APPDATA%\cairn` | Always, also in Git Bash. A file in `~/.config/cairn` from 0.1 is moved there once |
+| Any | `CAIRN_CONFIG` | Wins over all |
+
+Today, on Windows, 0.1 looks at `HOME` first. Git Bash sets `HOME`, PowerShell doesn't. So the two look in different folders, and one says “not configured”.
+
+## Update and back
+
+| Step | Does |
+| --- | --- |
+| 1 | Backup, and a test restore |
+| 2 | Loads the new images, starts the new server, which adds its tables |
+| 3 | Waits up to 2 minutes for `/health`, then saves and finds a memory |
+| 4, only on failure | Starts the old images again. Migrations only add, so the old server can use the same database. If it doesn't start either, the backup is restored |
+
+A 0.2 server works with computers on 0.1.24 or 0.2. Update the server first.
+
+## Backups
+
+| | |
+| --- | --- |
+| When | Every night at 03:00, server time, and before each update |
+| How | `pg_dump --format=custom` in the `backup` container |
+| Test | Restores into an empty database `cairn_drill`, compares the number of memories, accounts and migrations, then removes it |
+| Kept | The last 7 nights, in `server/backups`, readable only by you |
+| Second place | `--backup-to <folder>`: another disk or a network folder. Copied after each good test |
+| If it fails | Tries again after 1 hour, 3 times. Then the administrator sees one line in the app and in the next opening |
+
+## Repairs [#repairs]
+
+**This list is complete.** `cairn doctor` and the server repair nothing else. Before a change `cairn` copies the file it changes. If the test afterwards fails, it puts the copy back and tells you.
+
+| Fault | Seen by | Repair | Test |
+| --- | --- | --- | --- |
+| An agent's hooks or tools entry is missing or old | `cairn doctor` | Writes it again | Runs the hook once with a test event |
+| Settings file readable by others | `cairn doctor` | Takes the rights away | Reads them again |
+| Events are stuck in the outbox | `cairn doctor` | Sends them again | The outbox is empty |
+| A memory has no vector, or one of an old model | Server, each night | Makes it again | The vector is there |
+| A job stopped in the middle | Server | Runs it again, up to 5 times, with longer pauses | It ends |
+| A backup failed | Server | Tries again | The restore test |
+
+These need you: a computer that was switched off, a full disk, a wrong address, an agent that must be restarted.
+
+## Taking it away
+
+| Command | Removes | Keeps |
+| --- | --- | --- |
+| `cairn uninstall` | The entries in all agents first, then `cairn`, its settings and state | Your memories on the server |
+| `cairn uninstall --server --delete-memories` | Containers, database, backups | Copies in the second place |
+
+The second command asks you to type the server's name. Without a terminal it refuses.
+
+## With your own proxy or database
+
+| Need | Value |
+| --- | --- |
+| Database | PostgreSQL 17 with pgvector 0.8.0 or newer |
+| `/agent/` | To the server, port 3111, with `/agent` cut off |
+| Everything else | To the app, port 3000 |
+| Settings | [All names](../options.mdx) |

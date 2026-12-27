@@ -2,24 +2,42 @@
 id: CM-DRAFT-SEES
 title: "What your agent gets"
 status: draft
-description: "In a small project your agent gets every memory at the start. In a bigger one it gets them when they fit. Cairn switches by itself, and there is nothing to set."
+description: "All your rules at the start. The rest when it fits. Never half a memory, and never a missing rule without a word."
 ---
 
 # What your agent gets
 
-<ol className="mom not-prose"> <li><div><h3>1. A session starts</h3><p>Every memory it may read, whole, while they all fit in about 2,000 tokens. That is about 30 long memories or 80 short ones.</p><p>It comes again after the agent shortens a long session.</p><div className="meter" aria-hidden="true"><i style={{width: '100%'}}></i></div><p className="small quiet">Up to 2,000 tokens</p></div><Term title="Planned for 0.2.0. Doesn’t work yet">{"All 9 memories for Shop\n  t5ua Deploy to staging first, then to production.\n  p2xd Run make db-up before npm test. Without the\n       database the tests hang for ten minutes.\n  k7fq Uploads are limited to 50 MB. Larger files go\n       through the chunk endpoint.\n  … and 6 more\nOpen work\n  Rewrite checkout. Next: payment page."}</Term></li> <li><div><h3>The project has more than that</h3><p>Then the start holds all rules, your open work and a list of topics. The other memories come at the five moments below.</p><div className="meter" aria-hidden="true"><i style={{width: '50%'}}></i></div><p className="small quiet">Up to 1,000 tokens</p></div><Term title="Planned for 0.2.0. Doesn’t work yet">{"Rules\n  t5ua Deploy to staging first, then to production.\n  s1aw Answer in short sentences.\nOpen work\n  Rewrite checkout. Next: payment page.\nTopics: Uploads, Testing, Deploys, Search"}</Term></li> <li><div><h3>2. You write a message</h3><p>Up to two memories that fit what you wrote. Often none.</p><div className="meter" aria-hidden="true"><i style={{width: '15%'}}></i></div><p className="small quiet">Up to 300 tokens</p></div><div className="chat"><div className="bub"><b>You</b>Why do big videos fail to upload?</div><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</div></div></li> <li><div><h3>3. It repeats a known mistake</h3><p>The memory that names this mistake. It comes right after the command. If you mark a rule to stop the command, it comes before.</p><div className="meter" aria-hidden="true"><i style={{width: '5%'}}></i></div><p className="small quiet">Up to 100 tokens</p></div><div className="chat"><div className="bub cmd">$ npm install</div><div className="bub cairn"><b>n8pj</b>Use pnpm, not npm. The lock file belongs to pnpm.</div></div></li> <li><div><h3>4. It opens a file</h3><p>Up to two memories tied to that file.</p><div className="meter" aria-hidden="true"><i style={{width: '15%'}}></i></div><p className="small quiet">Up to 300 tokens</p></div><div className="chat"><div className="bub cmd">reads src/queue.rs</div><div className="bub cairn"><b>q3lo</b>Lock the queue before the order row, or two workers block each other.</div></div></li> <li><div><h3>5. A command fails</h3><p>Up to three memories. This is when help is worth the most.</p><div className="meter" aria-hidden="true"><i style={{width: '25%'}}></i></div><p className="small quiet">Up to 500 tokens</p></div><div className="chat"><div className="bub cmd">$ npm run e2e<br /><i>checkout tests fail, 0 products</i></div><div className="bub cairn"><b>e7sd</b>Run npm run seed first. The tests expect three products.</div></div></li> <li><div><h3>6. It searches</h3><p>Whole memories, best first. The agent asked for them, so it decides how much it needs.</p></div><Term title="Planned for 0.2.0. Doesn’t work yet">{"memory_search \"retry rules for failed jobs\"\nr9mt  Retry a failed job 3 times, then park it.\n      Disputed: config/queue.toml now says 5"}</Term></li> </ol>
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Always, at the start</h3><div className="bub cairn"><b>Open work</b>Rewrite checkout. Next: payment page.</div><div className="bub cairn"><b>All rules</b>Deploy to staging first.<br />Answer in short sentences.</div></div><div className="chat"><h3>At the start, if they are few</h3><div className="bub cairn"><b>All lessons</b>as long as they take at most 1,500 tokens, about 30 lessons</div></div><div className="chat"><h3>Else, when it fits</h3><div className="bub cmd">$ npm run e2e<br /><i>0 products</i></div><div className="bub cairn"><b>e7sd</b>Run npm run seed first.</div></div></div><figcaption>The start comes again after the agent shortens a long session.</figcaption></figure>
 
-## Why so little?
+## With many rules
 
-Every word stays in the session and is read again with each later step. So Cairn shows a memory whole, once, and only the current answer. In one session it stops at 2,500 tokens, searches not counted. All these limits are starting values.
+A rule takes about 45 tokens (estimate). Agents cut one long text, so the start comes in **two parts of up to 2,000 tokens**, both before the agent begins.
+
+| You have | What your agent gets at the start | Tokens, estimate |
+| --- | --- | --- |
+| 10 rules, 20 lessons | Everything | 1,500 |
+| 45 rules, 10 lessons | Everything, in two parts | 2,600 |
+| 45 rules, 300 lessons | All rules, and a list of topics | 2,300 |
+| 120 rules | First, rules tied to a command or file wait for that moment. If it is still too much, the oldest are left out, and **one line says how many** | 4,000 |
+
+A rule whose check broke isn’t shown. One line names its code instead, so the agent can ask.
+
+## After the start
+
+<ol className="mom not-prose"> <li><div><h3>You write a message</h3><p>Up to two memories that fit. Often none.</p><p className="small quiet">Up to 300 tokens</p></div><div className="chat"><div className="bub"><b>You</b>Why do big videos fail to upload?</div><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</div></div></li> <li><div><h3>It repeats a known mistake</h3><p>One memory, right after the command. If you ask Cairn to stop this command, it comes before.</p><p className="small quiet">Up to 100 tokens</p></div><div className="chat"><div className="bub cmd">$ npm install</div><div className="bub cairn"><b>n8pj</b>Use pnpm, not npm. The lock file belongs to pnpm.</div></div></li> <li><div><h3>It opens a file</h3><p>Up to two memories tied to that file.</p><p className="small quiet">Up to 300 tokens</p></div><div className="chat"><div className="bub cmd">reads src/queue.rs</div><div className="bub cairn"><b>q3lo</b>Lock the queue before the order row, or two workers block each other.</div></div></li> <li><div><h3>A command fails</h3><p>Up to three memories. This is when help is worth the most.</p><p className="small quiet">Up to 500 tokens</p></div><div className="chat"><div className="bub cmd">$ npm run e2e<br /><i>checkout tests fail, 0 products</i></div><div className="bub cairn"><b>e7sd</b>Run npm run seed first. The tests expect three products.</div></div></li> <li><div><h3>It searches</h3><p>Whole memories, best first, also the ones in doubt.</p><p className="small quiet">Up to 1,200 tokens</p></div><div className="chat"><div className="bub cmd">memory_search "retry rules"</div><div className="bub cairn"><b>r9mt, disputed</b>Retry a failed job 3 times, then park it. <span className="quiet">config/queue.toml doesn’t say 3 any more</span></div></div></li> </ol>
+
+Without searches, these moments stop at 1,500 tokens in one session. The last 500 are kept for mistakes and failures. All limits are starting values, and the [pass marks](./passmarks.mdx) test them.
 
 ## “Why didn’t it show this?”
 
-Cairn writes down each memory that was close but held back, with the reason.
+Cairn remembers for 7 days what was close but held back.
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 $ cairn why r9mt
 Not shown in your last session:
-  config/queue.toml changed, so it may be old.
-  The next agent that opens the file corrects it.
+config/queue.toml has no line with
+"retries = 3". The next agent that
+opens the file can correct it.
 ```
+
+The design: [recall](./technical/recall.mdx).

@@ -2,10 +2,19 @@
 id: CM-DRAFT-OPTIONS
 title: "Settings"
 status: draft
-description: "You rarely need these. cairn up fills in the first four."
+description: "You rarely need these. In 0.2.0, cairn up fills them in."
 ---
 
 # Settings
+
+```mermaid
+flowchart LR
+  accTitle: Where settings belong
+  accDescr: cairn up writes the server settings on the server. cairn setup or cairn join writes config.json on each computer. cairn init writes project.json in the project.
+  U[cairn up] --> S[Server settings]
+  J[cairn join, cairn setup] --> C[config.json on this computer]
+  I[cairn init] --> P[project.json in the project]
+```
 
 ## Server
 
@@ -21,11 +30,23 @@ description: "You rarely need these. cairn up fills in the first four."
 
 | Name | Meaning |
 | --- | --- |
-| `CAIRN_CONFIG` | Another settings file. Normally `~/.config/cairn/config.json`. |
+| `CAIRN_CONFIG` | Another settings file. Normally `~/.config/cairn/config.json`, on Windows `%APPDATA%\cairn\config.json`. |
 | `CAIRN_NO_NUDGE=1` | No reminder to save at the end of a turn |
 | `CAIRN_CAPTURE_ASSISTANT=1` | Also records what the agent answers |
 | `CAIRN_SESSION_ORIGIN=automation` | For scripts and CI, so that they don’t change your own work |
 | `CAIRN_NO_UPDATE_CHECK=1` | No daily line about a new release |
 | `.cairnignore` | A file in a project’s top folder. Cairn stays out of it. |
 
-All of these exist in 0.1.23.
+These exist today, in 0.1.24.
+
+## Files that `cairn up` writes
+
+All are planned, and readable only by you. The folder is `~/.config/cairn`, on Windows `%APPDATA%\cairn`.
+
+| File | Holds |
+| --- | --- |
+| `config.json` | The server’s address and this computer’s key |
+| `server/compose.yaml` | The containers, with exact versions |
+| `server/.env` | The database password and the names above |
+| `server/admin-password` | Your first password. Delete it after you changed the password |
+| `server/backups/` | The last 7 nights |
