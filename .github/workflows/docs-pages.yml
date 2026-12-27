@@ -23,6 +23,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       commit: ${{ steps.tag.outputs.commit }}
+      marker: ${{ steps.export.outputs.marker }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,6 +49,7 @@ jobs:
           cache: npm
           cache-dependency-path: apps/docs/package-lock.json
       - name: Build and check the Pages export
+        id: export
         working-directory: apps/docs
         env:
           NEXT_PUBLIC_BASE_PATH: ${{ steps.pages.outputs.base_path }}
@@ -57,7 +59,11 @@ jobs:
           npm ci
           npm run typecheck
           npm run build
+          # Each build gets a fresh URL so a cached page cannot satisfy the check.
+          marker="cairn-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.txt"
+          printf '%s\n' "$marker" > "out/$marker"
           npm run check:export
+          echo "marker=$marker" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: apps/docs/out
@@ -83,3 +89,20 @@ jobs:
         run: bash scripts/check_docs_tag.sh "$TAG" "$(git rev-parse HEAD)"
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deploy
+      - name: Verify the live Pages export
+        env:
+          PAGES_URL: ${{ steps.deploy.outputs.page_url }}
+          BUILD_MARKER: ${{ needs.build.outputs.marker }}
+        run: |
+          url="${PAGES_URL%/}/$BUILD_MARKER"
+          for attempt in {1..6}; do
+            if marker=$(curl --fail --silent --show-error --location --max-time 10 "$url") && [[ "$marker" == "$BUILD_MARKER" ]]; then
+              echo "Verified the live Pages build at $url"
+              exit 0
+            fi
+            if [[ "$attempt" -lt 6 ]]; then
+              sleep 10
+            fi
+          done
+          echo "::error::GitHub Pages did not serve the expected build marker at $url after 6 attempts. The live site may still be serving an older build."
+          exit 1
