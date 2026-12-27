@@ -11,7 +11,7 @@
     "check:export": "python3 scripts/check_export.py"
   },
   "dependencies": {
-    "fumadocs-core": "16.19.7",
+    "fumadocs-core": "17.0.6",
     "fumadocs-mdx": "15.6.4",
     "fumadocs-ui": "16.19.7",
     "geist": "^1.10.0",
