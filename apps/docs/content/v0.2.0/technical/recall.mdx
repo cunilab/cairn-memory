@@ -36,7 +36,7 @@ One token is counted as 4 bytes, as in 0.1. It is an estimate. A memory is shown
 | `search` | The agent searches | 5, or `limit` up to 20 | 1,200 |
 
 - After the opening, `message`, `mistake`, `file` and `failed` share **1,500 tokens for each session**. The last 500 are only for `mistake` and `failed`. A compaction starts the count again.
-- A memory is shown once in a session, except by a search and after a compaction.
+- A memory is shown once in a session, except by a search and after a compaction. **`mistake` may show it once more**: being in the list at the start doesn’t silence the warning at the moment of the mistake. It comes once for each memory in a session.
 - All numbers here are starting values. They live in one file, `crates/core/src/retrieve/budget.rs`.
 
 ## The opening
@@ -112,7 +112,7 @@ The server filters by [space](spaces.mdx) and state first, then looks in three w
 | `message` | 2 shared words that carry at least 0.35 of the message's word weight, or enough meaning |
 | `search` | Any of the three |
 
-The limits for meaning depend on the model, so they are set by its test. Order: score, then a check that holds, then the newer one. How often a memory was shown never counts. In 0.1, hiding what nobody fetched punished memories that said enough, and 0.1.24 took it out.
+The limits for meaning depend on the model, so they are set by its test. Order: score, then a check that holds, then the newer one. How often a memory was shown or used never counts, and never holds one back. The app only shows these numbers. In 0.1, hiding what nobody fetched punished memories that said enough, and 0.1.24 took it out.
 
 ## Time
 
@@ -134,7 +134,7 @@ The limits for meaning depend on the model, so they are set by its test. Order: 
 | `other_branch` | It counts on another branch only |
 | `weak_match` | It was close, but under the limit |
 | `no_room` | Better ones filled the room |
-| `already_shown` | It came earlier in this session |
+| `already_shown` | It came earlier in this session. For `mistake`: this warning already came |
 | `too_late` | The time was over |
 | `not_seen` | It wasn't close to anything in the last 7 days |
 

@@ -2,10 +2,17 @@
 id: CM-DRAFT-AGENTS
 title: "Your agents"
 status: draft
-description: "One command connects all the agents on a computer. Each needs a restart, and Codex needs one more step."
+description: "Cairn connects all the agents it finds on a computer. Each needs a restart, and Codex needs one more step."
 ---
 
 # Your agents
+
+In 0.2.0, the line that [starts Cairn](./start.mdx) or [connects a computer](./team.mdx) does this by itself. Later you just say it:
+
+<div className="chat not-prose" style={{maxWidth: '560px'}}><div className="bub"><b>You</b>Connect Codex to Cairn too.</div><div className="bub cmd">$ cairn setup --agent codex --yes</div><div className="bub"><b>Agent</b>Connected. In Codex, type /hooks once and trust Cairn’s hooks.</div></div>
+
+<details>
+<summary>Today, in 0.1.24</summary>
 
 ```console title="Works today"
 $ cairn setup
@@ -15,6 +22,8 @@ up/down move, space tick, enter apply, esc cancel
   [x] Codex            found
   [-] OpenCode         not found: no opencode on PATH
 ```
+
+</details>
 
 | Agent | After setup | Good to know |
 | --- | --- | --- |
@@ -49,16 +58,14 @@ Any agent that speaks MCP can use Cairn’s tools with the command `cairn mcp`. 
 
 ## Disconnect
 
-Untick an agent in the same list. Cairn takes out only what it put in.
+Tell another agent: “disconnect Codex from Cairn”. Cairn takes out only what it put in.
 
-To take Cairn off the computer, disconnect all agents first, so none keeps a hook that is gone. Today: untick all in `cairn setup`, then delete the program and its settings folder. Your memories stay on the server.
+To take Cairn off the computer, say that. It disconnects all agents first, so none keeps a hook that is gone. Your memories stay on the server.
+
+Today: untick the agents in `cairn setup`, then delete the program and its settings folder.
 
 </div>
 
-```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn uninstall
-Claude Code disconnected
-Removed the command and its settings
-```
+<div className="chat not-prose"><div className="bub"><b>You</b>Take Cairn off this computer.</div><div className="bub cmd">$ cairn uninstall</div><div className="bub"><b>Agent</b>Claude Code and Codex are disconnected. The command and its settings are gone.</div></div>
 
 </Pair>

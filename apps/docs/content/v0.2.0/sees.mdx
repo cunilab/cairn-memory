@@ -24,20 +24,16 @@ A rule whose check broke isn’t shown. One line names its code instead, so the 
 
 ## After the start
 
-<ol className="mom not-prose"> <li><div><h3>You write a message</h3><p>Up to two memories that fit. Often none.</p><p className="small quiet">Up to 300 tokens</p></div><div className="chat"><div className="bub"><b>You</b>Why do big videos fail to upload?</div><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</div></div></li> <li><div><h3>It repeats a known mistake</h3><p>One memory, right after the command. If you ask Cairn to stop this command, it comes before.</p><p className="small quiet">Up to 100 tokens</p></div><div className="chat"><div className="bub cmd">$ npm install</div><div className="bub cairn"><b>n8pj</b>Use pnpm, not npm. The lock file belongs to pnpm.</div></div></li> <li><div><h3>It opens a file</h3><p>Up to two memories tied to that file.</p><p className="small quiet">Up to 300 tokens</p></div><div className="chat"><div className="bub cmd">reads src/queue.rs</div><div className="bub cairn"><b>q3lo</b>Lock the queue before the order row, or two workers block each other.</div></div></li> <li><div><h3>A command fails</h3><p>Up to three memories. This is when help is worth the most.</p><p className="small quiet">Up to 500 tokens</p></div><div className="chat"><div className="bub cmd">$ npm run e2e<br /><i>checkout tests fail, 0 products</i></div><div className="bub cairn"><b>e7sd</b>Run npm run seed first. The tests expect three products.</div></div></li> <li><div><h3>It searches</h3><p>Whole memories, best first, also the ones in doubt.</p><p className="small quiet">Up to 1,200 tokens</p></div><div className="chat"><div className="bub cmd">memory_search "retry rules"</div><div className="bub cairn"><b>r9mt, disputed</b>Retry a failed job 3 times, then park it. <span className="quiet">config/queue.toml doesn’t say 3 any more</span></div></div></li> </ol>
+<ol className="mom not-prose"> <li><div><h3>You write a message</h3><p>Up to two memories that fit. Often none.</p><p className="small quiet">Up to 300 tokens</p></div><div className="chat"><div className="bub"><b>You</b>Why do big videos fail to upload?</div><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</div></div></li> <li><div><h3>It repeats a known mistake</h3><p>One memory, right after the command. It comes once for each mistake, also when the memory was in the list at the start. If you asked in your own words to stop this command, it comes before it.</p><p className="small quiet">Up to 100 tokens</p></div><div className="chat"><div className="bub cmd">$ npm install</div><div className="bub cairn"><b>n8pj</b>Use pnpm, not npm. The lock file belongs to pnpm.</div></div></li> <li><div><h3>It opens a file</h3><p>Up to two memories tied to that file.</p><p className="small quiet">Up to 300 tokens</p></div><div className="chat"><div className="bub cmd">reads src/queue.rs</div><div className="bub cairn"><b>q3lo</b>Lock the queue before the order row, or two workers block each other.</div></div></li> <li><div><h3>A command fails</h3><p>Up to three memories. This is when help is worth the most.</p><p className="small quiet">Up to 500 tokens</p></div><div className="chat"><div className="bub cmd">$ npm run e2e<br /><i>checkout tests fail, 0 products</i></div><div className="bub cairn"><b>e7sd</b>Run npm run seed first. The tests expect three products.</div></div></li> <li><div><h3>It searches</h3><p>Whole memories, best first, also the ones in doubt.</p><p className="small quiet">Up to 1,200 tokens</p></div><div className="chat"><div className="bub cmd">memory_search "retry rules"</div><div className="bub cairn"><b>r9mt, disputed</b>Retry a failed job 3 times, then park it. <span className="quiet">config/queue.toml doesn’t say 3 any more</span></div></div></li> </ol>
 
 Without searches, these moments stop at 1,500 tokens in one session. The last 500 are kept for mistakes and failures. All limits are starting values, and the [pass marks](./passmarks.mdx) test them.
 
 ## “Why didn’t it show this?”
 
-Cairn remembers for 7 days what was close but held back.
+Ask your agent. Cairn remembers for 7 days what was close but held back.
 
-```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn why r9mt
-Not shown in your last session:
-config/queue.toml has no line with
-"retries = 3". The next agent that
-opens the file can correct it.
-```
+<div className="chat not-prose" style={{maxWidth: '560px'}}><div className="bub"><b>You</b>Why didn’t you know about the retries?</div><div className="bub cmd">$ cairn why r9mt</div><div className="bub"><b>Agent</b>The memory was held back, because config/queue.toml has no line with “retries = 3” any more. I’ll read the file and correct it.</div></div>
+
+Cairn never holds a memory back because nobody used it.
 
 The design: [recall](./technical/recall.mdx).

@@ -2,7 +2,7 @@
 id: CM-DEPLOY-001
 title: "Operations"
 status: draft
-description: "How install, start, join, update, backup and repair work inside, step by step."
+description: "How install, start, connect, update, backup and repair work inside, step by step."
 ---
 
 # Operations
@@ -30,6 +30,10 @@ flowchart TD
 | Administrator rights | Never | Never |
 | Builds | macOS arm64, Linux amd64 and arm64 | amd64 |
 
+The same line starts Cairn, goes on after an error, and updates it. It runs `cairn up` on a new server and `cairn up --update` on one that exists. Options such as `--domain` go behind `sh -s --`, and an update keeps them.
+
+The script from your own server, `https://<your server>/install.sh`, starts no server. It installs the version of that server and [connects the computer](#connecting).
+
 ## `cairn up`
 
 | Step | Does | If it fails |
@@ -37,30 +41,31 @@ flowchart TD
 | 1 | Looks for a running Docker with Compose 2, free ports 3000 and 3111 | Says what is missing. Nothing was changed |
 | 2 | Writes `server/compose.yaml` and `server/.env` beside `config.json`, readable only by you, with a new database password | Stops |
 | 3 | Starts `db`, `server`, `web`, `backup`. Waits up to 2 minutes for `/health` | Shows the last 30 lines of the log |
-| 4 | Makes the administrator. The password goes to `server/admin-password` | Stops |
-| 5 | With `--domain`: starts `caddy` and waits for the certificate | Everything stays closed to the outside |
-| 6 | Joins this computer and connects the agents it finds | Names the agent, goes on with the others |
+| 4 | With `--domain`: starts `caddy` and waits for the certificate | Everything stays closed to the outside |
+| 5 | Shows the [start link](security.mdx#keys), and opens it if this computer has a browser. Waits until the first account is made in the app | The link stays good for 24 hours. The same line goes on |
+| 6 | Gets a key for this computer and connects the agents it finds | Names the agent, goes on with the others |
 | 7 | Saves a memory, finds it, takes it away again | Says which part didn't work |
 
-A second `cairn up` goes on where the first one stopped and never overwrites a password. Image versions are written down exactly, never as `latest`.
+The app shows the result of steps 6 and 7. A second run goes on where the first one stopped. Image versions are written down exactly, never as `latest`.
 
-## `cairn join`
+## Connecting a computer [#connecting]
 
 ```mermaid
 sequenceDiagram
   accTitle: Connecting a computer
-  accDescr: cairn asks the server for a code and shows it. The person opens the page in a browser where they are signed in, compares the code and approves. cairn asks every five seconds and gets its key once.
-  participant C as cairn
+  accDescr: The person makes a token in the app and pastes the line from the page on the computer. The script installs cairn, asks for the token, tests it at the server and connects the agents. The page in the app shows that the computer checked in.
+  participant B as App, page Devices
+  participant C as Computer
   participant S as Server
-  participant B as Your browser
-  C->>S: POST /v2/join
-  S-->>C: FERN-4821
-  B->>S: approve FERN-4821
-  loop every 5 seconds
-    C->>S: POST /v2/join/poll
-  end
-  S-->>C: device key, once
+  B->>S: make a token
+  S-->>B: token, shown once
+  B->>C: you paste the line, then the token
+  C->>S: test the token
+  C->>C: connect the agents it finds
+  S-->>B: this computer is connected
 ```
+
+This is the page Devices of 0.1.24. New are two things: one line installs and connects, and all agents found are connected, not one.
 
 ## Where the settings are
 
@@ -73,6 +78,8 @@ sequenceDiagram
 Today, on Windows, 0.1 looks at `HOME` first. Git Bash sets `HOME`, PowerShell doesn't. So the two look in different folders, and one says “not configured”.
 
 ## Update and back
+
+The install line again, or `cairn up --update`. The app shows the line when there is a newer version. The server can’t update itself, because that needs control over Docker.
 
 | Step | Does |
 | --- | --- |
@@ -91,7 +98,8 @@ A 0.2 server works with computers on 0.1.24 or 0.2. Update the server first.
 | How | `pg_dump --format=custom` in the `backup` container |
 | Test | Restores into an empty database `cairn_drill`, compares the number of memories, accounts and migrations, then removes it |
 | Kept | The last 7 nights, in `server/backups`, readable only by you |
-| Second place | `--backup-to <folder>`: another disk or a network folder. Copied after each good test |
+| Second place | `--backup-to <folder>` behind the install line: another disk or a network folder. Copied after each good test |
+| By hand | Settings, Server: make one now, download one. A new server can start from it |
 | If it fails | Tries again after 1 hour, 3 times. Then the administrator sees one line in the app and in the next opening |
 
 ## Repairs [#repairs]
@@ -111,12 +119,13 @@ These need you: a computer that was switched off, a full disk, a wrong address, 
 
 ## Taking it away
 
-| Command | Removes | Keeps |
+| Way | Removes | Keeps |
 | --- | --- | --- |
 | `cairn uninstall` | The entries in all agents first, then `cairn`, its settings and state | Your memories on the server |
-| `cairn uninstall --server --delete-memories` | Containers, database, backups | Copies in the second place |
+| **Delete everything** in the app: Settings, Server | All tables and nightly backups | The programs. Copies in the second place |
+| `cairn uninstall --server` | The containers. It refuses while there are memories | — |
 
-The second command asks you to type the server's name. Without a terminal it refuses.
+The app asks the administrator to type the server's name. So an agent that runs the command by mistake can't delete a memory.
 
 ## With your own proxy or database
 

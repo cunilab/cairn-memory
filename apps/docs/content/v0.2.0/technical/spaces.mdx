@@ -10,9 +10,9 @@ description: "Every memory lives in exactly one space. How Cairn decides who may
 ```mermaid
 flowchart LR
   accTitle: The five spaces
-  accDescr: Your own space holds what only you read. A project space is read by its members. A team space is read by the team and counts in all projects of the team. A chat space is read only in that chat. The library is read by every account on the server.
+  accDescr: Your own space holds what only you read. A project space is read by its members. A team space is read by everyone who is in one of the team’s projects, and counts in all of them. A chat space is read only in that chat. The library is read by every account on the server.
   ME[me: only you]
-  T[team: its members] --> P[project: its members]
+  P[project: who works in it] --> T[team: who is in one of its projects]
   C[chat: this chat]
   L[library: every account]
 ```
@@ -21,9 +21,11 @@ flowchart LR
 | --- | --- | --- |
 | `me` | You | Your account |
 | `project` | Its members | The committed `.cairn/project.json` and an account on the server. The first message joins you |
-| `team` | Its members | `cairn invite … --team`, by the administrator |
+| `team` | Everyone in one of its projects | The same: work in one of its projects |
 | `chat` | Whoever is in the chat, only there | The chat itself |
 | `library` | Everyone reads and adds. The writer or the administrator changes | An account. Shown only by a search |
+
+**There are no invitations.** Working in a project makes you its member, as in 0.1. An account alone opens no project, and the project file alone opens nothing: in a public repository everyone can read it. [D15](../decisions.mdx#d15)
 
 **Access is tested on every read and every change, in the store, inside the same query.** A memory you may not read answers `not_found`, never “forbidden”, so its existence doesn't leak.
 
@@ -41,8 +43,9 @@ A lesson saved with `space: "me"` in a project folder is shown only in that proj
 
 | Fact | Value |
 | --- | --- |
-| Make one | The administrator, with the first `cairn invite … --team "Tidewater"` |
-| Give it a project | The project's owner, if in the team: `cairn init "Shop" --team "Tidewater"` |
+| Make one | A project's owner, in the app: the project, Settings, Team, a new name |
+| Give it a project | The project's owner, on the same page. For a team that exists, the owner must be in it |
+| Members | Not stored. Whoever is in one of its projects is in it, and is out with the last one |
 | A project's team | None or one |
 | Team rule against your own | The team's rule comes first in the opening, under “Team rules, these win”. Outside the team's projects yours counts |
 
@@ -54,11 +57,11 @@ A memory never moves. Sharing makes a copy in the other space, without `proof` a
 
 | What happens | Access | What they saved |
 | --- | --- | --- |
-| `cairn people remove … --project` | Ends at once. The project file alone doesn't let them back in | Stays in the project |
-| `cairn people remove … --team` | Ends at once, projects stay | Stays in the team |
-| `cairn people close` | Sign-in and all computers stop at once | Shared ones stay. Their own stay closed to everyone |
+| An owner removes them from the project, in the app | Ends at once. Working in the project doesn't let them back in | Stays in the project |
+| That was their last project of a team | The team ends too | Stays in the team |
+| The administrator closes the account, in the app | Sign-in and all computers stop at once | Shared ones stay. Their own stay closed to everyone |
 
-A removed person is listed in `project_removed`, because the project file would let them join again. The owner undoes it with `cairn invite … --project`.
+A removed person is listed in `project_removed`, because the project file would let them in again. Only an owner undoes it, with **Add back** under Members in the app.
 
 ## Chats [#chats]
 

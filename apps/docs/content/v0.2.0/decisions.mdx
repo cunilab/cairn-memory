@@ -7,13 +7,13 @@ description: "What the owner chose for 0.2.0, what else was possible, and what e
 
 # Decisions
 
-**Decided by the owner on 2026-12-26: all 13 as recommended.** The other options stay here, so you can see why. Two carry a condition: [9](#d9) and [11](#d11).
+**Decided by the owner on 2026-12-26: the first 13 as recommended, and 14 and 15 after reading the draft.** The other options stay here, so you can see why. Two carry a condition: [9](#d9) and [11](#d11).
 
 ```mermaid
 flowchart LR
   accTitle: When each decision is needed
-  accDescr: Decisions 3, 11 and 12 are needed before the first tests. Decisions 1, 2, 4, 6, 7, 8 and 13 are needed before the core. Decision 9 follows from the search model test and is needed before row 14 of the build plan. Decision 10 is needed before row 20, and decision 5 before row 33.
-  A[Tests: 3, 11, 12] --> B[Core: 1, 2, 4, 6, 7, 8, 13] --> C[Then: 9, 10, 5]
+  accDescr: Decisions 3, 11 and 12 are needed before the first tests. Decisions 1, 2, 4, 6, 7, 8 and 13 are needed before the core. Decision 9 follows from the search model test and is needed before row 14 of the build plan. Decisions 10 and 14 are needed before row 20, decision 15 before row 28, and decision 5 before row 33.
+  A[Tests: 3, 11, 12] --> B[Core: 1, 2, 4, 6, 7, 8, 13] --> C[Then: 9, 10, 14, 15, 5]
 ```
 
 Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the numbers: limits and pass marks are still starting values.
@@ -33,6 +33,8 @@ Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the n
 | [11](#d11) | Are the pass marks right? | Yes, **and look again after the four tests** | 1 |
 | [12](#d12) | Where is 0.2.0 built? | On `main`, switched off | 1 |
 | [13](#d13) | One team or several on a server? | Several | 6 |
+| [14](#d14) | Do people use the app or commands? | The app. Commands are for agents | 20 |
+| [15](#d15) | How do you get into a project? | By working in it. No invitations | 28 |
 
 ## 1. Does a code always mean the same words? [#d1]
 
@@ -143,3 +145,21 @@ An agent without hooks can't make rules then, and neither can a program from 0.1
 | --- | --- |
 | **Several** (chosen) | A freelancer can keep two clients apart. Slightly more to explain |
 | One, with everyone in it | Simpler. Every account reads every team rule |
+
+## 14. Do people use the app or commands? [#d14]
+
+| Option | Effect |
+| --- | --- |
+| **The app, and as little as possible to do there** (chosen) | You paste one line to start a server or connect a computer. The command line stays small and is for agents |
+| Commands and the app side by side | More ways for people who like a terminal. More to learn, build and explain |
+
+What an agent can't do, because it needs your browser: manage accounts and computers, erase, download a backup, delete everything.
+
+## 15. How do you get into a project? [#d15]
+
+| Option | Effect |
+| --- | --- |
+| **By working in it, as in 0.1** (chosen) | The project holds `.cairn/project.json`. With an account and your first message to an agent there, you are a member. Nobody manages a list |
+| By an invitation | The owner decides about each person. One more thing to send, open and wait for |
+
+An account is still needed, and the administrator adds it in the app. The project file alone must not open a server, because in a public repository everyone can read it.

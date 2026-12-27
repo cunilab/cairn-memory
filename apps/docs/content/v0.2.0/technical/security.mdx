@@ -2,33 +2,34 @@
 id: CM-REF-005
 title: "Security and privacy"
 status: draft
-description: "Keys, invitations, secrets, erasing, and what Cairn does not protect against."
+description: "Keys, secrets, erasing, and what Cairn does not protect against."
 ---
 
 # Security and privacy
 
 ```mermaid
 flowchart LR
-  accTitle: Three keys, three powers
-  accDescr: A device key lets agents read and write the memories of one person. A browser session lets this person also manage computers and erase. Commands on the server itself, inside its container, let the administrator manage people. A device key can never do the last two.
+  accTitle: Two keys, two powers
+  accDescr: A device key lets agents read and write the memories of one person. A browser session lets this person also manage computers and erase, and lets the administrator manage accounts, backups and the server. A device key can never do these.
   D[Device key] --> A[Memories of one person]
   B[Browser session] --> A
   B --> C[Computers, erase]
-  S[Commands on the server] --> P[People, backups, password reset]
+  B -->|administrator| P[Accounts, backups, the server]
 ```
 
 ## Keys
 
 | Key | Made by | Kept as | Ends |
 | --- | --- | --- | --- |
-| Device key | `cairn join`, approved in the browser | SHA-256 on the server. On the computer in `config.json`, readable only by you | When you switch the computer off, or the account closes |
+| Device key | You, in the app: Settings, Devices. Shown once, as in 0.1 | SHA-256 on the server. On the computer in `config.json`, readable only by you | When you revoke or rotate it, or the account closes |
 | Browser session | Sign-in with email and password | SHA-256 | Sign-out, end date, password reset |
 | Password | At least 12 bytes, as in 0.1 | Argon2 | — |
-| Invitation | `cairn invite`, or the app | SHA-256 of 32 random bytes | After its first use, or 24 hours |
-| Join code | `cairn join` | 8 characters such as `FERN-4821`, for your eyes only. The key goes to the waiting computer, not into the browser | 10 minutes, or 5 wrong tries |
+| Start link | The install line on the server, for the first account. `cairn up --new-password`, for a forgotten administrator password | SHA-256 of 32 random bytes. It stands after the `#` of the address, so it isn’t sent or logged with the page | After its first use, or 24 hours. Paste the line again for a new one |
 
 - **Wrong passwords slow down, they never lock.** Each wrong answer for an account doubles the wait: 1, 2, 4, up to 8 seconds. A stranger can slow your sign-in, but can't shut you out.
-- `cairn up --domain` makes the account before the server can be reached from outside.
+- **Only the start link can make the first account.** Until then the server answers nothing else, so a stranger who finds the address first gets nowhere.
+- The administrator types a first password for a new account and can know it until that person changes it, as in 0.1.
+- The line to connect a computer holds no key. The computer asks for the token, so it isn’t in the shell’s history.
 - Agents refuse an address without HTTPS, except on the same computer, as in 0.1.
 
 ## Secrets
@@ -67,9 +68,10 @@ It finds shapes, not meaning. A password that looks like a normal word is not fo
 
 | Risk | What helps |
 | --- | --- |
+| Someone with an account gets hold of a project’s file | They can join that project, as in 0.1. The owner sees them under Members and can remove them. Give accounts only to people you’d show the code to |
 | A member of a project saves something false or harmful | Memories are shown as data, not instructions. Each names who saved it. Give accounts only to people you trust |
 | A person with access to the database or its backups | They can read everything. Choose the server's owner with care |
 | An agent that ignores a memory, or a `stop` rule by writing the command another way | A real guard, such as a protected branch |
-| A program on your computer that runs as you | It can read the device key. It can't erase or manage people with it |
+| A program on your computer that runs as you | It can read the device key. It can't erase, manage people or download a backup with it |
 | An agent that quotes your words for something you didn't mean, such as “yes, do it” | `said` proves the words, [not the meaning](memory-model.mdx#said). The quote is shown beside the memory, and the change is logged and can be undone |
 | An agent that pretends to be you in a terminal | It could forget a memory or save a rule. Both are logged with the computer's name and can be undone |

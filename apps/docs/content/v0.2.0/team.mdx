@@ -9,64 +9,52 @@ description: "One server, one account for each person, one key for each computer
 
 <figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Sam’s laptop</h3><div className="bub cmd">cairn<br />Claude Code</div></div><div className="chat"><h3>Your server</h3><div className="bub cairn"><b>All memories</b>one copy, one place</div></div><div className="chat"><h3>Lee’s desktop</h3><div className="bub cmd">cairn<br />Codex</div></div></div><figcaption>Each computer has its own key. You can switch one off without touching the others.</figcaption></figure>
 
+## A teammate joins a project
+
+**Nobody is invited.** Whoever has an account on your server and works in the project is a member of it.
+
+<StepThrough label="Lee starts to work in Shop">
+<li className="wide"><div><h3>Lee gets an account</h3><p>Once for your server. Sam is the administrator and adds Lee in the app, as today. Lee changes the password under Settings, Profile.</p></div><div className="chat"><div className="bub"><b>Settings, Accounts</b>Register account<br />Email: {'lee@example.com'}<br />First password: ••••••••••••</div></div></li>
+<li className="wide"><div><h3>Lee connects a computer</h3><p>In the app, on the page Devices. Lee makes a token, pastes the line from the page, and then the token. The line installs Cairn and connects the agents.</p></div><div className="chat"><div className="bub"><b>Settings, Devices</b>1. Copy your token: ••••••••••••<br />2. Paste this on that computer</div><Term title="Planned for 0.2.0. Doesn’t work yet">{"$ curl -fsSL \\\n  https://cairn.example.com/install.sh | sh\nPaste your token: ••••••••\nConnected: Claude Code"}</Term></div></li>
+<li className="wide"><div><h3>Lee works in the project</h3><p>The repository holds <code>.cairn/project.json</code>. With Lee’s first message to an agent there, Lee is a member. This works today.</p></div><div className="chat"><div className="bub cmd">$ git clone {'git@github.com:acme/shop.git'}<br />$ cd shop && claude</div><div className="bub"><b>Lee</b>Run the tests.</div></div></li>
+<li className="wide"><div><h3>Lee’s agent knows what the team knows</h3><p>It gets the project’s memories, and the rules of the project’s team. Nobody had to share anything.</p></div><div className="chat"><div className="bub cairn"><b>Cairn, p2xd</b>Run make db-up before npm test. Without the database the tests hang for ten minutes.</div><div className="bub cmd">$ make db-up && npm test<br /><em>42 passed</em></div></div></li>
+</StepThrough>
+
+**An account on your server plus the project file is enough to read that project’s memories.** So give accounts only to people you’d show the repository to. The file alone opens nothing.
+
+## Your own second computer
+
 <Pair>
 
 <div>
 
-## Add your own second computer
+The same page: **Settings, Devices** in the app. Make a token, paste the line, paste the token.
 
-Install the command, then join. Compare the code in a browser where you are signed in, and say yes.
+Did you start on one computer only? Others can’t reach it. [Move it to a server](./server.mdx#move) first.
 
-Did you start with `cairn up` on one computer only? Others can’t reach it. [Move it to a server](./server.mdx) first.
+**Lost a computer?** Choose Revoke device on the same page. Its key stops working at once.
 
 </div>
 
-```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn join https://cairn.example.com
-Open cairn.example.com/join
-and check the code:
-   FERN-4821
-```
+<div className="chat not-prose"><div className="bub"><b>Settings, Devices</b>sam-laptop: Working<br />sam-desktop: Working<br />old-laptop: Revoked</div></div>
 
 </Pair>
-
-## Add a teammate
-
-<StepThrough label="Lee joins the team">
-<li className="wide"><div><h3>Sam invites Lee</h3><p>Sam is the administrator and does this on the server, or in the app. The link works once, for one day.</p></div><Term title="Planned for 0.2.0. Doesn’t work yet">{"$ cairn invite lee@example.com \\\n    --team Tidewater\nSend Lee this link. It works once,\nuntil tomorrow 14:00:\nhttps://cairn.example.com/invite/…"}</Term></li>
-<li className="wide"><div><h3>Lee opens the link</h3><p>Lee chooses a password. Nobody else ever sees it.</p></div><div className="chat"><div className="bub"><b>cairn.example.com</b>Sam invited you to Cairn.<br />Email: {'lee@example.com'}<br />Choose a password: ••••••••••••</div></div></li>
-<li className="wide"><div><h3>Lee joins with a computer</h3><p>The same as above. There is no token to copy.</p></div><Term title="Planned for 0.2.0. Doesn’t work yet">{"$ cairn join https://cairn.example.com\nCheck the code: FERN-4821\nApproved. This computer is “lee-mac”.\nClaude Code connected"}</Term></li>
-<li className="wide"><div><h3>Lee clones the project</h3><p>The repository holds <code>.cairn/project.json</code>. With Lee’s first message there, Lee is a member and gets the project’s memories.</p></div><Term title="Works today">{"$ git clone git@github.com:acme/shop.git\n$ cd shop && claude"}</Term></li>
-</StepThrough>
-
-**An account on your server plus the project file is enough to read that project’s memories.** So give accounts only to people you’d show the repository to.
 
 ## Team rules
 
-A rule can belong to the whole team. It counts in each of the team’s projects, and wins there over your own habits.
+A project can belong to a team. Its owner chooses that in the app, in the project’s settings. **Whoever is in one of the team’s projects is in the team.**
+
+A team rule counts in each of these projects, and wins there over your own habits.
 
 <div className="chat not-prose" style={{marginTop: '12px', maxWidth: '560px'}}><div className="bub"><b>You</b>For the whole team: deploy to staging first, then to production.</div><div className="bub cairn"><b>Cairn, a rule for Tidewater</b>Deploy to staging first, then to production.</div></div>
 
-<Pair>
-
-<div>
-
 ## When someone leaves
 
-What they saved in projects stays. Their own memories stay closed to everyone. Closing an account stops its computers at once.
+| You want to | In the app | What happens |
+| --- | --- | --- |
+| Take someone out of a project | Projects, Shop, Members, Remove. The project’s owner does this | The project closes to them at once. The project file doesn’t let them back in. Only an owner can add them back |
+| Take someone out of the server | Settings, Accounts, Close. The administrator does this | They can’t sign in, and all their computers stop at once |
 
-**Lost a computer?** In the app: You, Computers, switch off.
-
-</div>
-
-```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn people close kim@example.com
-Closed. 2 computers can’t connect now.
-
-$ cairn people remove kim@example.com \
-    --project Shop
-```
-
-</Pair>
+What they saved in projects stays. Their own memories stay closed to everyone.
 
 <div className="next not-prose"><Go className="btn go" href="./server.mdx">Run the team’s server</Go><Go className="btn" href="./who.mdx">Who can read what</Go></div>

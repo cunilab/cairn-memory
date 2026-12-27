@@ -32,7 +32,7 @@ flowchart TD
 | Server | `crates/server` | HTTP, access, finding, jobs | Read your files. Call an AI model |
 | Store | `crates/store` | All SQL and migrations | Decide what a memory means |
 | Core | `crates/core` | Pure logic: limits, packing, matching, redaction | Network or disk |
-| App | `apps/web` | Shows what happened. Manages people and computers | Give you a list to work through |
+| App | `apps/web` | Everything a person does: accounts, computers, projects, backups. Shows what happened | Give you a list to work through |
 | Database | PostgreSQL 17, pgvector 0.8.0 or newer | The only place where memories live | |
 
 ## The path of a memory
@@ -71,6 +71,8 @@ The order of building is in the [build plan](../plan.mdx).
 | Migrations only add | An update must not lose data | Fixed |
 | The first account is the only administrator | One person runs a small team's server | Fixed |
 | The project file plus an account gives access to a project | Nobody has to manage lists of members | Fixed |
+| People use the app, agents use commands | A person shouldn’t have to learn a command line | Decided, [D14](../decisions.mdx#d14) |
+| No invitations | Working in the project is enough | Decided, [D15](../decisions.mdx#d15) |
 | A code always means the same words | An agent that read `k7fq` an hour ago has the right text | Decided, [D1](../decisions.mdx#d1) |
 | Similar words only pick what to ask about | In the 0.1.16 test, similarity alone would have dropped 306 of 2,000 different facts | Decided, [D2](../decisions.mdx#d2) |
 | All rules are shown, in up to two parts | A rule that is missing without a word is worse than 2,000 more tokens | Decided, [D3](../decisions.mdx#d3) |

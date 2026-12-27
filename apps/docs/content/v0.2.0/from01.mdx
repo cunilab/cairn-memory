@@ -9,12 +9,13 @@ description: "Your 0.1 memories are copied, not changed. The old ones stay besid
 
 <figure className="scene not-prose"><div className="duo"><div className="chat"><h3>0.1.23, real output</h3><div className="bub cairn"><b>Cairn prompt</b>cargo test hangs when Postgres is… (id mem_euiyqsc25vwipxsv4ynec7lnga): Start the database first with… [0d]</div></div><div className="chat"><h3>0.2.0, planned</h3><div className="bub cairn"><b>c4rg</b>Start the database with docker compose up -d db before cargo test. Without it the tests hang.</div></div></div><figcaption>The whole answer comes the first time, so the agent doesn’t need a second step to read it.</figcaption></figure>
 
-## One command
+## One line
 
-Run it on the server. It backs up, updates, copies your memories and compares the numbers.
+Paste the install line on the server. It backs up, updates, copies your memories and compares the numbers.
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn up --update
+$ curl -fsSL \
+  https://cunilab.github.io/cairn-memory/install.sh | sh
 ```
 
 Computers on 0.1.24 keep working with a 0.2 server. Agents there can save lessons, but no rules.
@@ -43,6 +44,8 @@ You don’t have to go through them. When an agent meets two that may disagree, 
 So after the move, no file proves or hides them. When an agent opens a file that one of them names, Cairn asks it to add a check. A memory that names no file stays without one.
 
 ## The way back [#back]
+
+Only if you want to go back. The app may not run then, so this one is typed on the server.
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 $ cairn up --back-to-0.1

@@ -2,7 +2,7 @@
 id: CM-DRAFT-START
 title: "Quickstart"
 status: draft
-description: "Three commands. You need Docker, running."
+description: "Paste one line, make your account in the app, and tell your agent to start. You need Docker, running."
 ---
 
 # Quickstart
@@ -15,9 +15,11 @@ A **dashed** block is planned and doesn’t work yet. A plain block works today,
 
 <div>
 
-## 1. Install the command
+## 1. Paste one line
 
-It downloads one file, checks it against the release’s checksum, and puts it in `~/.local/bin`. It never uses sudo.
+It checks the download, starts Cairn and opens the app. Only this computer can reach it. It never uses sudo.
+
+If a step fails, it stops there and says why. Paste the same line again to go on.
 
 There is no build for Intel Macs. For Windows, see [your agents](./agents.mdx#windows).
 
@@ -26,9 +28,10 @@ There is no build for Intel Macs. For Windows, see [your agents](./agents.mdx#wi
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 $ curl -fsSL \
   https://cunilab.github.io/cairn-memory/install.sh | sh
-Downloading cairn-aarch64-apple-darwin
 Checksum matches
-Installed cairn 0.2.0 in ~/.local/bin
+Cairn is running, only for this computer
+Go on in the app:
+http://localhost:3000/start#9f2c…
 ```
 
 </Pair>
@@ -37,28 +40,17 @@ Installed cairn 0.2.0 in ~/.local/bin
 
 <div>
 
-## 2. Start it
+## 2. Make your account in the app
 
-It asks for your email and does the rest. Only this computer can reach the server. Your password is made for you and saved in a private file.
+You are the administrator. The link works once, so nobody else can be first.
 
-If a step fails, it stops there and says why. Run it again to go on.
+Then Cairn connects the agents it finds here, saves a memory, finds it again and takes it away.
+
+In Codex, type `/hooks` once and trust Cairn’s hooks.
 
 </div>
 
-```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn up
-Your email [sam@example.com]:
-1. Server: running at http://localhost:3111
-2. Account: sam@example.com is the
-   administrator
-3. Agents:
-   Claude Code connected
-   Codex connected. Type /hooks in Codex once
-   and trust Cairn’s hooks.
-4. Proof: saved a memory, found it again,
-   took it away
-Cairn works.
-```
+<div className="chat not-prose"><div className="bub"><b>The app: create the first account</b>Email: {'sam@example.com'}<br />Password: ••••••••••••</div><div className="bub cairn"><b>Cairn works</b>Connected: Claude Code, Codex<br />Saved a memory, and found it again</div></div>
 
 </Pair>
 
@@ -66,22 +58,15 @@ Cairn works.
 
 <div>
 
-## 3. Turn it on in a project
+## 3. Tell your agent to use it
 
-This writes one small file, `.cairn/project.json`, with the project’s name and ID and no secret. Commit it if your team uses Cairn too.
+Close your agent and open it again in your project, so it loads Cairn. Then say it.
 
-Then close your agent and open it again, so it loads Cairn.
+The agent writes one small file, `.cairn/project.json`, with the project’s name and ID and no secret. Teammates who work in the project get in through this file.
 
 </div>
 
-```console title="Works today"
-$ cd ~/code/shop
-$ cairn init "Shop"
-Cairn project proj_jd5t2dl7… (github.com/acme/shop)
-  written: ~/code/shop/.cairn/project.json
-Commit .cairn/project.json so clones and
-worktrees attach
-```
+<div className="chat not-prose"><div className="bub"><b>You</b>Use Cairn in this project.</div><div className="bub cmd">$ cairn init "Shop"</div><div className="bub"><b>Agent</b>Done. Commit .cairn/project.json, so your team gets the same memories.</div></div>
 
 </Pair>
 
@@ -92,7 +77,7 @@ Tell your agent something it can’t know from the code. Then start a **new** se
 <div className="scene not-prose"><div className="duo"><div className="chat"><h3>First session</h3><div className="bub"><b>You</b>Staging moved to port 4100 in November. Remember that.</div><div className="bub"><b>Agent</b>Saved: staging runs on port 4100.</div></div> <div className="chat"><h3>New session</h3><div className="bub"><b>You</b>Check if staging is up.</div><div className="bub cairn"><b>Cairn, w8kd</b>Staging runs on port 4100, not 4000. It moved in November.</div><div className="bub"><b>Agent</b>It answers on port 4100.</div></div></div></div>
 
 <Callout>
-**One thing changes in Claude Code.** It saves to Cairn from now on, and no longer to its own memory files. Your old files stay. To keep both, run `cairn setup --agent claude --keep-native-memory`.
+**One thing changes in Claude Code.** It saves to Cairn from now on, and no longer to its own memory files. Your old files stay. To keep both, tell your agent: “keep your own memory files too”.
 </Callout>
 
 <div className="next not-prose"><Go className="btn go" href="./save.mdx">Save and find</Go><Go className="btn" href="./team.mdx">Share with your team</Go><Go className="btn" href="./fix.mdx">It didn’t work</Go></div>

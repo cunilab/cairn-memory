@@ -10,8 +10,7 @@ description: "The new tables, how 0.1 memories are copied, and the way back."
 ```mermaid
 flowchart LR
   accTitle: The new tables of 0.2
-  accDescr: A space holds many items. An item has checks, names and one vector. Pairs connect two items that may disagree. A delivery notes one item shown or held back in one session. Teams have members. Work belongs to a person and may belong to a project.
-  TE[teams] --> TM[team_members]
+  accDescr: A space holds many items. An item has checks, names and one vector. Pairs connect two items that may disagree. A delivery notes one item shown or held back in one session. Teams have projects. Work belongs to a person and may belong to a project.
   TE --> SP[spaces]
   SP --> I[items]
   I --> C[item_checks]
@@ -68,10 +67,9 @@ All in the schema `cairn`. Times are `timestamptz`.
 | `pairs` | `pair_id`, `older`, `newer`, `points`, `signs`, `state` (`open`, `settled`), `choice`, `settled_by`, `settled_at`. One row for each two codes |
 | `works` | The fields of [Work](memory-model.mdx#work), `person_id`, `project_id`, `updated_at` |
 | `deliveries` | `receipt`, `person_id`, `session_id`, `code`, `moment`, `shown`, `reason`, `at`. Kept 7 days |
-| `teams`, `team_members` | `team_id`, `name`; `team_id`, `person_id` |
+| `teams` | `team_id`, `name`. Its members are the members of its projects |
 | `project_removed` | `project_id`, `person_id`, `removed_by`, `at` |
-| `invites` | `invite_id`, `email`, `token_hash`, `team_id`, `project_id`, `expires_at`, `used_at` |
-| `joins` | `join_id`, `user_code`, `poll_hash`, `computer`, `tries`, `expires_at`, `approved_by` |
+| `start_links` | `token_hash`, `kind` (`first_account`, `new_password`), `expires_at`, `used_at` |
 | `item_log` | `code`, `from_state`, `to_state`, `reason`, `person_id`, `device_id`, `at`. Never deleted, holds no text |
 
 New columns in old tables, empty by default: `projects.team_id`, `accounts.closed_at`.

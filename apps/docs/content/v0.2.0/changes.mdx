@@ -61,14 +61,8 @@ An agent can’t invent your words. Cairn looks for them in the conversation. It
 
 ## See what changed
 
-The app shows each change with its reason. Nothing there waits for you.
+The app shows each change with its reason. Nothing there waits for you. You can also ask your agent.
 
-```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn get x2fa
-x2fa  Cache search results for 60 seconds.
-      Since today. Your agent changed search.toml
-w4ce  Cache search results for 30 seconds.
-      November until today
-```
+<div className="chat not-prose" style={{maxWidth: '560px'}}><div className="bub cairn"><b>x2fa, since today</b>Cache search results for 60 seconds.<br /><span className="quiet">Your agent changed search.toml</span></div><div className="bub"><b>w4ce, November until today</b>Cache search results for 30 seconds.</div></div>
 
 The design: [saving and clashes](./technical/saving.mdx).

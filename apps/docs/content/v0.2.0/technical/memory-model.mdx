@@ -63,7 +63,7 @@ A repeated change that is already true answers 200 and changes nothing.
 | `rule` | True or false, default false | No | True: must always be followed |
 | `said` | Text, up to 300 characters | For a rule | The person's exact words. See [below](#said) |
 | `instead_of` | Up to 3 commands of 128 bytes | No | The mistake: what the agent runs just before it needs this |
-| `stop` | True or false, default false | No | Blocks the command in `instead_of`. Needs `said` |
+| `stop` | True or false, default false | No | Blocks the command in `instead_of`. Only for a rule, and only when `said` asks for it. Else Cairn warns and never blocks |
 | `check` | Up to 3 [checks](checks.mdx) | No | What would prove it wrong |
 | `proof` | Up to 5 texts of 300 characters | No | What the writer saw: a command, an error, a link |
 | `until` | Date | No | The day it ends, such as a code freeze. Only when the source names the day |

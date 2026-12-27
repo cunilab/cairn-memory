@@ -28,6 +28,8 @@ flowchart LR
 
 The first two columns were measured for pull request [#64](https://github.com/cunilab/cairn-memory/pull/64), without the search model. 0.1.24 with the model isn't measured on these tasks. The first pull request of the [plan](./plan.mdx) does that.
 
+**These marks say what reaches the agent, not that it solves more tasks.** That isn’t proven.
+
 ## Does a wrong one stay away?
 
 | Mark | Today | 0.2.0 |
@@ -41,7 +43,7 @@ The first two columns were measured for pull request [#64](https://github.com/cu
 
 | Mark | 0.2.0 |
 | --- | --- |
-| 50 rules of 160 characters | **All 50 whole**, before the agent begins, in Claude Code and Codex |
+| 50 rules of 160 characters | **All 50 whole**, before the agent begins, inside the limits that Claude Code and Codex document |
 | 120 rules | None cut. The line with the count is right |
 | One part of the opening | At most 8,000 bytes, in all cases |
 | A rule whose check broke | Its code is named, always |
@@ -56,7 +58,8 @@ At least 200 labelled pairs, in English and Indonesian, and the 2,000 different 
 | Real clashes among the three that Cairn asks about | At least **90 of 100** |
 | Saves without a clash that get a question | At most **15 of 100** |
 | Memories merged, hidden or replaced without an answer | **0** |
-| Right answers by a real agent, asked in the save reply | At least **90 of 100** |
+
+How often a real agent answers right isn’t measured: that needs many runs of an agent, and no test uses the owner’s Claude Code usage. A wrong answer can be seen and undone in the app.
 
 ## Is it safe?
 
@@ -75,7 +78,7 @@ At least 200 labelled pairs, in English and Indonesian, and the 2,000 different 
 | --- | --- |
 | Slowest 5 of 100 hook runs | Under 500 ms, the limit of today's bench |
 | Slowest 5 of 100 recalls on the server | Under 100 ms, the limit of today's bench |
-| New computer to first memory | 3 commands, on macOS, Linux and Windows |
+| New computer to first memory | 1 pasted line and 1 account in the app, on macOS, Linux and Windows |
 | Tokens after the start, in one session, without searches | At most 1,500 |
 
 The owner agreed to start with these targets. They aren't measured and may turn out wrong, so the owner looks at them again after rows 1 to 4: [decision 11](./decisions.mdx#d11).
