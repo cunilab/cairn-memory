@@ -1,11 +1,25 @@
 import type { UsageView } from "@/lib/generated/UsageView";
 
 /**
- * How often Cairn showed a memory to your agents, and how often one used it. A use is a fetch, a
- * replacement, or an automatic card that was opened, marked helpful or stopped an error.
+ * Two counts about different people, so they are never merged or added. One open can be in both.
+ *
+ * `pushed` and `push_used` are the signed-in person's: how often Cairn showed the memory by itself,
+ * and how often it was used after that. A use is an open, a helpful vote, a replacement, or the
+ * error it was shown for not coming back, which is a guess and not proof.
+ *
+ * `fetched` counts opens and replacements by the agents of everyone who can read the memory.
  */
 export function usageLabel(usage: Pick<UsageView, "fetched" | "pushed" | "push_used">): string {
-  const used = Math.max(usage.fetched, usage.push_used);
-  if (usage.pushed === 0) return used === 0 ? "Never used" : `Used ${used.toLocaleString("en")}×`;
-  return `Shown ${usage.pushed.toLocaleString("en")}× · ${used === 0 ? "never used" : `used ${used.toLocaleString("en")}×`}`;
+  const times = (count: number) => `${count.toLocaleString("en")}×`;
+  const used = usage.push_used > 0 ? `used ${times(usage.push_used)}` : null;
+  const opened = usage.fetched > 0 ? `opened ${times(usage.fetched)}` : null;
+  if (usage.pushed > 0) {
+    const shown = `Shown ${times(usage.pushed)}`;
+    const own = used ? `${shown}, ${used}` : shown;
+    if (opened) return `${own} · ${opened}`;
+    return used ? own : `${shown} · never used`;
+  }
+  // No showing on record: give what there is, and nothing about showings.
+  const parts = [used, opened].filter((part) => part !== null).join(" · ");
+  return parts ? parts[0].toUpperCase() + parts.slice(1) : "Never used";
 }

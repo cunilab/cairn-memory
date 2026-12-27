@@ -266,13 +266,14 @@ export function Dashboard() {
         </Section>
         <Section title="Durable memories never used" description="All time. A memory can help without being opened, so this is not a list to clean up.">
           <p className="text-2xl font-semibold tabular-nums">
-            <Link href="/memories?use=never" className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">
+            <Link href="/memories?use=never" className="rounded-sm underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
               {stats.usage.never_fetched.toLocaleString()}
+              <span className="sr-only"> durable memories never used, open the list</span>
             </Link>
           </p>
           {stats.usage.never_fetched > 0 ? (
             <p className="mt-1 text-sm text-muted-foreground tabular-nums">
-              <Link href="/memories?use=shown" className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">
+              <Link href="/memories?use=shown" className="rounded-sm underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
                 {stats.usage.never_used_shown.toLocaleString()} shown to your agents
               </Link>
               , {(stats.usage.never_fetched - stats.usage.never_used_shown).toLocaleString()} not shown yet.

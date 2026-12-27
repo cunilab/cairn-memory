@@ -28,6 +28,7 @@ import type { BranchSummary } from "@/lib/generated/BranchSummary";
 import type { ProjectView } from "@/lib/generated/ProjectView";
 import type { TrustLevel } from "@/lib/generated/TrustLevel";
 import { cn } from "@/lib/utils";
+import { emptyList, keptAfterFailure } from "../_lib/list-state";
 import { groupByScope, SCOPES } from "../_lib/scopes";
 import { usageLabel } from "../_lib/usage-label";
 import { wherePlace } from "../_lib/where-label";
@@ -95,7 +96,9 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
   const { text: search, setText: setSearch } = useQueryText();
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [branches, setBranches] = useState<{ project: string; rows: BranchSummary[] }>({ project: "", rows: [] });
-  const [data, setData] = useState<ConsolePage | null>(null);
+  // The answer on screen, with the query that loaded it.
+  const [shown, setShown] = useState<{ query: string; page: ConsolePage } | null>(null);
+  const data = shown?.page ?? null;
   const [error, setError] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -127,7 +130,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
 
   const requireSignIn = useCallback(() => router.replace(loginHref()), [router]);
   useResetOnHide(() => {
-    setData(null);
+    setShown(null);
     setProjects([]);
     setBranches({ project: "", rows: [] });
   });
@@ -165,7 +168,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
     cairn<ConsolePage>(`console/memories?${serverQuery}`)
       .then((page) => {
         if (cancelled) return;
-        setData(page);
+        setShown({ query: serverQuery, page });
         setError(null);
         setLoadedKey(serverQuery);
       })
@@ -175,6 +178,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
           requireSignIn();
           return;
         }
+        setShown((last) => keptAfterFailure(last, serverQuery));
         setError(`Memories could not be loaded. ${cause instanceof Error ? cause.message : "Check that the server is running, then retry."}`);
         setLoadedKey(serverQuery);
       });
@@ -206,6 +210,14 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
   ].filter((chip): chip is { key: string; label: string } => chip !== null);
   const projectOptions = projects.map((item) => ({ value: item.project_id, label: item.archived_at != null ? `${item.name} (archived)` : item.name }));
   const branchOptions = (branches.project === project ? branches.rows : []).map((item) => ({ value: item.branch, label: item.branch }));
+
+  const empty = emptyList({
+    search: q !== "",
+    exact: match === "exact",
+    // On a project page the scope is fixed, not chosen.
+    narrowed: (!projectId && scope !== "") || activeFilters.length > 0,
+    pinned: view === "pinned",
+  });
 
   function resetPage(patch: Record<string, string | null>) {
     set({ ...patch, page: null });
@@ -356,7 +368,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
       </div>
       {mobile ? (
         <Sheet open={filtersOpen} onOpenChange={setFiltersOpen}>
-          <SheetContent side="bottom">
+          <SheetContent side="bottom" className="max-h-[85dvh] overflow-y-auto">
             <SheetHeader>
               <SheetTitle>Filters</SheetTitle>
               <SheetDescription>Narrow the memories list.</SheetDescription>
@@ -378,7 +390,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
           ))}
         </div>
       ) : null}
-      {error ? <ErrorAlert message={error} onRetry={() => setAttempt((n) => n + 1)} /> : null}
+      {error && !loading ? <ErrorAlert message={error} onRetry={() => setAttempt((n) => n + 1)} /> : null}
       {!projectId || view === "pinned" ? <PinSummaryBar projectId={project || null} /> : null}
       <p className="sr-only" aria-live="polite">
         {loading ? "Loading memories" : data?.grouped ? `Showing the newest of each scope, ${rows.length} of ${data.total}` : data ? `Showing ${data.page_size === 0 ? 0 : Math.min(data.total, (data.page - 1) * data.page_size + 1)} to ${Math.min(data.page * data.page_size, data.total)} of ${data.total}` : ""}
@@ -390,10 +402,8 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
             <EmptyMedia variant="icon">
               <BrainIcon />
             </EmptyMedia>
-            <EmptyTitle>{q || scope || activeFilters.length > 0 || view === "pinned" ? "No memories match" : "No memories yet"}</EmptyTitle>
-            <EmptyDescription>
-              {q && match === "exact" ? "No exact phrase. Related search uses the usual word matches." : view === "pinned" ? "Pin a memory from All." : "Agents save memories as they work."}
-            </EmptyDescription>
+            <EmptyTitle>{empty.title}</EmptyTitle>
+            <EmptyDescription>{empty.hint}</EmptyDescription>
           </EmptyHeader>
           {q && match === "exact" ? (
             <EmptyContent>
