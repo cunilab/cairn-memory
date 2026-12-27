@@ -278,8 +278,10 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
     }
   }
 
+  // Three columns until six fit, then a column is never narrower than its label.
+  // A long project or branch name ends in an ellipsis.
   const controls = (
-    <div className={`grid gap-2 sm:grid-cols-2 ${projectId ? "lg:grid-cols-5" : "lg:grid-cols-6"}`}>
+    <div className={`grid gap-2 sm:grid-cols-2 lg:grid-cols-3 ${projectId ? "xl:grid-cols-[repeat(5,minmax(max-content,1fr))]" : "xl:grid-cols-[repeat(6,minmax(max-content,1fr))]"} [&>label]:grid-cols-[minmax(0,1fr)] [&_[data-slot=select-value]]:block! [&_[data-slot=select-value]]:truncate xl:[&_[data-slot=select-value]]:max-w-36`}>
       {!projectId ? (
         <FilterSelect label="Project" value={project} allLabel="All projects" options={projectOptions} onChange={(value) => resetPage({ project: value, branch: null })} />
       ) : null}
