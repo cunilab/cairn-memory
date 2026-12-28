@@ -1,0 +1,231 @@
+---
+id: CM-20-START-SERVER
+title: "Install the server"
+status: draft
+description: "In Docker, or directly on the system without Docker. On Linux, macOS and Windows, with one line."
+---
+
+# Install the server
+
+You do this **once**, on one computer. It keeps all memories and serves the app.
+
+## Docker or direct? [#choose]
+
+| | **Docker** (start with this) | **Direct** |
+| --- | --- | --- |
+| What runs | Containers: database, server, app, backup | The same programs, started by your system |
+| You need before | Docker with Compose 2 | PostgreSQL 17 with pgvector, and Node.js 24 or newer |
+| Cairn brings | Everything else, the database too | The server and the app |
+| HTTPS with a domain | Built in | With the proxy you already have |
+| Updates of the database program | Come with Cairn | Come with your system |
+| Good for | Almost everybody | A computer where Docker isn't allowed or wanted, or a database you already run |
+
+Both are started, updated and backed up by the same command, and you can [change from one to the other](#change).
+
+## With Docker [#docker]
+
+### 1. Have Docker running
+
+| System | What to install |
+| --- | --- |
+| Linux | [Docker Engine](https://docs.docker.com/engine/install/) with the Compose plugin. Your user must be allowed to use it |
+| macOS, Apple silicon or Intel | [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/), OrbStack or Colima |
+| Windows | [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) with WSL 2 |
+
+```console title="Works today"
+$ docker compose version
+```
+
+It must answer with version 2 or newer.
+
+### 2. Paste one line
+
+**Linux and macOS**, in a terminal:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ curl -fsSL https://cunilab.github.io/cairn-memory/install.sh | sh
+```
+
+**Windows**, in PowerShell:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+> irm https://cunilab.github.io/cairn-memory/install.ps1 | iex
+```
+
+It checks the download against its checksum, starts Cairn and opens the app. It never asks for administrator rights. If a step fails, it stops there and says why. Paste the same line again to go on.
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+Checksum matches
+Started: db, server, web, backup
+Cairn is running, only for this computer
+Go on in the app:
+http://localhost:3000/start#9f2c…
+```
+
+Then [make your account](#account).
+
+## Direct, without Docker [#direct]
+
+### 1. Have PostgreSQL 17, pgvector and Node.js
+
+These lines install them. They are the usual ones of each system and work today.
+
+**macOS, Apple silicon**, with [Homebrew](https://brew.sh):
+
+```console title="Works today"
+$ brew install postgresql@17 pgvector node
+$ brew services start postgresql@17
+```
+
+**Debian and Ubuntu**, after adding the [package source of PostgreSQL](https://www.postgresql.org/download/linux/ubuntu/):
+
+```console title="Works today"
+$ sudo apt install postgresql-17 postgresql-17-pgvector
+```
+
+**Fedora, RHEL and others with dnf**, after adding the [package source of PostgreSQL](https://www.postgresql.org/download/linux/redhat/):
+
+```console title="Works today"
+$ sudo dnf install postgresql17-server pgvector_17
+```
+
+Node.js on Linux comes from [nodejs.org](https://nodejs.org/en/download) or your package manager. The server needs glibc 2.39 or newer, as in Ubuntu 24.04 and Debian 13.
+
+**Windows:** pgvector has no ready installer for Windows. It has to be [built with Visual Studio](https://github.com/pgvector/pgvector#windows). So on Windows we suggest Docker, WSL 2, or [a database on another computer](#database).
+
+### 2. Paste one line, with `--direct`
+
+**Linux and macOS:**
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ curl -fsSL https://cunilab.github.io/cairn-memory/install.sh \
+  | sh -s -- --direct
+```
+
+**Windows**, in PowerShell:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+> & ([scriptblock]::Create((irm https://cunilab.github.io/cairn-memory/install.ps1))) `
+    --direct --database-url postgres://…
+```
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+Checksum matches
+PostgreSQL 17.6 with pgvector 0.8.1: found
+Node.js 26: found
+Database cairn and its two logins: made
+Services: server, web, backup. They start with this computer
+Go on in the app:
+http://localhost:3000/start#9f2c…
+```
+
+If one of the three is missing, it says which, shows the line that installs it on your system, and changes nothing.
+
+**When PostgreSQL doesn't let your user make a database,** as on Debian and Ubuntu, it writes a short file that makes the database, its two logins and pgvector, and shows the line that runs it. That is the only step with `sudo`, and you run it yourself:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+PostgreSQL doesn't let you make a database. Read this file, run it once,
+then paste the install line again:
+sudo -u postgres psql -f ~/.config/cairn/server/first-time.sql
+```
+
+### 3. What starts it from now on
+
+| System | Service | See if it runs |
+| --- | --- | --- |
+| macOS | launchd, for your user | `cairn doctor` |
+| Linux | systemd, for your user. It also runs when nobody is signed in | `cairn doctor` |
+| Windows | Task Scheduler, for your user | `cairn doctor` |
+
+`cairn doctor` also shows where the logs are.
+
+## A database you already have [#database]
+
+Works with both ways. It must be PostgreSQL 17 with pgvector 0.8.0 or newer.
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ curl -fsSL https://cunilab.github.io/cairn-memory/install.sh \
+  | sh -s -- --database-url postgres://admin@db.example.com:5432/cairn
+Password: ••••••••
+```
+
+Cairn uses this login once, to make two weaker ones, and doesn't keep it. If it may not make them, it writes the same short file for your administrator.
+
+## With a domain, for a team [#domain]
+
+Other computers can only reach a server with HTTPS. You need a computer that is always on and a domain name that points at it.
+
+**With Docker**, HTTPS is built in:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ curl -fsSL https://cunilab.github.io/cairn-memory/install.sh \
+  | sh -s -- --domain cairn.example.com
+HTTPS: certificate ready
+Go on in the app:
+https://cairn.example.com/start#9f2c…
+```
+
+**Direct**, your own proxy does it. Tell Cairn the address, so it can show it in the app:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ curl -fsSL https://cunilab.github.io/cairn-memory/install.sh \
+  | sh -s -- --direct --public-url https://cairn.example.com
+```
+
+For Caddy, this is the whole file:
+
+```text title="Caddyfile"
+cairn.example.com {
+	handle_path /agent/* {
+		reverse_proxy localhost:3111
+	}
+	handle {
+		reverse_proxy localhost:3000
+	}
+}
+```
+
+More on a team's server: [A server for your team](./server.mdx).
+
+## Make your account [#account]
+
+<Pair>
+
+<div>
+
+Open the link that the line showed. **It works once**, so nobody else can be first. You are the administrator.
+
+Then Cairn connects the agents it finds on this computer, saves a memory, finds it again and forgets it. You see the result on the same page.
+
+The link is good for 24 hours. Paste the install line again for a new one.
+
+</div>
+
+<div className="chat not-prose"><div className="bub"><b>The app: create the first account</b>Email: {'sam@example.com'}<br />Password: ••••••••••••</div><div className="bub cairn"><b>Cairn works</b>Connected: Claude Code, Codex<br />Saved a memory, and found it again</div></div>
+
+</Pair>
+
+Now tell your agent: [“Use Cairn in this project.”](./start.mdx#three-steps) For another computer: [install the client](./start-client.mdx).
+
+## If a step stops [#stops]
+
+| It says | Do |
+| --- | --- |
+| Docker isn't running | Start Docker Desktop, or `sudo systemctl start docker` on Linux |
+| Your user may not use Docker | On Linux, add yourself to the group `docker` and sign in again |
+| Port 3000 or 3111 is taken | It names the program that uses it. Stop that one, or add `--port-app` and `--port-server` with free ports |
+| pgvector is missing, or too old | Paste the line that it shows for your system |
+| The domain doesn't point here | Correct the entry at the company where you have the domain, wait some minutes, paste the line again |
+| The checksum is wrong | Nothing was installed. Try again, and [tell us](https://github.com/cunilab/cairn-memory/issues) if it stays wrong |
+
+## Change from one way to the other [#change]
+
+1. In the app: **Settings, Server, Download a backup**.
+2. Tell your agent on that computer: “take the Cairn server down”. The data stays.
+3. Paste the line of the other way. On its first page, choose **Use a backup**.
+
+Computers and accounts come along, so no client has to be set up again when the address stays the same.
+
+<div className="next not-prose"><Go className="btn go" href="./start-client.mdx">Install the client</Go><Go className="btn" href="./backup.mdx">Update and back up</Go><Go className="btn" href="./options.mdx">All settings</Go></div>
+
+What the line does inside, step by step: [operations](./technical/operations.mdx).

@@ -1,31 +1,44 @@
 ---
 id: CM-DRAFT-COMMANDS
-title: "Commands"
+title: "Commands for agents"
 status: draft
-description: "You need the first four to set up. After that, Cairn and your agents do the work."
+description: "Your agent runs these. You paste one line when you start, and use the app for the rest."
 ---
 
-# Commands
+# Commands for agents
 
-<ol className="line not-prose"><li><b>cairn up</b><span>starts everything, once</span></li><li><b>cairn init</b><span>once in each project</span></li><li><b>cairn doctor</b><span>if something’s wrong</span></li></ol>
+## What you do instead
 
-| Command | What it does | Today, in 0.1.24? |
-| --- | --- | --- |
-| `cairn up` | Starts the server, makes the account, connects your agents | No |
-| `cairn join <address>` | Connects this computer to a server | No. Use a token from Settings |
-| `cairn setup` | Chooses which agents use Cairn | Yes |
-| `cairn init ["name"]` | Turns Cairn on in a project | Yes |
-| `cairn doctor` | Checks every part, and repairs [what it can](./technical/operations.mdx#repairs) | It checks, you repair |
-| `cairn save "…"` | Saves one memory | With a JSON record only |
-| `cairn search "…"` | Finds memories | Yes |
-| `cairn get <code>` | One memory with its proof and history | With the long ID |
-| `cairn settle <code> …` | Settles a clash, or `right`, `wrong`, `forget`, `restore`. `erase` opens the app | Partly: `feedback`, `forget` |
-| `cairn work` | Shows your open work | No |
-| `cairn why <code>` | Says why a memory wasn’t shown | No |
-| `cairn invite`, `cairn people` | On the server: lets people in and out | In the app only, and not out |
-| `cairn backup <file>` | On the server: makes one more backup now | [By hand](./backup.mdx) |
-| `cairn update` | Updates the command on this computer | Yes |
-| `cairn import claude-memory` | Copies Claude Code’s own memory files | Yes |
-| `cairn uninstall` | Takes Cairn off this computer | [By hand](./agents.mdx#disconnect) |
+| You want to | Do this |
+| --- | --- |
+| Start Cairn, or update it | Paste [the install line](./start-server.mdx) on the server |
+| Connect a computer | In the app: Settings, Devices |
+| Add or close an account | In the app: Settings, Accounts |
+| Join a project | Nothing. [Work in it](./team.mdx) |
+| Take someone out of a project | In the app: the project, Members |
+| Look at memories, changes and open work | In the app |
+| Remove a leaked password from a memory | In the app: the memory, Blank a secret |
+| Download a backup | In the app: Settings, Server |
+| Use Cairn in a project, save, find, correct or forget something | Tell your agent |
 
-Add `--help` to any command to see its options. The commands under “No” are planned. All options: [interfaces](./technical/interfaces.mdx#commands).
+## What your agent runs
+
+Most of its work goes through [tools](./tools.mdx). Commands are for the rest, and for agents and scripts without tools.
+
+| Command | What it does |
+| --- | --- |
+| `cairn init ["name"]` | Uses Cairn in a project |
+| `cairn setup` | Connects or disconnects agents |
+| `cairn doctor` | Checks every part, and repairs [what it can](./technical/operations.mdx#repairs) |
+| `cairn update` | Updates the command on this computer |
+| `cairn import claude-memory` | Copies Claude Code’s own memory files |
+| `cairn uninstall` | Takes Cairn off this computer |
+| `cairn save`, `search`, `get`, `settle` | The same as the tools |
+| `cairn work` | Shows open work |
+| `cairn why <code>` | Says why a memory wasn’t shown |
+
+The install line runs `cairn up` on the server. An agent can’t manage people, blank a secret or download backups: a computer’s key has no right to do that. **No command deletes a memory.**
+
+What is typed in a terminal counts as an agent, because agents type commands too. So a rule still needs your exact words.
+
+All options: [interfaces](./technical/interfaces.mdx#commands).

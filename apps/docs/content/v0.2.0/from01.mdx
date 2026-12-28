@@ -2,19 +2,18 @@
 id: CM-DRAFT-FROM01
 title: "Move from 0.1"
 status: draft
-description: "Your 0.1 memories are copied, not changed. The old ones stay beside the new ones for all of 0.2."
+description: "All your 0.1 memories are copied, not changed. The old ones stay beside the new ones for all of 0.2."
 ---
 
 # Move from 0.1
 
-<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>0.1.23, real output</h3><div className="bub cairn"><b>Cairn prompt</b>cargo test hangs when Postgres is… (id mem_euiyqsc25vwipxsv4ynec7lnga): Start the database first with… [0d]</div></div><div className="chat"><h3>0.2.0, planned</h3><div className="bub cairn"><b>c4rg</b>Start the database with docker compose up -d db before cargo test. Without it the tests hang.</div></div></div><figcaption>The whole answer comes the first time, so the agent doesn’t need a second step to read it.</figcaption></figure>
+## One line
 
-## One command
-
-Run it on the server. It backs up, updates, copies your memories and compares the numbers.
+Paste the install line on the server. It backs up, updates, copies your memories and compares the numbers.
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn up --update
+$ curl -fsSL \
+  https://cunilab.github.io/cairn-memory/install.sh | sh
 ```
 
 Computers on 0.1.24 keep working with a 0.2 server. Agents there can save lessons, but no rules.
@@ -28,15 +27,18 @@ Computers on 0.1.24 keep working with a 0.2 server. Agents there can save lesson
 | Marked stale, or voted wrong | Disputed: hidden until an agent confirms it |
 | Held notes | Waiting |
 | Replaced, forgotten | Replaced, retired |
-| Handoffs from the last 30 days | Open work |
-| Automatic notes that nobody ever saw | Stay in the old table |
-| Votes and usage counts | Not copied |
+| Handoffs and status notes | The newest: a lesson, and your open work. Older ones: history |
+| Automatic notes that nobody ever saw | Waiting |
+| Search phrases | Search words |
+| Votes, links and usage counts | Kept in the old record, and decide nothing |
 
-A long summary moves to “more”, and the title becomes the answer. No word is lost.
+A long summary moves to “more”, and the title becomes the answer.
+
+**Nothing is lost.** Each new memory keeps its complete 0.1 record, so every old row can be rebuilt. That is tested on made-up worst cases, not yet on real data. Before the real move, the copy first runs on a restored backup.
 
 ## Old memories that disagree
 
-You don’t have to go through them. When an agent meets two that may disagree, it gets both and settles them. Of two rules you made yourself, the later one counts.
+You don’t have to go through them. When an agent meets two that may disagree, it gets the newer one whole and the older one as a code, and settles them. Of two rules you made yourself, the later one counts.
 
 ## Old memories have no check
 
@@ -44,10 +46,14 @@ So after the move, no file proves or hides them. When an agent opens a file that
 
 ## The way back [#back]
 
+Only if you want to go back. The app may not run then, so this one is typed on the server.
+
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 $ cairn up --back-to-0.1
 ```
 
+0.1 doesn’t know that you removed someone from a project. The command names these people, so you can close their accounts first.
+
 It starts the last 0.1 server, which finds its own memories. What you saved or corrected in 0.2 is added to them, with its dates. This return must pass a test before 0.2.0 is released.
 
-The design: [the move, step by step](./technical/data-model.mdx#move).
+The design: [the move, step by step](./technical/move.mdx).

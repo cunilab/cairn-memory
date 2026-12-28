@@ -1,0 +1,84 @@
+---
+id: CM-20-HOSTS
+title: "How agents connect"
+status: draft
+description: "What cairn setup writes for each agent, which moments each agent has, and what is missing where."
+---
+
+# How agents connect
+
+```mermaid
+flowchart LR
+  accTitle: Three ways between an agent and Cairn
+  accDescr: Hooks run by themselves at fixed moments and bring memories to the agent. Tools are called by the agent when it wants to save or search. Commands are for the rest and for scripts. All three go through the cairn program.
+  H[Hooks: by themselves] --> C[cairn]
+  T[Tools: when the agent wants] --> C
+  K[Commands: for the rest] --> C
+```
+
+## What setup writes
+
+Only entries with Cairn's own name. Everything else in these files stays as it is, and taking Cairn off removes exactly these entries.
+
+| Agent | Hooks | Tools | Instruction file |
+| --- | --- | --- | --- |
+| Claude Code | In its settings file, started without a shell | MCP server `cairn`, allowed as `mcp__cairn` | `~/.claude/CLAUDE.md` |
+| Codex | In its settings. **You trust them once with `/hooks`** | MCP server `cairn`, approved | `~/.codex/AGENTS.md` |
+| OpenCode 2 | A plugin | MCP server `cairn` | `~/.config/opencode/AGENTS.md` |
+| Grok Build | `hooks/cairn.json` | MCP server `cairn`, allowed as `cairn__*` | `~/.grok/AGENTS.md` |
+| Antigravity CLI | In its settings | MCP server, allowed as `mcp(cairn/*)` | `~/.gemini/config/AGENTS.md` |
+| Hermes Agent | A plugin | Its own memory provider, without MCP | `~/.hermes/SOUL.md` |
+
+In Claude Code, setup also keeps the agent from writing into its own memory folder, so that there is one memory and not two. “Keep your own memory files too” leaves that open.
+
+## Which moments an agent has
+
+| Moment | Claude Code | Codex | OpenCode | Grok Build | Antigravity | Hermes |
+| --- | --- | --- | --- | --- | --- | --- |
+| Opening | Start and first message | Start and first message | With the first message | With the first tool result | With the first message | With the first message |
+| Your message | Yes | Yes | Yes | With the next tool result | Yes | Yes |
+| A file | Yes | Yes | Before the next answer | Yes | Yes | Yes |
+| Stop a command | Yes | Yes | Yes | Yes | Yes | Yes |
+| After a mistake | Yes | Yes | Before the next answer | Together with the result | Yes | With the result |
+| After a failure | Yes | When it reports the error | Before the next answer | Yes | Before the next answer | With the result |
+| Reminder to save | Yes | Yes | Yes | Yes | Yes | With your next message |
+| Opening again after shortening | Yes | Yes | Yes | With the next tool result | **No**, it doesn't say that it happened | Yes, not in chats |
+| End of a session | Yes | Yes | After 30 minutes | Yes | After 30 minutes | Yes |
+
+The table comes from the hooks these agents have today. Rows 12 and 13 of the [build plan](../plan.mdx) test it again for the new moments.
+
+## Time limits
+
+A hook must never hold an agent up. The first number is the time that setup gives the hook, in seconds. The second is what Cairn uses of it at most.
+
+| Agent | Start | Message | Before a tool | After a tool | After a failure | End of a turn | End |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Claude Code | 10 / 8.85 | 5 / 3.85 | 3 / 1.85 | 10 / 8.85 | 3 / 1.85 | 10 / 8.85 | 3 / 1.85 |
+| Codex | 10 / 8.85 | 5 / 3.85 | 3 / 1.85 | 10 / 8.85 | — | 10 / 8.85 | 3 / 1.85 |
+| Grok Build | 10 / 8.85 | 5 / 3.85 | 3 / 1.85 | 10 / 8.85 | — | 10 / 8.85 | 3 / 1.85 |
+| OpenCode | 4 / 2.85 | 4 / 2.85 | 2.5 / 1.5 | 4 / 2.85 | — | 4 / 2.85 | — |
+| Hermes | 6 / 4.85 | 6 / 4.85 | 2.5 / 1.5 | 7 / 5.85 | — | 6 / 4.85 | 6 / 4.85 |
+| Antigravity CLI | 10 / 8.85 | 5 / 3.85 | 3 / 1.85 | 10 / 8.85 | — | 10 / 8.85 | — |
+
+These are upper limits for bad days. A recall waits at most 1 second for the server, and [the pass mark](../passmarks.mdx) for the slowest 5 of 100 hook runs is 500 ms.
+
+## On Windows
+
+| Agent | How its hooks are started |
+| --- | --- |
+| Claude Code 2.1.139 or newer | Directly, without a shell. Git Bash isn't needed |
+| Codex | By PowerShell, or `cmd.exe` when there is none |
+| Grok Build | By PowerShell |
+| Antigravity CLI | By `cmd.exe` |
+
+Settings are always in `%APPDATA%\cairn`, also when a command runs in Git Bash.
+
+## Any other agent
+
+| It has | What works |
+| --- | --- |
+| MCP | `cairn mcp` gives it all tools. It has to search by itself, and can't make rules |
+| Only a terminal | The [commands](interfaces.mdx#commands) |
+| Hooks of its own, or it brings an agent into chats and mail | The routes for [recall](interfaces.mdx#post-recall) with the [contract for places](spaces.mdx#chats) |
+
+A computer's key works with every name of an agent made of small letters, digits and hyphens, so a new one needs no change of the server.
