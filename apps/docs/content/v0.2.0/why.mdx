@@ -79,12 +79,14 @@ The research was read through a page reader, some of it only in part. Check a nu
 | Old logic systems | A belief needs its reason, so it can fall with it ([Memories That Outlive Their Reasons](https://arxiv.org/html/2610.25123)) | `because` |
 | Expert systems in a hospital | Exceptions beside a rule, in place of edited rules ([Ripple-down rules](https://ksi.cpsc.ucalgary.ca/KAW/KAW98/kang)) | `except` |
 | Search engines | Adding likely questions to a text makes it easier to find ([Document expansion](https://ar5iv.labs.arxiv.org/html/1904.08375)) | `asks`, written by the agent |
-| Security | Filters that read the text let planted memories through. Rules by origin held ([one](https://arxiv.org/html/2608.21230), [two](https://arxiv.org/html/2606.24322)) | Origin, set by the way a text came in |
+| Security | Filters that read the text let planted memories through. Rules by origin held ([one](https://arxiv.org/html/2608.21230), [two](https://arxiv.org/html/2606.24322)) | Origin, set by the way a text came in. Such a text is marked and not hidden: hiding it cost nearly all right answers, 85.8 to 4.2 of 100 |
 | Medicine | Too many wrong warnings teach people to ignore all ([drug alerts](https://pmc.ncbi.nlm.nih.gov/articles/PMC7646870)) | A lesson that warned wrongly twice gets quiet |
 | Prompt cache | A small change high in the prompt makes the agent pay for all of it again ([Don't Break the Cache](https://arxiv.org/pdf/2601.06007)) | The opening is never rewritten |
 | Cost | The number of steps explains most of the cost, not the tokens ([TurnCost](https://arxiv.org/pdf/2610.15093)) | Fewer searches, not shorter grammar |
+| Cost | Cheap searches invite more searches. With one tool the agent asked nearly the same question ten times, and the work cost 33 to 72% more ([collection](https://cc.bruniaux.com/token-savings/)) | The same search again gives one line |
+| Measuring | Two tests of memory systems on real repositories ([VibeMemBench](https://arxiv.org/pdf/2609.23570), [MemDev-Bench](https://arxiv.org/html/2610.27524)) | Cairn compares with and without a memory in your own work |
 | Software versions | Small updates break other packages too ([study](https://ar5iv.arxiv.org/html/2301.04563)) | A lesson names the version it was seen with |
-| Names for errors | An error can be known by its symptom ([SAP HANA](https://arxiv.org/pdf/2310.06298), [Depot](https://depot.dev/blog/failure-fingerprints)) | Errors it has seen |
+| Names for errors | An error can be known by its symptom ([SAP HANA](https://arxiv.org/pdf/2310.06298), [Depot](https://depot.dev/blog/failure-fingerprints), [RELAY](https://arxiv.org/pdf/2610.27784)) | Errors it has seen |
 | Instructions for agents | Descriptions of a repository didn't help, commands were followed ([Evaluating AGENTS.md](https://arxiv.org/abs/2602.11988)) | “Works here” holds commands and nothing else |
 
 ## Tools that save tokens
