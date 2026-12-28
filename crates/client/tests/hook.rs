@@ -3572,6 +3572,25 @@ fn one_corrupt_journal_holds_only_its_session_until_it_can_be_read() {
         .next()
         .unwrap()
         .path();
+    // The hook returns once the capture is synced to the session's journal.
+    assert!(
+        std::fs::read_dir(&bad).unwrap().flatten().any(|entry| {
+            entry.path().extension().is_some_and(|end| end == "journal")
+                && String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap())
+                    .contains("admitted before the damage")
+        }),
+        "the capture is on disk"
+    );
+    // The checkpoint is not part of that: a hook has up to 50 ms to write it, less when its own
+    // time is nearly spent, and otherwise leaves it to the session's next hook. So give it more.
+    wait_until(|| {
+        let published = bad.join("checkpoint").exists();
+        if !published {
+            env.run("SessionStart", &env.payload("bad", json!({})));
+        }
+        published
+    });
+    assert!(server.observed().is_empty(), "no hook sent it");
     let checkpoint = std::fs::read(bad.join("checkpoint")).unwrap();
     std::fs::write(bad.join("checkpoint"), "not a checkpoint").unwrap();
     write_queue(
