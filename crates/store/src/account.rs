@@ -319,37 +319,45 @@ impl Store {
                 "the admin account cannot be closed".into(),
             ));
         }
-        if account.status != status {
+        // Done even when the account is already open: the dialog that asked for it may be older
+        // than the account's state, and the admin must be able to rely on it.
+        let disconnected = if disconnect_devices {
+            sqlx::query(
+                "UPDATE devices SET status = 'revoked' WHERE person_id = $1 AND status = 'active'",
+            )
+            .bind(person_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+        } else {
+            0
+        };
+        let changed = account.status != status;
+        if changed {
             // Opening a previously disabled row must not restore any old web sessions.
             revoke_sessions(&mut tx, person_id).await?;
-            let (action, metadata) = match status {
-                AccountStatus::Disabled => ("account_closed", serde_json::json!({})),
-                AccountStatus::Active => {
-                    let count = if disconnect_devices {
-                        sqlx::query("UPDATE devices SET status = 'revoked' WHERE person_id = $1 AND status = 'active'")
-                            .bind(person_id)
-                            .execute(&mut *tx)
-                            .await?
-                            .rows_affected()
-                    } else {
-                        0
-                    };
-                    (
-                        "account_reopened",
-                        serde_json::json!({
-                            "disconnect_devices": disconnect_devices,
-                            "disconnected_devices": count,
-                        }),
-                    )
-                }
-            };
             sqlx::query("UPDATE accounts SET status = $2 WHERE person_id = $1")
                 .bind(person_id)
                 .bind(status.as_str())
                 .execute(&mut *tx)
                 .await?;
-            audit_tx(&mut tx, admin_id, None, action, Some(person_id), metadata).await?;
             account.status = status;
+        }
+        let action = match status {
+            AccountStatus::Disabled if changed => Some("account_closed"),
+            AccountStatus::Active if changed => Some("account_reopened"),
+            AccountStatus::Active if disconnect_devices => Some("account_devices_disconnected"),
+            _ => None,
+        };
+        if let Some(action) = action {
+            let metadata = match status {
+                AccountStatus::Disabled => serde_json::json!({}),
+                AccountStatus::Active => serde_json::json!({
+                    "disconnect_devices": disconnect_devices,
+                    "disconnected_devices": disconnected,
+                }),
+            };
+            audit_tx(&mut tx, admin_id, None, action, Some(person_id), metadata).await?;
         }
         tx.commit().await?;
         Ok(account)

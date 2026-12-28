@@ -49,7 +49,7 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 | `/auth/register` | POST | Admin | `email`, `password` | Create a user account. 409 when the email belongs to a closed account |
 | `/auth/accounts` | GET | Admin | None | List accounts. `status` is `active` or `disabled` (closed) |
 | `/auth/accounts/{person_id}/close` | POST | Admin | None | [Close an account](security.md#closing-an-account) and end its web sessions. Returns the account. Closing twice is no error. 403 for the administrator account, 404 for an unknown one |
-| `/auth/accounts/{person_id}/open` | POST | Admin | `disconnect_devices` (boolean) | Open it again. `true` also removes all its devices. Returns the account |
+| `/auth/accounts/{person_id}/open` | POST | Admin | `disconnect_devices` (boolean) | Open it again. `true` also removes all its devices, even when the account is already open. Returns the account |
 | `/auth/audit` | GET | Web | `limit?`, `before?`, `kinds?`, `offset?`, `total?`, `q?`, `q_actions?` | Retrieve audit events (admins see all); `total=true` adds an `x-total-count` header |
 | `/devices` | GET | Web | None | List user devices |
 | `/devices/register` | POST | Web | `name`, `device_id?` | Create device and receive bearer token |
@@ -106,7 +106,7 @@ A server that has these routes says `"rule_cards": true` in `hook-writer/discove
 | `/projects/{id}` | GET | Web | None | Fetch project details, members and sessions, including `about` and `is_test` |
 | `/projects/{id}/sessions` | GET | Web | `days?`, `limit?`, `include_no_activity?` | List project sessions. Rows include `no_activity`. Set `include_no_activity=false` to omit brief-only sessions. |
 | `/projects/{id}/about` | POST | Web | `about` | Set the one-line about text. A project member's write is stored and the last write wins. The project page shows Edit about to the owner |
-| `/projects/{id}/ownership` | POST | Web | `personId` | The owner or admin transfers the project to an active member. A closed member returns 409 |
+| `/projects/{id}/ownership` | POST | Web | `personId` | The owner or admin transfers the project to an active member. A closed member returns 409; only the administrator is told that the account is closed |
 | `/projects/{id}/archive` | POST | Web | None | Archive project (pauses agent recall). Archiving a test project forgets its handoffs |
 | `/projects/{id}/restore` | POST | Web | None | Restore archived project |
 

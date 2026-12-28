@@ -555,9 +555,13 @@ impl Store {
         match member_status.as_deref() {
             Some("active") => {}
             Some(_) => {
-                return Err(StoreError::Conflict(
-                    "cannot transfer a project to a closed account".into(),
-                ));
+                // Only the admin is told that an account is closed.
+                let reason = if actor_is_admin {
+                    "cannot transfer a project to a closed account"
+                } else {
+                    "this member cannot own a project now"
+                };
+                return Err(StoreError::Conflict(reason.into()));
             }
             None => {
                 return Err(StoreError::Validation(

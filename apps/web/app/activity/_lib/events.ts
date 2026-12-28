@@ -23,6 +23,7 @@ const AUDIT_LABEL: Record<string, string> = {
   account_registered: "Registered an account",
   account_closed: "Closed an account",
   account_reopened: "Opened an account again",
+  account_devices_disconnected: "Disconnected all devices of an account",
   device_registered: "Created a device token",
   device_rotated: "Rotated a device token",
   device_revoked: "Revoked a device token",

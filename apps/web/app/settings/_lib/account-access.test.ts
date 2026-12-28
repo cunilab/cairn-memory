@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { Account } from "../../../lib/generated/Account";
 import { handleProxy } from "../../../lib/proxy.ts";
-import { accessAction, closeRequest, openRequest, statusLabel, withAccount } from "./account-access.ts";
+import { accessAction, canReceiveProjects, closeRequest, openRequest, statusLabel, withAccount } from "./account-access.ts";
 
 const account = (over: Partial<Account> = {}): Account => ({
   person_id: "person_1",
@@ -21,6 +21,13 @@ test("a row is Active or Closed and offers the matching action, the admin none",
   assert.equal(accessAction(account({ status: "disabled" })), "open");
   assert.equal(accessAction(account({ is_admin: true })), null);
   assert.equal(accessAction(account({ is_admin: true, status: "disabled" })), null);
+});
+
+test("a closed row does not offer a project transfer", () => {
+  assert.equal(canReceiveProjects(account()), true);
+  assert.equal(canReceiveProjects(account({ status: "disabled" })), false);
+  const page = readFileSync(new URL("../_components/accounts.tsx", import.meta.url), "utf8");
+  assert.match(page, /canReceiveProjects\(row\.original\) \? \(\s*<DropdownMenuItem[^\n]*setTransferring/);
 });
 
 test("close sends no body and open keeps devices unless the box is ticked", () => {
@@ -66,6 +73,7 @@ test("the page asks first, leaves the checkbox off and updates the row from the 
   const page = readFileSync(new URL("../_components/accounts.tsx", import.meta.url), "utf8");
   assert.match(page, /title="Close account"/);
   assert.match(page, /title="Open again"/);
+  assert.match(page, /again with the current password\./);
   assert.match(page, /Disconnect all devices of this account/);
   assert.match(page, /Choose this if a device was lost or stolen; each computer must then be connected again\./);
   const checkbox = /<input\s+type="checkbox"[^>]*name="disconnect_devices"[^>]*>/.exec(page)?.[0];

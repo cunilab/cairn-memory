@@ -22,7 +22,7 @@ The administrator can close an account and open it again under **Settings → Ac
 - **Stays**: memories, projects, skills, votes, notes, sessions and audit entries. What the account shared stays readable for others. Personal memories stay private, also from the administrator. Work the server already received is still finished.
 - Hooks show at most one short line per session when the account is closed. `cairn setup`, `cairn doctor` and MCP tool errors also say when the account is closed. Captures wait on the device and are sent after reopening. Hook recall can take up to five minutes to resume.
 - The person signs in with their current password. Connected devices work again by themselves, and a removed device stays removed. If a device was lost or stolen, tick **Disconnect all devices of this account**. Each computer must then be connected again.
-- Other members keep their access to a project whose owner is closed. Only the owner can rename it. The administrator can transfer ownership to an active member.
+- Other members keep their access to a project whose owner is closed. Only the owner can rename it. The administrator can transfer ownership to an active member. An owner who is not the administrator is not told that a member's account is closed.
 - **Limits**: the administrator account cannot be closed. A password reset does not open a closed account.
 
 ## Device tokens

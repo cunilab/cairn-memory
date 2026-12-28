@@ -34,7 +34,7 @@ import { useResetOnHide } from "@/hooks/use-reset-on-hide";
 import { cairn } from "@/lib/cairn";
 import { loginHref, SessionRequiredError } from "@/lib/session";
 import type { Account } from "@/lib/generated/Account";
-import { accessAction, closeRequest, openRequest, statusLabel, withAccount } from "../_lib/account-access";
+import { accessAction, canReceiveProjects, closeRequest, openRequest, statusLabel, withAccount } from "../_lib/account-access";
 
 /** Menu items are at least 44 px high on a phone. */
 const MENU_ITEM = "min-h-11 sm:min-h-8";
@@ -190,9 +190,11 @@ export function Accounts() {
                 <DropdownMenuItem className={MENU_ITEM} onClick={() => setResetting(row.original)}>
                   Reset password
                 </DropdownMenuItem>
-                <DropdownMenuItem className={MENU_ITEM} onClick={() => setTransferring(row.original)}>
-                  Transfer project ownership
-                </DropdownMenuItem>
+                {canReceiveProjects(row.original) ? (
+                  <DropdownMenuItem className={MENU_ITEM} onClick={() => setTransferring(row.original)}>
+                    Transfer project ownership
+                  </DropdownMenuItem>
+                ) : null}
                 {accessAction(row.original) === "close" ? (
                   <>
                     <DropdownMenuSeparator />
@@ -371,7 +373,7 @@ export function Accounts() {
         description={
           <>
             <span className="font-medium break-all text-foreground">{opening?.email}</span> can sign in
-            again with the old password. Connected devices work again by themselves. A removed device
+            again with the current password. Connected devices work again by themselves. A removed device
             stays removed.
           </>
         }

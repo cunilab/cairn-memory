@@ -73,4 +73,5 @@ test("a text search also sends the actions whose label contains it", () => {
 test("closing and opening an account are named in the audit", () => {
   assert.equal(auditLabel("account_closed"), "Closed an account");
   assert.equal(auditLabel("account_reopened"), "Opened an account again");
+  assert.equal(auditLabel("account_devices_disconnected"), "Disconnected all devices of an account");
 });

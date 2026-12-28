@@ -12,6 +12,11 @@ export function accessAction(account: Account): "close" | "open" | null {
   return account.status === "disabled" ? "open" : "close";
 }
 
+/** A closed account cannot be given a project: the server refuses it. */
+export function canReceiveProjects(account: Account): boolean {
+  return account.status !== "disabled";
+}
+
 const path = (account: Account, action: "close" | "open") =>
   `auth/accounts/${encodeURIComponent(account.person_id)}/${action}`;
 

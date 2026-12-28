@@ -301,6 +301,44 @@ async fn close_and_reopen_keep_project_and_personal_data_in_scope() {
 }
 
 #[tokio::test]
+async fn disconnecting_devices_works_on_an_account_that_is_already_open() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let owner = app.member(&admin, "owner").await;
+    let person = app.get("auth/me", &owner).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let device = app.device(&owner, "laptop").await;
+    let open = format!("auth/accounts/{person}/open");
+    let audit = "auth/audit?type=account_reopened,account_devices_disconnected";
+
+    // Without the box, opening an open account changes and records nothing.
+    app.post(&open, json!({}), &admin).await;
+    assert_eq!(app.get("auth/me", &device).await["person_id"], person);
+    assert_eq!(app.get(audit, &admin).await, json!([]));
+
+    // With it, as from a dialog opened before the account was reopened.
+    let reply = app
+        .post(&open, json!({"disconnect_devices": true}), &admin)
+        .await;
+    assert_eq!(reply["status"], "active");
+    let (status, body) = app.send("GET", "auth/me", Value::Null, Some(&device)).await;
+    assert_eq!((status, body["code"].as_str()), (401, Some("unauthorized")));
+    // The person stays signed in: only the devices were to go.
+    assert_eq!(app.get("auth/me", &owner).await["person_id"], person);
+    let events = app.get(audit, &admin).await;
+    assert_eq!(events.as_array().unwrap().len(), 1);
+    assert_eq!(events[0]["action"], "account_devices_disconnected");
+    assert_eq!(events[0]["subject_id"], person);
+    assert_eq!(
+        events[0]["metadata"],
+        json!({"disconnect_devices": true, "disconnected_devices": 1})
+    );
+    app.finish().await;
+}
+
+#[tokio::test]
 async fn concurrent_close_serializes_with_login_setup_and_reopen() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;
@@ -402,6 +440,16 @@ async fn transfer_waits_for_account_status_and_refuses_a_closed_member() {
     .await;
     let route = format!("projects/{project}/ownership");
     let body = json!({"personId": person});
+    // A project whose owner is not the admin, with the same person as a member.
+    let third = app.member(&admin, "third").await;
+    let third_device = app.device(&third, "third laptop").await;
+    let theirs = app.project(&third_device, "github.com/example/other").await;
+    app.post(
+        "projects/init",
+        json!({"project_id": theirs, "repository": "github.com/example/other"}),
+        &member_device,
+    )
+    .await;
 
     let (status, error) = {
         // Hold the same row lock and status update as close, so transfer waits for the
@@ -434,6 +482,19 @@ async fn transfer_waits_for_account_status_and_refuses_a_closed_member() {
             .await
             .unwrap();
     assert_ne!(owner_after, person);
+    // That owner is not told that the account is closed.
+    let (status, error) = app
+        .send(
+            "POST",
+            &format!("projects/{theirs}/ownership"),
+            body.clone(),
+            Some(&third),
+        )
+        .await;
+    assert_eq!(
+        (status, error["error"].as_str()),
+        (409, Some("this member cannot own a project now"))
+    );
 
     app.post(&format!("auth/accounts/{person}/open"), json!({}), &admin)
         .await;
