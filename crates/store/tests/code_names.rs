@@ -190,7 +190,7 @@ async fn code_names_search() {
     if let Some(path) = benchmark {
         times.sort_by(f64::total_cmp);
         let result = json!({
-            "memories": 10041,
+            "memories": 10_001 + fixture.memories.len(),
             "concurrency": if parallel { 8 } else { 1 },
             "timings": times.len(),
             "median_ms": (times[times.len() / 2 - 1] + times[times.len() / 2]) / 2.0,

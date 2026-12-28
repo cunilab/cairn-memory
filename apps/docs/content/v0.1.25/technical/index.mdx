@@ -43,7 +43,7 @@ flowchart LR
 
 ## Decisions and why
 
-- **Search by pieces of a code name**. Explicit search adds an index for names and their pieces. It searches the same fields and checks the same access rules as other text matches. A parts match must cover the requested pieces on one name and pass the relevance gate. Whole code names come first. The index is additive and 0.1.24 can still write to the store.
+- **Search by pieces of a code name**. Explicit search adds an index for names and their pieces. It searches the same fields and checks the same access rules as other text matches. It keeps pieces and pairs of pieces of one name, so a search reads the index and not the text of every candidate. Only an exact code name moves to the top. A match by pieces counts as holding half the words of the query and is ordered by score, so it cannot pass a better card only for being a code match. All matches pass the relevance gate. A key over 245 bytes is left out, because a longer one can never be asked for and a very long one would stop saves. The index is additive and 0.1.24 can still write to the store.
 
   On 10,041 memories, with 6,667 containing both a code name and a path, the index added 1.9 MB. Building it blocked memory writes for up to 1.2 seconds in this run. PostgreSQL continued to allow reads.
 

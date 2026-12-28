@@ -21,6 +21,10 @@ impl CodeMatch {
     }
 }
 
+/// Matching all the words of a joined name reads the whole text of each match, so fewer are read
+/// than for the other lookups. The text search still finds the rest.
+const WORD_MATCH_CAP: i64 = 256;
+
 struct CodeQuery {
     text: String,
     exact: bool,
@@ -200,7 +204,7 @@ impl Store {
                 SELECT m.memory_id, m.created_at, 2::int4 AS tier FROM memories m, q
                  WHERE numnode(q.words) = 2 * cardinality(q.parts) - 1
                    AND {all_words} AND {scope}{narrowed}
-                 LIMIT {LEXICAL_MATCH_CAP})
+                 LIMIT {WORD_MATCH_CAP})
              SELECT memory_id, max(tier) FROM (
                  SELECT * FROM exact_hits UNION ALL SELECT * FROM parts_hits
                  UNION ALL SELECT * FROM word_hits
