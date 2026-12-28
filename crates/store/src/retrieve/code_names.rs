@@ -3,7 +3,6 @@ use crate::Result;
 
 // The expression and collation both have to match memories_code_names_idx.
 const NAMES: &str = "(cairn_code_names(m.title || ' ' || m.summary || ' ' || m.reason || ' ' || m.detail, m.fields) COLLATE \"C\")";
-const DOCUMENT: &str = "m.title || ' ' || m.summary || ' ' || m.reason || ' ' || m.detail";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CodeMatch {
@@ -106,29 +105,34 @@ fn query_ctes(text: &str, exact: &str, expand: &str) -> String {
                    ARRAY(SELECT piece FROM unnest(input.parts) AS piece
                           WHERE length(piece) >= 2) AS parts
               FROM input),
-         q AS MATERIALIZED (
+         single AS MATERIALIZED (
             SELECT exact, parts,
-                   ARRAY(SELECT 'part:' || unnest(parts)) AS keys,
+                   ARRAY(SELECT DISTINCT piece COLLATE \"C\"
+                           FROM unnest(pieces.parts[1:16]) AS asked(piece)) AS different
+              FROM pieces),
+         q AS MATERIALIZED (
+            -- One piece is looked up alone. More are looked up two by two, each pair on one name.
+            SELECT exact, parts,
+                   CASE WHEN cardinality(different) = 1 THEN ARRAY['part:' || different[1]]
+                        ELSE ARRAY(SELECT 'pair:' || one || ' ' || two
+                                     FROM unnest(different) AS one, unnest(different) AS two
+                                    WHERE one < two)
+                   END AS keys,
                    CASE WHEN {exact} AND strpos({text}, '.') = 0 AND cardinality(parts) > 1
                         THEN plainto_tsquery('english', array_to_string(parts, ' '))
-                   END AS words FROM pieces)"
+                   END AS words FROM single)"
     )
 }
 
 fn parts_match() -> String {
-    format!(
-        "(cardinality(q.keys) > 0 AND {NAMES} @> q.keys
-          AND EXISTS (
-              SELECT 1 FROM cairn_code_tokens({DOCUMENT}, m.fields) AS token
-              WHERE token.parts @> q.parts
-          ))"
-    )
+    format!("(cardinality(q.keys) > 0 AND {NAMES} @> q.keys)")
 }
 
+/// The console's `Related` search for a code name: the tables it reads first and the rows they
+/// match. `original` holds what the search matched before, `named` the exact names.
 pub(crate) struct ConsoleCodeSql {
     pub input: String,
     pub matches: String,
-    pub order: String,
 }
 
 impl ConsoleCodeSql {
@@ -142,16 +146,27 @@ impl ConsoleCodeSql {
             if query.exact { "TRUE" } else { "FALSE" },
             if query.expand { "TRUE" } else { "FALSE" },
         );
-        let exact = format!("q.exact IS NOT NULL AND {NAMES} @> ARRAY[q.exact]");
         let parts = parts_match();
         let all_words = search_matches("q.words");
         let original = search_matches("websearch_to_tsquery('english', $7)");
-        let terms = format!("(numnode(q.words) = 2 * cardinality(q.parts) - 1 AND {all_words})");
+        // Each lookup runs once through its own index. One condition with all of them would
+        // recompute the names of every memory.
+        let input = format!(
+            "{input}, original AS MATERIALIZED (
+                SELECT m.memory_id FROM memories m WHERE {original}),
+             named AS MATERIALIZED (
+                SELECT m.memory_id FROM memories m, q
+                 WHERE q.exact IS NOT NULL AND {NAMES} @> ARRAY[q.exact]),
+             matched AS MATERIALIZED (
+                SELECT memory_id FROM original
+                UNION SELECT memory_id FROM named
+                UNION SELECT m.memory_id FROM memories m, q
+                       WHERE numnode(q.words) = 2 * cardinality(q.parts) - 1 AND {all_words}
+                UNION SELECT m.memory_id FROM memories m, q WHERE {parts})"
+        );
         Some(Self {
             input,
-            matches: format!("(({exact}) OR {original} OR {terms} OR {parts})"),
-            // Only an exact name moves up. The rest keeps the order it had.
-            order: format!("({exact}) IS TRUE DESC"),
+            matches: "m.memory_id IN (SELECT memory_id FROM matched)".to_owned(),
         })
     }
 }

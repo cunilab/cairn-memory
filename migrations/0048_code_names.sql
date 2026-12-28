@@ -36,6 +36,16 @@ BEGIN ATOMIC
             SELECT 'name:' || tokens.name AS key
             UNION ALL
             SELECT 'part:' || part FROM unnest(tokens.parts) AS part WHERE length(part) >= 2
+            UNION ALL
+            -- Two pieces of one name, so a search for both reads only the index. Only the first
+            -- 16 pieces are paired, which keeps a very long name from filling the index.
+            (WITH pieces AS (
+                SELECT DISTINCT piece COLLATE "C" AS piece
+                FROM unnest(tokens.parts[1:16]) AS named(piece)
+                WHERE length(piece) >= 2 AND strpos(piece, '.') = 0
+             )
+             SELECT 'pair:' || one.piece || ' ' || two.piece
+             FROM pieces AS one JOIN pieces AS two ON one.piece < two.piece)
         ) AS keys
         -- A query is at most 240 bytes, so a longer key can never be asked for. PostgreSQL
         -- refuses an index key near 2.7 KB, which would fail the save and this migration.

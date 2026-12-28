@@ -140,13 +140,37 @@ fn where_sql(filter: &ConsoleFilter, code: Option<&ConsoleCodeSql>) -> String {
     )
 }
 
+macro_rules! related_rank {
+    () => {
+        "ts_rank_cd((m.search_tsv || to_tsvector('english', m.detail)), websearch_to_tsquery('english', $7), 32)"
+    };
+}
+
+/// Only an exact code name moves up. What the search matched before keeps its order, and only
+/// those rows are ranked: ranking reads the whole text of a memory.
+fn code_order_sql(filter: &ConsoleFilter) -> String {
+    let named = "(m.memory_id IN (SELECT memory_id FROM named)) DESC";
+    if filter.pinned {
+        format!("{named}, {}", order_sql(filter))
+    } else {
+        format!(
+            "{named}, CASE WHEN m.memory_id IN (SELECT memory_id FROM original)
+                      THEN {rank} ELSE 0 END DESC, m.updated_at DESC, m.memory_id DESC",
+            rank = related_rank!()
+        )
+    }
+}
+
 fn order_sql(filter: &ConsoleFilter) -> &'static str {
     if filter.pinned {
         "(m.scope = 'personal') DESC, coalesce(proj.name, ''), m.pin_position, m.memory_id"
     } else if filter.q.is_some() && filter.mode == ConsoleMatch::Exact {
         "(lower(normalize(m.title, NFC)) = lower(normalize($7, NFC))) DESC, m.updated_at DESC, m.memory_id DESC"
     } else if filter.q.is_some() && filter.mode == ConsoleMatch::Related {
-        "ts_rank_cd((m.search_tsv || to_tsvector('english', m.detail)), websearch_to_tsquery('english', $7), 32) DESC, m.updated_at DESC, m.memory_id DESC"
+        concat!(
+            related_rank!(),
+            " DESC, m.updated_at DESC, m.memory_id DESC"
+        )
     } else {
         "m.updated_at DESC, m.memory_id DESC"
     }
@@ -195,7 +219,6 @@ impl Store {
         };
         let where_sql = where_sql(filter, code.as_ref());
         let prefix = code.as_ref().map_or("", |code| code.input.as_str());
-        let join = if code.is_some() { "CROSS JOIN q" } else { "" };
         let mut tx = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)
@@ -207,7 +230,7 @@ impl Store {
         let mut scopes = ScopeCounts::default();
         for row in bind(
             &format!(
-                "{prefix} SELECT m.scope, count(*)::bigint AS total FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id {join} WHERE {where_sql} GROUP BY m.scope"
+                "{prefix} SELECT m.scope, count(*)::bigint AS total FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id WHERE {where_sql} GROUP BY m.scope"
             ),
             person_id,
             &every_scope,
@@ -241,10 +264,9 @@ impl Store {
         };
         let page = if grouped { 1 } else { filter.page.min(pages) };
         let offset = (page - 1) * filter.page_size;
-        let default_order = order_sql(filter);
         let order = match &code {
-            Some(code) => format!("{}, {default_order}", code.order),
-            _ => default_order.to_owned(),
+            Some(_) => code_order_sql(filter),
+            None => order_sql(filter).to_owned(),
         };
         let (picked, order) = if grouped {
             (
@@ -252,7 +274,7 @@ impl Store {
                     "m.memory_id IN (SELECT ranked.memory_id FROM (
                         SELECT m.memory_id, row_number() OVER (PARTITION BY m.scope ORDER BY {order}) AS place
                           FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
-                          LEFT JOIN projects proj ON proj.project_id = m.project_id {join}
+                          LEFT JOIN projects proj ON proj.project_id = m.project_id
                          WHERE {where_sql}) ranked WHERE ranked.place <= {GROUP_ROWS})"
                 ),
                 format!(
@@ -265,7 +287,7 @@ impl Store {
         let rows = bind(
             &format!(
                 "{prefix} {MEMORY_SELECT_WITH_DETAIL}
-                 LEFT JOIN projects proj ON proj.project_id = m.project_id {join}
+                 LEFT JOIN projects proj ON proj.project_id = m.project_id
                  WHERE {picked}
                  ORDER BY {order}
                  LIMIT $10 OFFSET $11"
