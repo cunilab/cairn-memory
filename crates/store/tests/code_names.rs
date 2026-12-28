@@ -367,3 +367,91 @@ async fn a_long_token_is_saved_and_the_rest_of_the_text_stays_findable() {
     assert_eq!(cards.results.first().map(|card| &card.id), Some(&saved.id));
     db.finish().await;
 }
+
+/// Saves one note per title and returns a search that gives the card ids in order.
+async fn notes(db: &TestDb, titles: &[&str]) -> (String, Vec<String>) {
+    let me = db.person("reader").await;
+    let mut ids = Vec::new();
+    for title in titles {
+        let saved = db
+            .store
+            .save(
+                &me,
+                save_input(json!({
+                    "kind": "note",
+                    "scope": "personal",
+                    "title": title,
+                    "summary": "An invented note about the lab."
+                })),
+                &WorkContext::default(),
+            )
+            .await
+            .unwrap();
+        ids.push(saved.id);
+    }
+    (me, ids)
+}
+
+async fn found(db: &TestDb, me: &str, query: &str) -> Vec<String> {
+    db.store
+        .search(me, query, None, 5, 1200, &Filter::default())
+        .await
+        .unwrap()
+        .results
+        .into_iter()
+        .map(|card| card.id)
+        .collect()
+}
+
+#[tokio::test]
+async fn hyphenated_file_names_are_code_names() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (me, ids) = notes(
+        &db,
+        &[
+            "Edit deploy/docker-compose.yml",
+            "Layout in src/ui/user-card.tsx",
+            "A well-known limit applies",
+        ],
+    )
+    .await;
+    assert_eq!(
+        found(&db, &me, "docker-compose.yml").await,
+        [ids[0].clone()]
+    );
+    assert_eq!(found(&db, &me, "user-card.tsx").await, [ids[1].clone()]);
+    // A hyphenated word with no extension stays a plain word.
+    let cards = db
+        .store
+        .search(&me, "well-known", None, 5, 1200, &Filter::default())
+        .await
+        .unwrap();
+    assert_eq!(cards.results[0].id, ids[2]);
+    assert!(!cards.results[0].why.as_deref().unwrap().contains("code"));
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn one_letter_and_empty_pieces_do_not_block_a_match() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (me, ids) = notes(
+        &db,
+        &[
+            "Call cache_key first",
+            "Module init_hook runs",
+            "Use OAuthClientPool here",
+        ],
+    )
+    .await;
+    assert_eq!(found(&db, &me, "_cache_key").await, [ids[0].clone()]);
+    assert_eq!(found(&db, &me, "__init__").await, [ids[1].clone()]);
+    // `O` is dropped, so `auth` and `client` must be on one name.
+    assert_eq!(found(&db, &me, "OAuthClient").await, [ids[2].clone()]);
+    // No piece is left: only the exact name is looked up.
+    assert!(found(&db, &me, "_a_b").await.is_empty());
+    db.finish().await;
+}

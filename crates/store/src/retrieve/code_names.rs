@@ -55,10 +55,17 @@ impl CodeQuery {
                     && triple[2].is_ascii_lowercase()
             });
             let exact = path || word.contains(['_', '.']) || camel;
+            // `docker-compose.yml` is a file name. `well-known` and `2.0.0-beta` are not.
+            let extension = word.rsplit_once('.').is_some_and(|(_, suffix)| {
+                suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+                    && suffix.bytes().any(|b| b.is_ascii_alphabetic())
+            });
             if exact {
                 if !word.bytes().any(|b| b.is_ascii_alphabetic())
                     || !word.bytes().all(|b| {
-                        b.is_ascii_alphanumeric() || b"_./".contains(&b) || (path && b == b'-')
+                        b.is_ascii_alphanumeric()
+                            || b"_./".contains(&b)
+                            || ((path || extension) && b == b'-')
                     })
                     || word.starts_with('-')
                     || word.ends_with(['/', '.'])
@@ -97,12 +104,18 @@ fn query_ctes(text: &str, exact: &str, expand: &str) -> String {
                         WHEN strpos({text}, '.') <> 0 THEN ARRAY[lower({text} COLLATE \"C\")]
                         ELSE (SELECT parts FROM cairn_code_tokens({text}, '{{}}') LIMIT 1)
                    END AS parts),
+         pieces AS MATERIALIZED (
+            -- A one-letter or empty piece, as in `__init__` or `OAuthClient`, is not indexed.
+            SELECT exact,
+                   ARRAY(SELECT piece FROM unnest(input.parts) AS piece
+                          WHERE length(piece) >= 2) AS parts
+              FROM input),
          q AS MATERIALIZED (
             SELECT exact, parts,
                    ARRAY(SELECT 'part:' || unnest(parts)) AS keys,
                    CASE WHEN {exact} AND strpos({text}, '.') = 0 AND cardinality(parts) > 1
                         THEN plainto_tsquery('english', array_to_string(parts, ' '))
-                   END AS words FROM input)"
+                   END AS words FROM pieces)"
     )
 }
 
