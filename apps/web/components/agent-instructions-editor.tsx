@@ -211,6 +211,7 @@ export function AgentInstructionsEditor({
               revision={`${field.version}:${field.text}`}
               onDecided={reload}
               onStale={reload}
+              saving={busy}
               onRestore={canEdit ? (text) => void save({ [key]: text }, `${copy.title} brought back`) : undefined}
             />
           </section>

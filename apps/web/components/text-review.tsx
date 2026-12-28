@@ -173,6 +173,7 @@ export function TextReview({
   onStale,
   onWaiting,
   onRestore,
+  saving = false,
 }: {
   /** A skill's name or id, or `instruction:session|stop|chat`. */
   name: string;
@@ -186,6 +187,8 @@ export function TextReview({
   onWaiting?: (waiting: boolean) => void;
   /** Saves an earlier instruction text again. */
   onRestore?: (text: string) => void;
+  /** A save of this text is running, so nothing is brought back meanwhile. */
+  saving?: boolean;
 }) {
   const router = useRouter();
   const [review, setReview] = useState<Review>();
@@ -291,7 +294,7 @@ export function TextReview({
                 </p>
                 <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text || "No own text: the inherited text of today applies."}</p>
                 {review.can_decide && onRestore ? (
-                  <Button type="button" size="sm" variant="outline" className="max-sm:min-h-11" onClick={() => onRestore(item.text)}>Bring back</Button>
+                  <Button type="button" size="sm" variant="outline" className="max-sm:min-h-11" disabled={saving || busy} onClick={() => onRestore(item.text)}>Bring back</Button>
                 ) : null}
               </li>
             ))}

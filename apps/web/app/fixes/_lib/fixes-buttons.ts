@@ -1,4 +1,4 @@
-type Fix = { fix_type: "server" | "computer" | "agent" | "report"; status: "pending" | "applying" | "queued" | "waiting" | "done" | "failed" | "resolved" | "ignored" | "expired" };
+type Fix = { fix_type: "server" | "computer" | "agent" | "report"; status: "pending" | "applying" | "queued" | "waiting" | "done" | "failed" | "resolved" | "ignored" | "expired"; prompt?: string | null };
 
 const ISSUES: Record<string, string> = {
   F1: "Review a project with no saves",
@@ -24,7 +24,8 @@ export function issueTitle(detector: string): string {
 /** `suggestionWaiting`: a suggested change for the text waits for a person, so nobody writes another. */
 export function buttonsFor(fix: Fix, suggestionWaiting = false): string[] {
   const buttons = statusButtons(fix);
-  return suggestionWaiting ? buttons.filter((button) => button !== "Copy prompt") : buttons;
+  // A fix whose text moved has no prompt to copy.
+  return suggestionWaiting || fix.prompt === null ? buttons.filter((button) => button !== "Copy prompt") : buttons;
 }
 
 function statusButtons(fix: Fix): string[] {

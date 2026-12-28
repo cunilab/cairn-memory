@@ -83,6 +83,14 @@ test("the skill sheet sends the version it shows and keeps the form when the tex
   assert.match(sheet, /value=\{note \?\? skill\.my_note \?\? ""\}/);
 });
 
+test("a conflict reads the open fix again, and a running save holds Bring back", () => {
+  const fixes = read("../app/fixes/_components/fixes.tsx");
+  assert.match(fixes, /onStale=\{\(\) => void reread\(selected\.fix_id\)\}/);
+  assert.match(fixes, /\{ \.\.\.open, prompt: null \}/);
+  assert.match(read("../components/text-review.tsx"), /disabled=\{saving \|\| busy\} onClick=\{\(\) => onRestore\(item\.text\)\}/);
+  assert.match(read("../components/agent-instructions-editor.tsx"), /saving=\{busy\}/);
+});
+
 test("a suggestion of unknown version says so", () => {
   const panel = read("../components/text-review.tsx");
   assert.match(panel, /item\.base_version === 0 \? \(/);

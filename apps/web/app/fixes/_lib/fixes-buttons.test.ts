@@ -18,6 +18,11 @@ test("buttons follow fix type and status; Undo is never offered", () => {
   }
 });
 
+test("a fix without a prompt offers none to copy", () => {
+  assert.deepEqual(buttonsFor({ fix_type: "agent", status: "pending", prompt: null }), ["Mark done", "Ignore"]);
+  assert.deepEqual(buttonsFor({ fix_type: "agent", status: "pending", prompt: "p" }), ["Copy prompt", "Mark done", "Ignore"]);
+});
+
 test("a waiting suggestion comes before another Copy prompt", () => {
   assert.deepEqual(buttonsFor({ fix_type: "agent", status: "pending" }, true), ["Mark done", "Ignore"]);
   assert.deepEqual(buttonsFor({ fix_type: "agent", status: "waiting" }, true), ["Mark done", "Ignore"]);

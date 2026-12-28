@@ -147,6 +147,17 @@ export function Fixes() {
       setBusy(false);
     }
   }
+  /** The text of the open fix changed under it: read it again, and keep no old prompt meanwhile. */
+  async function reread(id: string) {
+    setSelected((open) => (open?.fix_id === id ? { ...open, prompt: null } : open));
+    void refresh();
+    try {
+      const updated = await cairn<Fix>(`admin/fixes/${encodeURIComponent(id)}`);
+      setSelected((open) => (open?.fix_id === id ? updated : open));
+    } catch {
+      setSelected((open) => (open?.fix_id === id ? null : open));
+    }
+  }
   const openFix = (fix: Fix) => {
     setSuggestion(undefined);
     setSelected(fix);
@@ -286,7 +297,7 @@ export function Fixes() {
                   name={selected.subject_id}
                   projectId={selected.project_id}
                   onDecided={() => { setSelected(null); void refresh(); }}
-                  onStale={() => void refresh()}
+                  onStale={() => void reread(selected.fix_id)}
                   onWaiting={setSuggestion}
                 />
               ) : null}
