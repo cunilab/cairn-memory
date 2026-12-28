@@ -7,13 +7,13 @@ description: "What the owner chose for 0.2.0, what else was possible, and what e
 
 # Decisions
 
-**Decided by the owner on 2026-12-26: the first 13 as recommended, and 14 and 15 after reading the draft.** The other options stay here, so you can see why. Two carry a condition: [9](#d9) and [11](#d11).
+**Decided by the owner: the first 13 on December 26 as recommended, and 14 and 15 after reading the draft. On December 28 decision 5 was turned around, 6 got an addition, 9 a condition, and 16 is new.** The other options stay here, so you can see why. Two carry a condition: [9](#d9) and [11](#d11).
 
 ```mermaid
 flowchart LR
   accTitle: When each decision is needed
-  accDescr: Decisions 3, 11 and 12 are needed before the first tests. Decisions 1, 2, 4, 6, 7, 8 and 13 are needed before the core. Decision 9 follows from the search model test and is needed before row 14 of the build plan. Decisions 10 and 14 are needed before row 20, decision 15 before row 28, and decision 5 before row 33.
-  A[Tests: 3, 11, 12] --> B[Core: 1, 2, 4, 6, 7, 8, 13] --> C[Then: 9, 10, 14, 15, 5]
+  accDescr: Decisions 3, 11 and 12 are needed before the first tests. Decisions 1, 2, 4, 5, 6, 7, 8 and 13 are needed before the core. Decision 9 follows from the search model test and is needed before row 14 of the build plan. Decisions 10 and 14 are needed before row 20, decision 15 before row 28, and decision 16 before row 30.
+  A[Tests: 3, 11, 12] --> B[Core: 1, 2, 4 to 8, 13] --> C[Then: 9, 10, 14, 15, 16]
 ```
 
 Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the numbers: limits and pass marks are still starting values.
@@ -24,17 +24,18 @@ Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the n
 | [2](#d2) | May Cairn decide a clash by itself? | No, it only asks | 9 |
 | [3](#d3) | What may the start of a session cost? | Up to 4,000 tokens | 2 |
 | [4](#d4) | When does a broken check hide a memory for everyone? | Only on the default branch | 11 |
-| [5](#d5) | May a memory be deleted? | Yes, by the person who saved it, in the app | 33 |
-| [6](#d6) | May an agent make a rule? | No, only your words | 7 |
+| [5](#d5) | May a memory be deleted? | No, never. Only a leaked secret is blanked | 6 |
+| [6](#d6) | May an agent make a rule? | No, only your words. It may carry one on when its file has changed | 7 |
 | [7](#d7) | Two people say different things. Who wins? | The later one | 9 |
 | [8](#d8) | Where do 0.2 memories live? | In new tables | 6 |
-| [9](#d9) | Which search model? | multilingual-e5-small, **if it passes the test** | 14 |
+| [9](#d9) | Which search model? | First none. Then multilingual-e5-small, **if it passes the test** | 14 |
 | [10](#d10) | An installer for Windows? | Yes | 20 |
 | [11](#d11) | Are the pass marks right? | Yes, **and look again after the four tests** | 1 |
 | [12](#d12) | Where is 0.2.0 built? | On `main`, switched off | 1 |
 | [13](#d13) | One team or several on a server? | Several | 6 |
 | [14](#d14) | Do people use the app or commands? | The app. Commands are for agents | 20 |
 | [15](#d15) | How do you get into a project? | By working in it. No invitations | 28 |
+| [16](#d16) | What may reach other projects? | A lesson that proved itself there. Never a rule or a decision | 30 |
 
 ## 1. Does a code always mean the same words? [#d1]
 
@@ -47,7 +48,7 @@ Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the n
 
 | Option | Effect |
 | --- | --- |
-| **No, it only asks the agent** (chosen) | No fact is lost. Sometimes two answers are shown until an agent settles them |
+| **No, it only asks the agent** (chosen) | No fact is lost. Until an agent settles them, the newer one is shown and names the older one |
 | Yes, when words are very similar | Fewer questions. In the 0.1.16 test this would have dropped 306 of 2,000 different facts |
 
 ## 3. What may the start of a session cost? [#d3]
@@ -56,7 +57,7 @@ Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the n
 
 | Option | Effect |
 | --- | --- |
-| **Up to 4,000 tokens in two parts** (chosen) | About 80 rules always arrive whole. Lessons come too when they take at most 1,500 tokens |
+| **Up to 4,000 tokens in two parts** (chosen) | About 80 rules always arrive whole. Rules tied to a command or file wait for it, so the usual start is smaller. Lessons come too when they take at most 1,500 tokens |
 | Up to 2,000 tokens | Cheaper. With 50 rules some wait or are missing, and lessons are not at the start |
 | No limit | Agents cut the text, and nobody sees which rules are gone |
 
@@ -70,14 +71,17 @@ Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the n
 
 ## 5. May a memory be deleted? [#d5]
 
-In 0.1 the rule is: Cairn never loses data, and “forget” only marks. In 0.2.0 it is: **Cairn never deletes a memory by itself.**
+**Changed on December 28:** no memory is removed, all of it becomes history.
 
 | Option | Effect |
 | --- | --- |
-| **Yes: only the person who saved it, in the app, with the code typed again** (chosen) | You can remove a private fact or a password for real. After you left, nobody can |
-| Yes, and also the project's owner | Works after the writer has left. The owner could delete what a teammate saved |
-| No, only forget | The rule of 0.1 stays. A password stays in the database, unless its shape is known |
-| Only blank the words that you mark | The memory stays, without the secret. More work to build |
+| **Never. Only the characters of a leaked secret are blanked** (chosen) | The memory, its dates and its history stay. A password doesn't stay readable for every member and in every new backup |
+| Never, without any exception | A leaked password stays readable for good |
+| By the person who saved it, in the app (the plan until December 27) | Facts can disappear, and nobody can see later why something was done |
+
+The database refuses to delete or rewrite, for every login. See [History](./technical/memory-model.mdx#history).
+
+Some data laws give people a right to have their data deleted. Blanking is meant for that case too. This is no legal advice, so check it before a company uses Cairn.
 
 ## 6. May an agent make a rule? [#d6]
 
@@ -88,9 +92,12 @@ Every rule costs tokens in every session.
 | **No, only your own words make one** (chosen) | Rules stay few and yours. What an agent finds out becomes a lesson |
 | Yes, as in 0.1 | Good habits spread faster. The list of rules grows without you |
 
-An agent without hooks can't make rules then, and neither can a program from 0.1: its rules are saved as lessons. You can, in the app or with `cairn save --rule`.
+An agent without hooks can't make rules then, and neither can a program from 0.1: its rules are saved as lessons. You can, in the app.
 
-**One exception:** rules and pinned memories copied from 0.1 stay rules, although an agent may have written them.
+| Two exceptions | Why |
+| --- | --- |
+| Rules and pinned memories copied from 0.1 stay rules, although an agent may have written them | Nothing is lost in the move |
+| An agent may **carry a rule on**: the check of the old one is broken, and the check of the new one holds. Never for a rule with `stop` | Else a rule would wait for you each time a file changes. The memory says “changed by an agent, the file changed”, and history makes it easy to undo |
 
 ## 7. Two people say different things. Who wins? [#d7]
 
@@ -109,11 +116,11 @@ An agent without hooks can't make rules then, and neither can a program from 0.1
 
 ## 9. Which search model? [#d9]
 
-**Condition:** it must pass [the test](./technical/languages.mdx#the-test) in row 4 of the [build plan](./plan.mdx). If it fails, today's model stays.
+**Two conditions.** Row 4 of the [build plan](./plan.mdx) first measures Cairn with [search words](./technical/recall.mdx#search-words) and without any model. Then a model must pass [the test](./technical/languages.mdx#the-test). If it fails, today's model stays.
 
 | Option | Effect |
 | --- | --- |
-| **multilingual-e5-small, 8-bit, if it passes** (chosen) | Search by meaning in about 100 languages. The server image grows by about 45 MB. Speed isn't measured yet |
+| **None is needed. multilingual-e5-small, 8-bit, comes along if it passes** (chosen) | The pass marks count without a model. The model finds what nobody thought of. The server image grows by about 45 MB. Speed isn't measured yet |
 | Keep today's model | Nothing changes. The docs promise English and Indonesian words only |
 
 ## 10. An installer for Windows? [#d10]
@@ -153,7 +160,7 @@ An agent without hooks can't make rules then, and neither can a program from 0.1
 | **The app, and as little as possible to do there** (chosen) | You paste one line to start a server or connect a computer. The command line stays small and is for agents |
 | Commands and the app side by side | More ways for people who like a terminal. More to learn, build and explain |
 
-What an agent can't do, because it needs your browser: manage accounts and computers, erase, download a backup, delete everything.
+What an agent can't do, because it needs your browser: manage accounts and computers, blank a secret, mark client work, download a backup.
 
 ## 15. How do you get into a project? [#d15]
 
@@ -163,3 +170,36 @@ What an agent can't do, because it needs your browser: manage accounts and compu
 | By an invitation | The owner decides about each person. One more thing to send, open and wait for |
 
 An account is still needed, and the administrator adds it in the app. The project file alone must not open a server, because in a public repository everyone can read it.
+
+## 16. What may reach other projects? [#d16]
+
+| Option | Effect |
+| --- | --- |
+| **A general lesson, by proof** (chosen) | It comes in your own other projects at once. For everybody only when its advice was used and worked in two other projects, and never failed. In a toy simulation 1% of wrong lessons and 61% of good ones got that far |
+| When it worked once after it was shown | In the same simulation 75% of wrong ones get in, because agents often solve the problem alone |
+| When an agent says it was right | 97% of wrong ones get in. Agents [often call their own wrong results right](https://arxiv.org/pdf/2608.00017) |
+| When two projects save nearly the same words, as in 0.1 | Hardly ever happens. That is why the library is empty today |
+| When somebody shares it on purpose (the plan until December 27) | Work for you |
+
+Rules, decisions, personal memories and projects marked as client work never travel. The numbers come from a simulation and rest on its assumptions. How it works: [The library](./technical/spaces.mdx#the-library).
+
+## Rules that no pull request may break [#rules]
+
+| Rule | Source |
+| --- | --- |
+| Cairn gives people no work: no review list, no approvals, no counts of what is waiting. AI agents do all of it | Owner, December 26 and 28 |
+| People use the app, and only for important things. Commands stay few and are for agents. Nothing typed in a terminal counts as a person's word | Owner, December 26 and 28 |
+| No memory is ever deleted or rewritten. All of it is history. The one exception is the characters of a leaked secret | Owner, December 28. The exception: [decision 5](#d5) |
+| Cairn never connects to a chat or mail app. A harness does that and tells Cairn only the place | Owner, December 28 |
+| Data of 0.1 moves without loss | Owner, December 28 |
+| Decisions, rules and personal things of a project never reach another project | Owner, December 28 |
+| No LLM and no AI key, on the server or on a computer. The agent at work is the only AI. The small search model only compares texts and is optional | Owner, December 28 |
+| Cairn stands beside the agent, never between the agent and its model. It changes no output, no prompt and no file, and never says that it saved tokens | Pick, December 28 |
+| No invitations. Working in the project with an account makes you a member | Owner, December 26 |
+| No test, trial or script uses the owner’s Claude Code usage | Owner, December 26 |
+| Each version of the docs is its own complete folder | Owner, December 26 |
+| Personal memories never show in a group | Owner, December 24 |
+| The app keeps today's format. It informs, without decoration | Owner, December 25 |
+| A memory never disappears because of age or because nobody used it | Fixed since 0.1 |
+| Migrations only add | Fixed since 0.1 |
+| The first account is the only administrator | Fixed since 0.1 |

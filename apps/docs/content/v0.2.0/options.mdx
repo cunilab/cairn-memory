@@ -22,7 +22,7 @@ flowchart LR
 | --- | --- |
 | `CAIRN_DATABASE_URL` | Where the database is. Needed. |
 | `CAIRN_PUBLIC_URL` | The address that agents use. The app shows it in setup commands. In Docker, always set it. |
-| `CAIRN_EMBEDDING_MODEL_DIR` | The folder with the search model. The Docker image has it built in. Without it, search only matches words. |
+| `CAIRN_EMBEDDING_MODEL_DIR` | The folder with the search model. The Docker image has it built in. Empty: search uses names, words and search words, without a model. No AI key is needed either way. |
 | `CAIRN_API_URL` | For the app only: where the server is, inside Docker. |
 | `CAIRN_SCHEMA` | The name of Cairn’s part of the database. Normally `cairn`. |
 

@@ -16,22 +16,27 @@ description: "Know these before you rely on it."
 | It can’t know what you meant | Cairn proves that you typed the words an agent quotes, not that you meant this memory. The quote stands beside it, and you can undo it. |
 | It can’t make an agent obey | A memory is information. For something that must never happen, use a real guard, such as a protected branch. |
 | A warning can come one step late | By default it arrives right after a command ran. If the damage would be real, tell your agent “stop this command next time”. Only your own words can do that. |
-| It can’t change what was read | After `git pull` in the middle of a session, the agent still has the old text until it opens the file. Erase doesn’t reach it either. |
-| It isn’t proven that agents solve more tasks with it | Measured is only which facts reach the agent. On that, a plain notes file is as good in a small project. |
-| It can’t see if a memory helped | It counts mistakes that weren’t repeated, and searches for something it could have told. Nothing more. |
+| It can’t change what was read | After `git pull` in the middle of a session, the agent still has the old text until it opens the file. Blanking doesn’t reach it either. |
+| It isn’t proven that agents solve more tasks with it | Measured is only which facts reach the agent. On that, a plain notes file is as good in a small project. In [a benchmark by others](https://arxiv.org/pdf/2609.23570) most memory systems didn't help. |
+| It can’t see if one memory helped | It compares many tries after a failure, with and without a lesson. That takes weeks and says nothing about a single one. |
 | Secrets can slip through | Blanking knows common shapes only. Keep secrets out of your messages. |
 | An agent without hooks has to search | None of the later moments reach it. |
-| Languages | Your own words work in English and Indonesian until a new model passes its test. Chinese, Japanese and Thai have no word search. |
-| It can’t say who is in every group | Hermes has a list of people for WhatsApp and iMessage. For Telegram, Slack and Discord none was found, so groups there read only their own chat. |
-| It can’t count a mistake over weeks | Failed commands are deleted after about 7 days, which is good for privacy. |
-| The start can cost more tokens than in 0.1 | Up to 4,000, against about 1,470 in 0.1.24, because rules come whole. Whether that saves tokens later isn’t measured. |
+| Languages | English and Indonesian work in full. Other languages work as far as the agent adds search words in them, or a new model passes its test. Chinese, Japanese and Thai have no word search. |
+| Groups read their own chat only | Until a harness can say who is in the group. |
+| An agent may forget a reason or search words | Cairn suggests reasons, and learns search words later. It can't invent them. |
+| The library starts almost empty | It grows with your work, and only when you have more than two projects. |
+| It can take the wrong line of an output | Then the error isn't known again, or two get one name. The line says what lay between, never that it is the fix. |
+| An error that nobody met before | Cairn has nothing to say. A log of others' errors would need other people's data. |
+| The start can cost more tokens than in 0.1 | Up to 4,000, against about 1,470 in 0.1.24, because rules come whole. Whether that saves steps later isn’t measured. |
 
 ## Later, not in 0.2.0 [#later]
 
 | Idea | Why not now |
 | --- | --- |
-| Cairn tunes its own limits from counts | Needs real data from 0.2.0 first. A wrong step would hide true memories |
+| Cairn tunes its own limits from counts | Needs real data from 0.2.0 first. A wrong step would hide true memories. Search words, wrong warnings and proven lessons are learned already |
 | A model that guesses mistakes from old sessions | The owner chose to start without it |
 | A list of what the team doesn't know | It would be a list to work through |
 | Memories that turn into skills | Skills stay as they are in 0.2.0 |
-| Lending one memory to someone for a while | Sharing a copy is enough |
+| Lending one memory to someone for a while | An agent can copy it |
+| A group reads its project's memories | It may only when everybody in it is a member. No harness can say who that is yet |
+| Memories made from old commit messages | Only about half were useful in a study, and anybody who can commit could plant one |

@@ -30,7 +30,7 @@ check  limits.toml: upload_max = "50MB"
 
 | Rule | Value |
 | --- | --- |
-| Form | `<path>: <text>`, split at the first `: `. In JSON: `{"path", "has"}` |
+| Form | `: <text>`, split at the first `: `. In JSON: `{"path", "has"}` |
 | Path | Inside the project. No `..`, no absolute path, no link that leads out |
 | Text | 1 to 200 characters in one line. Runs of spaces count as one |
 | Without text | `{"path"}` alone: the file must exist |
@@ -57,7 +57,7 @@ All three must be true. Else the result stays in that checkout.
 | Condition | How `cairn` tests it | Without it |
 | --- | --- | --- |
 | The checkout is on the default branch | The project's default branch, `main` or `master` when none is set | A side branch would hide what is true on `main` |
-| The file has no local change | `git diff --quiet HEAD -- <path>` | A half-finished edit would hide it |
+| The file has no local change | `git diff --quiet HEAD -- ` | A half-finished edit would hide it |
 | The commit isn't older than the last one where the check held | `git merge-base --is-ancestor <held_commit> HEAD` | A teammate who hasn't pulled would hide a new fact |
 
 `held_commit` is the newest commit on the default branch where the check held. It is empty until the first such report. While it is empty, a break never counts for everyone.
@@ -80,7 +80,7 @@ h2vu may be old: limits.toml has no line with
      If you know the new answer, save it with replaces h2vu.
 ```
 
-For a rule, the note says to ask the person. This note also comes when the memory was shown earlier in the session. Until an agent opens the file, the memory stays hidden here.
+That goes for rules too. Only a rule with `stop` needs your words, and stays in force until then. This note also comes when the memory was shown earlier in the session. Until an agent opens the file, the memory stays hidden here.
 
 ## A new answer on a side branch [#replace]
 

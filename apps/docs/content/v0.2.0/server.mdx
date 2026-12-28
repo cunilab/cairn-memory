@@ -60,10 +60,10 @@ Memories and accounts come along.
 
 Use PostgreSQL 17 with pgvector 0.8.0 or newer. Send `/agent/` to the server on port 3111 with `/agent` cut off, and all else to the app on port 3000. The names are in [Settings](./options.mdx).
 
-## Delete everything
+## Take it down
 
-In the app: **Settings, Server, Delete everything**. You type the server’s name to go on. This deletes the database with every memory in it, and the nightly backups. Download a backup if you may want it back.
+Tell your agent on the server: “take the Cairn server down”. It makes one last backup and removes the containers. **The database and all backups stay**, and the install line starts it again with everything.
 
-An agent can’t do this. After it, one can take the programs off the server if you ask.
+Cairn has no button and no command that deletes the database. So no agent and no wrong click can.
 
 The design: [operations](./technical/operations.mdx).

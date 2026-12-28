@@ -32,7 +32,7 @@ up/down move, space tick, enter apply, esc cancel
 | OpenCode | Restart. | Needs OpenCode 2. Version 1 isn’t supported. |
 | Grok Build | Restart. | Gets the opening with its first tool result, not with your first message. |
 | Antigravity CLI | Restart. | Can’t get its memories back after it shortens a long session. |
-| Hermes Agent | Restart Hermes and its gateway. | Needs v2026.4.23 or newer. For group chats, use its own profile. |
+| Hermes Agent | Restart Hermes and its gateway. | Needs v2026.4.23 or newer. For chats and mail, [tell it who you are](./chats.mdx). |
 
 ## Windows
 
@@ -50,7 +50,9 @@ $ export CAIRN_CONFIG="$APPDATA/cairn/config.json"
 
 ## Another agent
 
-Any agent that speaks MCP can use Cairn’s tools with the command `cairn mcp`. Without hooks it has to search, and it can’t make rules: Cairn can’t see your words there.
+Any agent that speaks MCP can use Cairn’s tools with the command `cairn mcp`. Without hooks it has to search, and it can’t make rules: Cairn can’t see your words there. A rule you can make in the app.
+
+In 0.2.0 a program that brings an agent into chats or mail, such as OpenClaw, connects through [one contract](./technical/spaces.mdx#chats).
 
 <Pair>
 

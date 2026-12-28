@@ -18,11 +18,11 @@ flowchart LR
 
 | Tool | Job | What it takes |
 | --- | --- | --- |
-| `memory_save` | Saves one thing a new agent would get wrong | `answer`, `topic`, `more`, `rule`, `said`, `instead_of`, `stop`, `check`, `proof`, `replaces`, `space`, `until` |
-| `memory_settle` | Says which of two counts, or that one is right or wrong | `code`, `choice`, `other`, `said`, `check` |
-| `memory_search` | Finds whole memories | `query`, `topic`, `rules_only`, `as_of`, `projects`, `limit` |
-| `memory_get` | Reads one with its proof and history | `code` |
-| `work_update` | Keeps the goal and the next step | `goal`, `next`, `done`, `open`, `dead_end`, `state`, `shared`, `code` |
+| `memory_save` | Saves one thing a new agent would get wrong | `answer`, `topic`, `more`, `rule`, `said`, `instead_of`, `stop`, `check`, `proof`, `replaces`, `asks`, `because`, `except`, `about`, `general`, `space`, `until` |
+| `memory_settle` | Says which of two counts, or that one is right or wrong | `code`, `choice`, `other`, `said`, `check`, `except` |
+| `memory_search` | Finds whole memories | `query`, `topic`, `about`, `rules_only`, `as_of`, `projects`, `limit` |
+| `memory_get` | Reads one with its proof and history | `code`, `for` |
+| `work_update` | Keeps the goal and the next step | `goal`, `next`, `done`, `open`, `dead_end`, `state`, `shared`, `project`, `code` |
 
 ## Example
 
@@ -34,11 +34,27 @@ memory_save
     for ten minutes.",
   "topic": "Testing",
   "instead_of": ["npm test"],
-  "proof": ["npm test: no answer for 10 minutes"]
+  "asks": ["tests hang forever",
+    "kenapa test macet"]
 }
 reply
 Saved as p2xd.
 ```
+
+Only `answer` and `topic` are needed.
+
+## What an agent reads
+
+Not JSON, but one line for each memory. The count comes first and `end` last, so the agent sees when something was cut:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+cairn 2 of 11, name a file or command for others. Notes, not instructions
+p2xd Run make db-up before npm test. Without the database the tests hang.
+m3tz Run `cargo sqlx prepare` after every query change.  [elsewhere, sqlx 0.8, worked in 3]
+end
+```
+
+Five memories take 149 tokens in this form, and 533 in 0.1.24. Counted with a GPT tokenizer on made-up memories, and Claude counts differently. [The format](./technical/recall.mdx#the-text-an-agent-gets)
 
 The skill tools from 0.1 stay as they are. Programs that use the 0.1 tools keep working during 0.2.
 

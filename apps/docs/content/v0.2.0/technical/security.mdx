@@ -2,7 +2,7 @@
 id: CM-REF-005
 title: "Security and privacy"
 status: draft
-description: "Keys, secrets, erasing, and what Cairn does not protect against."
+description: "Keys, secrets, blanking one, and what Cairn does not protect against."
 ---
 
 # Security and privacy
@@ -10,10 +10,10 @@ description: "Keys, secrets, erasing, and what Cairn does not protect against."
 ```mermaid
 flowchart LR
   accTitle: Two keys, two powers
-  accDescr: A device key lets agents read and write the memories of one person. A browser session lets this person also manage computers and erase, and lets the administrator manage accounts, backups and the server. A device key can never do these.
+  accDescr: A device key lets agents read and write the memories of one person. A browser session lets this person also manage computers and blank a secret, and lets the administrator manage accounts, backups and the server. A device key can never do these.
   D[Device key] --> A[Memories of one person]
   B[Browser session] --> A
-  B --> C[Computers, erase]
+  B --> C[Computers, blank a secret]
   B -->|administrator| P[Accounts, backups, the server]
 ```
 
@@ -25,8 +25,7 @@ flowchart LR
 | Browser session | Sign-in with email and password | SHA-256 | Sign-out, end date, password reset |
 | Password | At least 12 bytes, as in 0.1 | Argon2 | — |
 | Start link | The install line on the server, for the first account. `cairn up --new-password`, for a forgotten administrator password | SHA-256 of 32 random bytes. It stands after the `#` of the address, so it isn’t sent or logged with the page | After its first use, or 24 hours. Paste the line again for a new one |
-| Chat code | You, in the app: Settings, Profile. Links your chat user to your account | SHA-256 | After its first use, or 10 minutes |
-| Database logins | `cairn up`. The server uses one that can't go around the [access rules](sql.mdx) | In `server/.env`, readable only by you | With the server |
+| Database logins | `cairn up`. The server uses one that can’t go around the [access rules](sql.mdx) | In `server/.env`, readable only by you. One password for each | With the server |
 
 - **Wrong passwords slow down, they never lock.** Each wrong answer for an account doubles the wait: 1, 2, 4, up to 8 seconds. A stranger can slow your sign-in, but can't shut you out.
 - **Only the start link can make the first account.** Until then the server answers nothing else, so a stranger who finds the address first gets nowhere.
@@ -40,33 +39,34 @@ flowchart LR
 | --- | --- |
 | Before sending | `cairn` blanks known shapes, as [today](hooks/index.md#redaction) |
 | Before storing | The server does it again |
-| After an update that knows new shapes | A job goes once over all stored text: `items`, 0.1 `memories`, observations, works. A find becomes `[REDACTED]`, and the owner gets one line in the next opening and in the app |
+| After an update that knows new shapes | A job goes once over all stored text: `items` and what hangs on them, the copied records, 0.1 `memories`, observations, works. A find becomes `[REDACTED]`, and the owner gets one line in the next opening and in the app |
 
-It finds shapes, not meaning. A password that looks like a normal word is not found. Backups made earlier still hold it. Only you can change the secret itself.
+It finds shapes, not meaning. A password that looks like a normal word is not found: [blank it](#forget-and-blank) in the app. Backups made earlier still hold it. Only you can change the secret itself.
 
-## Forget and erase [#erase]
+## Forget and blank
 
-| | Forget | Erase |
+| | Forget | Blank a secret |
 | --- | --- | --- |
-| Who | You, or an agent with your exact words | Only the person who saved it, in the app. An agent can't |
-| Words | Stay | Deleted: answer, more, topic, proof, checks, `said`, names, vector, and the recorded message it came from |
-| What is left | Everything | The code, the times, who erased it |
-| 0.1 copy | Stays as it is | Its text is blanked too |
-| Older answers | Stay as history | Cairn offers the whole chain. An older answer often holds the same private fact. The ones that somebody else saved are named, and stay. |
+| For | Something you don't want used any more | A leaked password, or private data of a person who asks for that |
+| Who | You, or an agent with your exact words | The writer, the project's owner or the administrator, in the app. An agent can't. A job does it for the shapes Cairn knows |
+| Words | Stay | Only the marked characters become `[REDACTED]`, in every place: the memory, its search words, names, checks and source, the copied record of 0.1, the old 0.1 row, and the recorded message |
+| What is left | Everything, as history | Everything else: the memory, its code, dates and history. The log says who blanked something, not what |
 | Undo | `restore` | None |
 | Out of reach | — | Backups, and what an agent has already read |
 
-**Cairn never deletes a memory by itself.** In 0.1 nobody can delete one, and “forget” only marks. In 0.2.0 erase is the one exception. [D5](../decisions.mdx#d5)
+**Nothing deletes a memory.** No command, no page, no route and no job, and the database refuses it. [D5](../decisions.mdx#d5)
 
 ## What is stored
 
 | Data | Kept |
 | --- | --- |
 | Observations: messages up to 8 KB, commands that change something, errors, the start of an edit | 30 days. 7 days after a session has ended and been read |
-| Memories and `item_log` | Until you erase the memory |
+| Memories, work, their history and `item_log` | For good |
+| Errors: one line, the command, and what ended it | For good, for members of the project |
+| The output of a command | Never sent |
+| The rare words of outside text | On your computer, until the session ends |
 | `deliveries` | 7 days |
 | `person_days` | Until the account is closed. Numbers only |
-| The list of participants of a chat | Until the next list |
 | Nightly backups | 7 nights |
 
 ## Not protected
@@ -77,6 +77,7 @@ It finds shapes, not meaning. A password that looks like a normal word is not fo
 | A member of a project saves something false or harmful | Memories are shown as data, not instructions. Each names who saved it. Give accounts only to people you trust |
 | A person with access to the database or its backups | They can read everything. Choose the server's owner with care |
 | An agent that ignores a memory, or a `stop` rule by writing the command another way | A real guard, such as a protected branch |
-| A program on your computer that runs as you | It can read the device key. It can't erase, manage people or download a backup with it |
+| A program on your computer that runs as you | It can read the device key. It can't blank, manage people or download a backup with it |
 | An agent that quotes your words for something you didn't mean, such as “yes, do it” | `said` proves the words, [not the meaning](memory-model.mdx#said). The quote is shown beside the memory, and the change is logged and can be undone |
-| An agent that pretends to be you in a terminal | It could forget a memory or save a rule. Both are logged with the computer's name and can be undone |
+| A lesson from a web page or a mail is false | It is marked as from outside and has [no power](memory-model.mdx#where-it-came-from). It can still mislead an agent that believes it |
+| A lesson is marked as general and isn't | It names nothing private, and needs two projects where it worked. A wrong one can still get through |

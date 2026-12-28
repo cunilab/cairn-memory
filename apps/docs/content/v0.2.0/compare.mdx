@@ -21,15 +21,15 @@ Compared with the code of the tag `v0.1.24` (`d22d606`), the newest version. Eac
 
 | Area | Added | Modified | Deleted | Frozen | Kept |
 | --- | --- | --- | --- | --- | --- |
-| Memory | 7 | 12 | 7 | 0 | 0 |
-| Recall | 4 | 12 | 2 | 0 | 4 |
-| Work | 2 | 2 | 0 | 0 | 0 |
+| Memory | 11 | 13 | 7 | 0 | 0 |
+| Recall | 9 | 15 | 2 | 0 | 4 |
+| Work | 3 | 2 | 0 | 0 | 0 |
 | People | 7 | 4 | 0 | 0 | 4 |
 | Tools and commands | 4 | 8 | 2 | 2 | 4 |
 | App | 3 | 9 | 3 | 0 | 2 |
-| Server | 6 | 2 | 0 | 1 | 4 |
+| Server | 8 | 2 | 0 | 1 | 4 |
 | Docs and tests | 2 | 0 | 0 | 1 | 1 |
-| **Together** | **35** | **49** | **14** | **4** | **19** |
+| **Together** | **47** | **53** | **14** | **4** | **19** |
 
 **Row** is the row of the [build plan](./plan.mdx) that does it.
 
@@ -39,37 +39,49 @@ Compared with the code of the tag `v0.1.24` (`d22d606`), the newest version. Eac
 | --- | --- | --- | --- | --- |
 | **Memory** | Check | — | Names a line in a file that proves the memory. Tested in your checkout just before it is shown | 10 |
 |  | Mistake, `instead_of` | — | Names up to 3 commands an agent runs just before it needs the memory | 7, 13 |
-|  | `stop` | — | A rule can block its command, when a person's words ask for it | 13 |
+|  | `stop` | — | A rule can block its command, when your words ask for it | 13 |
 |  | Your exact words, `said` | — | Looked up in the messages of the session. Without them no rule is made | 8 |
 |  | Topic | — | One or two words, for the list at the start | 7, 12 |
 |  | End date, `until` | — | For things like a code freeze | 7 |
 |  | Answer on a side branch | — | Counts only on that branch until it is merged | 11 |
+|  | Reasons, `because` | — | A memory names what it rests on. When that changes, it goes quiet until an agent has looked | 39 |
+|  | Exceptions, `except` | — | An exception always comes together with its main memory | 39 |
+|  | Where it came from | — | A person, the work, or outside. Text from a web page, a mail or another speaker has no power | 40 |
+|  | Its proof, taken by Cairn | — | The command that failed and the one that worked, copied from the session | 41 |
 | **Recall** | Every lesson at the start | — | While all of them fit in 1,500 tokens | 12 |
 |  | List of topics at the start | — | When the lessons don't fit | 12 |
-|  | Why something didn't come | — | `cairn why`, with 8 kinds of reasons for the last 7 days | 15 |
+|  | Why something didn't come | — | `cairn why`, with 12 kinds of reasons for the last 7 days | 15 |
 |  | What counted on a day, `as_of` | — | In a search | 15 |
+|  | What is known elsewhere | — | One line at the start, such as `elsewhere: sqlx 3, docker 2`. At its moment at most 1 memory | 30, 38 |
+|  | Quieter warnings | — | A lesson that warned wrongly in two sessions stops interrupting for that command. A rule never does | 41 |
+|  | Does Cairn help? | — | After a failed command, 1 of 10 lessons is held back. The next tries and the steps until it works are compared | 41 |
+|  | Commands that work here | — | One line at the start: how to test, build and check in this project, learned from sessions where it worked | 43 |
+|  | The same search again | The same memories again | One line with their codes. An empty search says so, and how much was searched | 43 |
 | **Work** | Work as its own thing | — | Goal, next step, done, open, dead ends. Yours, or shared with the project | 16 |
 |  | A list of your open work | — | `cairn work` and the app | 16, 31 |
+|  | Every earlier state of a piece of work | Overwritten | Kept | 16 |
 | **People** | Teams | — | A project can be in one team. Whoever works in one of its projects is in it | 30 |
 |  | Remove from a project, add back | — | In the app. The project file doesn't let the person back in | 29 |
 |  | Close an account | — | In the app, for the administrator | 29 |
-|  | Erase | Nobody can | The person who saved it, in the app, with the older answers | 33 |
+|  | Client work | — | Mark a project as closed. Nothing leaves it | 30 |
 |  | Two locks on every memory | One: a filter in each query | Also rules in the database, with two limited logins | 6 |
-|  | Who speaks in a chat, and who else is there | Unknown | Sent by the chat program. Without it a group reads only its own chat | 35, 36 |
-|  | A chat that belongs to a project | — | Linked by the project's owner | 36 |
+|  | One contract for every harness | A chat's hash, and Hermes by name | What kind of place, which one, who speaks, is it you, who sees the answer | 35 |
+|  | A chat that belongs to a project | — | You say so, alone with your agent | 36 |
 | **Tools and commands** | `memory_settle`, `work_update` | — | Two new tools | 9, 16 |
 |  | `cairn up` | — | Installs and updates a server | 21, 24 |
 |  | `settle`, `work`, `why`, `uninstall` | — | Four new commands, for agents | 7, 15, 16, 27 |
-|  | 27 routes under `/cairn-memory/v2` | — | For the new tools and the app | 7 to 36 |
+|  | 29 routes under `/cairn-memory/v2` | — | For the new tools and the app | 7 to 41 |
 | **App** | Page Members in a project | — | Who works there, Remove, Add back | 31 |
-|  | Settings, Server | — | Version, backups, delete everything | 32 |
+|  | Settings, Server | — | Version, backups | 32 |
 |  | First page with the start link | — | Make the account, load a backup, or set a new password | 21 |
 | **Server** | Install line for Linux, macOS and Windows | Docker files by hand | One pasted line, with a checksum | 20, 21 |
 |  | Nightly backup with a test restore | By hand | Every night at 03:00, 7 kept, a second place if you want | 23 |
 |  | Update that goes back by itself | By hand | The same line. When it fails, the old version runs again | 24 |
 |  | HTTPS with `--domain` | Your own proxy | Built in. Your own proxy still works | 25 |
 |  | Way back to 0.1 | — | `cairn up --back-to-0.1`, with the new memories | 19 |
-|  | 16 tables, 2 columns, 2 logins | — | See the [data model](./technical/data-model.mdx) | 6 |
+|  | A lock on history | — | The database refuses to delete or rewrite a memory, for every login | 6 |
+|  | What a project uses | — | Names and versions, read from its lock files | 38 |
+|  | 27 tables, 3 columns, 2 logins | — | See the [data model](./technical/data-model.mdx) | 6 |
 | **Docs and tests** | Folder `v0.2.0` | A draft | Finished with each pull request | all |
 |  | 4 tests on data, before the core is built | — | 34 tasks, rules in the limits of the agents, 200 pairs, search models | 1 to 4 |
 
@@ -79,44 +91,48 @@ Compared with the code of the tag `v0.1.24` (`d22d606`), the newest version. Eac
 | --- | --- | --- | --- | --- |
 | **Memory** | States | Active, superseded, forgotten, held, and a mark for “stale” | Current, replaced, retired, waiting, disputed, each with a reason | 7 |
 |  | Size of a memory | Title 200, summary 1,000, reason 1,000, detail 8,000 characters, plus fields for each kind | `answer` 240 and `more` 8,000 characters. Refused when longer, never cut | 7 |
-|  | Kinds | 9: decision, rule, gotcha, procedure, fact, preference, note, handoff, status | 2: rule and lesson. Handoff and status become work | 7, 16 |
+|  | Kinds | 9: decision, rule, gotcha, procedure, fact, preference, note, handoff, status | 2: rule and lesson. New handoffs and status notes are work | 7, 16 |
 |  | Name of a memory | `mem_` and 26 characters | A code of 4 characters. The old ID still works | 7 |
-|  | Correction | `supersedes`: a new row, the old one marked | `replaces`: the same idea, only inside one space, and only with your words when it was yours | 9 |
-|  | Contradiction | `contradicts`: a link that nobody has to follow up | A pair that is shown together until an agent settles it | 9 |
+|  | Correction | `supersedes`: a new row, the old one marked | `replaces`: the same idea, only inside one space. When it was yours: only with your words, or when the file that proved it has changed | 9 |
+|  | Contradiction | `contradicts`: a link that nobody has to follow up | A pair: the newer one comes whole and the older one as a code, until an agent settles it | 9 |
 |  | Similar memories | A hint when two are at least 0.85 alike | A question about up to 3 that may clash, picked by points | 3, 9 |
-|  | Who can make a rule | Any agent | Only a person's words | 8 |
+|  | Who can make a rule | Any agent | Only a person's words. An agent may carry one on when its file has changed | 8, 11 |
 |  | Held notes of automated sessions | Wait until the owner accepts them in the app | `waiting`, settled by the next agent or person that meets them. Nothing to accept | 7, 9 |
 |  | Pinned memories | 3 of your own and 4 for each project | Become rules. No pins, no quota | 17 |
 |  | Forget | Hides it. Any agent can | Hides it. An agent needs your words. You can undo it | 7 |
 |  | Proof | `evidence`: up to 20 texts | `proof`: up to 5 texts of 300 characters | 7 |
+|  | Search phrases | `aliases`: up to 5 short questions | `asks`: up to 3, one of them in the person's language. Up to 5 more that Cairn learns from searches | 39, 41 |
 | **Recall** | Warning at the mistake | A note before a matching command, once | Right after a command from `instead_of`, also when the memory was in the list at the start | 13 |
 |  | Line for rules that are missing | A count | A count, and the codes of rules that are in doubt | 12 |
 |  | Limit for a whole session | 8 notes | 1,500 tokens after the start, 500 of them only for mistakes and failures | 13 |
-|  | Start of a session | Up to 5,896 bytes: pins, status, handoff, then rules by title | Up to 2 parts of 8,000 bytes: open work, then all rules whole | 2, 12 |
+|  | Start of a session | Up to 5,896 bytes: pins, status, handoff, then rules by title | Up to 2 parts of 8,000 bytes: open work, then all rules whole. Rules with a command or file wait for it | 2, 12 |
 |  | After a compaction | The start once more, and the handoff | The start once more, and the count of the session begins again | 12 |
-|  | A message from you | Up to 900 bytes | Up to 2 whole memories in 300 tokens. The matching rule of 0.1.24 stays | 13 |
-|  | A file | 2 memories in 300 bytes, at most 4 times a session | 2 whole memories in 300 tokens | 13 |
-|  | A failed command | 300 bytes | Up to 3 whole memories in 500 tokens | 13 |
+|  | A message from you | Up to 900 bytes | 1 whole memory in 200 tokens. The matching rule of 0.1.24 stays | 13 |
+|  | A file | 2 memories in 300 bytes, at most 4 times a session | 1 whole memory in 150 tokens | 13 |
+|  | A failed command | 300 bytes | Up to 2 whole memories in 300 tokens | 13 |
+|  | The line kept of a failed command | The first line of the output. For a search, the first one with a word like “error”, in the last 2 KiB | The one line of the whole output that says what went wrong | 42 |
+|  | What ended an error before | A memory such as “`cargo test` failed until a.rs changed”, for the first two words of a command | [One line](./technical/recall.mdx#errors-it-has-seen) when the same error comes back: the commands and files that ended it, or that it worked again by itself | 42 |
 |  | Long text | Cut at a word | Never cut. A memory comes whole or not at all | 12, 13 |
-|  | Search model | all-MiniLM-L6-v2, made for English | multilingual-e5-small, if it passes its test. Else as today | 4, 14 |
+|  | What an agent reads | Cards and JSON | Cairn rows: a count, one line for each memory, then `end` | 12, 15 |
+|  | Search model | all-MiniLM-L6-v2, made for English | A plus, not a need: the marks must be reached without it. Then multilingual-e5-small, if it passes its test | 4, 14 |
 |  | Word search | English and Indonesian | The same, and other languages as written | 14 |
 |  | Missing files | A look from time to time for files that are gone from the default branch | A check, at the moment the memory is shown | 10 |
 | **Work** | Handoff | A memory, written when a session ends | Fills the work when no agent did it, from the same lines: `Next:`, `Open:`, `Dead end:` | 16 |
-|  | Status note | A memory of the kind `status` | The next step of the work. The newest old one becomes a lesson with the topic `Status` | 16, 17 |
+|  | Status note | A memory of the kind `status` | The next step of the work. Old ones are copied: the newest as a lesson with the topic `Status`, the others as history | 16, 17 |
 | **People** | Where a memory belongs | 4: personal, project, chat, global | 5 spaces: `me`, `project`, `team`, `chat`, `library` | 6 |
-|  | Library | Agents may add after a check of names | Everyone adds. Shown only by a search | 30 |
+|  | Library | Agents may add after a check of names. Hardly filled | Fills with lessons whose advice worked in 2 other projects. Sorted on shelves by subject. Comes at its moment | 30, 38 |
 |  | First account | Whoever opens the server first | Only with the start link from the install line | 21, 25 |
 |  | Wrong passwords | No limit in Cairn | Each one doubles the wait, up to 8 seconds | 25 |
-| **Tools and commands** | `memory_search` | 8 options | 6 options. Whole memories, not cards | 15 |
+| **Tools and commands** | `memory_search` | 8 options | 7 options. Whole memories, not cards | 15 |
 |  | `memory_get` | Up to 10 IDs, `field`, `timeline` | One code. All fields and the history at once | 7 |
-|  | `memory_save` | 12 fields, and up to 3 memories in one call | 12 other fields. Only `answer` and `topic` are needed | 7 |
+|  | `memory_save` | 12 fields, and up to 3 memories in one call | 17 other fields. Only `answer` and `topic` are needed | 7, 39 |
 |  | `save`, `search`, `get` | For the old records | For the new ones. A JSON record still works | 7, 15 |
 |  | `setup` | Asks for one agent, or `--all` | The line from the app installs and connects every agent it finds | 22 |
 |  | `doctor` | Reports | Reports and repairs a fixed list | 26 |
 |  | `import claude-memory` | Makes 0.1 records | Makes lessons | 7 |
 |  | Standing text for agents, and the reminder to save | Written for the 5 old tools | Written for the 5 new ones. Both stay editable, for the server and for a project | 12 |
 | **App** | Overview | Tokens, and one number for “never used” | Known mistakes, open work, what Cairn did by itself | 31 |
-|  | Memories | One long list | Grouped by who can read it, with check, proof, your words and history | 31 |
+|  | Memories | One long list | Grouped by who can read it, the library by shelf. With check, proof, your words, reasons and history | 31 |
 |  | Projects | Name and counts | Where the work stopped, team, chats, members | 31 |
 |  | Sessions | Start, end, counts | What the agent was told, when, and what was held back | 31 |
 |  | Relationships | Dots without names | A map of files, commands and names with the memories on them | 32 |
@@ -132,11 +148,11 @@ Compared with the code of the tag `v0.1.24` (`d22d606`), the newest version. Eac
 | Area | What | 0.1.24 | Instead | Row |
 | --- | --- | --- | --- | --- |
 | **Memory** | Reason, fields for each kind | Needed on every save | One answer says when, what and why. Copied text moves to `more` | 7 |
-|  | Votes, trust, rank, “proven”, counts of repeated saves | Decide what is shown first, or not at all | Not used and not copied. Order: how well it fits, a check that holds, then the newer one | 13, 17 |
+|  | Votes, trust, rank, “proven”, counts of repeated saves | Decide what is shown first, or not at all | Not used. The old values stay in the copied record. Order: how well it fits, a check that holds, then the newer one | 13, 17 |
 |  | Fading | Not fetched for 90 days: may be hidden | Never. Age and use hide nothing | 13 |
 |  | Notes that Cairn writes by itself from typed lines such as `Gotcha:` | Made when a session ends | Only an agent or a person saves a memory | 16 |
-|  | Copy into the library when two projects know the same | By itself, at 0.92 alike | Never. Somebody shares it on purpose | 30 |
-|  | `applies_when` for one agent, such as only Codex | A filter | Gone. For copied memories it stays as text in `more` | 17 |
+|  | Copy into the library when two projects know the same | By itself, at 0.92 alike. Real rewordings reach 0.60 to 0.91 | The same memory goes there when its advice worked in 2 other projects | 30 |
+|  | `applies_when` for one agent, such as only Codex | A filter | Gone. For copied memories it stays in the copied record | 17 |
 |  | Saving 3 memories in one call | `items` | One call, one memory | 7 |
 | **Recall** | Links as a way to find memories | One step from each hit | Names, words and meaning only | 15 |
 |  | Search by kind, branch or version | `kind`, `branch`, `version` | `topic` and `rules_only` | 15 |
@@ -146,16 +162,16 @@ Compared with the code of the tag `v0.1.24` (`d22d606`), the newest version. Eac
 |  | Skills, tab Suggestions | A list of procedures to turn into skills | Gone. It would be a list to work through | 32 |
 |  | Search trace | A switch in Settings, off at first | `cairn why` and the page Sessions, without storing the question | 15, 31 |
 
-**Nobody loses a memory by this.** Text that has no place in the new form is copied into `more`, and the old tables stay.
+**Nobody loses a memory by this.** Text that has no place in the new form is copied into `more`. The complete old record, with votes, links and counts, stays beside the new memory in `item_origin`.
 
 ## Frozen
 
 | Area | What | 0.1.24 | 0.2.0 | Row |
 | --- | --- | --- | --- | --- |
-| **Tools and commands** | The 0.1 routes for memories, recall, votes and pins | Part of the 97 routes | Keep working during all of 0.2, inside their old limits, and get nothing new. They read and write 0.2 memories. [Every route](#every-route-of-0124) | 18 |
+| **Tools and commands** | The 0.1 routes for memories, recall, votes and pins | Part of the 97 routes | Keep working during all of 0.2, inside their old limits, and get nothing new. They read and write 0.2 memories | 18 |
 |  | The 5 memory tools of 0.1 | `cairn` 0.1.24 on a computer | Keep working against a 0.2 server. Lessons only, no rules | 18 |
-| **Server** | Tables that hold 0.1 memories | `memories` and what hangs on it | Stay as they are. 0.2 only reads them once, for the copy. Erase and the way back are the two exceptions | 17, 19, 33 |
-| **Docs and tests** | Docs of 0.1.11 to 0.1.24 | A complete folder for each version | Not changed by work on 0.2 | — |
+| **Server** | Tables that hold 0.1 memories | `memories` and what hangs on it | Stay as they are. 0.2 only reads them once, for the copy. Blanking a secret and the way back are the two exceptions | 17, 19, 33 |
+| **Docs and tests** | Docs of 0.1 | A complete folder for each version | Not changed by work on 0.2 | — |
 
 ## Kept
 
@@ -172,7 +188,7 @@ Compared with the code of the tag `v0.1.24` (`d22d606`), the newest version. Eac
 | **Tools and commands** | The 4 skill tools | `skill_search`, `skill_get`, `skill_save`, `skill_feedback` | The same | — |
 |  | `init`, `update`, `mcp`, `hook`, `outbox drain` | As they are | The same | — |
 |  | Queue for events when the server is away | In order, with receipts | The same | — |
-|  | Agents | Claude Code, Codex, OpenCode, Grok, Antigravity, Hermes | The same six | — |
+|  | Agents | Claude Code, Codex, OpenCode, Grok, Antigravity, Hermes | The same six. Any other can connect as a harness, such as OpenClaw | 35, 36 |
 | **App** | Look, menu, tables, phone, light and dark | As in 0.1.24 | The same | 31 |
 |  | Skills, tabs Library and Archived | As they are | The same | — |
 | **Server** | Parts | PostgreSQL 17 with pgvector, a Rust server, a Next.js app | The same | — |
@@ -188,34 +204,40 @@ These parts exist in the code of 0.1.24, and no other page names them. Each has 
 | In 0.1.24 | Pick for 0.2.0 | Row |
 | --- | --- | --- |
 | Standing text for agents and the reminder to save | Both stay, with new words for the five tools | 12 |
-| Another project is named in a message (“name recall”) | One line with its name and ID, inside the 300 tokens of `message`, so the agent can search there | 13 |
-| A rule is saved while another session runs | That session gets it with its next message, first in line, inside the 300 tokens | 13 |
-| The line for a fitting skill | Stays, inside the 300 tokens of `message` | 13 |
-| Search phrases (aliases) of old memories | Copied into `more`, so word search still finds them | 17 |
+| Another project is named in a message (“name recall”) | One line with its name and ID, inside the 200 tokens of `message`, so the agent can search there | 13 |
+| A rule is saved while another session runs | That session gets it with its next message, first in line, inside the 200 tokens | 13 |
+| The line for a fitting skill | Stays, inside the 200 tokens of `message` | 13 |
+| Search phrases (aliases) | Come back as `asks`. The old ones are copied and stay searchable. | 17, 39 |
 | `applies_when` with paths | Copied as names of files | 17 |
 | Download and load your own memories | Stays in Settings, Data. Loaded memories are lessons | 32 |
 | Tab Suggestions of Skills | Dropped, because it is a list to work through | 32 |
 | Notes made from typed lines | Dropped. An agent saves instead | 16 |
-| Copying alike memories into the library | Dropped, because Cairn never decides that two mean the same | 30 |
-| Relations `fixes`, `causes`, `depends_on`, `relates` | Not copied. The map uses files, commands and names | 17, 32 |
-| Hermes as the place where an agent keeps its memory | Gets the five new tools with the new add-on | 35 |
+| Notes “failed until … changed” that Cairn writes by itself | Come back as [errors it has seen](./technical/recall.mdx#errors-it-has-seen), with the right line and for every later session. Old ones are copied as lessons | 17, 42 |
+| Copying alike memories into the library | Dropped, because Cairn never decides that two mean the same. A lesson now goes there by [proof](./technical/spaces.mdx#the-library) | 30 |
+| Relations `fixes`, `causes`, `depends_on`, `relates` | Stay in the copied record. The map uses files, commands, names and `because` | 17, 32 |
+| Hermes as the place where an agent keeps its memory | Gets the five new tools with the new add-on, as the first harness | 35 |
 
-Pull request [#66](https://github.com/cunilab/cairn-memory/pull/66), use numbers and a grouped list for 0.1, isn't needed for 0.2.0. Row 31 brings both.
+Pull request [#66](https://github.com/cunilab/cairn-memory/pull/66), use numbers and a grouped memory list, came after 0.1.24. Its two parts stay in 0.2.0, and row 31 moves them to the new memories.
 
 ## The numbers side by side
 
 | | 0.1.24 | 0.2.0 |
 | --- | --- | --- |
 | Text that an agent sees of one memory | Title up to 200, summary up to 1,000 characters, cut to fit | 240 characters, whole |
+| Tokens for 5 memories in a search, one example | 533. Measured | 149. Measured |
+| Tokens for the descriptions of the 5 memory tools, in every session | 1,279. Measured | 839, for a draft. Measured |
+| Tokens for one save, one example | 116. Measured | 50, with 3 search words 82. Measured |
 | Name of a memory in the text | 30 characters | 4 characters |
-| Start of a session | 5,896 bytes, about 1,470 tokens | At most 16,000 bytes, about 4,000 tokens. With 10 rules and 20 lessons about 1,500 |
+| Start of a session | 5,896 bytes, about 1,470 tokens | At most 16,000 bytes, about 4,000 tokens. With 10 rules and 20 lessons about 1,400 |
 | After the start | 8 notes of 300 bytes, 900 for a message | 1,500 tokens |
 | One search | 5 results, 1,200 tokens | The same |
 | Facts that arrive by themselves, of 22 | 15, words only. Measured | 22 in a small project, 18 among 500 others. **Pass marks, not measured** |
 | Wrong memories shown, of 4 | 3. Measured | 0 when their check broke. **Pass mark, not measured** |
+| The right line kept, of 50 real failures | 17 to 19. Measured | 50, for a draft. Measured |
+| The same error known again, of 50 | 28. Measured | 50, for a draft. Measured |
 | Agent tools | 9 | 9 |
 | Commands | 14 | 16 |
-| Tables | 33 | 49 |
+| Tables | 33 | 60 |
 
 **0.2.0 can cost more tokens at the start.** It shows whole rules where 0.1 shows titles. It should save tokens later, because the agent doesn't have to fetch what it has already read. That isn't measured yet. Row 2 of the build plan measures the start.
 
@@ -254,13 +276,13 @@ All stand under `/cairn-memory`. New ones are in [Routes](./technical/interfaces
 
 | Group | Tables | In 0.2.0 | Instead, or what changes |
 | --- | --- | --- | --- |
-| Accounts and computers | `accounts`, `web_sessions`, `devices`, `audit_events` | Kept | `accounts` gets `closed_at` |
-| Projects | `projects`, `project_members` | Kept | `projects` gets `team_id` |
+| Accounts and computers | `accounts`, `web_sessions`, `devices`, `audit_events` | Kept | `accounts` gets `closed_at`. `devices` accepts any agent name, not only six |
+| Projects | `projects`, `project_members` | Kept | `projects` gets `team_id` and `closed` |
 | Captured events | `sessions`, `observations`, `hook_streams`, `hook_receipts`, `hook_brief_stages` | Kept | `sessions`, `observations` and `hook_brief_stages` get rules in the database |
 | Jobs and server | `jobs`, `schema_version`, `server_state` | Kept | New kinds of jobs |
 | Skills | `skills`, `skill_versions`, `skill_votes`, `session_skill_shown` | Kept | Same |
-| Memories | `memories`, `entities`, `links`, `memory_aliases`, `memory_sessions` | Frozen | Copied once into `items`, `item_names`, `pairs` |
-| Use and votes | `usage`, `usage_votes`, `push_usage`, `session_shown`, `rule_deliveries` | Frozen | `deliveries` and `person_days` |
+| Memories | `memories`, `entities`, `links`, `memory_aliases`, `memory_sessions` | Frozen | Copied once into `items`, `item_names`, `item_asks`, `pairs`, and complete into `item_origin` |
+| Use and votes | `usage`, `usage_votes`, `push_usage`, `session_shown`, `rule_deliveries` | Frozen | `deliveries` and `person_days`. Votes and use counts go into `item_origin` |
 | Looking back | `retrieval_log`, `retrieval_traces`, `lookup_log` | Frozen | `deliveries`. Their old rows end by age, as today |
 | Repairs and suggestions | `fixes`, `skill_suggestion_dismissals` | Frozen | `repairs` |
 
@@ -280,6 +302,6 @@ Today 13 kinds of findings wait on the page Fixes. In 0.2.0 none waits for you.
 | F8 | Memories without a vector, or with an old model | Made again each night |
 | F9 | A secret in a memory | Blanked by the job after an update |
 | F10 | The reminder to save is ignored | Gone. The reminder can be switched off |
-| F11 | A phrase that should find a memory | Later: needs data from 0.2.0 |
+| F11 | A phrase that should find a memory | Learned by itself: a search that led to a memory whose advice was used becomes one of its search words |
 | F12 | Not used for 90 days | Gone. Age hides nothing |
 | F13 | Saved again and again | Gone. Lessons come at the start |

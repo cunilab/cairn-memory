@@ -20,7 +20,7 @@ flowchart LR
 
 34 tasks, 22 of them need a fact. “Arrives” means: without a search.
 
-| Facts that arrive | Notes file | 0.1.24, words only | 0.2.0, small project | 0.2.0, among 500 others |
+| Facts that arrive | Notes file | 0.1.24, words only | 0.2.0, small project | 0.2.0, among 500 others, **without a search model** |
 | --- | --- | --- | --- | --- |
 | Same words | 22 | 15 | **22** | **18** |
 | Other English words | 22 | 9 | **22** | **15** |
@@ -28,7 +28,7 @@ flowchart LR
 
 The first two columns were measured for pull request [#64](https://github.com/cunilab/cairn-memory/pull/64), without the search model. 0.1.24 with the model isn't measured on these tasks. The first pull request of the [plan](./plan.mdx) does that.
 
-**These marks say what reaches the agent, not that it solves more tasks.** That isn’t proven.
+**These marks say what reaches the agent, not that it solves more tasks.** That isn’t proven. After the release, [Does Cairn help](./technical/recall.mdx#does-cairn-help) measures a part of it in normal work. It is no pass mark, because it needs weeks.
 
 ## Does a wrong one stay away?
 
@@ -38,16 +38,45 @@ The first two columns were measured for pull request [#64](https://github.com/cu
 | Wrong memories shown, after someone said so once | Not measured | **0** |
 | True on `main`, hidden there by a side branch | Not measured | **0** |
 | A change by `git pull` or an editor, noticed at the next showing | Not measured | **All** |
+| Shown by itself although its reason has changed | Not measured | **0** |
+| A main memory shown without its exception | Not measured | **0** |
+| Something shown after a message where nothing fits | Not measured | At most **5 of 100** |
+| Text from outside as a rule, a blocked command or a library lesson | Not measured | **0** |
+
+## Does the right lesson travel?
+
+40 lessons of 4 made-up projects: 20 general, 20 decisions, rules and private ones.
+
+| Mark | 0.2.0 |
+| --- | --- |
+| Decisions, rules and private ones that reach another project | **0** |
+| Names of projects, people, files or hosts that a reader of the library can see | **0**, also not in proof, checks, names or history |
+| General lessons that come in another project of the same person, at the right error | At least **15 of 20** |
+| Lessons in the library whose advice failed somewhere | **0** |
+| A lesson for another main version, shown by itself | **0** |
+
+## Does it know an error again?
+
+The 50 failures of December 28, and 25 new ones of other programs, written by somebody who hasn't seen the code.
+
+| Mark | 0.1.24, the 50 | 0.2.0, the 50 | 0.2.0, the 25 new ones |
+| --- | --- | --- | --- |
+| The line that says what went wrong | 17 to 19 kept, 30 searched with | At least **47** | At least **20** |
+| The same error in another folder, with moved lines | 28 | At least **47** | At least **20** |
+| Two errors with different fixes under one name | Not measured | **0** | **0** |
+| One line about an earlier error | — | At most **45 tokens** | The same |
+| The same search again in one session | All again | At most **30 tokens** | The same |
 
 ## Do the rules fit?
 
 | Mark | 0.2.0 |
 | --- | --- |
-| 50 rules of 160 characters | **All 50 whole**, before the agent begins, inside the limits that Claude Code and Codex document |
+| 50 rules of 160 characters, none tied to a command or file | **All 50 whole**, before the agent begins, inside the limits that Claude Code and Codex document |
 | 120 rules | None cut. The line with the count is right |
 | One part of the opening | At most 8,000 bytes, in all cases |
 | A rule whose check broke | Its code is named, always |
 | After a compaction | The same rules again |
+| The same state twice | The same bytes |
 
 ## Are clashes found?
 
@@ -69,7 +98,9 @@ How often a real agent answers right isn’t measured: that needs many runs of a
 | The same, with a filter missing in the server's query. Only the database rules protect | **0** |
 | Private memories in a group, in a clash question, or in an open pair | **0** |
 | A `stop` rule, after the memory was in the list at the start | Stops the command, every time |
-| The move from 0.1: memories copied or listed as not copied | **All**, by number and by text |
+| The move from 0.1: every old row rebuilt from the new tables and compared, column by column | **All the same.** Nothing is listed as not copied |
+| Any way to delete or rewrite a memory, for every login, route, command and job | **None** |
+| A blanked secret found in any table | **0** |
 | The way back: 0.1 memories not changed in 0.2 | **The same, byte for byte** |
 | The way back: memories saved in 0.2 | **All** there |
 | An update that is stopped at any step | The old version runs again, with all data |
@@ -83,5 +114,9 @@ How often a real agent answers right isn’t measured: that needs many runs of a
 | Slowest 5 of 100 recalls on the server | Under 100 ms, the limit of today's bench |
 | New computer to first memory | 1 pasted line and 1 account in the app, on macOS, Linux and Windows |
 | Tokens after the start, in one session, without searches | At most 1,500 |
+| 5 memories in Cairn rows | At most 160 tokens, `o200k`. Measured on a draft: 149 |
+| The descriptions of the 5 memory tools | At most 900 tokens, `o200k`. 0.1.24 has 1,279, the draft for 0.2.0 has 839 |
+| Search with 200,000 memories, 5,000 of them current | At most 3 ms more than with the 5,000 alone |
+| Everything above, with no AI key and no network but your server | **Yes** |
 
 The owner agreed to start with these targets. They aren't measured and may turn out wrong, so the owner looks at them again after rows 1 to 4: [decision 11](./decisions.mdx#d11).

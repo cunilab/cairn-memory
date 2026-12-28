@@ -2,7 +2,7 @@
 id: CM-DRAFT-FROM01
 title: "Move from 0.1"
 status: draft
-description: "Your 0.1 memories are copied, not changed. The old ones stay beside the new ones for all of 0.2."
+description: "All your 0.1 memories are copied, not changed. The old ones stay beside the new ones for all of 0.2."
 ---
 
 # Move from 0.1
@@ -29,11 +29,14 @@ Computers on 0.1.24 keep working with a 0.2 server. Agents there can save lesson
 | Marked stale, or voted wrong | Disputed: hidden until an agent confirms it |
 | Held notes | Waiting |
 | Replaced, forgotten | Replaced, retired |
-| Handoffs from the last 30 days | Open work |
-| Automatic notes that nobody ever saw | Stay in the old table |
-| Votes and usage counts | Not copied |
+| Handoffs and status notes | The newest: a lesson, and your open work. Older ones: history |
+| Automatic notes that nobody ever saw | Waiting |
+| Search phrases | Search words |
+| Votes, links and usage counts | Kept in the old record, and decide nothing |
 
-A long summary moves to “more”, and the title becomes the answer. No word is lost.
+A long summary moves to “more”, and the title becomes the answer.
+
+**Nothing is lost.** Each new memory keeps its complete 0.1 record, so every old row can be rebuilt. That is tested on made-up worst cases, not yet on real data. Before the real move, the copy first runs on a restored backup.
 
 ## Old memories that disagree
 

@@ -15,13 +15,13 @@ description: "Everything a person does with Cairn happens here. It informs, and 
 
 | Page | Today, 0.1.24 | In 0.2.0 |
 | --- | --- | --- |
-| Overview | Tokens, and one number for “never used” | How often a warning helped, and how often the mistake came back anyway. Your open work. What Cairn did by itself |
-| Memories | One long list | Grouped: Personal, Project, Team, Chat, Library. Each group says who can read it. Open one for its check, proof, the person's words and its history. Forget, erase, share |
-| Projects | Name, repository, counts | Where the work stopped, its team and its chats. **Members** shows who works there, with Remove and Add back for the owner |
+| Overview | Tokens, and one number for “never used” | [Does Cairn help](./sees.mdx#does-it-help), in one line, and how many tokens Cairn added. Your open work. What Cairn did by itself, and news such as “Lee joined Shop” |
+| Memories | One long list | Grouped: Personal, Project, Team, Chat, Library. Each group says who can read it. The library is sorted by shelf. Open one for its check, proof, your words, what it rests on, its exceptions, search words and history. Forget, restore, blank a secret |
+| Projects | Name, repository, counts | Where the work stopped, its team and chats, which commands work here, which errors came back and what ended them, and if it is client work. **Members** shows who works there, with Remove and Add back for the owner |
 | Sessions | Start, end, counts | What the agent was told, when, for how many tokens, and what was held back. For the last 7 days |
 | Skills | Library, archived, suggestions | Library and archived |
 | Activity | The same system lines again and again | Each change of a memory, with who and why. Jobs and the audit log stay |
-| Relationships | Dots without names | A map of files, commands and names, with the memories that depend on them |
+| Relationships | Dots without names | A map of files, commands and names, with the memories that depend on them. Reasons and exceptions are lines between memories |
 | Fixes | A queue where the administrator presses Apply | A record: what was wrong, what Cairn did, and whether it worked. No buttons |
 
 ## Settings
@@ -29,13 +29,14 @@ description: "Everything a person does with Cairn happens here. It informs, and 
 | Section | Who | What |
 | --- | --- | --- |
 | Devices | You | Make a token, paste one line, rotate, revoke. The line also installs Cairn, and connects all agents it finds |
-| Profile | You | Password, and a code to [link your chat user](./chats.mdx#link-yourself) |
-| Data | You | Download or load your own memories. What was copied from 0.1, and what wasn't |
+| Profile | You | Password |
+| Data | You | Download or load your own memories. What was copied from 0.1 |
 | Accounts | Administrator | Add an account, new password, close |
-| Server | Administrator | Version and the line to update, back up now, download a backup, delete everything |
+| Server | Administrator | Version and the line to update, back up now, download a backup, the second place |
 
 ## Rules for the app
 
+- **A button is there only for something important that no agent can do:** a computer and its token, an account, a password, a member who has to go, a team, client work, a leaked secret, a backup.
 - **Nothing waits for you.** No approvals, no counts of open items, no red dots for things that agents settle.
 - Overview shows a step for you only when nobody else can take it, such as changing a leaked password.
 - It shows one command only: the line to paste on a computer or on the server.
@@ -47,12 +48,12 @@ description: "Everything a person does with Cairn happens here. It informs, and 
 
 | Page | Tables | Route |
 | --- | --- | --- |
-| Overview | `person_days`, `works`, `item_log` | `GET /overview` |
-| Memories | `items`, `item_checks`, `pairs`, `spaces` | `POST /memories/search`, `GET /memories/{code}` |
-| Projects | `projects`, `teams`, `works`, `project_removed` | The 0.1 routes, `GET /teams` |
+| Overview | `help_days`, `person_days`, `works`, `item_log` | `GET /overview` |
+| Memories | `items`, `item_checks`, `item_asks`, `item_rests`, `pairs`, `spaces` | `POST /memories/search`, `GET /memories/{code}` |
+| Projects | `projects`, `teams`, `works`, `project_removed`, `project_stack`, `project_runs`, `errors`, `error_ends` | The 0.1 routes, `GET /teams`, `GET /projects/{id}/errors` |
 | Sessions | `deliveries` | `GET /sessions/{id}/shown` |
 | Activity | `item_log`, jobs, audit | `GET /changes`, the 0.1 routes |
-| Relationships | `item_names`, `item_checks`, `pairs` | `GET /map` |
+| Relationships | `item_names`, `item_checks`, `item_rests`, `pairs` | `GET /map` |
 | Fixes | `repairs` | `GET /repairs` |
 
 The design: [routes](./technical/interfaces.mdx#routes) and [tables](./technical/data-model.mdx).

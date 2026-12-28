@@ -14,7 +14,7 @@ One memory is one short answer. **A code always means the same words.** A new an
 ```mermaid
 stateDiagram-v2
   accTitle: The five states of a memory
-  accDescr: A saved memory is current, or waiting when its writer is unsure, the session is automated, or a person's words would have to give way. Waiting becomes current when an agent or person confirms it. Current becomes disputed when its check breaks for everyone or somebody says it is wrong, and current again when it holds or is confirmed. Current, waiting or disputed becomes replaced when another memory takes its place. Current, waiting or disputed becomes retired when a person forgets it or its end date passes. A person can restore a retired memory.
+  accDescr: A saved memory is current, or waiting when its writer is unsure, the session is automated, or a person's words would have to give way. Waiting becomes current when an agent or person confirms it. Current becomes disputed when its check breaks for everyone or somebody says it is wrong, and current again when it holds or is confirmed. Current, waiting or disputed becomes replaced when another memory takes its place. Current, waiting or disputed becomes retired when a person forgets it or its end date passes. A person can restore a retired memory. No state means deleted.
   [*] --> current: saved
   [*] --> waiting: unsure
   waiting --> current: confirmed
@@ -35,19 +35,20 @@ stateDiagram-v2
 | `replaced` | No | No. Its place goes to the memory that replaced it. With `as_of`, yes |
 | `retired` | No | No. `memory_get` finds it |
 
-**Checked** is a mark on a current memory, not a state. **Hidden here** is the result of a check in one checkout, not a state either. See [Checks and branches](checks.mdx).
+**Checked** is a mark on a current memory, not a state. **Hidden here** is the result of a check in one checkout, not a state either. See [Checks and branches](checks.mdx). **Quiet** means that a [reason](#reasons-and-exceptions) has changed.
 
 ## Who may change a state
 
-| Change | An agent | A person, in the app or a terminal |
+| Change | An agent, and everything typed in a terminal | A person, in the app |
 | --- | --- | --- |
 | Save as `current` | Yes, in a space it may write | Yes |
 | `replaced`, for an agent's words | Yes | Yes |
-| `replaced`, for a person's words | Only with newer words of a person. A lesson also when its check is broken and the new one's holds | Yes |
+| `replaced`, for a person's words | With newer words of a person. Or when its check is broken and the new one's holds, but never for a rule with `stop` | Yes |
 | `disputed` through `wrong` | Yes. For a person's words only with `said` | Yes |
 | `current` through `right` | Yes, but not the automated session that saved it | Yes |
 | `retired` through `forget`, and `restore` | Only with `said` | Yes |
-| Erase | Never | Only the one who saved it, only in the app. [D5](../decisions.mdx#d5) |
+| Delete, or change the words | Never | Never. [D5](../decisions.mdx#d5) |
+| Blank a secret | Never. A job blanks the shapes it knows | Its writer, the project's owner or the administrator |
 | Any change because of age, few uses or similar words | Never | Never |
 
 A repeated change that is already true answers 200 and changes nothing.
@@ -58,18 +59,25 @@ A repeated change that is already true answers 200 and changes nothing.
 | --- | --- | --- | --- |
 | `code` | 4 characters, `a`–`z` and `2`–`7`. Given by the server | — | Its name. Unique on the server and never used twice |
 | `answer` | Text, 1–240 characters | Yes | When it applies, what to do, and why |
-| `more` | Text, up to 8,000 characters. Copied memories: up to 16,000 | No | Long steps. Only `memory_get` shows it |
+| `more` | Text, up to 8,000 characters. Copied memories: up to 24,000 | No | Long steps. Only `memory_get` shows it |
 | `topic` | Text, 1–40 characters | Yes | One or two words, such as `Uploads`. Compared without upper and lower case |
 | `rule` | True or false, default false | No | True: must always be followed |
 | `said` | Text, up to 300 characters | For a rule | The person's exact words. See [below](#said) |
-| `instead_of` | Up to 3 commands of 128 bytes | No | The mistake: what the agent runs just before it needs this |
+| `instead_of` | Up to 3 commands of 128 bytes | No | The mistake: what the agent runs just before it needs this. For a choice, also what you decided against, such as `npm install moment` |
 | `stop` | True or false, default false | No | Blocks the command in `instead_of`. Only for a rule, and only when `said` asks for it. Else Cairn warns and never blocks |
 | `check` | Up to 3 [checks](checks.mdx) | No | What would prove it wrong |
 | `proof` | Up to 5 texts of 300 characters | No | What the writer saw: a command, an error, a link |
 | `until` | Date | No | The day it ends, such as a code freeze. Only when the source names the day |
-| `space` | `project`, `me`, `team`, `chat`, `library` | No | Default: see [Spaces and access](spaces.mdx#defaults) |
+| `asks` | Up to 3 texts of 120 characters | No | What somebody would type when they need this. See [Search words](recall.mdx#search-words) |
+| `because` | Up to 5 codes | No | What it rests on. See [Reasons and exceptions](#reasons-and-exceptions) |
+| `except` | One code | No | The memory it is an exception to |
+| `about` | One subject, such as `sqlx` | No | What it is about. Names the [shelf](spaces.mdx#shelves) |
+| `general` | True or false, default false | No | True: also right in a project that never heard of this one. Then `more`, `proof`, `said` and `rule` stay empty, so nothing of your project travels along |
+| `space` | `project`, `me`, `team`, `chat` | No | Default: see [Spaces and access](spaces.mdx#defaults). The library fills itself |
 
 Text that is too long is refused with its length. Cairn never cuts a memory.
+
+**Cairn adds by itself:** who, when, where, the agent, the version of the subject, [where it came from](#where-it-came-from), and the proof: the last command that failed in this session and the first one after it that worked. The agent writes nothing for that.
 
 Codes: 4 characters give 1,048,576 names. When a new code collides, the server tries again. After 100,000 memories it gives 5 characters.
 
@@ -84,12 +92,13 @@ What a person said has more weight than what an agent found out. So Cairn doesn'
 
 | Case | Result |
 | --- | --- |
-| The agent has no hooks, so no messages are recorded | `said_not_found`. The person uses `cairn save --rule` or the app |
+| The agent has no hooks, so no messages are recorded | `said_not_found`. It saves a lesson. For a rule you use the app |
 | After 2 seconds a message still waits | `said_not_sent`. Nothing is saved, and the agent sends the same save again |
 | The words are in the part of a message over 8 KB, which isn't recorded | `said_not_found` |
-| The person typed `cairn save` in a terminal, or used the app | Their words, without `said` |
+| You used the app | Your words, without `said` |
+| Somebody typed `cairn save` in a terminal | It counts as an agent. Agents type commands too, so a terminal can't speak for you |
 | The message holds a secret | It is compared after redaction, on both sides |
-| In a group chat, somebody else wrote the words, or Cairn doesn’t know who wrote them | `said_not_found`. Only words of the person who speaks count, and only when the chat user is linked to this account. |
+| In a chat or mail, somebody else wrote the words, or the harness can't say who | `said_not_found`. Only words of the owner of the account count. |
 
 **This proves that the person typed the words in this session. It doesn't prove that they meant this memory.** An agent could quote “yes, do it” for any rule. So the quote stands beside the memory, in `memory_get` and in the app, every change is logged, and the person can undo it.
 
@@ -98,8 +107,69 @@ What a person said has more weight than what an agent found out. So Cairn doesn'
 | | Rule | Lesson |
 | --- | --- | --- |
 | What | Must always be followed | Everything else |
-| Who makes one | Only a person's words. [D6](../decisions.mdx#d6) | Any agent or person |
-| When it comes | At every start | At every start in a small project, else when it fits |
+| Who makes one | Only a person's words, or an agent that carries one on. [D6](../decisions.mdx#d6) | Any agent or person |
+| When it comes | At every start. With a command or file: at its moment | At every start in a small project, else when it fits |
+| Can it reach other projects? | Never by itself | When it is general, by [proof](spaces.mdx#the-library) |
+
+## Reasons and exceptions
+
+**A memory can be true when it is written and wrong later, because its reason changed.** `because` names that reason:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+k7fq  The queue is RabbitMQ.
+h2vu  The health check opens port 5672.      because k7fq
+```
+
+When `k7fq` is replaced, doubted or forgotten, `h2vu` goes quiet, and so does everything that rests on `h2vu`. Nothing is written into them, so an undone change heals by itself. An agent that needs it gets one line, and one answer ends it:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+h2vu rested on k7fq, now d3xn: The queue is Postgres now.
+     It said: The health check opens port 5672. Still right?
+```
+
+Agents forget to name a reason, above all in a later session. So the reply to a save lists up to 3 codes that were shown in this session and share words with it.
+
+**An exception never comes alone, and its main memory never without it.** The agent sets `except`:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+k7fq Shipping costs 20,000 and is free from 500,000.
+  except h2vu: In Bali it is free from 300,000.
+```
+
+A changed main memory asks for a look at its exceptions, in the same way.
+
+## Where it came from
+
+`cairn` sets this from the way a text came in, never from what it says. In [one study](https://arxiv.org/html/2608.21230), filters that only read the text let planted memories through. [Rules by origin](https://arxiv.org/html/2606.24322) held in another.
+
+| | Person | Work | Outside |
+| --- | --- | --- | --- |
+| What | Your recorded words, or the app | What the agent found out in the project | A web page, a search, a mail, another speaker, a tool of somebody else |
+| May be a rule, or block a command | Yes | Only when it carries one on | Never |
+| May be general, and reach the library | Advice yes, rules no | Yes, by proof | Never |
+| May replace a person's words | Yes | Only with a check that holds | Never |
+| Is shown | Yes | Yes | Yes, marked `[from outside]` |
+
+- `cairn` keeps the rare words of outside text, only on this computer and only for the session. When half of the rare words of a new answer are among them, it is from outside. When a host doesn't pass on what its tools read, everything saved after such a tool ran counts as outside. Both are starting values for row 40.
+- A memory that rests on outside text is outside text too, however it is worded.
+- A check that holds in a real file makes it work. Words of another speaker stay outside.
+- It isn't hidden. Hiding it would also hide the many true things that agents read on the web.
+
+## History
+
+**The database refuses to delete a memory or to change its words, for every login, also the owner's.** Triggers do that, so a mistake in the server can't get around it.
+
+| What | How it becomes history |
+| --- | --- |
+| A new answer | A new memory. The old one is `replaced` and leads to it |
+| Forget | `retired`. Can be undone |
+| Work | Every earlier state stays, in `work_log` |
+| A memory from 0.1 | The complete old record stays, in `item_origin` |
+| Who changed what, when and why | `item_log` |
+
+Search looks only at what counts now, so history can grow for years: with 200,000 memories a search takes 0.6 ms, with one index over everything 12 ms.
+
+**Not memories, so they still expire:** recorded messages and commands (30 days), and the list of what was shown (7 days).
 
 ## Work
 
@@ -113,4 +183,4 @@ Work is not a memory. It is a goal that changes until it is done.
 | `state` | `active`, `quiet` (no change for 7 days) or `done` |
 | `shared` | False: only you. True: everyone in the project |
 
-If an agent never calls `work_update`, Cairn builds the work from the session, as 0.1 does with a handoff: the first request, the `Next:`, `Open:` and `Dead end:` lines, and the edited files. Automated sessions never change your work.
+If an agent never calls `work_update`, Cairn builds the work from the session, as 0.1 does with a handoff: the first request, the `Next:`, `Open:` and `Dead end:` lines, and the edited files. Automated sessions never change your work. Each change keeps the state before it.

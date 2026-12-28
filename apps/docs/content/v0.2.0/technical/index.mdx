@@ -10,7 +10,7 @@ description: "The parts of Cairn 0.2.0, what each one does, and the choices behi
 ```mermaid
 flowchart TD
   accTitle: The parts of Cairn 0.2.0
-  accDescr: On each computer, agents talk to the cairn program through hooks and MCP. The program reads the checkout and sends requests to the Cairn server. People use the app in a browser, which talks to the same server. The server keeps everything in PostgreSQL and runs a small search model. No other service takes part.
+  accDescr: On each computer, agents talk to the cairn program through hooks and MCP. The program reads the checkout and sends requests to the Cairn server. People use the app in a browser, which talks to the same server. The server keeps everything in PostgreSQL and can run a small search model. No other service takes part, and no AI key is needed.
   subgraph PC[Each computer]
     A[Agents] -->|hooks, MCP| C[cairn]
     G[Checkout] -->|checks| C
@@ -32,8 +32,8 @@ flowchart TD
 | Server | `crates/server` | HTTP, access, finding, jobs | Read your files. Call an AI model |
 | Store | `crates/store` | All SQL and migrations | Decide what a memory means |
 | Core | `crates/core` | Pure logic: limits, packing, matching, redaction | Network or disk |
-| App | `apps/web` | Everything a person does: accounts, computers, projects, backups. Shows what happened | Give you a list to work through |
-| Database | PostgreSQL 17, pgvector 0.8.0 or newer | The only place where memories live | |
+| App | `apps/web` | Shows what happened. The few things a person does: accounts, computers, projects, backups | Give you a list to work through |
+| Database | PostgreSQL 17, pgvector 0.8.0 or newer | The only place where memories live. Guards access and history itself | Delete or rewrite a memory |
 
 ## The path of a memory
 
@@ -51,10 +51,10 @@ flowchart LR
 | Find, fit and show | [Recall](recall.mdx) |
 | Prove it in the checkout | [Checks and branches](checks.mdx) |
 | Search in more languages | [Languages](languages.mdx) |
-| Who may read it | [Spaces and access](spaces.mdx) |
+| Who may read it, and what travels to other projects | [Spaces and access](spaces.mdx) |
 | Exact tools, commands and routes | [Interfaces](interfaces.mdx) |
 | Tables, the move from 0.1, the way back | [Data model](data-model.mdx), [as SQL](sql.mdx) |
-| Keys, secrets, erasing | [Security](security.mdx) |
+| Keys, secrets, blanking one | [Security](security.mdx) |
 | Install, update, back up, repair | [Operations](operations.mdx) |
 
 The order of building is in the [build plan](../plan.mdx).
@@ -65,7 +65,11 @@ The order of building is in the [build plan](../plan.mdx).
 
 | Decision | Why | Status |
 | --- | --- | --- |
-| No AI model on the server | Cost, privacy, and it must run on a small machine | Fixed |
+| No LLM and no AI key, on the server or a computer. The search model is optional | Cost, privacy, and it must run on a small machine. The agent at work is the only AI | Fixed |
+| Nothing is ever deleted or rewritten. The database refuses | Later you can see why something was done | Decided, [D5](../decisions.mdx#d5) |
+| Cairn connects to no chat or mail app | A harness does that and tells Cairn only the place. [Contract](spaces.mdx#chats) | Fixed |
+| A lesson reaches other projects by proof | Agents overrate their own results, and nobody should have to sort | Decided, [D16](../decisions.mdx#d16) |
+| Cairn stands beside the agent, never between it and its model | It changes no output and no prompt, so nothing can break there | Fixed |
 | No review lists for people | Agents settle things during their work | Fixed |
 | A memory never disappears because of age | Old and true is still true | Fixed |
 | Migrations only add | An update must not lose data | Fixed |

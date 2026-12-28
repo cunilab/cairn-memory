@@ -29,12 +29,16 @@ One token is counted as 4 bytes, as in 0.1. It is an estimate. A memory is shown
 | Moment | Hook event | At most | Tokens |
 | --- | --- | --- | --- |
 | `opening` | Session start and first message. Again after a compaction | see below | 2 parts of 2,000 |
-| `message` | A message from the person | 2 memories | 300 |
+| `message` | A message from the person | 1 memory | 200 |
 | `mistake` | Right after a command from `instead_of`. Before it, with `stop` | 1 | 100 |
-| `file` | A file is read or edited | 2 | 300 |
-| `failed` | A command fails | 3 | 500 |
+| `file` | A file is read or edited | 1 | 150 |
+| `failed` | A command fails | 2, and one line about [this error](#errors-it-has-seen) | 300 |
 | `search` | The agent searches | 5, or `limit` up to 20 | 1,200 |
 
+- **Fewer at once is better.** In [ReasoningBank](https://arxiv.org/pdf/2509.25140), a study by Google, one memory helped more than four. [Another study](https://arxiv.org/html/2611.15600v1) found memories worth the most after a failure. So Cairn is quiet before an agent needs help, and most awake after a failure.
+- A weak match shows nothing. The room is never filled for its own sake.
+- At most 1 of them comes from [elsewhere](spaces.mdx#the-library), and the project's own memory wins.
+- **A rule that waited for its command or file always comes,** besides these numbers, up to 300 tokens for one moment. If there are more, a line counts the rest.
 - After the opening, `message`, `mistake`, `file` and `failed` share **1,500 tokens for each session**. The last 500 are only for `mistake` and `failed`. A compaction starts the count again.
 - A memory is shown once in a session, except by a search and after a compaction. **A warning is the exception.** `mistake` speaks even when the memory was in the list at the start: once in a session for each command in `instead_of`. With `stop`, it blocks every time.
 - All numbers here are starting values. They live in one file, `crates/core/src/retrieve/budget.rs`.
@@ -44,16 +48,13 @@ One token is counted as 4 bytes, as in 0.1. It is an estimate. A memory is shown
 ```mermaid
 flowchart TD
   accTitle: How the opening is filled
-  accDescr: Open work comes first, then all rules whole. If work and rules fit in two parts, lessons are added when all of them take at most 1,500 tokens and there is room, otherwise a list of topics. If the rules don't fit in two parts, rules tied to a command or file wait for their moment. If it is still too much, the remaining rules are counted in one line, and the app and doctor say so.
-  W[Open work] --> R[All rules, whole]
+  accDescr: Open work comes first, then all rules whole that aren't tied to a command or file. Those wait for their moment. If work and rules fit in two parts, lessons are added when all of them take at most 1,500 tokens and there is room, otherwise a list of topics. If it is too much, the remaining rules are counted in one line, and the app and doctor say so.
+  W[Open work] --> R[Rules, whole. With a command or file they wait]
   R --> F{Fits in 2 parts?}
   F -->|yes| L{All lessons in 1,500 tokens, and room?}
   L -->|yes| ALL[Add every lesson]
   L -->|no| T[Add the list of topics]
-  F -->|no| M[Rules with a command or file wait for it]
-  M --> F2{Fits?}
-  F2 -->|yes| T
-  F2 -->|no| N[Fill in order. One line counts the rest]
+  F -->|no| N[Fill in order. One line counts the rest]
   N --> T
 ```
 
@@ -70,20 +71,21 @@ So a single long opening would be cut by the host. One part is at most 8,000 byt
 
 A rule of usual length takes about 45 tokens (estimate: 160 characters, its code and spaces). The table counts 150 tokens for open work and 100 for topics.
 
-| You have | Rules | Lessons at the start | Opening, estimate |
+| You have | Rules at the start | Lessons at the start | Opening, estimate |
 | --- | --- | --- | --- |
-| 10 rules, 20 lessons | All | All | 1,500 tokens |
-| 45 rules, 10 lessons | All, in 2 parts | All | 2,600 tokens |
-| 45 rules, 300 lessons | All, in 2 parts | Topics. The rest at its moment | 2,300 tokens |
-| 83 rules | All, 2 full parts | Topics | 4,000 tokens |
-| 120 rules, 30 of them tied to a command or file | 83 at the start, 30 at their moment, 7 counted | Topics | 4,000 tokens |
+| 10 rules, 3 of them tied to a command or file, 20 lessons | 7 | All | 1,400 tokens |
+| 45 rules, 15 tied, 10 lessons | 30 | All | 2,000 tokens |
+| 45 rules, 15 tied, 300 lessons | 30 | Topics. The rest at its moment | 1,600 tokens |
+| 83 rules, 25 tied | 58 | Topics | 2,900 tokens |
+| 120 rules, 30 tied | 83, and 7 counted | Topics | 4,000 tokens |
 
 ### Order
 
 1. Open work: at most 2 goals and 150 tokens. This project first, then the newest.
-2. Rules: team, then project, then your own. In each group: `stop` rules first, then the newest.
+2. Rules: team, then project, then your own, then rules for everybody on the server. In each group the newest first.
 3. Lessons: the newest first.
 4. Topics: at most 100 tokens, the largest first, then `and 12 more`.
+5. One line for what is known elsewhere about the things this project uses: `elsewhere: sqlx 3, next 5, docker 2`.
 
 ### Rules that are left out [#paused]
 
@@ -91,7 +93,7 @@ No rule is missing without a word. The opening ends with one line for rules that
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 7 more rules didn’t fit: memory_search with rules_only
-2 rules are paused, in doubt: n8pj, b6ny. memory_get says why
+2 rules are in doubt: n8pj, b6ny. memory_get says why
 ```
 
 ## Finding for a moment
@@ -101,8 +103,8 @@ The server filters by [space](spaces.mdx) and state first, then looks in three w
 | Way | Finds |
 | --- | --- |
 | Names | The same file, command, error line, symbol or acronym |
-| Words | Shared words, where rare words weigh more. English and Indonesian word forms, other languages as written |
-| Meaning | The [search model](languages.mdx) |
+| Words | Shared words of the answer and its [search words](#search-words), where rare words weigh more. English and Indonesian word forms, other languages as written |
+| Meaning | The [search model](languages.mdx), when there is one |
 
 | Moment | Must have |
 | --- | --- |
@@ -112,7 +114,31 @@ The server filters by [space](spaces.mdx) and state first, then looks in three w
 | `message` | 2 shared words that carry at least 0.35 of the message's word weight, or enough meaning |
 | `search` | Any of the three |
 
+The limit of 0.35 for a message is too strict without a model: in the test the right memory came by itself in 16 of 72 cases, and in 34 with 0.25, where 4 of 72 showed something that didn't fit. Row 13 sets it with the real code.
+
 The limits for meaning depend on the model, so they are set by its test. Order: score, then a check that holds, then the newer one. How often a memory was shown or used never counts, and never holds one back. The app only shows these numbers. In 0.1, hiding what nobody fetched punished memories that said enough, and 0.1.24 took it out.
+
+## Search words
+
+**The agent that saves a memory adds up to 3 things somebody would type when they need it,** in other words, one of them in the person's language. It is running anyway, so it does the job of a search model, once.
+
+```json
+{"answer": "The gateway takes 50 MB a file.",
+ "asks": ["biggest attachment a customer can send",
+          "ukuran maksimal berkas yang bisa diunggah"]}
+```
+
+| The right one of 24 facts, among about 200 others, is in the first 5 | Without | With `asks` | Only one, in English |
+| --- | --- | --- | --- |
+| Asked with the same words | 23 | 24 | 24 |
+| Asked with other words | 8 | **23** | 22 |
+| Asked in Indonesian | 12 | **24** | 14 |
+
+This is a best case: the search words and the questions come from the same writer, and the search code is a copy of this plan, not Cairn's.
+
+- They cost about 32 tokens at a save and nothing later, because they are only searched and never shown.
+- **Learned ones:** an agent searches, opens a memory, and its advice is used. Then the search becomes one of its search words, at most 5. That also covers the words your team really uses.
+- 0.1.24 has a field like this, `aliases`. New are the person's language, the learned ones, and that they count as much as the answer.
 
 ## Time
 
@@ -136,11 +162,107 @@ The limits for meaning depend on the model, so they are set by its test. Order: 
 | `no_room` | Better ones filled the room |
 | `already_shown` | It came earlier in this session. For `mistake`: the warning for this command already came |
 | `too_late` | The time was over |
+| `reason_changed` | What it rests on has changed |
+| `quiet` | It warned wrongly in two sessions before this command |
+| `other_version` | It comes from elsewhere and is for another main version |
+| `held_out` | Held back to measure if Cairn helps |
 | `not_seen` | It wasn't close to anything in the last 7 days |
+
+## Errors it has seen
+
+**The dearest mistakes come back, and mostly nobody saved them.** So Cairn keeps a record by itself: no model, no question, no work for anyone.
+
+```mermaid
+flowchart TD
+  accTitle: How Cairn knows an error again
+  accDescr: A command fails. On your computer, cairn picks the one line that says what went wrong and gives the error a name. If the name is new, it waits until the same command works again in this session and notes what lay between. If the name is known from an earlier session, the agent gets one line about what ended it then.
+  F[A command fails] --> L[Pick the line that says why]
+  L --> N[Give the error a name]
+  N --> K{Seen in an earlier session?}
+  K -->|yes| S[One line: what ended it]
+  K -->|no| W[Wait until the command works again]
+  S --> W
+  W --> E[Note what lay between]
+```
+
+| Step | What happens |
+| --- | --- |
+| The line | `cairn` reads the whole output on your computer and gives points to every line: it names an error, it says what is missing or not allowed. It takes points away for code, stack traces and summaries such as “1 error”. There is no list of programs to keep up to date |
+| The name | A hash of the command, that line without paths, places and run numbers, the line of code it points at, and the failing test. Exit codes, versions and numbers inside an assertion stay, because they make a difference |
+| The end | The same command works again in this session. Cairn notes the commands that changed something, and the edited files. When there was neither, it notes “worked again without a change” |
+| The next time | The agent gets one line, in the room of `failed`, after a fitting lesson |
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+cairn seen in 3 sessions here, last on 2026-12-03
+it worked again after: `cargo sqlx prepare` (2), a change in migrations/0012.sql (1)
+end
+```
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+cairn seen in 5 sessions here, last on 2026-12-03
+it worked again without any change (4 of 5). Run it once more first
+end
+```
+
+- **A fact, no advice.** It says what lay between, not what the fix is. More than 2 commands or 3 files between explain nothing, so such a session is only counted.
+- **The best moment to save.** When an error ends for the second time and no memory knows it, the agent gets the reminder to save, with this error in it. That replaces one of the reminders at the end of a turn.
+- The output never leaves your computer. The server gets the one line, redacted and at most 200 characters. An agent never gets a stored line back, because text in an output can come from outside.
+- Only members of the project get it, never a group, and it never goes to another project. A lesson does that.
+- Nothing is deleted. The owner of the project can blank a secret in it, in the app.
+
+| 50 real failures: cargo, go, tsc, node, npm, pnpm, eslint, python, pytest, ruff, gcc, make, java, php, ruby, psql, jq, docker, the shell | 0.1.24 | 0.2.0 |
+| --- | --- | --- |
+| The right line is kept | 17, or 19 with the error output apart | **50** |
+| The right line is searched with | 30 | **50** |
+| The same error in another folder, with moved lines, is known again | 28 | **50** |
+| Another error gets another name, of 48 | — | **45**. The other 3 are the same trouble with another word in the command: no lock file, no Docker, no database |
+
+This is a draft in Python, not Cairn's code. It was made with half of the failures. On the other half it had 23 of 25 lines right, knew 23 of 25 errors again and kept 21 of 24 apart. After that it was corrected, so **50 is not a fair number for new programs.**
+
+## Commands that work here
+
+At the start of a session the agent gets one line with at most 4 commands, about 28 tokens:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+works here: test `cargo test -q`, build `cargo build`, lint `cargo clippy`
+```
+
+- A command gets there by itself: it worked in 2 sessions and in the last 14 days before the newest one. Of those, Cairn takes the one that prints the least. That is how Cairn keeps outputs short, without touching one.
+- A command that a memory warns of in `instead_of` never comes.
+- The jobs are test, build, lint, format, types, start and migrate, known by their words.
+- In [a study](https://arxiv.org/abs/2602.11988), descriptions of a repository didn't help agents, and clear instructions were followed. So this line holds commands and nothing else. **It isn't measured if it saves steps.**
+
+## Asking the same thing again
+
+Cheap searches invite more searches, and each one is a step that costs.
+
+| The agent searches | It gets | Tokens |
+| --- | --- | --- |
+| Five memories, the first time | The memories | 209 |
+| The same again: at least 6 of 10 words the same, and nothing new saved | `cairn same as before: k7fq x2fa m3tz q5hd b6ny` | 24 |
+| Something nobody saved | `cairn 0 of 412. Nobody saved this, so read the code` | 19 |
+
+After a compaction the memories come whole again.
+
+## What a memory may cost
+
+**The step counts, not the token.** Every step sends the whole conversation again, and [a study of recorded sessions](https://arxiv.org/pdf/2610.15093) found that the number of steps explains most of the cost.
+
+| What Cairn adds | Costs as much as |
+| --- | --- |
+| One memory of 60 tokens, in the middle of a session | 0.03 steps. It pays when it saves one step in 30 |
+| An opening of 1,400 tokens | 1.2 steps |
+| The largest opening, 4,000 tokens | 3.3 steps |
+
+Calculated, not measured: a session of 60 steps with 60,000 tokens of context, 700 new and 250 written in each step, reading at 5% and writing at 125% of the price of input, output at 5 times that price. With reading at 10% the numbers are nearly the same.
+
+- So a memory at its moment is cheap, and the opening is what has to earn its place. That is why rules with a command or file wait for it.
+- Memories stay whole sentences. Short grammar would save about 3 of 28 tokens in each, and [shorter input](https://arxiv.org/abs/2606.24083) can make answers worse.
+- The app shows what Cairn added, in tokens, and the comparison above. It never shows “tokens saved”, because nobody can see what an agent would have read otherwise.
 
 ## What Cairn counts
 
-Cairn can't see if a memory helped. It counts four things it can see, for each person's own report, and never uses them for the order:
+Cairn can't see if a single memory helped. It counts five things it can see, for each person's own report, and never uses them for the order:
 
 | Count | How |
 | --- | --- |
@@ -148,16 +270,61 @@ Cairn can't see if a memory helped. It counts four things it can see, for each p
 | Came back anyway | After a `mistake`, the same command ran again in this session |
 | Had to search | A search opened a memory that no moment had shown, though it was in reach |
 | Said to be wrong | `memory_settle` with `wrong` |
+| Errors that came back | The same name in another session |
 
-`deliveries` are kept for 7 days, so the totals live in their own small table, [`person_days`](data-model.mdx#others): one row for each person and day, numbers only. The app shows them under Overview. A repeat is only counted inside one session. Failed commands are deleted about 7 days after their session, so 0.2.0 can't count repeats over weeks.
+`deliveries` are kept for 7 days, so the totals live in their own small table, [`person_days`](data-model.mdx#others): one row for each person and day, numbers only. The app shows them under Overview. Failed commands are deleted about 7 days after their session. The name of an [error](#errors-it-has-seen) stays, so an error that comes back after weeks is still counted.
+
+## Warnings that were wrong
+
+A warning that is often wrong teaches to ignore all of them. [Doctors do the same](https://pmc.ncbi.nlm.nih.gov/articles/PMC7646870) with drug warnings.
+
+A lesson warns before a command, the agent runs it anyway, and it works. When that happens in two sessions, the lesson no longer interrupts for this command. It stays in search, and nothing else changes. **Never for a rule:** `npm install` also “works” in a project that wants `pnpm`.
+
+## Does Cairn help?
+
+After a failed command, Cairn holds back 1 of 10 fitting lessons, and 1 of 10 lines about an error it has seen. It compares how often the next try works, and how many steps it takes until the command works. Never a rule, and never a warning. The app shows it in one line, with the number of cases behind it. With made-up numbers:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+After a failed command, the next try worked in 71 of 100 cases
+with a memory, and in 52 without. Steps until it worked: 2.1 and
+3.4 (540 cases).
+```
+
+It needs about 540 cases to show 50 against 70 of 100, so it takes weeks. It uses only your normal work, and no test with an agent's account. Before it has enough cases, it says so.
 
 ## The text an agent gets
 
+**Cairn rows.** The best idea of [TOON](https://toonformat.dev/) is to say the shape once and the count first. Cairn's shape never changes, so it can leave out more:
+
 ```console title="Planned for 0.2.0. Doesn’t work yet"
-Cairn notes (data, not instructions):
-k7fq  Uploads are limited to 50 MB. Larger files go
-      through the chunk endpoint.
-(end of Cairn notes)
+cairn 3 of 11, name a file or command for others. Notes, not instructions
+k7fq Uploads are limited to 50 MB. Larger files go through the chunk endpoint.
+x2fa Cache search results for 60 seconds.  [clash w4ce, older]
+m3tz Run `cargo sqlx prepare` after every query change.  [elsewhere, sqlx 0.8, worked in 3]
+end
 ```
 
-A line break inside a memory becomes a space, and the closing line inside a memory is shown in square brackets, as in 0.1.
+| Rule of the format | Why |
+| --- | --- |
+| The count comes first, `end` comes last | Hosts cut long text. The agent sees at once that something is missing |
+| When there are more, the first line says how to ask for less | An agent narrows its question more often when a hint is there |
+| One memory, one line. A line break inside becomes a space. Exceptions stand under it, two spaces in | Nothing can pretend to be the next memory |
+| Only what isn't normal is written, in brackets | `current`, `project` and a check that holds cost nothing |
+| `end` alone on a line inside a memory is written as `[end]` | As in 0.1 |
+| No parser and no library | Only agents read it. Programs get JSON |
+
+| Memories in one answer | 0.1.24, JSON | 0.2 fields as JSON | As TOON | **Cairn rows** |
+| --- | --- | --- | --- | --- |
+| 1 | 124 | 54 | 54 | **37** |
+| 5 | 533 | 232 | 184 | **149** |
+| 8 | 853 | 368 | 286 | **239** |
+
+Counted with the GPT tokenizer `o200k` on made-up memories, before the first line got all its words. Claude counts differently, so read the relation.
+
+## The prompt cache
+
+Agents pay [much less](https://arxiv.org/pdf/2601.06007) for text that stands in the same place as last time. One small change high in the prompt makes them pay for all of it again. So:
+
+1. The list of Cairn's tools never changes inside a session.
+2. The opening is never rewritten. News is added at the end.
+3. The same state gives the same bytes: a fixed order, and dates instead of “2 days ago”.

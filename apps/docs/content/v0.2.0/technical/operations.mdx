@@ -39,12 +39,12 @@ The script from your own server, `https://<your server>/install.sh`, starts no s
 | Step | Does | If it fails |
 | --- | --- | --- |
 | 1 | Looks for a running Docker with Compose 2, free ports 3000 and 3111 | Says what is missing. Nothing was changed |
-| 2 | Writes `server/compose.yaml` and `server/.env` beside `config.json`, readable only by you, with new database passwords, one for each [login](data-model.mdx#logins-of-the-database) | Stops |
+| 2 | Writes `server/compose.yaml` and `server/.env` beside `config.json`, readable only by you, with new database passwords, one for each login | Stops |
 | 3 | Starts `db`, `server`, `web`, `backup`. Waits up to 2 minutes for `/health` | Shows the last 30 lines of the log |
 | 4 | With `--domain`: starts `caddy` and waits for the certificate | Everything stays closed to the outside |
 | 5 | Shows the [start link](security.mdx#keys), and opens it if this computer has a browser. Waits until the first account is made in the app | The link stays good for 24 hours. The same line goes on |
 | 6 | Gets a key for this computer and connects the agents it finds | Names the agent, goes on with the others |
-| 7 | Saves a memory, finds it, takes it away again | Says which part didn't work |
+| 7 | Saves a memory, finds it, and forgets it | Says which part didn't work |
 
 The app shows the result of steps 6 and 7. A second run goes on where the first one stopped. Image versions are written down exactly, never as `latest`.
 
@@ -114,6 +114,7 @@ A 0.2 server works with computers on 0.1.24 or 0.2. Update the server first. A c
 | A memory has no vector, or one of an old model | Server, each night | Makes it again | The vector is there |
 | A job stopped in the middle | Server | Runs it again, up to 5 times, with longer pauses | It ends |
 | A backup failed | Server | Tries again | The restore test |
+| The names and versions a project uses are older than its lock file | `cairn`, at the start of a session | Reads the file again | They match |
 
 Each repair is written down and shown on the page [Fixes](../app.mdx), with nothing to approve.
 
@@ -124,10 +125,9 @@ These need you: a computer that was switched off, a full disk, a wrong address, 
 | Way | Removes | Keeps |
 | --- | --- | --- |
 | `cairn uninstall` | The entries in all agents first, then `cairn`, its settings and state | Your memories on the server |
-| **Delete everything** in the app: Settings, Server | All tables and nightly backups | The programs. Copies in the second place |
-| `cairn uninstall --server` | The containers. It refuses while there are memories | — |
+| `cairn uninstall --server` | The containers, after one last backup with its test | The database, all backups and the settings. The install line starts it again with everything |
 
-The app asks the administrator to type the server's name. So an agent that runs the command by mistake can't delete a memory.
+**Cairn has no way to delete the database.** It says where the folder is, and that is where it stops. So no agent and no wrong click can delete a memory.
 
 ## With your own proxy or database
 

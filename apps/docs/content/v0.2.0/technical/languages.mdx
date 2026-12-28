@@ -25,9 +25,10 @@ flowchart TD
 | --- | --- | --- |
 | Exact names: files, commands, errors | Any language | Any language |
 | Words | English, and Indonesian word forms | The same. Other languages with spaces between words: words as written |
-| Meaning | all-MiniLM-L6-v2, trained mainly on English | multilingual-e5-small, if it passes the test below. Else as today |
+| Search words written by the agent | English and Indonesian word forms | The same, one of them in the person's own language |
+| Meaning | all-MiniLM-L6-v2, trained mainly on English | A plus, not a need. multilingual-e5-small, if it passes the test below. Else as today |
 
-**Until the test has passed, Cairn promises English and Indonesian only.**
+**Until the test has passed, Cairn promises English and Indonesian only.** It needs no AI key, now or later, and `CAIRN_EMBEDDING_MODEL_DIR` left empty switches the model off.
 
 ## The candidates
 
@@ -44,6 +45,8 @@ File sizes are from the model pages, December 2026. Speed, memory and quality in
 Both have 384 numbers, so the column type stays the same. Decided: `multilingual-e5-small`, 8-bit, if it passes the test. Else today's model stays. The other one only shows how good the result is. If it alone passes, that is a new decision. [D9](../decisions.mdx#d9)
 
 ## The test
+
+First the 34 tasks run **without any model**, with the search words of the agents. That number is the one to beat. Then each candidate:
 
 | Pass mark | Compared with today's model |
 | --- | --- |

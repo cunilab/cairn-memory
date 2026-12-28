@@ -10,8 +10,8 @@ description: "What happens on a save, how Cairn finds older memories that may di
 ```mermaid
 flowchart TD
   accTitle: What happens on a save
-  accDescr: The cairn program checks the limits, removes secrets and tests the check in this checkout. The server refuses invalid saves. The same words return the existing code. Otherwise the memory is stored at once and the server looks for up to three older memories that may disagree. If it finds some, the reply asks the agent about them. Without an answer both stay visible and the pair stays open. An answer closes it.
-  A[memory_save] --> B{Limits, check}
+  accDescr: The cairn program checks the limits, removes secrets and tests the check in this checkout. The server refuses invalid saves. The same words return the existing code. Otherwise the memory is stored at once and the server looks for up to three older memories that may disagree. If it finds some, the reply asks the agent about them. Without an answer both stay current and the pair stays open: the newer one is shown whole, the older one as a code. An answer closes it.
+  A[memory_save] --> B{Limits, check, origin}
   B -->|bad| X[Refused]
   B -->|good| C{Same words?}
   C -->|yes| D[Old code]
@@ -20,7 +20,7 @@ flowchart TD
   F -->|no| G[Done]
   F -->|yes| H[Ask, up to 3]
   H -->|answer| I[Settled]
-  H -->|no answer| J[Both shown]
+  H -->|no answer| J[Newer shown, older as a code]
 ```
 
 **Cairn never decides that two memories mean the same.** It only picks what to ask about. A wrong pick costs one question of about 100 tokens. It never costs a memory.
@@ -42,11 +42,12 @@ The server compares the new memory with the current and waiting ones in the same
 
 | Sign | Points | Example |
 | --- | --- | --- |
-| Same command in `instead_of` | 3 | both name `npm test` |
+| Same command in `instead_of` | 3 | both name `npm test`. Two answers for one trigger are the clearest clash, and no word has to look alike |
 | Check on the same file and the same key | 3 | both check `upload_max` in `limits.toml` |
 | Same topic | 1 | both `Uploads` |
 | Shares a file, command or name from the text | 1 each, at most 2 | both name `search.toml` |
 | Shares at least 2 rare words | 1 | “retry”, “parked” |
+| The same rare words, but another number, or *not*, *never* or *only* on one side | 2 | 60 seconds and 30 seconds. These words are never left out when texts are compared |
 | Close in meaning | 2 for the closest five | limit from the [model test](languages.mdx) |
 
 The key of a check is the text before the first `=` or `:`. Rare words weigh `ln(1 + memories / memories with the word)`, as in 0.1.24.
@@ -67,7 +68,7 @@ Answer with memory_settle: replaces, same, both or unsure.
 | --- | --- | --- | --- |
 | `replaces` | The new one is right | `current` | `replaced`, leads to the new code |
 | `same` | Both say the same | `replaced`, leads to the old code | stays |
-| `both` | Each is right in its own case | `current` | `current`. The pair is never asked about again |
+| `both` | Each is right in its own case. When one is the exception, the answer names it with `except`, and they always come together | `current` | `current`. The pair is never asked about again |
 | `unsure` | The agent can't tell | `waiting` | stays |
 
 `memory_save` with `replaces: "w4ce"` answers in advance and saves the question.
@@ -81,13 +82,13 @@ So nobody can take a fact away from a team by replacing it with a private one.
 
 ## When nobody answers
 
-The pair stays open and both memories stay current. **Cairn hides nothing without an answer.** When either one is about to be shown, both come together, the newer one first:
+The pair stays open and both memories stay current. **Cairn hides nothing without an answer.** When either one is about to be shown, the newer one comes whole and the older one only as a code. Two whole answers would feed an old fact to the agent, and [old text in the context](https://arxiv.org/abs/2612.16519) makes answers worse:
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
-x2fa  Cache search results for 60 seconds. (today)
-w4ce  Cache search results for 30 seconds. (November)
-      These two may disagree. If you find out, settle x2fa.
+x2fa Cache search results for 60 seconds.  [clash w4ce, older]
 ```
+
+The agent that finds out settles `x2fa`. `memory_get w4ce` shows the other one.
 
 At most one open pair is shown for each message or file. If somebody who sees the answer may not read one of the two, only the other one is shown, without the note.
 
@@ -95,11 +96,11 @@ At most one open pair is shown for each message or file. If somebody who sees th
 
 | Newer | Older | Without an answer | An agent may settle it |
 | --- | --- | --- | --- |
-| Agent | Agent | Both shown | Yes |
-| Person | Agent | Both shown, “said by a person” on the newer | Yes |
-| Agent | Person | Both shown, “said by a person” on the older | A lesson: only when the old one's check is broken and the new one's holds. A rule: no. Otherwise `replaces` makes the new one `waiting`, and the reply says whom to ask |
-| Person | The same person | Both shown, “the later one counts” | Yes, the later one wins |
-| Person | Another person | Both shown with both names, “the later one counts” | Yes, the later one wins. [D7](../decisions.mdx#d7) |
+| Agent | Agent | The newer whole, the older as a code | Yes |
+| Person | Agent | The same, “said by a person” on the newer | Yes |
+| Agent | Person | The person's words are shown whole, the newer only as a code | Only when the old one's check is broken and the new one's holds. A rule with `stop`: never. Otherwise `replaces` makes the new one `waiting`, and the reply says that the person's words stay in force |
+| Person | The same person | The same, “the later one counts” | Yes, the later one wins |
+| Person | Another person | The same, with both names, “the later one counts” | Yes, the later one wins. [D7](../decisions.mdx#d7) |
 
 So two old statements of yours that disagree don't stay forever. The next agent that meets them settles them, and the later one wins.
 
@@ -114,11 +115,14 @@ So two old statements of yours that disagree don't stay forever. The next agent 
 | `too_long` | 400 | A field is over its limit. Names the field, length and limit | Shorten it, or use `more` |
 | `check_fails` | 400 | The check doesn't hold in this checkout | Correct the check |
 | `check_has_secret` | 400 | Redaction would change the check | Choose another line |
-| `said_not_found` | 400 | The words aren't in this session's messages | Save it as a lesson, or ask the person |
+| `said_not_found` | 400 | The words aren't in this session's messages | Save it as a lesson |
 | `said_not_sent` | From `cairn` | A message of this session is still on its way | Send the same save again |
-| `needs_person` | 403 | `wrong`, `forget` or `restore` on something that needs a person's words | Ask the person in the conversation, and send `said` |
+| `needs_person` | 403 | `wrong`, `forget` or `restore` on something that needs a person's words. Or a rule carried on without a changed file | Nothing. The person's words stay in force, and nobody is asked. With proof, save the new answer with a `check` |
+| `from_outside` | 403 | Text from outside as a rule, with `stop`, as general, or in place of a person's words | Save it as a plain lesson |
 | `not_found` | 404 | The code doesn't exist, or you may not read it | |
 | `other_space` | 400 | `replaces` between two spaces, or `same` towards a narrower one | Save it as its own answer, or choose `both` |
 | `already_replaced` | 409 | Another agent was faster. Holds the current code | Compare with the current one |
 
 Saving and settling run in one transaction and lock both rows. A repeated request with the same content returns the first result.
+
+A lesson marked `general` that names a project, a person, a host or a path isn't refused. It is saved in the project as usual, and the reply says `kept_here` and why.

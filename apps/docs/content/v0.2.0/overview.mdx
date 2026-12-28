@@ -2,7 +2,7 @@
 id: CM-DRAFT-OVERVIEW
 title: "Cairn 0.2.0 on one page"
 status: draft
-description: "The whole plan in two pictures. Start here, then follow a link."
+description: "The whole plan in three pictures. Start here, then follow a link."
 ---
 
 # Cairn 0.2.0 on one page
@@ -29,6 +29,10 @@ flowchart TD
 
 <figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>1. Saved once</h3><div className="bub cairn"><b>k7fq, in project Shop</b>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</div><p className="small quiet">One short answer. One place decides who reads it.</p></div><div className="chat"><h3>2. Kept true</h3><div className="bub cmd">limits.toml still says<br /><em>upload_max = "50MB"</em></div><p className="small quiet">Tested in your files before it is shown. If a newer answer disagrees, the agent at work decides.</p></div><div className="chat"><h3>3. Shown when it helps</h3><div className="bub cmd">$ curl -F file=@big.mov<br /><i>413 too large</i></div><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB. …</div><p className="small quiet">At the start, or at the moment of the mistake.</p></div></div><figcaption>An agent saves what a new teammate would get wrong. Cairn keeps it true, and tells the next agent in time.</figcaption></figure>
 
+## What it does by itself
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Knows an error again</h3><div className="bub cmd">$ cargo test<br /><i>query data is out of date</i></div><div className="bub cairn"><b>Seen in 3 sessions here</b>It worked again after <code>cargo sqlx prepare</code></div><p className="small quiet">Nobody saved that.</p></div><div className="chat"><h3>Takes a lesson along</h3><div className="bub cairn"><b>From project Shop</b>Run cargo sqlx prepare after every query change.</div><p className="small quiet">It came to project Beta by itself, because Beta uses sqlx too and it worked there.</p></div><div className="chat"><h3>Forgets nothing</h3><div className="bub cairn"><b>k7fq, current</b>50 MB</div><div className="bub"><b>h2vu, until December</b>20 MB</div><p className="small quiet">What is old or wrong becomes history.</p></div></div><figcaption>You do nothing for any of the three. You can look at them in the app.</figcaption></figure>
+
 ## The ideas
 
 | Idea | In one line | More |
@@ -37,9 +41,13 @@ flowchart TD
 | Rules and lessons | A rule comes at every start. A lesson comes when it fits | [What your agent gets](./sees.mdx) |
 | Checks | A line in a file proves a memory, in your branch, right now | [How it works](./how.mdx) |
 | Clashes | Cairn asks the agent at work. It never decides by itself, and never asks you to review a list | [When a fact changes](./changes.mdx) |
+| Reasons | A memory names what it rests on. When that changes, it goes quiet | [When a fact changes](./changes.mdx) |
+| Errors it has seen | The same error on another day is known, with what ended it last time | [What your agent gets](./sees.mdx) |
+| History | No memory can be deleted. Only the characters of a leaked secret are blanked | [What leaves your computer](./privacy.mdx) |
+| Lessons that travel | A lesson reaches other projects when its advice worked there. Rules and decisions stay home | [Lessons that travel](./library.mdx) |
 | Spaces | You, a project, a team, a chat, everyone. Each memory is in one | [Who can read what](./who.mdx) |
 | Work | Your goal and next step follow you | [Continue anywhere](./work.mdx) |
-| Your server | One pasted line starts it and updates it. Backups run every night | [A server for your team](./server.mdx) |
+| Your server | One pasted line starts it and updates it. Backups run every night. No AI key, and no AI model that writes | [A server for your team](./server.mdx) |
 
 ## Where to go next
 

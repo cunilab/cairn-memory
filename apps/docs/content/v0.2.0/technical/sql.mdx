@@ -7,19 +7,26 @@ description: "The draft that row 6 of the build plan starts from. It isn't a mig
 
 # Tables and access rules as SQL
 
-**No Cairn server uses this yet.** Row 6 of the [build plan](../plan.mdx) turns it into migrations. The words behind it are in the [data model](data-model.mdx) and [spaces and access](spaces.mdx).
+The draft for row 6 of the [build plan](../plan.mdx). It ran on throwaway databases, on top of all 45 migrations of 0.1.24. **It isn't a migration yet, and no Cairn server has used it.**
 
-| Tested on December 27, 2026 | Result |
+| Tested on December 28, 2026 | Result |
 | --- | --- |
-| Checks of who can read, save, change, link, remove and erase | 111 of 111 pass |
-| How | On a throwaway database, after all 45 migrations of 0.1.24. The checks read without any filter in the query, so only the database protects |
-| Database | PostgreSQL 16 with pgvector 0.6. **Cairn uses 17 with 0.8.** Row 6 runs the checks again there |
+| Who can read, save, change, link, remove and blank | **135 of 135 pass** |
+| History, the copy from 0.1, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, errors and commands | **99 of 99 pass** |
+| A filter left out on purpose | Every access check reads without any filter in the query. So only the database protects |
+| Five holes made on purpose | All noticed: no rule on `items` (40 checks fail), words of others in the app (1), no lock on `items` and no mark for outside text (3), errors shown in a group (3), an ended error changed (1) |
+| Database | PostgreSQL 16 with pgvector 0.6. **Cairn uses 17 with 0.8.** For the test, the line in migration 3 that asks for 0.8 only gave a notice. Row 6 runs the checks again on 17 in GitHub's checks |
+| Data | Made up, with the worst cases that 0.1 allows. |
 
-| The database doesn't guard | Who does |
+| Not guarded by the database, only by the server | Why |
 | --- | --- |
-| Who may change a person's words | The server: [who may change a state](memory-model.mdx#who-may-change-a-state) |
-| That the server names the right person and audience | The server. The database trusts what it says |
-| Accounts, computers, projects, skills | The server's own checks, as in 0.1. They hold no memories |
+| Who may change a person's words | It depends on `said` and on checks. See [Who may change a state](memory-model.mdx#who-may-change-a-state). The database only stops outside text, and rules carried on without a broken check |
+| That the server names the right person and audience | The database trusts what the server says about them |
+| That a general lesson names nothing private | It needs the names of your projects and people. The database only keeps proof, files and long text out |
+| Accounts, computers, projects, skills | They hold no memories. The server's own checks stay as in 0.1 |
+| Who may read the page Fixes | It holds no text of a memory |
+
+The [copy from 0.1](data-model.mdx#move) was tested as SQL too. It doesn't fill `works` from the newest handoffs yet: that is part of row 17.
 
 ## Tables
 
@@ -34,7 +41,11 @@ CREATE TABLE teams (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE projects ADD COLUMN team_id   text REFERENCES teams;
+ALTER TABLE projects ADD COLUMN closed    boolean NOT NULL DEFAULT false;  -- client work: nothing leaves it
 ALTER TABLE accounts ADD COLUMN closed_at timestamptz;
+-- Any harness may connect, not only six names. Goes into migrations/destructive-allowlist.txt, as in 0017 and 0020
+ALTER TABLE devices DROP CONSTRAINT devices_agent_check,
+  ADD CONSTRAINT devices_agent_check CHECK (agent ~ '^[a-z0-9][a-z0-9-]{0,39}$');
 
 CREATE TABLE project_removed (             -- the project file doesn't let these people back in
   project_id text NOT NULL REFERENCES projects,
@@ -51,29 +62,35 @@ CREATE TABLE spaces (
   person_id       text UNIQUE REFERENCES accounts,
   project_id      text UNIQUE REFERENCES projects,
   team_id         text UNIQUE REFERENCES teams,
-  chat_hash       text,
-  chat_account    text REFERENCES accounts,    -- the account the chat program signs in with
-  linked_project  text REFERENCES projects,
-  people_known_at timestamptz,                 -- when the last complete list of people came
+  chat_hash       text,                        -- a chat, a mail thread or another place outside a project
+  chat_account    text REFERENCES accounts,    -- the account whose agent works there
+  place_kind      text CHECK (place_kind IN ('chat','mail','other')),
+  linked_project  text REFERENCES projects,    -- what this place is about
   created_at      timestamptz NOT NULL DEFAULT now(),
   UNIQUE (chat_account, chat_hash),
   CHECK ((kind = 'me')      = (person_id  IS NOT NULL)),
   CHECK ((kind = 'project') = (project_id IS NOT NULL)),
   CHECK ((kind = 'team')    = (team_id    IS NOT NULL)),
   CHECK ((kind = 'chat')    = (chat_hash  IS NOT NULL AND chat_account IS NOT NULL)),
-  CHECK (kind = 'chat' OR (linked_project IS NULL AND people_known_at IS NULL))
+  CHECK ((kind = 'chat')    = (place_kind IS NOT NULL)),
+  CHECK (kind = 'chat' OR linked_project IS NULL)
 );
 CREATE UNIQUE INDEX spaces_one_library ON spaces ((true)) WHERE kind = 'library';
 
-CREATE TABLE chat_users (                      -- a chat user leads to at most one account
-  user_hash text PRIMARY KEY,
-  person_id text NOT NULL REFERENCES accounts,
-  linked_at timestamptz NOT NULL DEFAULT now()
+-- WHAT A MEMORY IS ABOUT
+CREATE TABLE subjects (                        -- the shelf follows from the subject, so no agent picks a category
+  subject text PRIMARY KEY CHECK (subject ~ '^[a-z0-9@][a-z0-9@+._/-]{0,79}$'),
+  shelf   text NOT NULL CHECK (shelf IN ('language','package','tool','service','platform','practice',
+                                         'project','person','organisation','thing')),
+  public  boolean GENERATED ALWAYS AS       -- the last four are private and never leave their space
+            (shelf IN ('language','package','tool','service','platform','practice')) STORED
 );
-CREATE TABLE chat_people (                     -- the last list of participants
-  space_id  text NOT NULL REFERENCES spaces,
-  user_hash text NOT NULL,
-  PRIMARY KEY (space_id, user_hash)
+CREATE TABLE project_stack (                   -- what a project uses, read by cairn from its lock files
+  project_id text NOT NULL REFERENCES projects,
+  subject    text NOT NULL REFERENCES subjects,
+  version    text,
+  seen_at    timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, subject)
 );
 
 -- WHAT IS KNOWN
@@ -91,6 +108,13 @@ CREATE TABLE items (
   proof        text[] NOT NULL DEFAULT '{}' CHECK (cardinality(proof) <= 5),
   said         text CHECK (char_length(said) <= 300),
   said_by      text REFERENCES accounts,
+  rule_from    text REFERENCES items,           -- a rule that an agent carried on, because the file changed
+  heard_from   text NOT NULL DEFAULT 'work' CHECK (heard_from IN ('person','work','outside')),
+  other_speaker text,                           -- hash of who spoke, when it wasn't the owner of the account
+  about        text REFERENCES subjects,
+  about_version text,                           -- the version it was true for
+  general      boolean NOT NULL DEFAULT false,  -- also true in a project that never heard of this one
+  born_in      text REFERENCES projects,        -- shown only to members of that project
   state        text NOT NULL CHECK (state IN ('current','waiting','disputed','replaced','retired')),
   state_reason text CHECK (state_reason IN
                  ('unsure','automated','needs_person','check','wrong','forgotten','until')),
@@ -105,24 +129,29 @@ CREATE TABLE items (
   agent         text,
   session_id    text,
   answer_hash   text NOT NULL,
-  erased_at     timestamptz,
   created_at    timestamptz NOT NULL DEFAULT now(),
   words tsvector GENERATED ALWAYS AS (
     setweight(to_tsvector('english',    answer || ' ' || topic), 'A') ||
     setweight(to_tsvector('indonesian', answer || ' ' || topic), 'A') ||
     setweight(to_tsvector('simple',     answer || ' ' || topic), 'A') ||
     setweight(to_tsvector('simple',     left(more, 4000)),       'C')) STORED,
-  CHECK (erased_at IS NOT NULL OR char_length(answer) BETWEEN 1 AND 240),
-  CHECK (char_length(more) <= CASE WHEN old_id IS NULL THEN 8000 ELSE 16000 END),
-  CHECK (NOT rule OR said_by IS NOT NULL),      -- only a person makes a rule
+  CHECK (char_length(answer) BETWEEN 1 AND 240),
+  CHECK (char_length(more) <= CASE WHEN old_id IS NULL THEN 8000 ELSE 24000 END),
+  CONSTRAINT rule_needs_a_person   CHECK (NOT rule OR said_by IS NOT NULL OR rule_from IS NOT NULL),
+  CONSTRAINT general_is_a_lesson   CHECK (NOT general OR (NOT rule AND about IS NOT NULL)),
+  CONSTRAINT general_is_bare       CHECK (NOT general OR (more = '' AND proof = '{}' AND said IS NULL)),  -- its proof is in item_source
+  CONSTRAINT outside_has_no_power  CHECK (heard_from <> 'outside' OR NOT (rule OR stop OR general)),
+  CONSTRAINT others_are_outside    CHECK (other_speaker IS NULL OR heard_from = 'outside'),
   CHECK (NOT stop OR (rule AND cardinality(instead_of) > 0)),
   CHECK (state <> 'replaced' OR replaced_by IS NOT NULL OR old_id IS NOT NULL),
   CHECK ((replaces_code IS NULL) = (on_branch IS NULL))
 );
 CREATE UNIQUE INDEX items_same_words ON items (space_id, coalesce(only_project, ''), answer_hash)
-  WHERE state IN ('current','waiting');
+  WHERE state IN ('current','waiting') AND old_id IS NULL;   -- two people may have saved the same words in 0.1
 CREATE INDEX items_space  ON items (space_id, state, counts_from DESC);
-CREATE INDEX items_words  ON items USING gin (words);
+CREATE INDEX items_words      ON items USING gin (words) WHERE state IN ('current','waiting','disputed');
+CREATE INDEX items_words_then ON items USING gin (words) WHERE state IN ('replaced','retired');  -- history, for as_of
+CREATE INDEX items_about      ON items (about) WHERE general AND state = 'current';
 CREATE INDEX items_newer  ON items (replaced_by) WHERE replaced_by IS NOT NULL;
 
 CREATE TABLE item_checks (
@@ -145,6 +174,65 @@ CREATE TABLE item_names (                      -- files, commands, errors, symbo
   PRIMARY KEY (code, kind, name)
 );
 CREATE INDEX item_names_name ON item_names (kind, name);
+
+CREATE TABLE item_asks (                       -- what somebody types when they need it. Searched, never shown
+  code text NOT NULL REFERENCES items,
+  kind text NOT NULL CHECK (kind IN ('saved','learned','copied')),
+  n    smallint NOT NULL DEFAULT 0,             -- set by a trigger
+  ask  text NOT NULL CHECK (char_length(ask) BETWEEN 3 AND 120),
+  at   timestamptz NOT NULL DEFAULT now(),
+  words tsvector GENERATED ALWAYS AS
+    (to_tsvector('english', ask) || to_tsvector('indonesian', ask) || to_tsvector('simple', ask)) STORED,
+  PRIMARY KEY (code, kind, n)
+);
+CREATE INDEX item_asks_words ON item_asks USING gin (words);
+
+CREATE TABLE item_rests (                      -- 'because': its reason. 'except': what it is the exception to
+  code      text NOT NULL REFERENCES items,
+  on_code   text NOT NULL REFERENCES items,
+  kind      text NOT NULL DEFAULT 'because' CHECK (kind IN ('because','except')),
+  looked_at timestamptz NOT NULL DEFAULT now(), -- moves when an agent says it is still right
+  PRIMARY KEY (code, on_code),
+  CHECK (code <> on_code)
+);
+CREATE INDEX item_rests_on ON item_rests (on_code);
+
+CREATE TABLE item_source (                     -- the failed command and the one that worked, taken by Cairn
+  code    text NOT NULL REFERENCES items,
+  kind    text NOT NULL CHECK (kind IN ('failed','worked','proof')),
+  content text NOT NULL CHECK (char_length(content) <= 2048),
+  at      timestamptz NOT NULL,
+  PRIMARY KEY (code, kind)
+);
+
+CREATE TABLE item_held (                       -- where its advice was used, and if that worked
+  code       text NOT NULL REFERENCES items,
+  project_id text NOT NULL REFERENCES projects,
+  worked     boolean NOT NULL,
+  person_id  text NOT NULL REFERENCES accounts,
+  version    text,
+  at         timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (code, project_id)
+);
+
+CREATE TABLE item_alarms (                     -- a warning came, the command ran anyway and worked
+  code       text NOT NULL REFERENCES items,
+  command    text NOT NULL,
+  session_id text NOT NULL,
+  at         timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (code, command, session_id)
+);
+
+CREATE TABLE item_origin (                     -- the complete record of 0.1, so nothing is lost
+  code    text PRIMARY KEY REFERENCES items,
+  old_id  text NOT NULL UNIQUE,
+  record  jsonb NOT NULL,                       -- every column of the 0.1 memory
+  links   jsonb NOT NULL,
+  aliases jsonb NOT NULL,
+  names   jsonb NOT NULL,
+  votes   jsonb NOT NULL,
+  usage   jsonb NOT NULL
+);
 
 CREATE TABLE item_vectors (
   code        text NOT NULL REFERENCES items,
@@ -198,6 +286,12 @@ CREATE TABLE works (
   CHECK (NOT shared OR project_id IS NOT NULL)
 );
 CREATE INDEX works_open ON works (person_id, updated_at DESC) WHERE state <> 'done';
+CREATE TABLE work_log (                        -- how it stood before each change
+  log_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  code   text NOT NULL REFERENCES works,
+  was    jsonb NOT NULL,
+  at     timestamptz NOT NULL DEFAULT now()
+);
 
 -- WHAT WAS SHOWN, AND WHAT CAIRN DID
 CREATE TABLE deliveries (                      -- kept 7 days
@@ -226,6 +320,49 @@ CREATE TABLE person_days (
   said_wrong    integer NOT NULL DEFAULT 0,
   PRIMARY KEY (person_id, day)
 );
+CREATE TABLE help_days (                       -- does Cairn help? After a failed command: shown against held back
+  day      date PRIMARY KEY,
+  shown    integer NOT NULL DEFAULT 0,
+  shown_ok integer NOT NULL DEFAULT 0,          -- the next try worked
+  held     integer NOT NULL DEFAULT 0,
+  held_ok  integer NOT NULL DEFAULT 0,
+  shown_steps integer NOT NULL DEFAULT 0,       -- commands until it worked, at most 10 counted
+  held_steps  integer NOT NULL DEFAULT 0
+);
+-- WHAT CAIRN LEARNS FROM COMMANDS. Nobody saves it, and no model reads it
+CREATE TABLE errors (                          -- one error of one project, by a name that is the same on another day
+  project_id text NOT NULL REFERENCES projects,
+  error      text NOT NULL CHECK (error ~ '^[0-9a-f]{16}$'),
+  command    text NOT NULL CHECK (char_length(command) BETWEEN 1 AND 200),
+  line       text NOT NULL CHECK (char_length(line) <= 200),      -- the one line that says what went wrong
+  first_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, error)
+);
+CREATE TABLE error_ends (                      -- one row for each session that met it
+  project_id text NOT NULL,
+  error      text NOT NULL,
+  session_id text NOT NULL,
+  person_id  text NOT NULL REFERENCES accounts,
+  how        text NOT NULL DEFAULT 'open' CHECK (how IN ('open','again','changed')),  -- again: it worked without any change
+  steps      smallint NOT NULL DEFAULT 0 CHECK (steps >= 0),      -- commands until it worked
+  commands   text[] NOT NULL DEFAULT '{}' CHECK (cardinality(commands) <= 20),
+  files      text[] NOT NULL DEFAULT '{}' CHECK (cardinality(files) <= 20),
+  at         timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, error, session_id),
+  FOREIGN KEY (project_id, error) REFERENCES errors,
+  CONSTRAINT again_is_bare CHECK ((how = 'changed') = (cardinality(commands) + cardinality(files) > 0))
+);
+CREATE TABLE project_runs (                    -- commands that worked here, for one line at the start
+  project_id   text NOT NULL REFERENCES projects,
+  job          text NOT NULL CHECK (job IN ('test','build','lint','format','types','start','migrate')),
+  command      text NOT NULL CHECK (char_length(command) BETWEEN 1 AND 200),
+  sessions     integer NOT NULL DEFAULT 1,
+  last_session text NOT NULL,
+  bytes        integer NOT NULL,               -- length of its output, the last time
+  last_at      timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, job, command)
+);
+
 CREATE TABLE repairs (                         -- the page Fixes. Holds no text of a memory
   repair_id text PRIMARY KEY,
   fault     text NOT NULL,
@@ -236,15 +373,13 @@ CREATE TABLE repairs (                         -- the page Fixes. Holds no text 
 );
 CREATE TABLE start_links (                     -- one use, then worthless
   token_hash text PRIMARY KEY,
-  kind       text NOT NULL CHECK (kind IN ('first_account','new_password','chat_user')),
-  person_id  text REFERENCES accounts,         -- only for chat_user
+  kind       text NOT NULL CHECK (kind IN ('first_account','new_password')),
   expires_at timestamptz NOT NULL,
-  used_at    timestamptz,
-  CHECK ((kind = 'chat_user') = (person_id IS NOT NULL))
+  used_at    timestamptz
 );
 ```
 
-## Logins and access rules
+## Access rules, history and the small functions
 
 ```sql
 -- 1. LOGINS. cairn up sets the passwords. The owner login only migrates and backs up.
@@ -255,8 +390,8 @@ GRANT USAGE ON SCHEMA cairn TO cairn_app, cairn_jobs;
 -- 2. WHO ASKS, AND WHO SEES THE ANSWER. The server sets these in every transaction:
 --    cairn.account   the account of the device key or browser session
 --    cairn.audience  'alone' when one person sees the answer, 'group' when others see it too
---    cairn.person    who speaks. Empty for a chat user who isn't linked to an account
---    cairn.chat      the space of the chat. Empty outside a chat
+--    cairn.person    who speaks: the account itself, or empty when somebody else speaks
+--    cairn.chat      the space of the chat or mail thread. Empty outside one
 --    cairn.session   the session
 -- Without the first two, nothing can be read.
 CREATE FUNCTION ctx(name text) RETURNS text
@@ -271,18 +406,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
      AND NOT EXISTS (SELECT 1 FROM cairn.project_removed r
                       WHERE r.project_id = project AND r.person_id = person) $$;
 
--- True only when the complete list of people is fresh and each of them is in the project
-CREATE FUNCTION everyone_in_project(chat text) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
-  SELECT coalesce((
-    SELECT s.people_known_at > now() - interval '5 minutes'
-       AND EXISTS (SELECT 1 FROM cairn.chat_people p WHERE p.space_id = chat)
-       AND NOT EXISTS (
-         SELECT 1 FROM cairn.chat_people p LEFT JOIN cairn.chat_users u USING (user_hash)
-          WHERE p.space_id = chat
-            AND NOT coalesce(cairn.in_project(u.person_id, s.linked_project), false))
-      FROM cairn.spaces s WHERE s.space_id = chat AND s.linked_project IS NOT NULL), false) $$;
-
 CREATE FUNCTION readable_spaces() RETURNS SETOF text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
   WITH q AS (SELECT cairn.ctx('account') AS account, cairn.ctx('person') AS person,
@@ -290,19 +413,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
   SELECT s.space_id FROM q JOIN cairn.spaces s
       ON q.account IS NOT NULL AND q.audience IN ('alone','group')
    WHERE (s.kind = 'chat' AND s.space_id = q.chat AND s.chat_account = q.account)
-      OR (q.audience = 'alone' AND q.person IS NOT NULL
+      OR (q.audience = 'alone' AND q.person = q.account     -- a group, or somebody else: this place only
           AND EXISTS (SELECT 1 FROM cairn.accounts a
                        WHERE a.person_id = q.person AND a.status = 'active' AND a.closed_at IS NULL)
           AND (s.kind = 'library' OR s.person_id = q.person
             OR (s.kind = 'project' AND cairn.in_project(q.person, s.project_id))
             OR (s.kind = 'team' AND EXISTS (SELECT 1 FROM cairn.projects p
-                 WHERE p.team_id = s.team_id AND cairn.in_project(q.person, p.project_id)))))
-      OR (q.audience = 'group' AND s.kind = 'project'
-          AND s.project_id = (SELECT c.linked_project FROM cairn.spaces c
-                               WHERE c.space_id = q.chat AND c.chat_account = q.account)
-          AND cairn.everyone_in_project(q.chat)) $$;
+                 WHERE p.team_id = s.team_id AND cairn.in_project(q.person, p.project_id))))) $$;
 
--- In the app you also see, and may erase, what you yourself saved in a chat
+-- In the app you also see what you yourself said in a chat, and nothing that others said there
 CREATE FUNCTION my_chat_words(space text, writer text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
   SELECT cairn.ctx('app') = 'yes' AND cairn.ctx('audience') = 'alone' AND cairn.ctx('chat') IS NULL
@@ -319,29 +438,46 @@ CREATE POLICY readable ON spaces FOR SELECT TO cairn_app
 CREATE POLICY readable ON items FOR SELECT TO cairn_app
   USING (space_id = ANY (ARRAY(SELECT cairn.readable_spaces())));
 CREATE POLICY my_words ON items FOR SELECT TO cairn_app
-  USING (cairn.my_chat_words(space_id, saved_by));
+  USING (other_speaker IS NULL AND cairn.my_chat_words(space_id, saved_by));
 CREATE POLICY add ON items FOR INSERT TO cairn_app
   WITH CHECK (space_id = ANY (ARRAY(SELECT cairn.readable_spaces()))
-              AND saved_by = coalesce(cairn.ctx('person'), cairn.ctx('account'))
-              AND (said_by IS NULL OR said_by = cairn.ctx('person')));  -- nobody signs for another
+              AND saved_by = cairn.ctx('account')
+              AND (said_by IS NULL OR said_by = cairn.ctx('person'))        -- nobody signs for another
+              AND (cairn.ctx('person') IS NOT NULL OR other_speaker IS NOT NULL));
 CREATE POLICY change ON items FOR UPDATE TO cairn_app
   USING (space_id = ANY (ARRAY(SELECT cairn.readable_spaces())) AND (
          NOT EXISTS (SELECT 1 FROM cairn.spaces s WHERE s.space_id = items.space_id AND s.kind = 'library')
          OR saved_by = cairn.ctx('person')
          OR EXISTS (SELECT 1 FROM cairn.accounts a WHERE a.person_id = cairn.ctx('person') AND a.is_admin)));
 
+-- Where a memory was born, its files and its old record are only for the members of that project
+CREATE FUNCTION near(which text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
+  SELECT EXISTS (SELECT 1 FROM cairn.items i
+    WHERE i.code = which AND i.space_id IN (SELECT cairn.readable_spaces())
+      AND (i.born_in IS NULL OR i.saved_by = cairn.ctx('person')
+           OR cairn.in_project(cairn.ctx('person'), i.born_in))) $$;
+
 -- What hangs on a memory follows that memory
 DO $$ DECLARE t text; BEGIN
-  FOREACH t IN ARRAY ARRAY['item_checks','item_names','item_vectors','item_log'] LOOP
+  FOREACH t IN ARRAY ARRAY['item_checks','item_names','item_vectors','item_log','item_asks','item_rests',
+                           'item_source','item_held','item_alarms','item_origin'] LOOP
     EXECUTE format('ALTER TABLE cairn.%I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('CREATE POLICY readable ON cairn.%1$I FOR SELECT TO cairn_app
-      USING (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = %1$I.code))', t);
+      USING (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = %1$I.code) %2$s)', t,
+      CASE t WHEN 'item_names'  THEN 'AND (kind <> ''file'' OR cairn.near(code))'
+             WHEN 'item_rests'  THEN 'AND EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = on_code)'
+             WHEN 'item_checks' THEN 'AND cairn.near(code)' WHEN 'item_source' THEN 'AND cairn.near(code)'
+             WHEN 'item_origin' THEN 'AND cairn.near(code)' ELSE '' END);
   END LOOP;
-  FOREACH t IN ARRAY ARRAY['item_checks','item_names'] LOOP
+  FOREACH t IN ARRAY ARRAY['item_checks','item_names','item_asks','item_rests','item_alarms'] LOOP
     EXECUTE format('CREATE POLICY add ON cairn.%1$I FOR INSERT TO cairn_app
-      WITH CHECK (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = %1$I.code))', t);
+      WITH CHECK (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = %1$I.code) %2$s)', t,
+      CASE t WHEN 'item_rests' THEN 'AND EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = on_code)' ELSE '' END);
   END LOOP;
 END $$;
+CREATE POLICY look ON item_rests FOR UPDATE TO cairn_app
+  USING (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = item_rests.code));
 CREATE POLICY result ON item_checks FOR UPDATE TO cairn_app
   USING (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = item_checks.code));
 
@@ -360,6 +496,9 @@ CREATE POLICY add ON works FOR INSERT TO cairn_app WITH CHECK (
   person_id = cairn.ctx('person')
   AND (project_id IS NULL OR cairn.in_project(person_id, project_id)));
 CREATE POLICY change ON works FOR UPDATE TO cairn_app USING (person_id = cairn.ctx('person'));
+ALTER TABLE work_log ENABLE ROW LEVEL SECURITY;
+CREATE POLICY readable ON work_log FOR SELECT TO cairn_app
+  USING (EXISTS (SELECT 1 FROM cairn.works w WHERE w.code = work_log.code));
 
 DO $$ DECLARE t text; BEGIN                    -- deliveries, and the tables of 0.1 that hold words
   FOREACH t IN ARRAY ARRAY['deliveries','sessions','observations','hook_brief_stages','lookup_log'] LOOP
@@ -375,10 +514,20 @@ CREATE POLICY mine ON person_days FOR ALL TO cairn_app
   USING (person_id = cairn.ctx('person') AND cairn.ctx('audience') = 'alone');
 ALTER TABLE memories ENABLE ROW LEVEL SECURITY;   -- frozen: no rule for cairn_app, so no row
 
-GRANT SELECT ON spaces, items, item_checks, item_names, item_vectors, item_log, pairs, works,
-  deliveries, person_days, repairs, teams, project_removed TO cairn_app;
-GRANT INSERT ON items, item_checks, item_names, pairs, works, deliveries, person_days TO cairn_app;
-GRANT UPDATE (state, state_reason, replaced_by, replaces_code, on_branch, counts_to) ON items TO cairn_app;
+GRANT SELECT ON spaces, item_checks, item_names, item_vectors, item_asks, item_rests, item_source, item_alarms,
+  item_origin, item_log, subjects, project_stack, pairs, works, work_log,
+  deliveries, person_days, help_days, repairs, teams, project_removed TO cairn_app;
+GRANT SELECT (code, worked, version, at) ON item_held TO cairn_app;           -- the count, not the project
+DO $$ BEGIN                                                                   -- all of a memory but where it was born
+  EXECUTE (SELECT 'GRANT SELECT (' || string_agg(quote_ident(attname), ', ') || ') ON cairn.items TO cairn_app'
+             FROM pg_attribute WHERE attrelid = 'cairn.items'::regclass
+              AND attnum > 0 AND NOT attisdropped AND attname <> 'born_in'); END $$;
+GRANT INSERT ON items, item_checks, item_names, item_asks, item_rests, item_alarms, subjects, project_stack,
+  pairs, works, deliveries, person_days, help_days TO cairn_app;
+GRANT UPDATE (state, state_reason, replaced_by, replaces_code, on_branch, counts_to, heard_from) ON items TO cairn_app;
+GRANT UPDATE (looked_at) ON item_rests TO cairn_app;
+GRANT UPDATE (version, seen_at) ON project_stack TO cairn_app;
+GRANT UPDATE (shown, shown_ok, held, held_ok, shown_steps, held_steps) ON help_days TO cairn_app;
 GRANT UPDATE (held_commit, last_result, last_branch, last_at) ON item_checks TO cairn_app;
 GRANT UPDATE (state, choice, settled_by, settled_at) ON pairs TO cairn_app;
 GRANT UPDATE (goal, next, done, open, dead_end, state, shared, updated_at) ON works TO cairn_app;
@@ -402,6 +551,11 @@ BEGIN
     IF FOUND AND theirs <= mine THEN              -- a private one can't take a fact from the team
       RAISE EXCEPTION 'other_space'; END IF;
   END IF;
+  IF TG_OP = 'INSERT' AND NEW.rule_from IS NOT NULL AND NOT EXISTS (   -- a rule changes without a person only when
+       SELECT 1 FROM items o JOIN item_checks c USING (code)            -- the file that proved it has changed
+        WHERE o.code = NEW.rule_from AND o.rule AND NOT o.stop AND o.space_id = NEW.space_id
+          AND c.last_result = 'broken') THEN
+    RAISE EXCEPTION 'needs_person'; END IF;
   IF TG_OP = 'INSERT' OR NEW.state IS DISTINCT FROM OLD.state THEN
     INSERT INTO item_log (code, from_state, to_state, reason, person_id, device_id)
     VALUES (NEW.code, CASE WHEN TG_OP = 'UPDATE' THEN OLD.state END, NEW.state, NEW.state_reason,
@@ -411,49 +565,13 @@ BEGIN
 END $$;
 CREATE TRIGGER guard AFTER INSERT OR UPDATE ON items FOR EACH ROW EXECUTE FUNCTION guard_item();
 
--- Erase one memory: only its writer, only alone, only in the app (cairn.app = 'yes').
-CREATE FUNCTION erase_item(which text) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
-DECLARE me text := ctx('person'); i items;
-BEGIN
-  SELECT * INTO i FROM items WHERE code = which FOR UPDATE;
-  IF NOT FOUND OR me IS NULL OR i.saved_by <> me OR ctx('audience') <> 'alone'
-     OR ctx('app') IS DISTINCT FROM 'yes' THEN RETURN false; END IF;   -- as for "no such memory"
-  DELETE FROM observations o WHERE i.said IS NOT NULL AND o.person_id = i.saved_by
-     AND o.session_id = i.session_id AND position(lower(i.said) IN lower(o.content)) > 0;
-  DELETE FROM item_checks  WHERE code = which;
-  DELETE FROM item_names   WHERE code = which;
-  DELETE FROM item_vectors WHERE code = which;
-  DELETE FROM memory_aliases WHERE memory_id = i.old_id;
-  DELETE FROM entities       WHERE memory_id = i.old_id;
-  UPDATE memories SET title = '[erased]', summary = '[erased]', reason = '', detail = '', fields = '{}',
-         evidence = '{}', applies_when = NULL, identity_hash = memory_id, embedding = NULL,
-         status = 'forgotten' WHERE memory_id = i.old_id;
-  UPDATE items SET erased_at = now(), answer = '', topic = '', more = '', instead_of = '{}', stop = false,
-         proof = '{}', said = NULL, answer_hash = code, state = 'retired', state_reason = 'forgotten',
-         counts_to = coalesce(counts_to, now()) WHERE code = which;
-  RETURN true;
-END $$;
-
--- The people of a chat, sent with each message. An incomplete list closes the project
-CREATE FUNCTION set_chat_people(hashes text[], complete boolean) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM spaces WHERE space_id = ctx('chat') AND chat_account = ctx('account'))
-  THEN RAISE EXCEPTION 'not_found'; END IF;
-  DELETE FROM chat_people WHERE space_id = ctx('chat');
-  INSERT INTO chat_people SELECT DISTINCT ctx('chat'), h FROM unnest(hashes) h;
-  UPDATE spaces SET people_known_at = CASE WHEN complete THEN now() END WHERE space_id = ctx('chat');
-END $$;
-
--- Link this chat to a project, or unlink it with NULL: a project owner, speaking in the chat
+-- Say what this chat or mail thread is about, or nothing with NULL: only you, alone, and only a project of yours
 CREATE FUNCTION link_chat(project text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
 BEGIN
   UPDATE spaces c SET linked_project = project
-   WHERE c.space_id = ctx('chat') AND c.chat_account = ctx('account')
-     AND EXISTS (SELECT 1 FROM projects p WHERE p.project_id = coalesce(project, c.linked_project)
-                  AND p.owner_id = ctx('person') AND in_project(p.owner_id, p.project_id));
+   WHERE c.space_id = ctx('chat') AND c.chat_account = ctx('account') AND ctx('person') = ctx('account')
+     AND ctx('audience') = 'alone' AND (project IS NULL OR in_project(ctx('person'), project));
   RETURN FOUND;
 END $$;
 
@@ -475,20 +593,296 @@ BEGIN
   RETURN true;
 END $$;
 
-REVOKE EXECUTE ON FUNCTION ctx(text), my_chat_words(text, text), in_project(text, text), everyone_in_project(text),
-  readable_spaces(), guard_item(), erase_item(text), set_chat_people(text[], boolean), link_chat(text),
-  set_removed(text, text, boolean) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION ctx(text), my_chat_words(text, text), in_project(text, text), readable_spaces(),
-  erase_item(text), set_chat_people(text[], boolean), link_chat(text),
-  set_removed(text, text, boolean) TO cairn_app;
+-- 5. HISTORY. Nothing that was known is ever deleted or rewritten, by any login, the owner's included
+CREATE FUNCTION keep_history() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP IN ('DELETE','TRUNCATE') THEN
+    RAISE EXCEPTION 'history: rows of % are never removed', TG_TABLE_NAME; END IF;
+  IF (NEW.code, NEW.old_id, NEW.said_by, NEW.saved_by, NEW.born_in, NEW.created_at) IS DISTINCT FROM
+     (OLD.code, OLD.old_id, OLD.said_by, OLD.saved_by, OLD.born_in, OLD.created_at)
+  OR (NEW.answer, NEW.topic, NEW.more, NEW.proof, NEW.said, NEW.instead_of) IS DISTINCT FROM
+     (OLD.answer, OLD.topic, OLD.more, OLD.proof, OLD.said, OLD.instead_of)
+     AND current_setting('cairn.blank', true) IS DISTINCT FROM OLD.code THEN
+    RAISE EXCEPTION 'history: the words of % never change', OLD.code; END IF;
+  RETURN NEW;
+END $$;
+DO $$ DECLARE t text; BEGIN
+  FOREACH t IN ARRAY ARRAY['items','item_log','item_checks','item_names','item_asks','item_rests','item_source','item_held',
+                           'item_alarms','item_origin','pairs','works','work_log'] LOOP
+    EXECUTE format('CREATE TRIGGER keep_rows BEFORE DELETE ON cairn.%I FOR EACH ROW EXECUTE FUNCTION cairn.keep_history()', t);
+    EXECUTE format('CREATE TRIGGER keep_all BEFORE TRUNCATE ON cairn.%I FOR EACH STATEMENT EXECUTE FUNCTION cairn.keep_history()', t);
+  END LOOP; END $$;
+CREATE TRIGGER keep_words BEFORE UPDATE ON items FOR EACH ROW EXECUTE FUNCTION keep_history();
 
--- 5. BACKGROUND WORK sees rows of every person, but not who said what
+CREATE FUNCTION log_work() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+BEGIN INSERT INTO work_log (code, was) VALUES (OLD.code, to_jsonb(OLD)); RETURN NEW; END $$;
+CREATE TRIGGER log_work BEFORE UPDATE ON works FOR EACH ROW
+  WHEN (OLD.* IS DISTINCT FROM NEW.* AND coalesce(current_setting('cairn.blank', true), '') = '') EXECUTE FUNCTION log_work();
+
+-- The one exception: the characters of a secret become [REDACTED]. The row, its dates and its history stay
+CREATE FUNCTION blank_words(which text, secret text) RETURNS boolean      -- for the job that knows the shapes of secrets
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, public, pg_catalog AS $$
+DECLARE r CONSTANT text := '[REDACTED]'; j text := to_jsonb(secret)::text; old text; writer text;
+BEGIN
+  IF length(secret) < 4 THEN RETURN false; END IF;
+  j := substr(j, 2, length(j) - 2);                                       -- as it stands inside JSON
+  PERFORM set_config('cairn.blank', which, true);
+  UPDATE items SET answer = replace(answer, secret, r), topic = left(replace(topic, secret, r), 40),
+    more = replace(more, secret, r), said = replace(said, secret, r),
+    proof = ARRAY(SELECT replace(p, secret, r) FROM unnest(proof) p),
+    instead_of = ARRAY(SELECT replace(p, secret, r) FROM unnest(instead_of) p)
+    WHERE code = which RETURNING old_id, saved_by INTO old, writer;
+  UPDATE item_asks   SET ask = left(replace(ask, secret, r), 120) WHERE code = which;
+  UPDATE item_names  SET name = replace(name, secret, r) WHERE code = which AND position(secret IN name) > 0;
+  UPDATE item_checks SET has = left(replace(has, secret, r), 200) WHERE code = which;
+  UPDATE item_source SET content = left(replace(content, secret, r), 2048) WHERE code = which;
+  UPDATE item_origin SET record = replace(record::text, j, r)::jsonb, aliases = replace(aliases::text, j, r)::jsonb,
+    names = replace(names::text, j, r)::jsonb WHERE code = which;
+  UPDATE memories SET title = replace(title, secret, r), summary = replace(summary, secret, r),
+    reason = replace(reason, secret, r), detail = replace(detail, secret, r), fields = replace(fields::text, j, r)::jsonb,
+    evidence = ARRAY(SELECT replace(e, secret, r) FROM unnest(evidence) e), embedding = NULL WHERE memory_id = old;
+  UPDATE works SET goal = left(replace(goal, secret, r), 240), next = left(replace(next, secret, r), 240),
+    done = ARRAY(SELECT replace(x, secret, r) FROM unnest(done) x), open = ARRAY(SELECT replace(x, secret, r) FROM unnest(open) x),
+    dead_end = ARRAY(SELECT replace(x, secret, r) FROM unnest(dead_end) x) WHERE code = which;
+  UPDATE work_log SET was = replace(was::text, j, r)::jsonb WHERE code = which;
+  UPDATE observations SET content = replace(content, secret, r) WHERE person_id = writer AND position(secret IN content) > 0;
+  DELETE FROM item_vectors WHERE code = which;                            -- made from the text, a job makes it again
+  PERFORM set_config('cairn.blank', '', true);
+  INSERT INTO item_log (code, from_state, to_state, reason, person_id)
+    SELECT code, state, state, 'secret blanked', ctx('person') FROM items WHERE code = which;
+  RETURN true;
+END $$;
+CREATE FUNCTION blank_secret(which text, secret text) RETURNS boolean     -- for a person, in the app
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+BEGIN
+  IF ctx('app') IS DISTINCT FROM 'yes' OR ctx('audience') IS DISTINCT FROM 'alone' OR NOT EXISTS (
+     SELECT 1 FROM items i JOIN spaces s USING (space_id) LEFT JOIN projects p ON p.project_id = s.project_id
+      WHERE i.code = which AND (i.saved_by = ctx('person')
+         OR i.space_id IN (SELECT readable_spaces()) AND (p.owner_id = ctx('person')
+            OR EXISTS (SELECT 1 FROM accounts a WHERE a.person_id = ctx('person') AND a.is_admin AND s.kind <> 'me'))))
+  THEN RETURN false; END IF;
+  RETURN blank_words(which, secret);
+END $$;
+
+-- 6. SEARCH WORDS, REASONS, EXCEPTIONS, OUTSIDE TEXT
+CREATE FUNCTION few_asks() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+BEGIN
+  PERFORM 1 FROM items WHERE code = NEW.code FOR UPDATE;                  -- two agents at once can't pass the limit
+  SELECT count(*) + 1 INTO NEW.n FROM item_asks WHERE code = NEW.code AND kind = NEW.kind;
+  IF NEW.n > (CASE NEW.kind WHEN 'saved' THEN 3 ELSE 5 END) THEN RAISE EXCEPTION 'asks: % has enough', NEW.code; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER few_asks BEFORE INSERT ON item_asks FOR EACH ROW EXECUTE FUNCTION few_asks();
+
+-- Which changed reasons does a memory stand on, however far away? Nothing is written, so an undone change heals by itself
+CREATE FUNCTION shaken(which text) RETURNS TABLE (reason text, now_is text) LANGUAGE sql STABLE AS $$
+  WITH RECURSIVE up AS (
+    SELECT on_code, looked_at FROM cairn.item_rests WHERE code = which
+    UNION SELECT r.on_code, r.looked_at FROM up JOIN cairn.item_rests r ON r.code = up.on_code)
+  SELECT DISTINCT i.code, coalesce(i.replaced_by, i.state) FROM up JOIN cairn.items i ON i.code = up.on_code
+   WHERE i.state = 'disputed'
+      OR (i.state IN ('replaced','retired') AND coalesce(i.counts_to, 'infinity') > up.looked_at) $$;
+CREATE FUNCTION still_right(which text) RETURNS void LANGUAGE sql AS $$
+  UPDATE cairn.item_rests SET looked_at = clock_timestamp() WHERE code = which $$;
+
+-- A memory as an agent sees it: its exceptions always come along
+CREATE FUNCTION as_shown(which text) RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT i.code || ' ' || i.answer || coalesce((
+    SELECT string_agg(E'\n  except ' || e.code || ': ' || e.answer, '' ORDER BY e.code)
+      FROM cairn.item_rests r JOIN cairn.items e ON e.code = r.code
+     WHERE r.on_code = i.code AND r.kind = 'except' AND e.state = 'current'), '')
+    FROM cairn.items i WHERE i.code = which $$;
+
+-- A lesson that warned before a command which then worked, in two sessions, stops interrupting for it. Never a rule
+CREATE FUNCTION is_quiet(which text, cmd text) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT NOT i.rule AND (SELECT count(*) FROM cairn.item_alarms a WHERE a.code = which AND a.command = cmd) >= 2
+    FROM cairn.items i WHERE i.code = which $$;
+
+CREATE FUNCTION outside_stays_outside() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+BEGIN
+  IF TG_TABLE_NAME = 'items' THEN
+    IF NEW.heard_from IS DISTINCT FROM OLD.heard_from AND NEW.heard_from <> 'outside' AND NOT (
+         OLD.heard_from = 'outside' AND NEW.heard_from = 'work' AND OLD.other_speaker IS NULL
+         AND EXISTS (SELECT 1 FROM item_checks WHERE code = OLD.code AND last_result = 'holds')) THEN
+      RAISE EXCEPTION 'outside: % needs a check that holds', OLD.code; END IF;
+    IF NEW.state = 'replaced' AND OLD.state <> 'replaced' AND OLD.heard_from <> 'outside' AND OLD.said_by IS NOT NULL
+       AND EXISTS (SELECT 1 FROM items WHERE code = NEW.replaced_by AND heard_from = 'outside') THEN
+      RAISE EXCEPTION 'outside: can''t replace what a person said'; END IF;
+    RETURN NEW;
+  END IF;
+  -- a memory that stands on outside text is outside text too, however it is worded. A person's own words keep their weight
+  UPDATE items SET heard_from = 'outside' WHERE code = NEW.code AND heard_from = 'work'
+     AND EXISTS (SELECT 1 FROM items WHERE code = NEW.on_code AND heard_from = 'outside');
+  RETURN NEW;
+END $$;
+CREATE TRIGGER outside_items BEFORE UPDATE ON items FOR EACH ROW EXECUTE FUNCTION outside_stays_outside();
+CREATE TRIGGER outside_rests AFTER INSERT ON item_rests FOR EACH ROW EXECUTE FUNCTION outside_stays_outside();
+
+-- 7. THE LIBRARY
+-- Same main version: 17.2 and 17.7 fit, 0.8.1 and 0.9.0 don't. Unknown on either side fits, and is marked
+CREATE FUNCTION fits(a text, b text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT a IS NULL OR b IS NULL OR
+    CASE WHEN split_part(a,'.',1) = '0' THEN split_part(a,'.',2) = split_part(b,'.',2) AND split_part(b,'.',1) = '0'
+         ELSE split_part(a,'.',1) = split_part(b,'.',1) END $$;
+
+-- What may come into this project from elsewhere: the library, and other projects of the same person.
+-- Runs with the reader's own rights, so the rules above still apply to every row
+CREATE FUNCTION from_elsewhere(here text)
+RETURNS TABLE (code text, answer text, about text, held bigint, in_library boolean) LANGUAGE sql STABLE AS $$
+  SELECT i.code, i.answer, i.about,
+         (SELECT count(*) FROM cairn.item_held h WHERE h.code = i.code AND h.worked), s.kind = 'library'
+    FROM cairn.items i JOIN cairn.spaces s USING (space_id)
+    JOIN cairn.project_stack k ON k.subject = i.about AND k.project_id = here
+    JOIN cairn.subjects j ON j.subject = i.about AND j.public
+   WHERE i.state = 'current' AND i.general AND cairn.fits(i.about_version, k.version)
+     AND (s.kind = 'library' OR (s.kind = 'project' AND s.project_id <> here
+          AND NOT EXISTS (SELECT 1 FROM cairn.projects p WHERE p.project_id = s.project_id AND p.closed)))
+   ORDER BY 4 DESC, i.counts_from DESC $$;
+
+-- cairn reports a use only when it can see one: a command failed, this memory was shown, and the next try holds
+-- a command or option that it names. The agent's own word doesn't count, because agents overrate themselves.
+-- Two projects besides its own, and never a use that failed: then everybody gets it, same code, same words
+CREATE FUNCTION used(which text, here text, ok boolean) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+DECLARE i items; good int; bad int; shut boolean;
+BEGIN
+  SELECT * INTO i FROM items WHERE code = which AND space_id IN (SELECT readable_spaces()) FOR UPDATE;
+  IF NOT FOUND OR NOT in_project(ctx('person'), here) THEN RETURN 'not_found'; END IF;
+  INSERT INTO item_held (code, project_id, worked, person_id, version)
+    SELECT which, here, ok, ctx('person'), (SELECT version FROM project_stack WHERE project_id = here AND subject = i.about)
+    ON CONFLICT (code, project_id) DO UPDATE SET worked = item_held.worked AND excluded.worked;
+  SELECT count(*) FILTER (WHERE worked AND project_id IS DISTINCT FROM i.born_in), count(*) FILTER (WHERE NOT worked)
+    INTO good, bad FROM item_held WHERE code = which;
+  SELECT closed INTO shut FROM projects WHERE project_id = i.born_in;
+  IF i.general AND i.state = 'current' AND good >= 2 AND bad = 0 AND NOT coalesce(shut, false)
+     AND NOT EXISTS (SELECT 1 FROM spaces WHERE space_id = i.space_id AND kind = 'library') THEN
+    UPDATE items SET space_id = (SELECT space_id FROM spaces WHERE kind = 'library') WHERE code = which;
+    INSERT INTO item_log (code, from_state, to_state, reason, person_id)
+      VALUES (which, i.state, i.state, 'into the library', ctx('person'));
+    RETURN 'library';
+  END IF;
+  RETURN 'noted';
+END $$;
+
+-- On a save, Cairn takes the last failed command of the session and the first one after it that worked.
+-- The agent writes nothing for this, and the proof doesn't expire with the raw messages after 30 days
+CREATE FUNCTION attach_source(which text) RETURNS int
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+DECLARE i items; f record; n int;
+BEGIN
+  SELECT * INTO i FROM items WHERE code = which AND saved_by = ctx('person');
+  IF NOT FOUND THEN RETURN 0; END IF;
+  SELECT o.content, o.captured_at INTO f FROM observations o WHERE o.person_id = i.saved_by AND o.session_id = i.session_id
+     AND o.kind = 'command' AND NOT o.ok AND o.captured_at <= i.created_at ORDER BY o.captured_at DESC LIMIT 1;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  INSERT INTO item_source VALUES (which, 'failed', left(f.content, 1024), f.captured_at) ON CONFLICT DO NOTHING;
+  INSERT INTO item_source SELECT which, 'worked', left(o.content, 1024), o.captured_at FROM observations o
+    WHERE o.person_id = i.saved_by AND o.session_id = i.session_id AND o.kind = 'command' AND o.ok
+      AND o.captured_at > f.captured_at AND o.captured_at <= i.created_at ORDER BY o.captured_at LIMIT 1 ON CONFLICT DO NOTHING;
+  SELECT count(*) INTO n FROM item_source WHERE code = which; RETURN n;
+END $$;
+
+DO $$ DECLARE f text; BEGIN                     -- nobody may call anything that isn't named here
+  FOR f IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'cairn'::regnamespace
+            AND p.proname IN ('ctx','in_project','readable_spaces','my_chat_words','near','link_chat','set_removed','blank_words',
+             'blank_secret','shaken','still_right','as_shown','is_quiet','fits','from_elsewhere','used','attach_source') LOOP
+    EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f || ' FROM PUBLIC';
+    IF f NOT LIKE '%blank_words%' THEN EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f || ' TO cairn_app'; END IF;
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION blank_words(text, text) TO cairn_jobs;
+
+-- 8. WHAT CAIRN LEARNS FROM COMMANDS: errors, what ended them, and what works here. Only for members, never in a group
+DO $$ DECLARE t text; BEGIN
+  FOREACH t IN ARRAY ARRAY['errors','error_ends','project_runs'] LOOP
+    EXECUTE format('ALTER TABLE cairn.%I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('CREATE POLICY members ON cairn.%I FOR ALL TO cairn_app
+      USING (cairn.ctx(''audience'') = ''alone'' AND cairn.ctx(''person'') = cairn.ctx(''account'')
+             AND cairn.in_project(cairn.ctx(''person''), project_id))', t);
+    EXECUTE format('CREATE TRIGGER keep_rows BEFORE DELETE ON cairn.%I FOR EACH ROW EXECUTE FUNCTION cairn.keep_history()', t);
+    EXECUTE format('CREATE TRIGGER keep_all BEFORE TRUNCATE ON cairn.%I FOR EACH STATEMENT EXECUTE FUNCTION cairn.keep_history()', t);
+  END LOOP; END $$;
+CREATE POLICY own_session ON error_ends AS RESTRICTIVE FOR INSERT TO cairn_app WITH CHECK (person_id = cairn.ctx('person'));
+CREATE POLICY own_end ON error_ends AS RESTRICTIVE FOR UPDATE TO cairn_app USING (person_id = cairn.ctx('person'));
+GRANT SELECT, INSERT ON errors, error_ends, project_runs TO cairn_app;
+GRANT UPDATE (how, steps, commands, files, at) ON error_ends TO cairn_app;
+GRANT UPDATE (sessions, last_session, bytes, last_at) ON project_runs TO cairn_app;
+
+CREATE FUNCTION end_once() RETURNS trigger LANGUAGE plpgsql AS $$          -- how an error ended is history, too
+BEGIN
+  IF OLD.how <> 'open' AND current_setting('cairn.blank', true) IS DISTINCT FROM 'learned' THEN
+    RAISE EXCEPTION 'history: this error has ended in %', OLD.session_id; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER end_once BEFORE UPDATE ON error_ends FOR EACH ROW EXECUTE FUNCTION end_once();
+
+-- What ended this error in earlier sessions? A long list of changes explains nothing, so it only counts as a session
+CREATE FUNCTION seen_before(project text, which text, session text)
+RETURNS TABLE (what text, kind text, times bigint, sessions bigint, last_at timestamptz) LANGUAGE sql STABLE AS $$
+  WITH e AS (SELECT * FROM cairn.error_ends WHERE project_id = project AND error = which AND session_id <> session),
+  n AS (SELECT count(*) AS sessions, max(at) AS last_at FROM e),
+  x AS (SELECT '' AS what, 'again' AS kind, at FROM e WHERE how = 'again'
+        UNION ALL SELECT unnest(commands), 'command', at FROM e WHERE cardinality(commands) <= 2 AND cardinality(files) <= 3
+        UNION ALL SELECT unnest(files), 'file', at FROM e WHERE cardinality(commands) <= 2 AND cardinality(files) <= 3)
+  SELECT x.what, x.kind, count(*), n.sessions, n.last_at FROM x, n GROUP BY 1, 2, 4, 5
+   ORDER BY 3 DESC, kind = 'file', max(x.at) DESC LIMIT 3 $$;
+
+-- One command for each job: it worked in two sessions, it is still in use, no memory warns of it, and it prints the least
+CREATE FUNCTION runs_here(project text) RETURNS TABLE (job text, command text) LANGUAGE sql STABLE AS $$
+  SELECT DISTINCT ON (r.job) r.job, r.command
+    FROM (SELECT *, max(p.last_at) OVER (PARTITION BY p.job) AS newest FROM cairn.project_runs p
+           WHERE p.project_id = project AND p.sessions >= 2) r
+   WHERE r.last_at > r.newest - interval '14 days'
+     AND NOT EXISTS (SELECT 1 FROM cairn.items i, unnest(i.instead_of) bad
+                      WHERE i.state = 'current' AND (r.command = bad OR starts_with(r.command, bad || ' ')))
+   ORDER BY r.job, r.bytes, r.last_at DESC $$;
+
+CREATE FUNCTION blank_learned(secret text) RETURNS integer                 -- for the job that knows the shapes of secrets
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+DECLARE r CONSTANT text := '[REDACTED]'; n integer; m integer;
+BEGIN
+  IF length(secret) < 4 THEN RETURN 0; END IF;
+  PERFORM set_config('cairn.blank', 'learned', true);
+  UPDATE errors SET line = left(replace(line, secret, r), 200), command = left(replace(command, secret, r), 200)
+   WHERE position(secret IN line || command) > 0; GET DIAGNOSTICS n = ROW_COUNT;
+  UPDATE error_ends SET commands = ARRAY(SELECT replace(c, secret, r) FROM unnest(commands) c),
+                        files = ARRAY(SELECT replace(f, secret, r) FROM unnest(files) f)
+   WHERE position(secret IN array_to_string(commands || files, ' ')) > 0; GET DIAGNOSTICS m = ROW_COUNT; n := n + m;
+  UPDATE project_runs SET command = left(replace(command, secret, r), 200)
+   WHERE position(secret IN command) > 0; GET DIAGNOSTICS m = ROW_COUNT;
+  PERFORM set_config('cairn.blank', '', true);
+  RETURN n + m;
+END $$;
+CREATE FUNCTION blank_error(project text, which text, secret text) RETURNS boolean   -- for the owner or the administrator, in the app
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+DECLARE r CONSTANT text := '[REDACTED]';
+BEGIN
+  IF length(secret) < 4 OR ctx('app') IS DISTINCT FROM 'yes' OR ctx('audience') IS DISTINCT FROM 'alone' OR NOT EXISTS (
+     SELECT 1 FROM projects p, accounts a WHERE p.project_id = project AND a.person_id = ctx('person') AND a.status = 'active'
+        AND a.closed_at IS NULL AND (p.owner_id = a.person_id OR a.is_admin)) THEN RETURN false; END IF;
+  PERFORM set_config('cairn.blank', 'learned', true);
+  UPDATE errors SET line = left(replace(line, secret, r), 200), command = left(replace(command, secret, r), 200)
+   WHERE project_id = project AND error = which;
+  UPDATE error_ends SET commands = ARRAY(SELECT replace(c, secret, r) FROM unnest(commands) c),
+                        files = ARRAY(SELECT replace(f, secret, r) FROM unnest(files) f)
+   WHERE project_id = project AND error = which;
+  PERFORM set_config('cairn.blank', '', true);
+  RETURN true;
+END $$;
+DO $$ DECLARE f text; BEGIN
+  FOREACH f IN ARRAY ARRAY['seen_before(text,text,text)','runs_here(text)','blank_learned(text)','blank_error(text,text,text)'] LOOP
+    EXECUTE 'REVOKE EXECUTE ON FUNCTION cairn.' || f || ' FROM PUBLIC';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION cairn.' || f || ' TO ' || CASE WHEN f LIKE 'blank_learned%' THEN 'cairn_jobs' ELSE 'cairn_app' END;
+  END LOOP; END $$;
+
+-- 9. BACKGROUND WORK sees rows of every person, but not who said what
 CREATE POLICY jobs ON items        FOR ALL TO cairn_jobs USING (true);
 CREATE POLICY jobs ON item_vectors FOR ALL TO cairn_jobs USING (true);
 CREATE POLICY jobs ON deliveries   FOR ALL TO cairn_jobs USING (true);
 CREATE POLICY jobs ON observations FOR ALL TO cairn_jobs USING (true);
-GRANT SELECT (code, state, answer, topic, more, until, counts_to) ON items TO cairn_jobs;
-GRANT UPDATE (answer, topic, more, state, state_reason, counts_to) ON items TO cairn_jobs; -- secrets, end dates
+GRANT SELECT (code, state, answer, topic, more, said, proof, until, counts_to) ON items TO cairn_jobs;
+GRANT UPDATE (state, state_reason, counts_to) ON items TO cairn_jobs;                  -- end dates
 GRANT SELECT, INSERT, DELETE ON item_vectors TO cairn_jobs;
 GRANT SELECT (at), DELETE ON deliveries TO cairn_jobs;
 GRANT SELECT (content, expires_at), UPDATE (content), DELETE ON observations TO cairn_jobs;
