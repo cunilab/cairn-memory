@@ -38,7 +38,7 @@ use sqlx::{Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) mod code_names;
-use code_names::{CodeMatch, CodeQuery};
+use code_names::CodeMatch;
 
 /// Fused hits whose neighbours are added to the candidate pool.
 const NEIGHBOUR_SEEDS: usize = 32;
@@ -746,7 +746,7 @@ impl Store {
         weights: Option<(f32, f32)>,
         confirm: impl AsyncFnOnce(&str, Option<&str>, &[f32]) -> Option<bool>,
     ) -> Result<Cards> {
-        let pool = self
+        let mut pool = self
             .candidate_pool(person_id, query, vector, filter, None, true)
             .await?;
         let mut hits = rank(&pool, filter, cairn_core::id::now_seconds(), query, weights);
@@ -792,22 +792,13 @@ impl Store {
         }
         if filter.recorded_from.is_none() && filter.recorded_to.is_none() {
             hits = self
-                .current_versions(person_id, hits, filter, &pool.code)
+                .current_versions(person_id, hits, filter, &mut pool.code)
                 .await?;
         }
         hits = current_project_first(hits, filter);
+        // An exact code name stays on top, also above the current project's cards.
         if !filter.projects.is_empty() {
-            let exact_name = CodeQuery::is_exact(query);
-            if exact_name
-                || hits
-                    .iter()
-                    .any(|hit| pool.code.contains_key(&hit.memory.id))
-            {
-                let anchors = cairn_core::retrieve::query::exact_anchors(query);
-                hits.sort_by_key(|hit| {
-                    std::cmp::Reverse(code_match_order(&pool, hit, &anchors, exact_name))
-                });
-            }
+            hits.sort_by_key(|hit| !exact_code(&pool.code, &hit.memory.id));
         }
         if filter.kind == Some(Kind::Handoff) {
             hits = one_handoff_per_checkout(hits);
@@ -833,7 +824,7 @@ impl Store {
         person_id: &str,
         hits: Vec<Hit>,
         filter: &Filter,
-        code: &HashMap<String, CodeMatch>,
+        code: &mut HashMap<String, CodeMatch>,
     ) -> Result<Vec<Hit>> {
         // A handoff is not replaced by the next one: it is the record of its session.
         let old: Vec<&str> = hits
@@ -881,8 +872,13 @@ impl Store {
                     .get(&hit.memory.id)
                     .and_then(|head| current.get(head))
                 {
-                    if code.contains_key(&hit.memory.id) {
+                    if let Some(found) = code.get(&hit.memory.id).copied() {
                         hit.why = "code matched a previous version".to_owned();
+                        // The current version keeps the place the old one earned.
+                        let kept = code.entry(memory.id.clone()).or_insert(found);
+                        if found == CodeMatch::Exact {
+                            *kept = found;
+                        }
                     }
                     hit.memory = memory.clone();
                 }
@@ -2537,39 +2533,23 @@ async fn most_used_of_equals<'a>(
 }
 
 fn gate_input(pool: &Pool, id: &str, c: &Candidate) -> GateInput {
+    let code = pool.code.get(id);
     GateInput {
         // A whole, bounded name in the text is as specific as a saved entity name.
-        entity_hit: pool.entity_hits.contains(id) || pool.code.get(id) == Some(&CodeMatch::Exact),
-        // The index lookup verifies every requested part on one name or every
-        // word in the text. Let that evidence take the ordinary lexical path.
-        coverage: if pool.code.contains_key(id) {
-            1.0
-        } else {
-            c.coverage
+        entity_hit: pool.entity_hits.contains(id) || code == Some(&CodeMatch::Exact),
+        // Pieces of one name count like half of the words: enough to pass the gate, and no
+        // reason by themselves to rank above another card.
+        coverage: match code {
+            Some(CodeMatch::Exact | CodeMatch::AllWords) => 1.0,
+            Some(CodeMatch::Parts) => c.coverage.max(gate::COVERAGE_MIN),
+            None => c.coverage,
         },
         cosine: c.cosine,
     }
 }
 
-fn code_match_order(
-    pool: &Pool,
-    hit: &Hit,
-    anchors: &[String],
-    exact_name: bool,
-) -> Option<CodeMatch> {
-    let id = &hit.memory.id;
-    if pool.code.get(id) == Some(&CodeMatch::Exact) || (exact_name && exact_hit(hit, anchors)) {
-        Some(CodeMatch::Exact)
-    } else if pool.code.get(id) == Some(&CodeMatch::AllWords)
-        || pool
-            .by_id
-            .get(id)
-            .is_some_and(|candidate| candidate.coverage == 1.0)
-    {
-        Some(CodeMatch::AllWords)
-    } else {
-        pool.code.get(id).copied()
-    }
+fn exact_code(code: &HashMap<String, CodeMatch>, id: &str) -> bool {
+    code.get(id) == Some(&CodeMatch::Exact)
 }
 
 /// The hits that pass the request filter and the gate, best first: score descending, then newest,
@@ -2624,7 +2604,6 @@ fn rank(
 ) -> Vec<Hit> {
     let ctx = filter.context.clone().unwrap_or_default();
     let anchors = cairn_core::retrieve::query::exact_anchors(query);
-    let exact_name = CodeQuery::is_exact(query);
     let mut hits: Vec<Hit> = pool
         .fused
         .iter()
@@ -2661,18 +2640,9 @@ fn rank(
             })
         })
         .collect();
-    let prioritize_code = exact_name
-        || hits
-            .iter()
-            .any(|hit| pool.code.contains_key(&hit.memory.id));
     hits.sort_by(|a, b| {
-        let code_order = if prioritize_code {
-            code_match_order(pool, b, &anchors, exact_name)
-                .cmp(&code_match_order(pool, a, &anchors, exact_name))
-        } else {
-            std::cmp::Ordering::Equal
-        };
-        code_order
+        exact_code(&pool.code, &b.memory.id)
+            .cmp(&exact_code(&pool.code, &a.memory.id))
             .then_with(|| b.score.total_cmp(&a.score))
             .then_with(|| exact_hit(b, &anchors).cmp(&exact_hit(a, &anchors)))
             .then_with(|| {

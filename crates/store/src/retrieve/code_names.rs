@@ -5,7 +5,7 @@ use crate::Result;
 const NAMES: &str = "(cairn_code_names(m.title || ' ' || m.summary || ' ' || m.reason || ' ' || m.detail, m.fields) COLLATE \"C\")";
 const DOCUMENT: &str = "m.title || ' ' || m.summary || ' ' || m.reason || ' ' || m.detail";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CodeMatch {
     Parts,
     AllWords,
@@ -22,17 +22,13 @@ impl CodeMatch {
     }
 }
 
-pub(super) struct CodeQuery {
+struct CodeQuery {
     text: String,
     exact: bool,
     expand: bool,
 }
 
 impl CodeQuery {
-    pub(super) fn is_exact(query: &str) -> bool {
-        Self::parse(query).is_some_and(|query| query.exact)
-    }
-
     fn parse(query: &str) -> Option<Self> {
         // Restrict the added search to short names and plain words. Quotes, negation,
         // versions, errors and websearch OR keep their existing parsing.
@@ -154,9 +150,8 @@ impl ConsoleCodeSql {
         Some(Self {
             input,
             matches: format!("(({exact}) OR {original} OR {terms} OR {parts})"),
-            order: format!(
-                "CASE WHEN {exact} THEN 3 WHEN {original} OR {terms} THEN 2 ELSE 1 END DESC"
-            ),
+            // Only an exact name moves up. The rest keeps the order it had.
+            order: format!("({exact}) IS TRUE DESC"),
         })
     }
 }

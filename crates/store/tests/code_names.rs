@@ -455,3 +455,88 @@ async fn one_letter_and_empty_pieces_do_not_block_a_match() {
     assert!(found(&db, &me, "_a_b").await.is_empty());
     db.finish().await;
 }
+
+#[tokio::test]
+async fn pieces_do_not_push_out_a_card_with_half_the_words() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (me, ids) = notes(
+        &db,
+        &[
+            "Retry is capped at three attempts",
+            "Job one lives in lib/one/retry_limit.rs",
+            "Job two lives in lib/two/retry_limit.rs",
+            "Job three lives in lib/three/retry_limit.rs",
+            "Job four lives in lib/four/retry_limit.rs",
+            "Job five lives in lib/five/retry_limit.rs",
+        ],
+    )
+    .await;
+    let cards = found(&db, &me, "retry limit").await;
+    assert_eq!(cards.len(), 5);
+    assert_eq!(cards[0], ids[0]);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn the_current_project_stays_first_except_for_an_exact_name() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("reader").await;
+    let mut contexts = Vec::new();
+    for name in ["here", "there"] {
+        let (project, _) = db
+            .store
+            .init_project(&me, &format!("local:{name}"), Some(&format!("E2E {name}")))
+            .await
+            .unwrap();
+        contexts.push(WorkContext {
+            project_id: Some(project.project_id),
+            ..WorkContext::default()
+        });
+    }
+    let mut ids = Vec::new();
+    for (context, title) in [
+        (&contexts[0], "Retry is capped at three attempts"),
+        (&contexts[1], "The job lives in lib/job/retry_limit.rs"),
+        (&contexts[1], "Change retry_limit with care"),
+    ] {
+        let saved = db
+            .store
+            .save(
+                &me,
+                save_input(json!({
+                    "kind": "note",
+                    "scope": "project",
+                    "title": title,
+                    "summary": "An invented note about the lab."
+                })),
+                context,
+            )
+            .await
+            .unwrap();
+        ids.push(saved.id);
+    }
+    let filter = Filter {
+        context: Some(contexts[0].clone()),
+        projects: vec![contexts[1].project_id.clone().unwrap()],
+        ..Filter::default()
+    };
+    let order = async |query: &str| {
+        db.store
+            .search(&me, query, None, 5, 1200, &filter)
+            .await
+            .unwrap()
+            .results
+            .into_iter()
+            .map(|card| card.id)
+            .collect::<Vec<_>>()
+    };
+    let words = order("retry limit").await;
+    assert_eq!(words[0], ids[0], "{words:?}");
+    let name = order("retry_limit").await;
+    assert_eq!(name[..2], [ids[2].clone(), ids[0].clone()], "{name:?}");
+    db.finish().await;
+}
