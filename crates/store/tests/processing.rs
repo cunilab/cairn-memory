@@ -2242,19 +2242,33 @@ async fn worker_then_or_after_developer(
         worktree: Some(worktree.to_owned()),
         ..WorkContext::default()
     };
-    let brief = store
-        .brief(person, &work, None, BriefBudget::Extended)
+    let found = last_handoffs(store, person, &work).await;
+    let summary = &found.results[0].summary;
+    assert!(
+        summary.contains(&format!("publish the harbor notes for {worktree}")),
+        "{worktree}: {found:?}"
+    );
+    assert!(
+        !summary.contains(&format!("ship the worker page for {worktree}")),
+        "{worktree}: {found:?}"
+    );
+}
+
+/// What an agent gets from `memory_search` with `kind: "handoff"`.
+async fn last_handoffs(
+    store: &cairn_store::Store,
+    person: &str,
+    work: &WorkContext,
+) -> cairn_core::retrieve::pack::Cards {
+    let filter = cairn_core::retrieve::filter::Filter {
+        kind: Some(Kind::Handoff),
+        context: Some(work.clone()),
+        ..Default::default()
+    };
+    store
+        .search(person, "last handoff", None, 5, 4_000, &filter)
         .await
         .unwrap()
-        .text;
-    assert!(
-        brief.contains(&format!("publish the harbor notes for {worktree}")),
-        "{worktree}: {brief}"
-    );
-    assert!(
-        !brief.contains(&format!("ship the worker page for {worktree}")),
-        "{worktree}: {brief}"
-    );
 }
 
 #[tokio::test]
@@ -2708,12 +2722,8 @@ async fn handoffs_form_a_chain_and_brief_shows_latest() {
         .unwrap()
         .text;
     assert!(
-        brief.contains(&rows[1].0),
-        "brief shows the richer handoff: {brief}"
-    );
-    assert!(
-        !brief.contains(&rows[2].0),
-        "brief skips the thin newest: {brief}"
+        !brief.contains(&rows[1].0) && !brief.contains(&rows[2].0),
+        "a session start lists no handoff: {brief}"
     );
     let cards = store
         .search(
@@ -3705,16 +3715,8 @@ async fn a_handoff_points_at_another_sessions_overlapping_handoff() {
             .detail
             .contains("Another session also left a handoff")
     );
-    let brief = store
-        .brief(&person, &work, Some("after-overlap"), BriefBudget::Extended)
-        .await
-        .unwrap();
-    assert!(
-        brief.text.contains("Another session also left a handoff")
-            && brief.text.contains(&pointer.replaced_handoff.id),
-        "{}",
-        brief.text
-    );
+    let found = last_handoffs(store, &person, &work).await;
+    assert_eq!(found.results[0].id, active.id, "{found:?}");
 
     // Sequential: the replaced handoff is older than this session.
     handoff_prompt(

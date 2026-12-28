@@ -719,7 +719,26 @@ pub async fn session(
     ))
 }
 
-/// Forget: the owner's memory stays, hidden from search, with its text kept.
+/// Make an older version current again, after forgetting the newer one. A console action.
+pub async fn restore(
+    State(state): State<AppState>,
+    Web(account): Web,
+    Path(id): Path<String>,
+) -> ApiResult<Value> {
+    state.store.restore(&account.person_id, &id).await?;
+    state
+        .store
+        .record_audit(
+            &account.person_id,
+            None,
+            "memory_restored",
+            Some(&id),
+            json!({}),
+        )
+        .await?;
+    Ok(Json(json!({"id": id, "status": "active"})))
+}
+
 pub async fn accept_held(
     State(state): State<AppState>,
     Web(account): Web,
@@ -729,6 +748,7 @@ pub async fn accept_held(
     Ok(Json(json!({"id": id, "status": "active"})))
 }
 
+/// Forget: the owner's memory stays, hidden from search, with its text kept.
 pub async fn forget(
     State(state): State<AppState>,
     caller: Caller,

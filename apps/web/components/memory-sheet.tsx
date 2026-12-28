@@ -427,6 +427,7 @@ export function MemorySheet() {
 
   const canPin = memory?.can_pin === true;
   const canAccept = canForget && memory?.status === "held";
+  const canRestore = memory?.can_restore === true;
   const field = params.get("field");
   useEffect(() => {
     if (!field || !memory) return;
@@ -460,20 +461,21 @@ export function MemorySheet() {
     }
   }
 
-  async function accept() {
-    if (!canAccept || !memory) return;
+  /** Makes a held or an older version of this memory current. */
+  async function activate(action: "accept" | "restore", done: string, failed: string) {
+    if (!memory) return;
     setPending(true);
     try {
-      await cairn(`memories/${encodeURIComponent(memory.id)}/accept`, { method: "POST" });
+      await cairn(`memories/${encodeURIComponent(memory.id)}/${action}`, { method: "POST" });
       setAttempt((n) => n + 1);
       announceMemoriesChanged();
-      toast.success("Memory accepted");
+      toast.success(done);
     } catch (cause) {
       if (cause instanceof SessionRequiredError) {
         router.replace(loginHref());
         return;
       }
-      toast.error(cause instanceof Error ? cause.message : "Could not accept this memory.");
+      toast.error(cause instanceof Error ? cause.message : failed);
     } finally {
       setPending(false);
     }
@@ -578,8 +580,13 @@ export function MemorySheet() {
             {memory ? (
               <div className="flex flex-wrap items-center gap-2 pt-2">
                 {canAccept ? (
-                  <Button type="button" size="sm" disabled={pending} onClick={() => void accept()}>
+                  <Button type="button" size="sm" disabled={pending} onClick={() => void activate("accept", "Memory accepted", "Could not accept this memory.")}>
                     Accept held note
+                  </Button>
+                ) : null}
+                {canRestore ? (
+                  <Button type="button" size="sm" disabled={pending} onClick={() => void activate("restore", "This version is current again", "Could not bring this version back.")}>
+                    Bring this version back
                   </Button>
                 ) : null}
                 {canPin ? (
@@ -598,6 +605,9 @@ export function MemorySheet() {
                   Relationships
                 </Button>
               </div>
+            ) : null}
+            {canRestore ? (
+              <p className="text-sm text-muted-foreground">You forgot a newer version, so agents no longer see this one.</p>
             ) : null}
           </SheetHeader>
           <div className="min-h-0 flex-1 overflow-y-auto">

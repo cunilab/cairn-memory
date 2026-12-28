@@ -7,5 +7,5 @@ export function rotateDeviceImpact(name: string): string {
 }
 
 export function forgetMemoryImpact(title: string): string {
-  return `Forget '${title}'? Agents and search will no longer see it. Cairn keeps the record as history.`;
+  return `Forget '${title}'? Agents and search will no longer see it or its older versions. Cairn keeps the record as history.`;
 }

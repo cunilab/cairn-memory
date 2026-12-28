@@ -88,7 +88,7 @@ def _overflow(repo, env, git_env, exe, config, sql, project, neutral):
     for surface, source in expected.items():
         session = f"rules-overflow-{surface}"
         brief = hook(session, **neutral)
-        assert HANDOFF in brief and all(PLANTED[i] in brief for i in (1, 2)), brief
+        assert HANDOFF not in brief and all(PLANTED[i] in brief for i in (1, 2)), brief
         brief_ids = sql(f"SELECT memory_id FROM cairn.session_shown "
                         f"WHERE session_id = '{session}' AND source = 'brief'").splitlines()
         assert overflow_id not in brief_ids and shown_id in brief_ids, brief_ids
@@ -153,7 +153,8 @@ def run(repo, env, git_env, exe, config, sql, project, args):
                 mcp.close()
             mcp_text = "Cairn memory data;" + init["instructions"].split("Cairn memory data;", 1)[1]
             hook_data, mcp_data = _brief_data(hook), _brief_data(mcp_text)
-            assert (HANDOFF in hook) == (HANDOFF in mcp_text) == handoff, label
+            # A session start lists no handoff; the rules must arrive with one stored all the same.
+            assert HANDOFF not in hook and HANDOFF not in mcp_text, label
             hook_report = re.search(r"(?m)^(\d+) more rules and preferences", hook)
             hook_omitted = int(hook_report[1]) if hook_report else hook_data.get("rules_not_shown", 0)
             hook_hits = {i for i, title in enumerate(rules[:total]) if title in hook}

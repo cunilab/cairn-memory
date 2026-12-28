@@ -58,6 +58,7 @@ fn injected(output: &Output) -> String {
 }
 
 /// A project with a pinned fact, a rule and a handoff from an earlier session of the same checkout.
+/// The handoff is there to show that a session start leaves it out.
 fn world(name: &str) -> World {
     let stall = Stall::default();
     let server = Server::start_with(stall.clone()).expect("database");
@@ -174,13 +175,13 @@ fn stall(world: &World, suffix: &str, hold: Option<Duration>) {
 }
 
 fn assert_full_brief(brief: &str) {
-    for needle in [
-        "Amber pinned fact",
-        "Quartz release rule",
-        "publish the cobalt harbor notes",
-    ] {
+    for needle in ["Amber pinned fact", "Quartz release rule"] {
         assert!(brief.contains(needle), "{needle} is missing: {brief}");
     }
+    assert!(
+        !brief.contains("publish the cobalt harbor notes"),
+        "a session start lists no handoff: {brief}"
+    );
 }
 
 fn first_prompt() -> Value {

@@ -1,5 +1,6 @@
 use cairn_core::capture::WorkContext;
 use cairn_core::memory::{Kind, Relation, Scope, Status};
+use cairn_core::retrieve::brief::BriefBudget;
 use cairn_store::memory::{ListFilter, RewriteText, Vote};
 use cairn_store::testing::{TestDb, rule, save_input};
 use cairn_store::{Store, StoreError};
@@ -300,11 +301,11 @@ async fn supersedes_and_contradicts_become_links_and_a_status_change() {
         "cannot supersede what you cannot see"
     );
 
-    // A ← B, forget B: A is active again.
+    // A ← B, forget B: A stays replaced.
     db.store.forget(&me, &new_id).await.unwrap();
     assert_eq!(
         db.store.get(&me, &old).await.unwrap().status,
-        Status::Active
+        Status::Superseded
     );
 
     db.finish().await;
@@ -336,9 +337,9 @@ async fn forgetting_a_middle_version_keeps_the_older_one_replaced() {
     assert_eq!(memory_status(&db.store, &b).await, "forgotten");
     assert_eq!(memory_status(&db.store, &c).await, "active");
 
-    // Forgetting C, with B already forgotten, brings A back. B stays forgotten.
+    // Forgetting C, with B already forgotten, leaves A replaced too.
     db.store.forget(&me, &c).await.unwrap();
-    assert_eq!(memory_status(&db.store, &a).await, "active");
+    assert_eq!(memory_status(&db.store, &a).await, "superseded");
     assert_eq!(memory_status(&db.store, &b).await, "forgotten");
     assert_eq!(memory_status(&db.store, &c).await, "forgotten");
     let links: i64 = sqlx::query_scalar("SELECT count(*) FROM links WHERE relation = 'supersedes'")
@@ -416,6 +417,78 @@ async fn a_supersedes_cycle_does_not_loop_on_forget() {
     db.store.forget(&me, &b).await.unwrap();
     assert_eq!(memory_status(&db.store, &b).await, "forgotten");
     assert_ne!(memory_status(&db.store, &a).await, "active");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn forgetting_keeps_older_versions_away_until_the_owner_brings_one_back() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let other = db.person("other").await;
+    let work = WorkContext::default();
+    let old = db
+        .store
+        .save(&me, rule("Deploy window is Friday"), &work)
+        .await
+        .unwrap()
+        .id;
+    let mut newer = rule("Deploy window is Tuesday");
+    newer.supersedes = Some(old.clone());
+    let new = db.store.save(&me, newer, &work).await.unwrap().id;
+    let found = async || {
+        db.store
+            .search(&me, "deploy window", None, 10, 4_000, &Default::default())
+            .await
+            .unwrap()
+            .results
+            .into_iter()
+            .map(|card| card.id)
+            .collect::<Vec<_>>()
+    };
+    let can_restore = async |id: &str| {
+        let memory = db.store.get(&me, id).await.unwrap();
+        db.store.memory_views(&me, vec![memory]).await.unwrap()[0].can_restore
+    };
+    assert_eq!(found().await, std::slice::from_ref(&new));
+    assert!(!can_restore(&old).await);
+    // A current newer version stands in the way.
+    assert!(matches!(
+        db.store.restore(&me, &old).await,
+        Err(StoreError::Conflict(_))
+    ));
+
+    db.store.forget(&me, &new).await.unwrap();
+    assert_eq!(found().await, Vec::<String>::new(), "no search result");
+    let brief = db
+        .store
+        .brief(&me, &work, Some("after-forget"), BriefBudget::Extended)
+        .await
+        .unwrap();
+    assert!(!brief.text.contains(&old), "{}", brief.text);
+    assert!(can_restore(&old).await);
+    assert!(db.store.restore(&other, &old).await.is_err(), "owner only");
+
+    db.store.restore(&me, &old).await.unwrap();
+    assert_eq!(memory_status(&db.store, &old).await, "active");
+    assert_eq!(found().await, std::slice::from_ref(&old));
+    assert!(!can_restore(&old).await);
+
+    // Three versions, the newest forgotten: whichever of the two is brought back last is the
+    // only current one, whatever the order.
+    let mut middle = rule("Deploy window is Monday");
+    middle.supersedes = Some(old.clone());
+    let middle = db.store.save(&me, middle, &work).await.unwrap().id;
+    let mut last = rule("Deploy window is Sunday");
+    last.supersedes = Some(middle.clone());
+    let last = db.store.save(&me, last, &work).await.unwrap().id;
+    db.store.forget(&me, &last).await.unwrap();
+    db.store.restore(&me, &old).await.unwrap();
+    db.store.restore(&me, &middle).await.unwrap();
+    assert_eq!(memory_status(&db.store, &middle).await, "active");
+    assert_eq!(memory_status(&db.store, &old).await, "superseded");
+    assert_eq!(found().await, [middle]);
     db.finish().await;
 }
 

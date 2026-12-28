@@ -1313,7 +1313,8 @@ impl Store {
 
     /// Owner only. The row stays `forgotten` with its text, fields, embedding, entities and
     /// links kept, so saving the same thing again is a 409. Pending jobs are cancelled.
-    /// A memory it replaced becomes active again only when every newer version above it is forgotten.
+    /// The versions it replaced stay replaced, and agents no longer see them: see
+    /// [`forgotten_above`]. The owner can bring one back with [`Store::restore`].
     /// True when this call forgot it, false when it already was forgotten.
     pub async fn forget(&self, person_id: &str, memory_id: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
@@ -1329,12 +1330,6 @@ impl Store {
         if row.try_get::<String, _>("status")? == "forgotten" {
             return Ok(false);
         }
-        let restored: Vec<String> = sqlx::query_scalar(
-            "SELECT target_id FROM links WHERE source_id = $1 AND relation = 'supersedes'",
-        )
-        .bind(memory_id)
-        .fetch_all(&mut *tx)
-        .await?;
         sqlx::query(
             "UPDATE memories SET status = 'forgotten', stale_cause = NULL, pinned_at = NULL, pin_position = NULL, status_changed_at = now(), updated_at = now()
               WHERE memory_id = $1",
@@ -1346,58 +1341,94 @@ impl Store {
             .bind(memory_id)
             .execute(&mut *tx)
             .await?;
-        for target in restored {
-            crate::project::lock_memory_projects(&mut tx, &[&target]).await?;
-            restore_if_unsuperseded(&mut tx, &target).await?;
-        }
         tx.commit().await?;
         Ok(true)
     }
+
+    /// Owner only. Makes an older version current again, after the person forgot the newer one.
+    pub async fn restore(&self, person_id: &str, memory_id: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "SELECT scope, project_id FROM memories WHERE memory_id = $1 AND owner_id = $2 FOR UPDATE",
+        )
+        .bind(memory_id)
+        .bind(person_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("memory".into()))?;
+        lock_project_memory(&mut tx, parse(&row, "scope")?, row.try_get("project_id")?).await?;
+        let changed = sqlx::query(
+            "UPDATE memories SET status = 'active', stale_cause = NULL, status_changed_at = now(), updated_at = now()
+              WHERE memory_id = $1 AND status = 'superseded' AND memory_id = ANY($2)",
+        )
+        .bind(memory_id)
+        .bind(forgotten_above(&mut *tx, &[memory_id]).await?)
+        .execute(&mut *tx)
+        .await?;
+        if changed.rows_affected() == 0 {
+            return Err(StoreError::Conflict(
+                "only an older version of a forgotten memory can be brought back".into(),
+            ));
+        }
+        // One version is current: the ones this one replaced are replaced again.
+        let older: Vec<String> = sqlx::query_scalar(
+            "WITH RECURSIVE down(id) AS (
+                 SELECT target_id FROM links WHERE source_id = $1 AND relation = 'supersedes'
+                 UNION
+                 SELECT l.target_id
+                   FROM down JOIN links l ON l.source_id = down.id AND l.relation = 'supersedes')
+             SELECT id FROM down WHERE id <> $1",
+        )
+        .bind(memory_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let older: Vec<&str> = older.iter().map(String::as_str).collect();
+        crate::project::lock_memory_projects(&mut tx, &older).await?;
+        sqlx::query(
+            "UPDATE memories SET status = 'superseded', stale_cause = NULL, status_changed_at = now(), updated_at = now()
+              WHERE memory_id = ANY($1) AND status = 'active'",
+        )
+        .bind(&older)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
 }
 
-/// A superseded row becomes active when every newer version above it is forgotten.
-/// From a forgotten row the walk continues to older versions. `UNION` stops a cycle.
-pub(crate) async fn restore_if_unsuperseded(tx: &mut PgConnection, memory_id: &str) -> Result<()> {
-    let ids: Vec<String> = sqlx::query_scalar(
-        "WITH RECURSIVE down(id) AS (
-             SELECT $1::text
+/// Of the replaced memories `ids`, those with a forgotten version above and no current one: what
+/// the person forgot stays away with its older versions.
+pub(crate) async fn forgotten_above<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    ids: &[&str],
+) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "WITH RECURSIVE up(origin, id) AS (
+             SELECT id, id FROM unnest($1::text[]) AS id
              UNION
-             SELECT l.target_id
-               FROM links l
-               JOIN down d ON l.source_id = d.id
-               JOIN memories cur ON cur.memory_id = d.id
-              WHERE l.relation = 'supersedes' AND cur.status = 'forgotten')
-         SELECT id FROM down",
+             SELECT up.origin, l.source_id
+               FROM up JOIN links l ON l.target_id = up.id AND l.relation = 'supersedes')
+         SELECT up.origin FROM up JOIN memories m ON m.memory_id = up.id
+          GROUP BY up.origin
+         HAVING bool_or(m.status = 'forgotten') AND NOT bool_or(m.status = 'active')",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?)
+}
+
+/// After a wrong automatic merge is split, the replaced note is current again, unless another
+/// version still replaces it.
+pub(crate) async fn restore_if_unsuperseded(tx: &mut PgConnection, memory_id: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE memories
+            SET status = 'active', stale_cause = NULL, status_changed_at = now(), updated_at = now()
+          WHERE memory_id = $1 AND status = 'superseded'
+            AND NOT EXISTS (SELECT 1 FROM links
+                 WHERE target_id = $1 AND relation = 'supersedes')",
     )
     .bind(memory_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-    crate::project::lock_memory_projects(tx, &refs).await?;
-    // Active and superseded versions above count as not forgotten.
-    sqlx::query(
-        "WITH RECURSIVE up(id, origin) AS (
-             SELECT l.source_id, u.id
-               FROM links l
-               JOIN unnest($1::text[]) AS u(id) ON l.target_id = u.id
-              WHERE l.relation = 'supersedes'
-             UNION
-             SELECT l.source_id, up.origin
-               FROM links l
-               JOIN up ON l.target_id = up.id
-              WHERE l.relation = 'supersedes')
-         UPDATE memories AS m
-            SET status = 'active', stale_cause = NULL, status_changed_at = now(), updated_at = now()
-           FROM unnest($1::text[]) AS d(id)
-          WHERE m.memory_id = d.id
-            AND m.status = 'superseded'
-            AND NOT EXISTS (
-                  SELECT 1 FROM up
-                    JOIN memories s ON s.memory_id = up.id
-                   WHERE up.origin = m.memory_id AND s.status <> 'forgotten')",
-    )
-    .bind(&ids)
-    .execute(&mut *tx)
+    .execute(tx)
     .await?;
     Ok(())
 }

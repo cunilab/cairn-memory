@@ -2,6 +2,7 @@ use cairn_core::capture::WorkContext;
 use cairn_core::memory::{EntityKind, Relation, Scope, Status};
 use cairn_core::process::jobs::JobKind;
 use cairn_core::retrieve::brief::{BriefBudget, PROMPT_MAX_BYTES};
+use cairn_core::retrieve::filter::Filter;
 use cairn_core::retrieve::graph::GraphFilter;
 use cairn_core::retrieve::hybrid::fuse;
 use cairn_store::retrieve::{ALIASES_IN_SEARCH, Narrow, RecallFacts};
@@ -2628,7 +2629,7 @@ async fn forget_keeps_content_but_hides() {
 /// More than 50 handoffs on one checkout. The newest is thin; the rich one is
 /// the second newest, so a newest-first limit of 50 still reaches it.
 #[tokio::test]
-async fn brief_picks_newest_rich_handoff_past_fifty_chain_rows() {
+async fn a_session_start_lists_no_handoff_of_a_long_chain() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -2652,35 +2653,23 @@ async fn brief_picks_newest_rich_handoff_past_fifty_chain_rows() {
     .execute(db.store.pool())
     .await
     .unwrap();
+    let work = WorkContext {
+        repository: Some("github.com/acme/one".into()),
+        branch: Some("feat".into()),
+        worktree: Some("wt-1".into()),
+        ..WorkContext::default()
+    };
     let brief = db
         .store
-        .brief(
-            &me,
-            &WorkContext {
-                repository: Some("github.com/acme/one".into()),
-                branch: Some("feat".into()),
-                worktree: Some("wt-1".into()),
-                ..WorkContext::default()
-            },
-            None,
-            BriefBudget::Extended,
-        )
+        .brief(&me, &work, None, BriefBudget::Extended)
         .await
-        .unwrap()
-        .text;
-    assert!(
-        brief.contains("chain_rich"),
-        "brief shows the newest rich handoff: {brief}"
-    );
-    assert!(
-        !brief.contains("chain_thin_newest"),
-        "brief skips the thin newest: {brief}"
-    );
+        .unwrap();
+    assert!(brief.memory_ids.is_empty(), "no handoff: {}", brief.text);
     db.finish().await;
 }
 
 #[tokio::test]
-async fn brief_shows_handoff_without_git() {
+async fn a_handoff_without_git_is_found_by_search_not_listed() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -2706,43 +2695,34 @@ async fn brief_shows_handoff_without_git() {
     .await
     .unwrap();
 
-    // Brief for non-git context (branch: None)
-    let non_git_work = WorkContext {
-        project_id: Some(pid.clone()),
+    let work = WorkContext {
+        project_id: Some(pid),
         repository: Some("local:nongit-project".into()),
-        branch: None,
-        worktree: None,
         ..WorkContext::default()
     };
     let brief = db
         .store
-        .brief(&me, &non_git_work, None, BriefBudget::Extended)
+        .brief(&me, &work, None, BriefBudget::Extended)
         .await
-        .unwrap()
-        .text;
-    assert!(
-        brief.contains("nongit_handoff"),
-        "non-git brief must show the handoff: {brief}"
-    );
-
-    // Git context (branch: Some("main")) does not show the non-git handoff
-    let git_work = WorkContext {
-        project_id: Some(pid),
-        repository: Some("local:nongit-project".into()),
-        branch: Some("main".into()),
-        worktree: None,
-        ..WorkContext::default()
-    };
-    let git_brief = db
+        .unwrap();
+    assert!(brief.text.is_empty(), "no handoff: {}", brief.text);
+    let found = db
         .store
-        .brief(&me, &git_work, None, BriefBudget::Extended)
+        .search(
+            &me,
+            "last handoff",
+            None,
+            5,
+            4_000,
+            &cairn_core::retrieve::filter::Filter {
+                kind: Some(cairn_core::memory::Kind::Handoff),
+                context: Some(work),
+                ..Default::default()
+            },
+        )
         .await
-        .unwrap()
-        .text;
-    assert!(
-        !git_brief.contains("nongit_handoff"),
-        "git brief must only show matching branch's handoff: {git_brief}"
-    );
+        .unwrap();
+    assert_eq!(found.results[0].id, "nongit_handoff");
 
     db.finish().await;
 }
@@ -4270,22 +4250,18 @@ async fn search_hit_does_not_use_a_push() {
         .await
         .unwrap()
         .id;
-    // Re-learned, so it stays in the brief (0.1.16 keeps plain gotchas out).
-    sqlx::query("UPDATE memories SET proof_count = 3 WHERE memory_id = $1")
-        .bind(&id)
-        .execute(store.pool())
-        .await
-        .unwrap();
     for session in ["d1", "d2", "d3"] {
-        let brief = store
-            .brief(&me, &context, Some(session), BriefBudget::Extended)
+        let (text, _) = store
+            .prompt_recall(
+                &me,
+                session,
+                context.clone(),
+                "the zebraquorum latch gotcha with a warm cache",
+                None,
+            )
             .await
             .unwrap();
-        assert!(
-            brief.memory_ids.contains(&id),
-            "{session} lost the gotcha: {}",
-            brief.text
-        );
+        assert!(text.contains(&id), "{session} lost the gotcha: {text}");
     }
     let hits = store
         .search(
@@ -4306,15 +4282,19 @@ async fn search_hit_does_not_use_a_push() {
             .await
             .unwrap();
     assert_eq!(row, (0, false), "a search hit does not use a push");
-    let later = store
-        .brief(&me, &context, Some("d4"), BriefBudget::Extended)
-        .await
-        .unwrap();
-    assert!(
-        later.memory_ids.contains(&id),
-        "three unused pushes hid the gotcha: {}",
-        later.text
-    );
+    for session in ["d4"] {
+        let (text, _) = store
+            .prompt_recall(
+                &me,
+                session,
+                context.clone(),
+                "the zebraquorum latch gotcha with a warm cache",
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(text.contains(&id), "{session} lost the gotcha: {text}");
+    }
     db.finish().await;
 }
 
@@ -4403,22 +4383,18 @@ async fn a_gotcha_stays_after_three_unused_pushes() {
         .await
         .unwrap()
         .id;
-    // Re-learned, so it stays in the brief (0.1.16 keeps plain gotchas out).
-    sqlx::query("UPDATE memories SET proof_count = 3 WHERE memory_id = $1")
-        .bind(&id)
-        .execute(store.pool())
-        .await
-        .unwrap();
     for session in ["f1", "f2", "f3"] {
-        let brief = store
-            .brief(&me, &context, Some(session), BriefBudget::Extended)
+        let (text, _) = store
+            .prompt_recall(
+                &me,
+                session,
+                context.clone(),
+                "the amber latch gotcha with a warm build cache",
+                None,
+            )
             .await
             .unwrap();
-        assert!(
-            brief.memory_ids.contains(&id),
-            "{session} lost the gotcha: {}",
-            brief.text
-        );
+        assert!(text.contains(&id), "{session} lost the gotcha: {text}");
     }
     let muted: bool = sqlx::query_scalar("SELECT muted FROM push_usage WHERE memory_id = $1")
         .bind(&id)
@@ -4426,15 +4402,19 @@ async fn a_gotcha_stays_after_three_unused_pushes() {
         .await
         .unwrap();
     assert!(!muted, "a card that says enough needs no fetch");
-    let later = store
-        .brief(&me, &context, Some("f4"), BriefBudget::Extended)
-        .await
-        .unwrap();
-    assert!(
-        later.memory_ids.contains(&id),
-        "three unused pushes hid the gotcha: {}",
-        later.text
-    );
+    for session in ["f4"] {
+        let (text, _) = store
+            .prompt_recall(
+                &me,
+                session,
+                context.clone(),
+                "the amber latch gotcha with a warm build cache",
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(text.contains(&id), "{session} lost the gotcha: {text}");
+    }
     db.finish().await;
 }
 
@@ -4491,7 +4471,7 @@ async fn a_rule_muted_before_the_upgrade_is_shown() {
 }
 
 #[tokio::test]
-async fn brief_lists_a_relearned_personal_gotcha_as_a_one_liner() {
+async fn a_session_start_does_not_list_a_relearned_gotcha() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -4518,39 +4498,12 @@ async fn brief_lists_a_relearned_personal_gotcha_as_a_one_liner() {
         .execute(store.pool())
         .await
         .unwrap();
-    let once = store
-        .save(
-            &me,
-            save_input(serde_json::json!({
-                "kind": "gotcha",
-                "scope": "personal",
-                "title": "Once personal gotcha",
-                "summary": "Seen a single time and not proven.",
-                "reason": "One save is not enough.",
-                "fields": {"symptom": "single save", "cause": "new", "fix": "leave it"}
-            })),
-            &WorkContext::default(),
-        )
-        .await
-        .unwrap()
-        .id;
     let brief = store
         .brief(&me, &WorkContext::default(), None, BriefBudget::Extended)
         .await
         .unwrap();
-    assert!(
-        brief.text.contains(&format!(
-            r#"{{"id":"{proven}","title":"Relearned personal gotcha"}}"#
-        )),
-        "{}",
-        brief.text
-    );
-    assert!(
-        !brief.text.contains("Once personal gotcha"),
-        "{}",
-        brief.text
-    );
-    assert!(!brief.memory_ids.contains(&once));
+    assert!(!brief.memory_ids.contains(&proven), "{}", brief.text);
+    assert!(brief.text.is_empty(), "{}", brief.text);
     db.finish().await;
 }
 
@@ -4726,10 +4679,7 @@ async fn brief_lists_the_active_status_first_and_topic_skips_status() {
     let status_at = brief
         .find(&active)
         .unwrap_or_else(|| panic!("status card missing: {brief}"));
-    let handoff_at = brief
-        .find("status_brief_handoff")
-        .unwrap_or_else(|| panic!("handoff missing: {brief}"));
-    assert!(status_at < handoff_at, "{brief}");
+    assert!(!brief.contains("status_brief_handoff"), "{brief}");
     assert!(brief.contains(r#""why":"current status""#), "{brief}");
     assert!(
         brief.contains("Current plan for the release is written down for this project."),
@@ -4744,7 +4694,7 @@ async fn brief_lists_the_active_status_first_and_topic_skips_status() {
         let at = brief
             .find(&line)
             .unwrap_or_else(|| panic!("rule one-liner missing: {brief}"));
-        assert!(handoff_at < at, "{brief}");
+        assert!(status_at < at, "{brief}");
     }
     assert!(!brief.contains(&older), "{brief}");
     assert!(!brief.contains("Older plan for the release"), "{brief}");
@@ -4835,8 +4785,7 @@ async fn brief_shows_a_project_rule_from_another_branch_and_hides_that_branch_st
 }
 
 #[tokio::test]
-async fn brief_keeps_a_project_rule_and_relearned_decision_and_prompt_recall_returns_the_plain_one()
-{
+async fn brief_keeps_a_project_rule_only_and_prompt_recall_returns_a_decision() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -4907,7 +4856,7 @@ async fn brief_keeps_a_project_rule_and_relearned_decision_and_prompt_recall_ret
         .await
         .unwrap();
     assert!(brief.memory_ids.contains(&rule), "{}", brief.text);
-    assert!(brief.memory_ids.contains(&relearned), "{}", brief.text);
+    assert!(!brief.memory_ids.contains(&relearned), "{}", brief.text);
     assert!(
         !brief.memory_ids.contains(&plain_decision),
         "{}",
@@ -5898,5 +5847,130 @@ async fn command_recall_finds_a_rule_by_a_cue_in_its_summary_or_punctuated_title
             .contains(&title_rule.id)
     );
     assert!(recall("s3", "ls").await.is_empty());
+    db.finish().await;
+}
+
+/// `memory_search` with `kind: "handoff"` and words no handoff has still returns the newest one,
+/// within the access, chat, project and filter rules of every search.
+#[tokio::test]
+async fn a_handoff_search_that_matches_nothing_returns_the_newest_handoff() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let (me, other) = (db.person("me").await, db.person("other").await);
+    let project = |name: &'static str| {
+        let me = me.clone();
+        async move {
+            let (project, _) = store.init_project(&me, name, None).await.unwrap();
+            project.project_id
+        }
+    };
+    let (one, two) = (
+        project("github.com/acme/one").await,
+        project("github.com/acme/two").await,
+    );
+    let chat = "c".repeat(64);
+    let insert = async |id: &str, project: Option<&str>, chat: Option<&str>, age: i32| {
+        sqlx::query(
+            "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary,
+                 evidence_hash, identity_hash, fields, repo, repo_branch, repo_worktree,
+                 chat_id_hash, created_at)
+             VALUES ($1, $2, $3, 'personal', 'handoff', 'Handoff: main', 'Task: publish the notes.',
+                 $1, $1, '{\"files\":[\"README.md\"]}'::jsonb, $4, $5, $6, $7,
+                 now() - make_interval(days => $8))",
+        )
+        .bind(id)
+        .bind(&me)
+        .bind(project)
+        .bind(chat.is_none().then_some("github.com/acme/one"))
+        .bind(chat.is_none().then_some("main"))
+        .bind(chat.is_none().then_some("wt-1"))
+        .bind(chat)
+        .bind(age)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    };
+    insert("older_handoff", Some(&one), None, 3).await;
+    insert("newest_handoff", Some(&one), None, 1).await;
+    insert("other_project_handoff", Some(&two), None, 0).await;
+    insert("chat_handoff", None, Some(&chat), 0).await;
+    let checkout = WorkContext {
+        project_id: Some(one.clone()),
+        repository: Some("github.com/acme/one".into()),
+        branch: Some("main".into()),
+        worktree: Some("wt-1".into()),
+        ..WorkContext::default()
+    };
+    let search = async |person: &str, filter: Filter| {
+        store
+            .search(person, "where did we stop", None, 5, 4_000, &filter)
+            .await
+            .unwrap()
+            .results
+    };
+    let handoffs = |context: WorkContext| Filter {
+        kind: Some(cairn_core::memory::Kind::Handoff),
+        context: Some(context),
+        ..Filter::default()
+    };
+
+    let found = search(&me, handoffs(checkout.clone())).await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].id, "newest_handoff");
+    assert_eq!(
+        found[0].why.as_deref(),
+        Some("newest handoff, not a match for the query")
+    );
+
+    // Another person, another branch, and a search for another kind get nothing.
+    assert!(search(&other, handoffs(checkout.clone())).await.is_empty());
+    let elsewhere = WorkContext {
+        branch: Some("feat".into()),
+        ..checkout.clone()
+    };
+    assert!(search(&me, handoffs(elsewhere)).await.is_empty());
+    let any_kind = Filter {
+        context: Some(checkout.clone()),
+        ..Filter::default()
+    };
+    assert!(search(&me, any_kind).await.is_empty());
+
+    // A chat gets its own handoff only, and a checkout never gets the chat's.
+    let chat_context: cairn_core::capture::ChatContext =
+        serde_json::from_value(serde_json::json!({
+            "platform": "telegram", "kind": "dm", "chat_id_hash": chat,
+        }))
+        .unwrap();
+    let found = search(
+        &me,
+        handoffs(WorkContext {
+            chat: Some(chat_context),
+            ..WorkContext::default()
+        }),
+    )
+    .await;
+    assert_eq!(found[0].id, "chat_handoff", "{found:?}");
+
+    // Date and version filters apply to the fallback too.
+    let before = Filter {
+        recorded_to: Some(cairn_core::id::now_seconds() - 2 * 86_400),
+        ..handoffs(checkout.clone())
+    };
+    assert_eq!(search(&me, before).await[0].id, "older_handoff");
+    let version = Filter {
+        version: Some("9.9.9".into()),
+        ..handoffs(checkout.clone())
+    };
+    assert!(search(&me, version).await.is_empty());
+
+    // Forgetting the newest handoff does not bring the replaced one back.
+    sqlx::query("UPDATE memories SET status = 'superseded' WHERE memory_id = 'older_handoff'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.forget(&me, "newest_handoff").await.unwrap();
+    assert!(search(&me, handoffs(checkout)).await.is_empty());
     db.finish().await;
 }

@@ -1047,7 +1047,7 @@ async fn brief_and_concurrent_topics_share_a_trusted_eight_card_budget() {
 }
 
 #[tokio::test]
-async fn brief_includes_proven_gotcha_and_omits_unproven_recent_file_match() {
+async fn a_session_start_lists_no_gotcha_proven_or_matching_a_recent_file() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;
     let device = app.device(&admin, "laptop").await;
@@ -1084,14 +1084,10 @@ async fn brief_includes_proven_gotcha_and_omits_unproven_recent_file_match() {
             reply["brief"].as_str().unwrap().to_owned()
         }
     };
-    let position = |text: &str, title: &str| {
-        text.find(title)
-            .unwrap_or_else(|| panic!("{title} in {text}"))
-    };
     for (session, file) in [("queues", "src/jobs/worker.rs"), ("docs", "docs/build.md")] {
         let text = brief(session, json!([file])).await;
-        let _proven = position(&text, "Queue lock order");
-        assert!(text.find("Docs build flag").is_none(), "{text}");
+        assert!(!text.contains("Queue lock order"), "{text}");
+        assert!(!text.contains("Docs build flag"), "{text}");
     }
     app.finish().await;
 }
@@ -1509,11 +1505,13 @@ async fn prompt_recall_narrows_candidates_before_the_hybrid_limit() {
         )
         .await
         .unwrap();
-    assert!(
-        text.contains("Retain opal") && text.contains("Keep opal"),
-        "{text}"
-    );
-    assert_eq!(text.matches("(id mem_").count(), 2, "{text}");
+    let (first, other) = if text.contains("Retain opal") {
+        ("Retain opal", "Keep opal")
+    } else {
+        ("Keep opal", "Retain opal")
+    };
+    assert!(text.contains(first) && !text.contains(other), "{text}");
+    assert_eq!(text.matches("(id mem_").count(), 1, "{text}");
     assert!(!text.contains("(why:"), "{text}");
     assert!(text.len() <= 900);
     let (again, _) = app
@@ -1528,9 +1526,9 @@ async fn prompt_recall_narrows_candidates_before_the_hybrid_limit() {
         )
         .await
         .unwrap();
-    // Two notes a prompt. The third match comes with the next one.
+    // One note a prompt. The next match comes with the next one.
     assert!(
-        again.contains("Fact about opal") && again.matches("(id mem_").count() == 1,
+        again.contains(other) && again.matches("(id mem_").count() == 1,
         "{again}"
     );
     app.finish().await;
