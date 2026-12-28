@@ -13,7 +13,7 @@ use cairn_core::capture::{
 use cairn_core::capture::{redact_sensitive_content, redact_work_context};
 use cairn_core::id::{now_seconds, sha256_hex};
 use cairn_core::memory::{Fields, Scope};
-use cairn_core::process::distill::{distill, legacy_handoff};
+use cairn_core::process::distill::{distill, fit_fields, legacy_handoff};
 
 const HANDOFF_CHAIN_ORIGIN: &str = "system";
 
@@ -65,6 +65,8 @@ fn point_at_replaced(new: &mut cairn_core::process::NewMemory, id: &str, task: &
         handoff.replaced_handoff.id = id.to_owned();
         handoff.replaced_handoff.task = task.to_owned();
     }
+    // The pointer is added after validation, so the lists may have to make room for it.
+    fit_fields(&mut new.fields);
     let line = format!("Another session also left a handoff: {task} ({id})");
     new.detail = Some(match new.detail.take().filter(|text| !text.is_empty()) {
         Some(existing) => format!("{existing}\n{line}"),
@@ -88,6 +90,8 @@ pub(crate) const RECENT_FILE_MAX_BYTES: usize = 512;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DistillReport {
     pub notes: usize,
+    /// Notes that could not be saved as they are. The rest of the session is saved without them.
+    pub skipped: usize,
     pub handoff: bool,
     /// The new handoff is thin and an older one in the chain has files or open questions, so the
     /// brief keeps that older one.
@@ -383,6 +387,11 @@ impl Store {
                 }
                 // A note the person forgot stays forgotten.
                 Err(StoreError::Conflict(_)) => notes_forgotten += 1,
+                // Refused before anything was written, and a retry would refuse it again.
+                Err(StoreError::Validation(error)) => {
+                    eprintln!("cairn: skipped a distilled note: {error}");
+                    report.skipped += 1;
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -558,6 +567,9 @@ impl Store {
             if note_count > 0 && notes_forgotten == note_count {
                 reasons.push("all_forgotten".to_owned());
             }
+            if note_count > 0 && report.skipped == note_count {
+                reasons.push("all_skipped".to_owned());
+            }
             if automated && !reasons.iter().any(|r| r == "automated") {
                 reasons.push("automated".to_owned());
             }
@@ -609,6 +621,7 @@ impl Store {
                     "handoff_kept": report.handoff_kept,
                     "branch": work.branch,
                     "notes": report.notes,
+                    "skipped": report.skipped,
                     "device_id": session_device,
                     "ids": ids,
                     "automated": automated,

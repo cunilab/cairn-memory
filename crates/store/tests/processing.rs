@@ -4159,3 +4159,212 @@ async fn forgetting_a_handoff_brings_the_one_before_it_back() {
     assert!(store.restore(&me, first).await.is_err());
     db.finish().await;
 }
+
+/// Enough files and open lines that each handoff list passes its own limit while the lists
+/// together do not fit in one memory, plus a note with a reason over its limit.
+async fn long_session(store: &cairn_store::Store, person: &str, session: &str) {
+    let mut captures = Vec::new();
+    for index in 0..20 {
+        let file = format!("src/module{index:02}/{}.rs", "p".repeat(60));
+        captures.push((
+            "edit",
+            format!("Edit {file}\nstep {index}"),
+            Some(file.clone()),
+        ));
+        captures.push((
+            "prompt",
+            format!("todo: step {index:02} is blocked {}", "x".repeat(250)),
+            None,
+        ));
+    }
+    captures.push((
+        "assistant",
+        format!(
+            "Decision: keep the queue in Postgres\nReason: {}\n\nDead end: retried the lock - it timed out",
+            "one database is enough here. ".repeat(50)
+        ),
+        None,
+    ));
+    for (index, (kind, content, file)) in captures.iter().enumerate() {
+        store
+            .capture(
+                person,
+                capture(
+                    &format!("{session}-{index}"),
+                    session,
+                    kind,
+                    content,
+                    None,
+                    None,
+                    file.as_deref(),
+                ),
+            )
+            .await
+            .unwrap();
+    }
+    store.end_session(person, session).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stopped_job_of_a_long_session_succeeds_after_the_update() {
+    use cairn_core::memory::validate::FIELDS_MAX_BYTES;
+    use cairn_core::process::jobs::{JobEnd, JobKind};
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("p").await;
+    long_session(store, &person, "long").await;
+    let job = store
+        .claim_jobs(JobKind::Distill, 1)
+        .await
+        .unwrap()
+        .remove(0);
+    // What the older server left behind.
+    store
+        .settle_job(
+            &job.job_id,
+            job.claim_id.as_deref().unwrap(),
+            JobEnd::Quarantine("validation error: fields must be at most 4096 bytes".into()),
+        )
+        .await
+        .unwrap();
+    // Another session of the same checkout wrote a handoff in the meantime.
+    store
+        .capture(
+            &person,
+            capture(
+                "other-e",
+                "other",
+                "edit",
+                "Edit src/other.rs\nx",
+                None,
+                None,
+                Some("src/other.rs"),
+            ),
+        )
+        .await
+        .unwrap();
+    store.end_session(&person, "other").await.unwrap();
+    store.distill_session(&person, "other").await.unwrap();
+
+    store
+        .retry_quarantined_after_upgrade("0.1.24")
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .retry_quarantined_after_upgrade("0.1.25")
+            .await
+            .unwrap(),
+        1
+    );
+    let jobs = store.claim_jobs(JobKind::Distill, 10).await.unwrap();
+    assert!(jobs.iter().any(|claimed| claimed.job_id == job.job_id));
+    let report = store.distill_session(&person, "long").await.unwrap();
+    assert!(report.handoff, "{report:?}");
+    assert_eq!((report.notes, report.skipped), (1, 0), "{report:?}");
+
+    let fields: serde_json::Value = sqlx::query_scalar(
+        "SELECT fields FROM memories WHERE owner_id = $1 AND kind = 'handoff' AND status = 'active'",
+    )
+    .bind(&person)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(fields.to_string().len() <= FIELDS_MAX_BYTES, "{fields}");
+    assert!(
+        fields["replaced_handoff"]["id"].is_string(),
+        "the pointer to the newer session still fits: {fields}"
+    );
+    for key in ["next_steps", "open_questions", "files", "dead_ends"] {
+        assert!(
+            fields[key].as_array().is_some_and(|list| !list.is_empty()),
+            "{key}: {fields}"
+        );
+    }
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_note_that_cannot_be_saved_is_skipped_and_counted() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("p").await;
+    // An event id is the note's evidence, and this one is longer than evidence may be.
+    let long_id = "e".repeat(301);
+    let other_id = "f".repeat(301);
+    for (event, session, content) in [
+        (
+            long_id.as_str(),
+            "mixed",
+            "Decision: keep the queue in Postgres\nReason: one database is enough here",
+        ),
+        (
+            "good",
+            "mixed",
+            "Decision: money is stored as integer cents\nReason: totals never drift that way",
+        ),
+        (
+            other_id.as_str(),
+            "only",
+            "Decision: ship the worker behind a flag\nReason: it can be turned off at once",
+        ),
+    ] {
+        store
+            .capture(
+                &person,
+                capture(event, session, "assistant", content, None, None, None),
+            )
+            .await
+            .unwrap();
+    }
+    store
+        .capture(
+            &person,
+            capture(
+                "edit",
+                "mixed",
+                "edit",
+                "Edit src/a.rs\nx",
+                None,
+                None,
+                Some("src/a.rs"),
+            ),
+        )
+        .await
+        .unwrap();
+    store.end_session(&person, "mixed").await.unwrap();
+    let report = store.distill_session(&person, "mixed").await.unwrap();
+    assert_eq!((report.notes, report.skipped), (1, 1), "{report:?}");
+    assert!(report.handoff, "{report:?}");
+    let events = store
+        .list_audit(&person, &Default::default())
+        .await
+        .unwrap();
+    let distilled = events
+        .iter()
+        .find(|event| event.action == "session_distilled")
+        .expect("audit");
+    assert_eq!(distilled.metadata["skipped"], 1);
+
+    store.end_session(&person, "only").await.unwrap();
+    let report = store.distill_session(&person, "only").await.unwrap();
+    assert_eq!((report.notes, report.skipped), (0, 1), "{report:?}");
+    let reasons: Option<Vec<String>> = sqlx::query_scalar(
+        "SELECT why_none FROM sessions WHERE person_id = $1 AND session_id = 'only'",
+    )
+    .bind(&person)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(
+        reasons
+            .as_ref()
+            .is_some_and(|reasons| reasons.contains(&"all_skipped".to_owned())),
+        "{reasons:?}"
+    );
+    db.finish().await;
+}

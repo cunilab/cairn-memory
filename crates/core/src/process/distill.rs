@@ -1,3 +1,7 @@
+mod fit;
+
+pub use fit::fit_fields;
+
 use super::entities::normalize_command;
 use crate::capture::{CaptureKind, Observation, WorkContext};
 use crate::id::sha256_hex;
@@ -81,6 +85,9 @@ pub fn distill(observations: &[Observation]) -> Distilled {
     notes.extend(test_fact(observations));
     // System saves skip the agent quality check, so what would fail it is not worth keeping.
     notes.retain(|n| passes_quality(&n.input));
+    for note in &mut notes {
+        fit::fit(&mut note.input);
+    }
     let why_none = if notes.is_empty() {
         let mut reasons = Vec::new();
         if !observations.iter().any(|o| o.kind == CaptureKind::Edit) {
@@ -110,18 +117,99 @@ pub fn distill(observations: &[Observation]) -> Distilled {
     };
     Distilled {
         notes,
-        handoff: handoff(observations, &failures, HandoffFormat::Display),
+        handoff: stored_handoff(observations, &failures, HandoffFormat::Display),
         why_none,
     }
 }
 
 /// The 0.1.19 input for exact handoff deduplication across upgrades.
 pub fn legacy_handoff(observations: &[Observation]) -> Option<SaveInput> {
-    handoff(
+    stored_handoff(
         observations,
         &failures(observations),
         HandoffFormat::Identity,
     )
+}
+
+/// The handoff as it is saved: cut to the size of a save when a long session made it too big.
+/// The summary keeps the real counts, and the compaction card keeps every file.
+fn stored_handoff(
+    observations: &[Observation],
+    failures: &[Failure<'_>],
+    format: HandoffFormat,
+) -> Option<SaveInput> {
+    let mut input = handoff(observations, failures, format)?;
+    if !fit::fits(&input) {
+        most_useful_first(&mut input, observations, failures);
+        fit::fit(&mut input);
+    }
+    Some(input)
+}
+
+/// Puts what the next session needs most at the front of each list, where a cut keeps it: what
+/// still fails, the newest lines from prompts, and the last edited files. The agent's own lines
+/// keep the order it wrote them in.
+fn most_useful_first(
+    input: &mut SaveInput,
+    observations: &[Observation],
+    failures: &[Failure<'_>],
+) {
+    let Some(Value::Object(fields)) = &mut input.fields else {
+        return;
+    };
+    let (agent_next, agent_open, ..) = agent_lines(observations);
+    if agent_next.is_empty()
+        && let Some(Value::Array(steps)) = fields.get_mut("next_steps")
+        && steps.len() > 1
+    {
+        // Prompt lines are oldest first. The first stays: the summary names it.
+        steps[1..].reverse();
+    }
+    if let Some(Value::Array(open)) = fields.get_mut("open_questions") {
+        if agent_open.is_empty() {
+            open.reverse();
+        }
+        let failing: Vec<Value> = still_failing(observations, failures)
+            .into_iter()
+            .map(|(line, _)| Value::String(clip(&line, LIST_ITEM_MAX)))
+            .collect();
+        open.sort_by_key(|item| !failing.contains(item));
+    }
+    if let Some(Value::Array(files)) = fields.get_mut("files") {
+        files.sort_by_cached_key(|file| {
+            std::cmp::Reverse(observations.iter().rposition(|o| {
+                o.kind == CaptureKind::Edit
+                    && o.context
+                        .files
+                        .iter()
+                        .any(|f| file.as_str() == Some(clip(f, LIST_ITEM_MAX).as_str()))
+            }))
+        });
+    }
+}
+
+/// One line per command that failed and never passed later, with the event of its failure.
+fn still_failing<'a>(
+    observations: &[Observation],
+    failures: &[Failure<'a>],
+) -> Vec<(String, &'a str)> {
+    let mut lines = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for failure in failures {
+        let later_pass = observations[failure.index + 1..].iter().any(|o| {
+            o.kind == CaptureKind::Command && o.ok == Some(true) && key_of(o) == failure.key
+        });
+        if later_pass || seen.contains(&failure.key.as_str()) {
+            continue;
+        }
+        seen.push(&failure.key);
+        let error = error_line(failure.observation).unwrap_or_default();
+        lines.push((
+            format!("`{}` still failing: {error}", failure.key),
+            failure.observation.event_id.as_str(),
+        ));
+    }
+    lines
 }
 
 fn passes_quality(input: &SaveInput) -> bool {
@@ -628,25 +716,12 @@ fn handoff(
         }
     }
     let (agent_next, agent_open, agent_dead, agent_event) = agent_lines(observations);
-    let mut still_failing = Vec::new();
-    let mut seen: Vec<&str> = Vec::new();
-    for failure in failures {
-        let later_pass = observations[failure.index + 1..].iter().any(|o| {
-            o.kind == CaptureKind::Command && o.ok == Some(true) && key_of(o) == failure.key
-        });
-        if later_pass || seen.contains(&failure.key.as_str()) {
-            continue;
-        }
-        seen.push(&failure.key);
-        let error = error_line(failure.observation).unwrap_or_default();
-        still_failing.push(format!("`{}` still failing: {error}", failure.key));
-        push_unique(&mut evidence, &failure.observation.event_id);
-    }
     if !agent_open.is_empty() {
         open = agent_open;
     }
-    for item in &still_failing {
-        push_unique(&mut open, item);
+    for (line, event) in still_failing(observations, failures) {
+        push_unique(&mut evidence, event);
+        push_unique(&mut open, &line);
     }
     let last = observations.last()?;
     let edited = observations.iter().any(|o| o.kind == CaptureKind::Edit);
