@@ -2626,7 +2626,7 @@ fn rank(
                     pool.channels
                         .get(&memory.id)
                         .is_some_and(|bits| bits & 4 != 0),
-                    code.or(anchor.as_deref()),
+                    anchor.as_deref().or(code),
                 );
                 let adjusted = match weights {
                     Some((vote, proof)) => adjust_with(&memory, &ctx, now, vote, proof),
