@@ -14,6 +14,17 @@ description: "Account and device credentials, project visibility and data handli
 - **Console mutations**: For requests other than GET and HEAD, the console compares any `Origin` header with its normalized public origin, including scheme and port. Behind a reverse proxy it uses the forwarded scheme and host. Any `Sec-Fetch-Site` header must be `same-origin`. The console returns 403 `cross_origin` if a check fails. Login and logout use this rule too. Scripts and curl can omit both headers.
 - **Role separation**: Account administration, audit viewing, and Fixes management require an administrator session.
 
+## Closing an account
+
+The administrator can close an account and open it again under **Settings → Accounts**. Both need an admin web session; a device token cannot do it.
+
+- **Stops at once**: sign-in, web sessions, and every device of the account: hooks, MCP and background uploads. Signing in to a closed account gets the same answer as a wrong password.
+- **Stays**: memories, projects, skills, votes, notes, sessions and audit entries. What the account shared stays readable for others. Personal memories stay private, also from the administrator. Work the server already received is still finished.
+- **On the computer**: the hook, `cairn setup` and `cairn doctor` say in one short line that the account is closed, and MCP tools give their usual refusal. Captures wait there and are sent after the account is open again. The computer can take up to five minutes to notice that it is open.
+- **Open again**: the person signs in with the old password. Connected devices work again by themselves, and a removed device stays removed. If a device was lost or stolen, tick **Disconnect all devices of this account**; each computer must then be connected again.
+- **Projects**: other members keep their access to a project whose owner is closed. Only the owner can rename it; the administrator can transfer its ownership to another member.
+- **Limits**: the administrator account cannot be closed. A password reset does not open a closed account.
+
 ## Device tokens
 
 - **Agents**: Coding agents authenticate via [device tokens](../glossary.md#device-token) generated under **Settings → Devices**.
@@ -35,7 +46,7 @@ Administrative endpoints under `/cairn-memory/admin/` require an active administ
 ## Privacy and data
 
 - **Secret redaction**: Pre-storage redaction automatically masks API keys, bearer tokens, private keys, and passwords.
-- **Audit trail**: Account creation, project joins, ownership transfers, and memory rewrites produce permanent audit events.
+- **Audit trail**: Account creation, closing and opening an account, project joins, ownership transfers, and memory rewrites produce permanent audit events.
 - **File declarations**: Concurrent changes to a checkout, whether to the final file or an ancestor, are out of scope because they require local write access as the same user, who can already read those files.
 - **Scope isolation**: Personal memories belong strictly to the owner; project memories can be read by members of the project (joined through `.cairn/project.json`) and by the person who wrote them.
 - **Applies here**: A personal memory saved in a project applies only there by default. Personal rules and preferences saved in a coding checkout can carry across coding projects. Agent retrieval checks the chat tag separately from `applies_here`. Every personal memory saved in a Hermes chat stays in that chat for agent recall, including rules and preferences. The owner's web session can also read those chat memories. Outside chats, explicit search and pins can show the owner's memories from other projects.

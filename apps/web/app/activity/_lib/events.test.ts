@@ -69,3 +69,8 @@ test("a text search also sends the actions whose label contains it", () => {
   assert.deepEqual(actionsLabelled("  "), []);
   assert.deepEqual(actionsLabelled("zzz"), []);
 });
+
+test("closing and opening an account are named in the audit", () => {
+  assert.equal(auditLabel("account_closed"), "Closed an account");
+  assert.equal(auditLabel("account_reopened"), "Opened an account again");
+});
