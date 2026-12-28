@@ -107,6 +107,6 @@ flowchart TD
 
 F13 is a copy-prompt card for a memory saved 3 or more times. Only exact duplicates can raise a memory's proof count. See [Trust and corrections](memory/trust.md).
 
-F14 appears after the nightly pass when two sessions left a `wrong` note on the current text of a skill or instruction. **Copy prompt** gives an agent the notes as data, the text's name and limit, and asks for the smallest change as a suggestion. While a suggestion for the current text is waiting, the fix says so instead of offering the prompt again. A fix whose text has moved offers no prompt. The fix closes by itself when a new version is accepted or saved. **Ignore** works as for other fixes. Like the rest of this page, F14 is for the administrator.
+F14 appears after the nightly pass when two sessions left a `wrong` note on the current text of a skill or instruction. **Copy prompt** gives an agent the notes as data, what a person last refused for that text, the text's name and limit, and asks for the smallest change as a suggestion. While a suggestion for the current text is waiting, the fix says so instead of offering the prompt again. A fix whose text has moved offers no prompt. The fix closes by itself when a new version is accepted or saved. **Ignore** works as for other fixes. Like the rest of this page, F14 is for the administrator.
 
 See [Accounts and authentication](../technical/security.md) and [Trust and corrections](memory/trust.md).

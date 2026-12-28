@@ -796,7 +796,16 @@ async fn instructions_are_decided_by_those_who_change_them_and_can_be_brought_ba
     let review = w.review(stop, Some(&project), &carol).await;
     assert_eq!(review["can_decide"], false);
     assert_eq!(review["current"]["body"], "Save what you learned.");
-    assert_eq!(review["suggestions"][0]["author"], "e2e-carol@example.test");
+    // The email goes to those who decide; its author and everybody else get none.
+    assert_eq!(review["suggestions"][0]["author"], Value::Null, "{review}");
+    assert_eq!(review["suggestions"][0]["mine"], true, "{review}");
+    let owner = w.review(stop, Some(&project), &w.alice).await;
+    assert_eq!(owner["suggestions"][0]["author"], "e2e-carol@example.test");
+    let member = w.review(stop, None, &w.alice).await;
+    assert_eq!(member["suggestions"][0]["author"], Value::Null, "{member}");
+    assert_eq!(member["suggestions"][0]["mine"], false, "{member}");
+    let admin = w.review(stop, None, &w.admin).await;
+    assert_eq!(admin["suggestions"][0]["author"], "e2e-carol@example.test");
 
     assert_eq!(w.decide(&id, "accept", &carol).await.0, 403);
     assert_eq!(w.decide(&id, "accept", &w.bob).await.0, 404);
@@ -1574,6 +1583,15 @@ async fn only_an_admin_and_the_creator_of_a_skill_publish_or_decide_on_it() {
         )
         .await;
     let open = w.open_suggestion(name, None, &w.alice).await;
+    for (token, email, mine) in [
+        (&w.alice, json!("e2e-bob@example.test"), false),
+        (&w.admin, json!("e2e-bob@example.test"), false),
+        (&w.bob, Value::Null, true),
+    ] {
+        let review = w.review(name, None, token).await;
+        assert_eq!(review["suggestions"][0]["author"], email, "{review}");
+        assert_eq!(review["suggestions"][0]["mine"], mine, "{review}");
+    }
 
     let rollback = json!({"version": 1, "change_note": "e2e back"});
     let writes = [
@@ -1718,6 +1736,57 @@ async fn a_skill_rewrite_of_an_older_version_is_refused_and_an_old_client_shows_
     assert_eq!(fresh["outdated"], false, "{fresh}");
     let fresh = fresh["id"].as_str().unwrap();
     assert_eq!(w.decide(fresh, "accept", &w.alice).await.0, 204);
+    w.app.finish().await;
+}
+
+#[tokio::test]
+async fn a_fix_prompt_says_what_a_person_last_refused() {
+    let Some(w) = world().await else { return };
+    let name = "e2e-release-drill";
+    w.app
+        .post("skills/save", skill(name, "Step one."), &w.alice_device)
+        .await;
+    for i in 0..5 {
+        for session in ["n1", "n2"] {
+            let text = format!("{session} note {i}");
+            w.app
+                .post(
+                    "skills/feedback",
+                    note(name, &text, session, None),
+                    &w.alice_device,
+                )
+                .await;
+        }
+    }
+    w.app
+        .post(
+            "skills/save",
+            w.current(suggestion(name, "Add ten more steps.", "s1", None))
+                .await,
+            &w.bob_device,
+        )
+        .await;
+    let open = w.open_suggestion(name, None, &w.alice).await;
+    let (status, reply) = w
+        .send(
+            "POST",
+            &format!("suggestions/{open}/refuse"),
+            json!({"reason": "Too long."}),
+            &w.alice,
+        )
+        .await;
+    assert_eq!(status, 204, "{reply}");
+    w.nightly().await;
+    let fixes = w.text_fixes().await;
+    let prompt = fixes[0]["prompt"].as_str().unwrap();
+    let data: Value = serde_json::from_str(prompt.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(
+        data["refused"],
+        json!({"change_note": "E2E fix", "reason": "Too long."})
+    );
+    // The refusal takes the room of two notes, so the data is no longer than before.
+    assert_eq!(list(&data, "notes").len(), 8, "{data}");
+    assert!(prompt.contains("do not send that again"), "{prompt}");
     w.app.finish().await;
 }
 

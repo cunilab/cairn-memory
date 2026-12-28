@@ -100,7 +100,7 @@ function Suggestion({
       <p className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">Suggested change</span>
         <span className="text-muted-foreground">
-          by {item.mine ? "you" : (item.author ?? "a removed account")} · <Time value={item.created_at} />{item.base_version > 0 ? ` · written for version ${item.base_version}` : null}
+          by {item.mine ? "you" : (item.author ?? (review.can_decide ? "a removed account" : "another person"))} · <Time value={item.created_at} />{item.base_version > 0 ? ` · written for version ${item.base_version}` : null}
         </span>
         {item.outdated ? <Badge variant="destructive">Outdated</Badge> : null}
       </p>

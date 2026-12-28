@@ -51,6 +51,8 @@ An agent suggests a new text, and a person compares it with the current one and 
 
 The same two publish a new version of a skill in the console: edit and save, or roll back. The creator is the account that saved the first version; an edit or an accepted suggestion by someone else does not change that, and when that account is disabled only admins remain. This is stricter than 0.1.24, where every signed-in account could edit a skill. Creating a skill with a new name stays open to everyone, every agent may still leave notes and suggestions, and only an admin archives and restores.
 
+Only those who decide see the email of a suggestion's author; everyone else reads "by you" or "by another person".
+
 Accepting and refusing need a browser sign-in, never a device token, and both are in the audit log. A project's owner is checked again while the decision is written, so a transfer in between counts. An archived skill takes no suggestion, and saving its name does not bring it back.
 
 ## Instructions
