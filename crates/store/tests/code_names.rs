@@ -319,3 +319,51 @@ async fn code_names_search() {
     }
     db.finish().await;
 }
+
+/// Random base64url, as in a signed URL or a data blob. It does not compress.
+fn random_token(len: usize) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ALPHABET[(state % 64) as usize] as char
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_long_token_is_saved_and_the_rest_of_the_text_stays_findable() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("reader").await;
+    let detail = format!(
+        "Signed path lib/blob_reader.rs and {} end",
+        random_token(4000)
+    );
+    let saved = db
+        .store
+        .save(
+            &me,
+            save_input(json!({
+                "kind": "note",
+                "scope": "personal",
+                "title": "Signed download address",
+                "summary": "The address of the invented download service.",
+                "detail": detail,
+            })),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap();
+    let cards = db
+        .store
+        .search(&me, "blobReader", None, 5, 1200, &Filter::default())
+        .await
+        .unwrap();
+    assert_eq!(cards.results.first().map(|card| &card.id), Some(&saved.id));
+    db.finish().await;
+}

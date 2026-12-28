@@ -36,6 +36,9 @@ BEGIN ATOMIC
             UNION ALL
             SELECT 'part:' || part FROM unnest(tokens.parts) AS part WHERE length(part) >= 2
         ) AS keys
+        -- A query is at most 240 bytes, so a longer key can never be asked for. PostgreSQL
+        -- refuses an index key near 2.7 KB, which would fail the save and this migration.
+        WHERE octet_length(key) <= 245
         ORDER BY key COLLATE "C"
     );
 END;
