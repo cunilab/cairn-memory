@@ -61,6 +61,10 @@ The owner uses **Edit about** on the project page. `about` is one line, at most 
 
 Skill history says "by you" or "by another person".
 
+## Accounts
+
+Administrators manage accounts under **Settings → Accounts**. The list shows each account as **Active** or **Closed**. The menu of a row holds **Reset password**, **Transfer project ownership**, and **Close account** or **Open again**. Closing and opening ask first and say what changes. The administrator account cannot be closed. Registering the email of a closed account says that it exists and is closed. See [Closing an account](../technical/security.md#closing-an-account).
+
 ## Fixes
 
 The **Fixes** panel highlights detected issues. It uses the shared filters, loading, error, and time components.

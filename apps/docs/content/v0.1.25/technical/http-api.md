@@ -30,7 +30,7 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 ```
 
 - `400`: `validation` (invalid parameters) or `quality` (insufficient title/reason length). A wrong `fields` shape is `validation`, and the `error` text names the kind and the allowed keys. Examples: `fields for decision: alternatives must be a list of texts, like ["first", "second"]. Decision fields: context (text), alternatives (list of texts), consequences (text).` and `fields for fact: "analyst" is not a fact field. Fact fields: source (text). Put anything else in detail.` A global save that fails the Library guard is `validation` with `error` `Library entries must not name projects, repo files or memory ids (<reason>); save it with scope project instead.`
-- `401`: `unauthorized` (device token invalid), `ordered_writer_required` (`observe` or `session/end` for a device or session that sends [ordered events](#ordered-hook-events)) or `session_required` (missing web cookie)
+- `401`: `unauthorized` (device token invalid), `ordered_writer_required` (`observe` or `session/end` for a device or session that sends [ordered events](#ordered-hook-events)), `account_closed` (a device token of a [closed account](security.md#closing-an-account)) or `session_required` (missing or ended web session)
 - `403`: `forbidden` (permission or membership denied)
 - `404`: `not_found` (record does not exist or inaccessible)
 - `409`: `conflict` (state collision or duplicate constraint) or `ordered_session_conflict` (an ordered request that is not the session's current writer)
@@ -46,6 +46,10 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 | `/auth/login` | POST | Public | `email`, `password` | Create new web session |
 | `/auth/logout` | POST | Web | None | Revoke active session (204) |
 | `/auth/me` | GET | Either | None | Get current account details |
+| `/auth/register` | POST | Admin | `email`, `password` | Create a user account. 409 when the email belongs to a closed account |
+| `/auth/accounts` | GET | Admin | None | List accounts. `status` is `active` or `disabled` (closed) |
+| `/auth/accounts/{person_id}/close` | POST | Admin | None | [Close an account](security.md#closing-an-account) and end its web sessions. Returns the account. Closing twice is no error. 403 for the administrator account, 404 for an unknown one |
+| `/auth/accounts/{person_id}/open` | POST | Admin | `disconnect_devices` (boolean) | Open it again. `true` also removes all its devices. Returns the account |
 | `/auth/audit` | GET | Web | `limit?`, `before?`, `kinds?`, `offset?`, `total?`, `q?`, `q_actions?` | Retrieve audit events (admins see all); `total=true` adds an `x-total-count` header |
 | `/devices` | GET | Web | None | List user devices |
 | `/devices/register` | POST | Web | `name`, `device_id?` | Create device and receive bearer token |
