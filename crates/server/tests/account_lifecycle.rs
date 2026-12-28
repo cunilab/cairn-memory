@@ -379,3 +379,71 @@ async fn concurrent_close_serializes_with_login_setup_and_reopen() {
     ));
     app.finish().await;
 }
+
+#[tokio::test]
+async fn transfer_waits_for_account_status_and_refuses_a_closed_member() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("admin").await;
+    let owner = app.member(&admin, "owner").await;
+    let admin_device = app.device(&admin, "admin laptop").await;
+    let member_device = app.device(&owner, "member laptop").await;
+    let person = app.get("auth/me", &owner).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let project = app
+        .project(&admin_device, "github.com/example/fixtures")
+        .await;
+    app.post(
+        "projects/init",
+        json!({"project_id": project, "repository": "github.com/example/fixtures"}),
+        &member_device,
+    )
+    .await;
+    let route = format!("projects/{project}/ownership");
+    let body = json!({"personId": person});
+
+    let (status, error) = {
+        // Hold the same row lock and status update as close, so transfer waits for the
+        // new account status before choosing the new owner.
+        let mut closing = app.db.store.pool().begin().await.unwrap();
+        sqlx::query("UPDATE accounts SET status = 'disabled' WHERE person_id = $1")
+            .bind(&person)
+            .execute(&mut *closing)
+            .await
+            .unwrap();
+        let transfer = app.send("POST", &route, body.clone(), Some(&admin));
+        tokio::pin!(transfer);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(250), &mut transfer)
+                .await
+                .is_err()
+        );
+        closing.commit().await.unwrap();
+        transfer.await
+    };
+    assert_eq!(status, 409);
+    assert_eq!(
+        error["error"],
+        "cannot transfer a project to a closed account"
+    );
+    let owner_after: String =
+        sqlx::query_scalar("SELECT owner_id FROM projects WHERE project_id = $1")
+            .bind(&project)
+            .fetch_one(app.db.store.pool())
+            .await
+            .unwrap();
+    assert_ne!(owner_after, person);
+
+    app.post(&format!("auth/accounts/{person}/open"), json!({}), &admin)
+        .await;
+    assert_eq!(app.send("POST", &route, body, Some(&admin)).await.0, 204);
+    let new_owner: String =
+        sqlx::query_scalar("SELECT owner_id FROM projects WHERE project_id = $1")
+            .bind(&project)
+            .fetch_one(app.db.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(new_owner, person);
+    app.finish().await;
+}

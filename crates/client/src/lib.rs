@@ -318,7 +318,6 @@ pub struct Client {
     base: String,
     token: String,
     config_path: Option<PathBuf>,
-    kind: ClientKind,
 }
 
 impl Client {
@@ -352,7 +351,6 @@ impl Client {
             base: config.url,
             token: config.token,
             config_path: config.path,
-            kind,
         }
     }
 
@@ -477,14 +475,7 @@ impl Client {
                 .map(str::to_owned)
         });
         let message = if status == 401 && code.as_deref() == Some("account_closed") {
-            if self.kind == ClientKind::Mcp {
-                format!(
-                    "device is revoked; {}",
-                    auth_hint(self.config_path.as_deref())
-                )
-            } else {
-                ACCOUNT_CLOSED.to_owned()
-            }
+            ACCOUNT_CLOSED.to_owned()
         } else if status == 401 {
             // Redact the whole body before the clip. A token that starts inside the
             // 300-character window must not survive as a prefix.

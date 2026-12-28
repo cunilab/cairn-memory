@@ -2149,6 +2149,9 @@ fn closed_account_pauses_recall_and_keeps_unsent_captures() {
         let closed = closed.clone();
         let accepted = accepted.clone();
         fake_with(move |_, request| {
+            if request.path.ends_with("/health") {
+                return default_reply(request);
+            }
             if closed.load(Ordering::SeqCst) {
                 return (
                     401,
@@ -2177,6 +2180,26 @@ fn closed_account_pauses_recall_and_keeps_unsent_captures() {
     let retried = env.prompt("closed-session", "hello once more");
     assert!(retried.stderr.is_empty(), "{}", stderr(&retried));
     assert_eq!(server.to("brief").len(), 2);
+    let setup = command(&env.home)
+        .args(["setup", "--token", TOKEN])
+        .output()
+        .unwrap();
+    assert!(setup.status.success(), "{setup:?}");
+    assert_eq!(stderr(&setup).trim(), "cairn: this account is closed");
+    let doctor = command(&env.home).arg("doctor").output().unwrap();
+    assert!(!doctor.status.success());
+    let report = String::from_utf8_lossy(&doctor.stdout);
+    assert!(report.contains("this account is closed"), "{report}");
+    assert!(!report.contains("device token rejected"), "{report}");
+    let mut mcp = mcp_for(&env, "claude-code", &[]);
+    let reply = mcp.tool("memory_search", json!({"query": "fixtures"}));
+    assert_eq!(reply["isError"], true);
+    let message = reply["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains("this account is closed"), "{message}");
+    assert!(
+        !message.contains("revoked") && !message.contains("cairn setup"),
+        "{message}"
+    );
     env.edit(
         "closed-session",
         "sample.txt",

@@ -521,7 +521,7 @@ impl Store {
         Ok(project)
     }
 
-    /// The owner, or an admin, hands the project to an existing member.
+    /// The owner, or an admin, hands the project to an active member.
     pub async fn transfer_project(
         &self,
         actor_id: &str,
@@ -541,17 +541,27 @@ impl Store {
                 "account does not own the project".into(),
             ));
         }
-        let member: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM project_members WHERE project_id = $1 AND person_id = $2)",
+        // This lock orders the transfer against account close and reopen.
+        let member_status: Option<String> = sqlx::query_scalar(
+            "SELECT a.status FROM project_members m JOIN accounts a USING (person_id)
+             WHERE m.project_id = $1 AND a.person_id = $2 FOR NO KEY UPDATE OF a",
         )
         .bind(project_id)
         .bind(new_owner)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if !member {
-            return Err(StoreError::Validation(
-                "new owner must be a project member".into(),
-            ));
+        match member_status.as_deref() {
+            Some("active") => {}
+            Some(_) => {
+                return Err(StoreError::Conflict(
+                    "cannot transfer a project to a closed account".into(),
+                ));
+            }
+            None => {
+                return Err(StoreError::Validation(
+                    "new owner must be a project member".into(),
+                ));
+            }
         }
         sqlx::query("UPDATE projects SET owner_id = $2, updated_at = now() WHERE project_id = $1")
             .bind(project_id)

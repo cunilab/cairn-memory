@@ -253,9 +253,6 @@ impl Store {
 
     /// Admin reset of another account's password.
     pub async fn admin_set_password(&self, person_id: &str, new: &str) -> Result<()> {
-        if person_id == crate::consolidate::SYSTEM_OWNER {
-            return Err(StoreError::NotFound("account".into()));
-        }
         validate_password(new)?;
         self.set_password(person_id, new).await
     }
@@ -263,11 +260,14 @@ impl Store {
     async fn set_password(&self, person_id: &str, new: &str) -> Result<()> {
         let hash = hash_password(new)?;
         let mut tx = self.pool.begin().await?;
-        let updated = sqlx::query("UPDATE accounts SET password_hash = $2 WHERE person_id = $1")
-            .bind(person_id)
-            .bind(hash)
-            .execute(&mut *tx)
-            .await?;
+        let updated = sqlx::query(
+            "UPDATE accounts SET password_hash = $2 WHERE person_id = $1 AND person_id <> $3",
+        )
+        .bind(person_id)
+        .bind(hash)
+        .bind(crate::consolidate::SYSTEM_OWNER)
+        .execute(&mut *tx)
+        .await?;
         if updated.rows_affected() == 0 {
             return Err(StoreError::NotFound("account".into()));
         }
