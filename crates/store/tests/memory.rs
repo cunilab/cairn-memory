@@ -5395,11 +5395,11 @@ async fn a_members_forgotten_project_version_does_not_lock_mine_away() {
     // A correction by another member.
     let mine = db
         .store
-        .save(&alice, shared("Releases wait for two reviews"), &work)
+        .save(&alice, shared("Releases wait for two approvals"), &work)
         .await
         .unwrap()
         .id;
-    let mut correction = shared("Releases wait for one review");
+    let mut correction = shared("Releases wait for one approval");
     correction.supersedes = Some(mine.clone());
     let theirs = db.store.save(&bob, correction, &work).await.unwrap().id;
     db.store.forget(&bob, &theirs).await.unwrap();

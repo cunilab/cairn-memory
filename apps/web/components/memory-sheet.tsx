@@ -681,7 +681,7 @@ export function MemorySheet() {
           <AlertDialogHeader>
             <AlertDialogTitle>Forget this memory?</AlertDialogTitle>
             <AlertDialogDescription className="text-left [overflow-wrap:anywhere]">
-              {memory ? forgetMemoryImpact(memory) : ""}
+              {memory ? forgetMemoryImpact(memory.title, memory.kind, memory.status) : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
