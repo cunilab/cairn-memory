@@ -18,6 +18,6 @@ own: string | null,
  */
 inherited: string, inherited_source: InstructionSource, 
 /**
- * The version of the text at this scope, the same number its review shows.
+ * The version of this text at this scope. A save that sends it is refused once it moved.
  */
 version: number, };
