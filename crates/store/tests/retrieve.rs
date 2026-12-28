@@ -6049,9 +6049,11 @@ async fn a_handoff_written_late_does_not_pass_for_the_last_one() {
         let report = store.distill_session(&person, session).await.unwrap();
         assert!(report.handoff, "{session}: {report:?}");
     };
+    // The newest handoff a session wrote.
     let handoff_of = async |session: &str| {
         sqlx::query_scalar::<_, String>(
-            "SELECT memory_id FROM memory_sessions WHERE session_id = $1",
+            "SELECT memory_id FROM memory_sessions JOIN memories USING (memory_id)
+              WHERE session_id = $1 ORDER BY memories.created_at DESC LIMIT 1",
         )
         .bind(session)
         .fetch_one(store.pool())
@@ -6113,8 +6115,21 @@ async fn a_handoff_written_late_does_not_pass_for_the_last_one() {
         .unwrap();
     assert_eq!(last().await, unknown);
 
-    // An open session counts by its last capture.
-    capture("old-00", "again", "Edit src/again.rs", Some("src/again.rs")).await;
-    assert_eq!(last().await, handoff_of("old-00").await);
+    // A resumed session does not bring its old handoff back above a later one: not while it is
+    // open, and not after it ends, until it has written a new one.
+    for session in ["a", "b"] {
+        let file = format!("src/{session}.rs");
+        capture(session, "edit", &format!("Edit {file}"), Some(&file)).await;
+        store.end_session(&person, session).await.unwrap();
+        distill(session).await;
+    }
+    let b = handoff_of("b").await;
+    assert_eq!(last().await, b);
+    capture("a", "again", "Edit src/again.rs", Some("src/again.rs")).await;
+    assert_eq!(last().await, b, "resumed and open");
+    store.end_session(&person, "a").await.unwrap();
+    assert_eq!(last().await, b, "ended again, not yet distilled");
+    distill("a").await;
+    assert_eq!(last().await, handoff_of("a").await);
     db.finish().await;
 }

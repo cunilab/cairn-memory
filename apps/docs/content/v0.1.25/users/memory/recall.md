@@ -29,7 +29,7 @@ Cairn adds at most one memory after a message, and only when it fits very well. 
 When automatic context is insufficient, instruct your agent to call `memory_search`:
 
 - **Keyword queries**: Search specific terms, file paths, tool names, or error messages (`cairn search "PostgreSQL schema"`).
-- **Handoff continuity**: Pass `kind: "handoff"` to retrieve recent session continuity summaries. When no handoff matches the words of the query, as with “where did we stop”, search returns one: the last useful handoff of this checkout that you may read. That is the handoff of the session that ended last or is still active, or the latest one with content when that one is empty. A handoff voted wrong is skipped. Its `why` says it did not match. Date, branch and version filters still apply, and with no handoff the answer is empty.
+- **Handoff continuity**: Pass `kind: "handoff"` to retrieve recent session continuity summaries. When no handoff matches the words of the query, as with “where did we stop”, search returns one: the last useful handoff of this checkout that you may read. That is the handoff of the latest session, or the latest one with content when that one is empty. A session you resume does not move its old handoff up; its next handoff counts for the new work. A handoff voted wrong is skipped. Its `why` says it did not match. Date, branch and version filters still apply, and with no handoff the answer is empty.
 - **Fetch full record**: Call `memory_get` with the returned ID. The summary stays short. Pass `detail: true` (`cairn get <id> --detail`) to read extra context in `detail`.
 
 ## When a record does not appear

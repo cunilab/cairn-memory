@@ -875,8 +875,10 @@ impl Store {
     /// search narrow before the newest are read.
     ///
     /// The newest is the one of the latest session, not the latest row: a stopped distill job can
-    /// write an old session's handoff late. A session counts by its end, or by its last capture
-    /// while it is open, and a row without a known session by when it was written.
+    /// write an old session's handoff late. A row counts by what its session had done when it was
+    /// written: the session's end, or else its last capture until then. Work a resumed session
+    /// has not handed over yet does not move its old handoff up. Without a known session, or
+    /// once those captures are deleted, a row counts by when it was written.
     async fn newest_handoff(&self, person_id: &str, filter: &Filter) -> Result<Option<Hit>> {
         let Some(context) = filter
             .context
@@ -896,8 +898,11 @@ impl Store {
                      AND m.project_id IS NOT DISTINCT FROM $6))
                 AND NOT EXISTS (SELECT 1 FROM usage w WHERE w.memory_id = m.memory_id AND w.wrong > 0){}
               ORDER BY COALESCE((
-                  SELECT COALESCE(s.ended_at, (SELECT max(o.captured_at) FROM observations o
-                             WHERE o.person_id = s.person_id AND o.session_id = s.session_id))
+                  SELECT CASE WHEN s.ended_at <= m.created_at THEN s.ended_at
+                              ELSE (SELECT max(o.captured_at) FROM observations o
+                                     WHERE o.person_id = s.person_id AND o.session_id = s.session_id
+                                       AND o.captured_at <= m.created_at)
+                         END
                     FROM memory_sessions ms
                     JOIN sessions s ON s.person_id = ms.person_id AND s.session_id = ms.session_id
                    WHERE ms.memory_id = m.memory_id AND ms.person_id = m.owner_id
