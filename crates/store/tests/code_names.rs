@@ -1,6 +1,7 @@
 use cairn_core::capture::WorkContext;
 use cairn_core::retrieve::filter::Filter;
 use cairn_store::console::{ConsoleFilter, ConsoleMatch};
+use cairn_store::memory::Vote;
 use cairn_store::testing::{TestDb, save_input};
 use serde::Deserialize;
 use serde_json::json;
@@ -538,5 +539,236 @@ async fn the_current_project_stays_first_except_for_an_exact_name() {
     assert_eq!(words[0], ids[0], "{words:?}");
     let name = order("retry_limit").await;
     assert_eq!(name[..2], [ids[2].clone(), ids[0].clone()], "{name:?}");
+    db.finish().await;
+}
+
+/// Rows written directly, so each has exactly the state under test.
+async fn row(db: &TestDb, id: &str, owner: &str, scope: &str, status: &str, title: &str) {
+    sqlx::query(
+        "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary,
+                               status, evidence_hash, identity_hash)
+         VALUES ($1, $2, CASE WHEN $3 = 'project' THEN 'shared' END, $3, 'note', $5, '', $4, $1, $1)",
+    )
+    .bind(id)
+    .bind(owner)
+    .bind(scope)
+    .bind(status)
+    .bind(title)
+    .execute(db.store.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_code_lookup_keeps_the_access_rules() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("reader").await;
+    let other = db.person("other").await;
+    sqlx::query(
+        "INSERT INTO projects (project_id, owner_id, repository, name)
+         VALUES ('shared', $1, 'example.test/shared', 'E2E Shared')",
+    )
+    .bind(&me)
+    .execute(db.store.pool())
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO project_members (project_id, person_id) VALUES ('shared', $1)")
+        .bind(&me)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    for (id, owner, scope, status, title) in [
+        ("forgot", &me, "personal", "forgotten", "forgottenLedger"),
+        ("held", &me, "personal", "held", "heldLedger"),
+        ("old", &me, "personal", "superseded", "replacedLedger"),
+        ("new", &me, "personal", "active", "The ledger moved"),
+        ("kept", &me, "personal", "superseded", "keptAwayLedger"),
+        ("gone", &me, "personal", "forgotten", "The newer ledger"),
+        ("mine", &me, "personal", "active", "ownLedger"),
+        ("theirs", &other, "personal", "active", "privateLedger"),
+        ("library", &other, "global", "active", "libraryLedger"),
+        ("team", &me, "project", "active", "teamLedger"),
+        ("chat", &me, "personal", "active", "chatLedger"),
+    ] {
+        row(&db, id, owner, scope, status, title).await;
+    }
+    sqlx::query(
+        "INSERT INTO links (source_id, target_id, relation, origin)
+         VALUES ('new', 'old', 'supersedes', 'agent'), ('gone', 'kept', 'supersedes', 'agent')",
+    )
+    .execute(db.store.pool())
+    .await
+    .unwrap();
+    let chat = "c".repeat(64);
+    sqlx::query("UPDATE memories SET chat_id_hash = $1 WHERE memory_id = 'chat'")
+        .bind(&chat)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+
+    for hidden in [
+        "forgottenLedger",
+        "heldLedger",
+        "keptAwayLedger",
+        "privateLedger",
+        "chatLedger",
+    ] {
+        // By the whole name and by its pieces.
+        assert!(found(&db, &me, hidden).await.is_empty(), "{hidden}");
+        let pieces = hidden.replace("Ledger", " ledger").to_lowercase();
+        let cards = found(&db, &me, &pieces).await;
+        assert!(
+            !cards
+                .iter()
+                .any(|id| ["forgot", "held", "kept", "theirs", "chat"].contains(&id.as_str())),
+            "{pieces}: {cards:?}"
+        );
+    }
+    assert_eq!(found(&db, &me, "replacedLedger").await, ["new"]);
+    assert_eq!(found(&db, &me, "ownLedger").await, ["mine"]);
+    assert_eq!(found(&db, &me, "libraryLedger").await, ["library"]);
+    // Not a member: the project card is the reader's own project only.
+    assert!(found(&db, &other, "teamLedger").await.is_empty());
+    assert!(found(&db, &other, "ownLedger").await.is_empty());
+
+    let in_chat = Filter {
+        context: Some(WorkContext {
+            chat: Some(
+                serde_json::from_value(
+                    json!({"platform": "telegram", "kind": "dm", "chat_id_hash": chat}),
+                )
+                .unwrap(),
+            ),
+            ..WorkContext::default()
+        }),
+        ..Filter::default()
+    };
+    let cards = db
+        .store
+        .search(&me, "chatLedger", None, 5, 1200, &in_chat)
+        .await
+        .unwrap();
+    assert_eq!(cards.results[0].id, "chat");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn votes_and_meaning_order_a_match_by_pieces() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (me, ids) = notes(
+        &db,
+        &[
+            "Retry is capped at three attempts",
+            "The job lives in lib/job/retry_limit.rs",
+        ],
+    )
+    .await;
+    let (half, pieces) = (&ids[0], &ids[1]);
+    db.store.feedback(&me, half, Vote::Helpful).await.unwrap();
+    db.store.feedback(&me, pieces, Vote::Wrong).await.unwrap();
+    let cards = found(&db, &me, "retry limit").await;
+    assert_eq!(cards, [half.clone(), pieces.clone()]);
+    db.store.feedback(&me, half, Vote::Wrong).await.unwrap();
+    db.store.feedback(&me, pieces, Vote::Helpful).await.unwrap();
+    let cards = found(&db, &me, "retry limit").await;
+    assert_eq!(cards, [pieces.clone(), half.clone()]);
+
+    // A card close in meaning, with no word in common, stays above the match by pieces.
+    let meaning = db
+        .store
+        .save(
+            &me,
+            save_input(json!({
+                "kind": "note",
+                "scope": "personal",
+                "title": "Give up after repeated failures",
+                "summary": "An invented note about the lab."
+            })),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap()
+        .id;
+    let axis = |x: f32| {
+        let mut vector = vec![0.0; 384];
+        vector[0] = x;
+        vector[1] = (1.0 - x * x).sqrt();
+        vector
+    };
+    for (id, x) in [(&meaning, 1.0), (pieces, 0.4)] {
+        sqlx::query("UPDATE memories SET embedding = $1::vector WHERE memory_id = $2")
+            .bind(serde_json::to_string(&axis(x)).unwrap())
+            .bind(id)
+            .execute(db.store.pool())
+            .await
+            .unwrap();
+    }
+    let cards = db
+        .store
+        .search(
+            &me,
+            "retry limit",
+            Some(&axis(1.0)),
+            5,
+            1200,
+            &Filter::default(),
+        )
+        .await
+        .unwrap();
+    let order: Vec<_> = cards.results.iter().map(|card| card.id.clone()).collect();
+    let place = |id: &String| order.iter().position(|seen| seen == id).unwrap();
+    assert!(place(&meaning) < place(pieces), "{order:?}");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn long_and_odd_input_is_safe() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let many = "ab_".repeat(600);
+    let odd = [
+        "_".to_owned(),
+        "__".to_owned(),
+        "...".to_owned(),
+        ".env".to_owned(),
+        "-".to_owned(),
+        "a.b.c.d.e".to_owned(),
+        "x_y_z".to_owned(),
+        "naïve_parser".to_owned(),
+        "'; DROP TABLE memories; --".to_owned(),
+        "((( [a-z]+ \\ %_% )))".to_owned(),
+        "a/b/c".to_owned(),
+        format!("{}end", "part_".repeat(46)),
+        many.clone(),
+        "word ".repeat(300),
+    ];
+    let me = db.person("reader").await;
+    let saved = db
+        .store
+        .save(
+            &me,
+            save_input(json!({
+                "kind": "note",
+                "scope": "personal",
+                "title": "Odd names in one note",
+                "summary": "An invented note about the lab.",
+                "detail": format!("{} {many}", odd[..12].join(" "))
+            })),
+            &WorkContext::default(),
+        )
+        .await
+        .unwrap();
+    for query in &odd {
+        db.store
+            .search(&me, query, None, 5, 1200, &Filter::default())
+            .await
+            .unwrap_or_else(|error| panic!("{query:?}: {error}"));
+    }
+    assert_eq!(found(&db, &me, "naïve_parser").await, [saved.id.clone()]);
     db.finish().await;
 }
