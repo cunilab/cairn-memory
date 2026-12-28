@@ -84,20 +84,19 @@ impl CodeQuery {
         }
         // A hyphenated word is not a code name, but it may be one cut another way, so it asks
         // only for the name without its word breaks.
-        if let [word] = words.as_slice() {
-            if word.len() >= 5
-                && word.contains('-')
-                && !word.starts_with('-')
-                && !word.ends_with('-')
-                && word.bytes().any(|b| b.is_ascii_alphabetic())
-                && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            {
-                return Some(Self {
-                    text: (*word).to_owned(),
-                    exact: false,
-                    expand: false,
-                });
-            }
+        if let [word] = words.as_slice()
+            && word.len() >= 5
+            && word.contains('-')
+            && !word.starts_with('-')
+            && !word.ends_with('-')
+            && word.bytes().any(|b| b.is_ascii_alphabetic())
+            && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Some(Self {
+                text: (*word).to_owned(),
+                exact: false,
+                expand: false,
+            });
         }
         let min_len = if words.len() == 1 { 4 } else { 2 };
         words
