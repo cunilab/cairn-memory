@@ -162,8 +162,9 @@ pub(crate) fn visible_with_archive(alias: &str, me: &str, include_archived: bool
 /// it in the console and can bring it back. Handoffs are not versions of each other, so this never
 /// holds for one.
 ///
-/// The set does not depend on the row, so a statement works it out once, and only when it meets a
-/// replaced row: `under` is what a forgotten version replaced, `above` everything on top of
+/// The set does not depend on the row, so it is worked out once for each place a statement uses
+/// this (lexical search and word weighting hold two), and only when a replaced row is met there:
+/// `under` is what a forgotten version replaced, `above` everything on top of
 /// that, `held` what a current one among those still stands on. Its cost grows with the
 /// forgotten chains, not with the rows read.
 pub(crate) fn kept_away(alias: &str) -> String {
@@ -1418,7 +1419,8 @@ impl Store {
     pub async fn restore(&self, person_id: &str, memory_id: &str) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
-            "SELECT scope, project_id, identity_hash FROM memories WHERE memory_id = $1 AND owner_id = $2",
+            "SELECT kind, scope, project_id, chat_id_hash, identity_hash FROM memories
+              WHERE memory_id = $1 AND owner_id = $2",
         )
         .bind(memory_id)
         .bind(person_id)
@@ -1427,6 +1429,18 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("memory".into()))?;
         let scope: Scope = parse(&row, "scope")?;
         let project_id: Option<String> = row.try_get("project_id")?;
+        // Lock order, as for a save: the status place, projects, then memory rows. A new status
+        // of the same place waits, or is already current when the check below runs.
+        if parse::<Kind>(&row, "kind")? == Kind::Status {
+            lock_status_place(
+                &mut tx,
+                scope,
+                project_id.as_deref(),
+                row.try_get("chat_id_hash")?,
+                person_id,
+            )
+            .await?;
+        }
         lock_project_memory(&mut tx, scope, project_id.as_deref()).await?;
         // Every version connected to this one is locked, so no other restore or correction
         // changes one meanwhile. Projects come before rows, as for archive and save.
@@ -1563,10 +1577,13 @@ pub(crate) async fn restorable<'e>(
              SELECT newer.origin, l.source_id
                FROM newer JOIN links l ON l.target_id = newer.id AND l.relation = 'supersedes'),
          asked AS (
-             SELECT newer.origin FROM newer JOIN memories m ON m.memory_id = newer.id
+             SELECT newer.origin FROM newer
+               JOIN memories m ON m.memory_id = newer.id
+               LEFT JOIN project_members pm
+                    ON m.scope = 'project' AND pm.project_id = m.project_id AND pm.person_id = $2
               GROUP BY newer.origin
              HAVING bool_or(m.status = 'forgotten') AND NOT bool_or(m.status = 'active')
-                AND bool_and(m.owner_id = $2)),
+                AND bool_and(m.owner_id = $2 OR pm.person_id IS NOT NULL)),
          older(origin, id) AS (
              SELECT origin, origin FROM asked
              UNION
@@ -1582,6 +1599,16 @@ pub(crate) async fn restorable<'e>(
                JOIN memories m ON m.memory_id = beside.id AND m.status = 'active'
               WHERE NOT EXISTS (SELECT 1 FROM older
                      WHERE older.origin = beside.origin AND older.id = beside.id)
+             UNION
+             -- One status is current in a place, whether or not a link joins the two.
+             SELECT asked.origin FROM asked
+               JOIN memories m ON m.memory_id = asked.origin AND m.kind = 'status'
+               JOIN memories other ON other.kind = 'status' AND other.status = 'active'
+                    AND other.scope = m.scope AND other.project_id IS NOT DISTINCT FROM m.project_id
+                    AND other.chat_id_hash IS NOT DISTINCT FROM m.chat_id_hash
+                    AND (m.scope = 'project' OR other.owner_id = m.owner_id)
+              WHERE NOT EXISTS (SELECT 1 FROM older
+                     WHERE older.origin = asked.origin AND older.id = other.memory_id)
              UNION
              SELECT older.origin FROM older
                JOIN memories m ON m.memory_id = older.id

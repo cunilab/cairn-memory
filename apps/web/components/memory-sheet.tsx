@@ -611,7 +611,7 @@ export function MemorySheet() {
               </div>
             ) : null}
             {canRestore ? (
-              <p className="text-sm text-muted-foreground">You forgot a newer version, so agents no longer see this one.</p>
+              <p className="text-sm text-muted-foreground">A newer version was forgotten, so agents no longer see this one.</p>
             ) : null}
           </SheetHeader>
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -681,7 +681,7 @@ export function MemorySheet() {
           <AlertDialogHeader>
             <AlertDialogTitle>Forget this memory?</AlertDialogTitle>
             <AlertDialogDescription className="text-left [overflow-wrap:anywhere]">
-              {memory ? forgetMemoryImpact(memory.title) : ""}
+              {memory ? forgetMemoryImpact(memory) : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

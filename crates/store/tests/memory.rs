@@ -5265,3 +5265,159 @@ async fn a_restore_and_a_replacing_save_at_once_leave_one_current_version() {
     }
     db.finish().await;
 }
+
+#[tokio::test]
+async fn an_old_status_does_not_come_back_beside_a_newer_one() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "github.com/acme/statuses", None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let save = async |title: &str, scope: &str| {
+        let input = status(title, "This is the current status of the work.", scope);
+        db.store.save(&me, input, &work).await.unwrap().id
+    };
+    let first = save("Alpha plan for this project", "project").await;
+    let second = save("Beta plan for this project", "project").await;
+    db.store.forget(&me, &second).await.unwrap();
+    // A status of another place is not in the way.
+    save("My own notes for this week", "personal").await;
+    assert!(can_restore(&db, &me, &first).await);
+
+    // Nothing links the next status to the hidden one.
+    let third = save("Gamma plan for this project", "project").await;
+    assert!(!can_restore(&db, &me, &first).await);
+    assert!(matches!(
+        db.store.restore(&me, &first).await,
+        Err(StoreError::Conflict(_))
+    ));
+    assert_eq!(memory_status(&db.store, &third).await, "active");
+    assert_eq!(memory_status(&db.store, &first).await, "superseded");
+
+    db.store.forget(&me, &third).await.unwrap();
+    db.store.restore(&me, &first).await.unwrap();
+    assert_eq!(memory_status(&db.store, &first).await, "active");
+
+    // A current status that is an older version of the one asked for is replaced by it.
+    let fourth = save("Delta plan for this project", "project").await;
+    let fifth = save("Epsilon plan for this project", "project").await;
+    db.store.forget(&me, &fifth).await.unwrap();
+    db.store.restore(&me, &first).await.unwrap();
+    assert!(can_restore(&db, &me, &fourth).await);
+    db.store.restore(&me, &fourth).await.unwrap();
+    assert_eq!(memory_status(&db.store, &first).await, "superseded");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_restore_and_a_new_status_at_once_leave_one_current_status() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let work = WorkContext::default();
+    let plan = |title: &str| status(title, "This is the current status of the work.", "personal");
+    for (name, restore_first) in [("restore-first", true), ("save-first", false)] {
+        let me = db.person(name).await;
+        let first = plan("Alpha plan for this week");
+        let first = db.store.save(&me, first, &work).await.unwrap().id;
+        let second = plan("Beta plan for this week");
+        let second = db.store.save(&me, second, &work).await.unwrap().id;
+        db.store.forget(&me, &second).await.unwrap();
+        let restore = || {
+            let (store, me, first) = (db.store.clone(), me.clone(), first.clone());
+            tokio::spawn(async move { store.restore(&me, &first).await })
+        };
+        let save = || {
+            let (store, me, work) = (db.store.clone(), me.clone(), work.clone());
+            let third = plan("Gamma plan for this week");
+            tokio::spawn(async move { store.save(&me, third, &work).await })
+        };
+        // The first one stops at its last write, holding the lock of the status place.
+        let (restored, saved) = if restore_first {
+            let (gate, gate_pid) = audit_gate(&db.store).await;
+            let leader = restore();
+            let pid = observe_blocked(db.store.pool(), gate_pid, BLOCKED_BY, "restore").await;
+            let follower = save();
+            observe_blocked(db.store.pool(), pid, BLOCKED_BY, "save did not wait").await;
+            gate.rollback().await.unwrap();
+            (leader.await.unwrap(), follower.await.unwrap())
+        } else {
+            let (gate, gate_pid) = usage_gate(&db.store).await;
+            let leader = save();
+            let pid = observe_blocked(db.store.pool(), gate_pid, BLOCKED_BY, "save").await;
+            let follower = restore();
+            observe_blocked(db.store.pool(), pid, BLOCKED_BY, "restore did not wait").await;
+            gate.rollback().await.unwrap();
+            (follower.await.unwrap(), leader.await.unwrap())
+        };
+        assert_eq!(restored.is_ok(), restore_first, "{restored:?}");
+        let third = saved.unwrap().id;
+        let current: Vec<String> = sqlx::query_scalar(
+            "SELECT memory_id FROM memories WHERE owner_id = $1 AND status = 'active'",
+        )
+        .bind(&me)
+        .fetch_all(db.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(current, [third], "restore first: {restore_first}");
+    }
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_members_forgotten_project_version_does_not_lock_mine_away() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let alice = db.person("alice").await;
+    let bob = db.person("bob").await;
+    let (project, _) = db
+        .store
+        .init_project(&alice, "github.com/acme/team", None)
+        .await
+        .unwrap();
+    db.store
+        .join_project(&bob, &project.project_id, None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let shared = |title: &str| {
+        let mut input = rule(title);
+        input.scope = Some(Scope::Project);
+        input
+    };
+
+    // A correction by another member.
+    let mine = db
+        .store
+        .save(&alice, shared("Releases wait for two reviews"), &work)
+        .await
+        .unwrap()
+        .id;
+    let mut correction = shared("Releases wait for one review");
+    correction.supersedes = Some(mine.clone());
+    let theirs = db.store.save(&bob, correction, &work).await.unwrap().id;
+    db.store.forget(&bob, &theirs).await.unwrap();
+    assert!(db.store.get(&alice, &mine).await.is_err());
+    assert!(!can_restore(&db, &bob, &mine).await, "not Bob's to change");
+    assert!(can_restore(&db, &alice, &mine).await);
+    db.store.restore(&alice, &mine).await.unwrap();
+    assert!(db.store.get(&alice, &mine).await.is_ok());
+
+    // A project status replaces the status of any member.
+    let plan = |title: &str| status(title, "This is the current status of the work.", "project");
+    let first = plan("Alpha plan for the team");
+    let first = db.store.save(&alice, first, &work).await.unwrap().id;
+    let next = plan("Beta plan for the team");
+    let next = db.store.save(&bob, next, &work).await.unwrap().id;
+    db.store.forget(&bob, &next).await.unwrap();
+    assert!(can_restore(&db, &alice, &first).await);
+    db.store.restore(&alice, &first).await.unwrap();
+    assert_eq!(memory_status(&db.store, &first).await, "active");
+    db.finish().await;
+}

@@ -6010,5 +6010,13 @@ async fn a_handoff_search_that_matches_nothing_returns_the_last_useful_one() {
         let found = search(&me, handoffs(context)).await;
         assert!(found.is_empty(), "{found:?}");
     }
+
+    // A handoff voted wrong is skipped, as at a 0.1.24 session start.
+    store
+        .feedback(&me, "newest_handoff", cairn_store::memory::Vote::Wrong)
+        .await
+        .unwrap();
+    let found = search(&me, handoffs(checkout.clone())).await;
+    assert_eq!(found[0].id, "older_handoff", "{found:?}");
     db.finish().await;
 }

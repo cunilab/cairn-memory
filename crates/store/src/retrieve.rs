@@ -871,8 +871,8 @@ impl Store {
 
     /// The card of a handoff search that matched nothing: the last useful handoff of this
     /// checkout or chat, as 0.1.24 chose the one for a session start. A session start no longer
-    /// lists it, and "where did we stop" shares no word with it. The checkout and every filter of
-    /// the search narrow before the newest are read.
+    /// lists it, and "where did we stop" shares no word with it. A handoff voted wrong is skipped.
+    /// The checkout and every filter of the search narrow before the newest are read.
     async fn newest_handoff(&self, person_id: &str, filter: &Filter) -> Result<Option<Hit>> {
         let Some(context) = filter
             .context
@@ -889,7 +889,8 @@ impl Store {
                 AND (m.chat_id_hash = $2 OR ($2::text IS NULL AND m.chat_id_hash IS NULL
                      AND m.repo = $3 AND m.repo_branch IS NOT DISTINCT FROM $4
                      AND m.repo_worktree IS NOT DISTINCT FROM $5
-                     AND m.project_id IS NOT DISTINCT FROM $6)){}
+                     AND m.project_id IS NOT DISTINCT FROM $6))
+                AND NOT EXISTS (SELECT 1 FROM usage w WHERE w.memory_id = m.memory_id AND w.wrong > 0){}
               ORDER BY m.created_at DESC, m.memory_id LIMIT 50",
             searchable(
                 "m",
