@@ -41,7 +41,7 @@ Two `wrong` notes from two sessions on the current text put it on the [Fixes](..
 
 ## Suggested changes
 
-An agent suggests a new text, and a person compares it with the current one and accepts or refuses it, with a reason if they want one. Each account and text has one open suggestion; a newer one that is stored replaces it. A suggestion written for a version that is no longer current cannot be accepted.
+An agent suggests a new text, and a person compares it with the current one and accepts or refuses it, with a reason if they want one. A suggestion for a skill names the version the agent read; without the current one nothing is stored and the refusal gives the number. An agent on a `cairn` before 0.1.25 cannot send it, so the console says that the version its suggestion was written for is unknown. Each account and text has one open suggestion; a newer one that is stored replaces it. A suggestion written for a version that is no longer current cannot be accepted.
 
 | Text | Who accepts or refuses |
 | --- | --- |

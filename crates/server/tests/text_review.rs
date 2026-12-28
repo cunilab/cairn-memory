@@ -73,6 +73,13 @@ impl World {
         self.app.send(method, path, body, Some(token)).await
     }
 
+    /// A skill suggestion as an agent sends it after reading the current version.
+    async fn current(&self, mut draft: Value) -> Value {
+        let path = format!("skills/{}", draft["name"].as_str().unwrap());
+        draft["version"] = self.app.get(&path, &self.admin).await["version"].clone();
+        draft
+    }
+
     async fn review(&self, name: &str, project: Option<&str>, token: &str) -> Value {
         let mut path = format!("text-review?name={name}");
         if let Some(project) = project {
@@ -555,7 +562,8 @@ async fn an_agent_suggests_and_a_person_publishes() {
         .app
         .post(
             "skills/save",
-            suggestion(name, "Back up, then step one.", "s3", None),
+            w.current(suggestion(name, "Back up, then step one.", "s3", None))
+                .await,
             &w.alice_device,
         )
         .await;
@@ -579,7 +587,13 @@ async fn an_agent_suggests_and_a_person_publishes() {
     w.app
         .post(
             "skills/save",
-            suggestion(name, "Back up first. Then step one.", "s3", None),
+            w.current(suggestion(
+                name,
+                "Back up first. Then step one.",
+                "s3",
+                None,
+            ))
+            .await,
             &w.alice_device,
         )
         .await;
@@ -682,7 +696,7 @@ async fn an_outdated_suggestion_cannot_be_accepted_and_an_archived_skill_takes_n
     w.app
         .post(
             "skills/save",
-            suggestion(name, "Mine.", "s1", None),
+            w.current(suggestion(name, "Mine.", "s1", None)).await,
             &w.bob_device,
         )
         .await;
@@ -716,7 +730,7 @@ async fn an_outdated_suggestion_cannot_be_accepted_and_an_archived_skill_takes_n
     );
 
     // An agent that read version 1 is told to read again.
-    let mut stale = suggestion(name, "Mine again.", "s1", None);
+    let mut stale = w.current(suggestion(name, "Mine again.", "s1", None)).await;
     stale["version"] = json!(1);
     let (status, reply) = w.send("POST", "skills/save", stale, &w.bob_device).await;
     assert_eq!(status, 409, "{reply}");
@@ -729,7 +743,7 @@ async fn an_outdated_suggestion_cannot_be_accepted_and_an_archived_skill_takes_n
         .send(
             "POST",
             "skills/save",
-            suggestion(name, "Come back.", "s1", None),
+            w.current(suggestion(name, "Come back.", "s1", None)).await,
             &w.bob_device,
         )
         .await;
@@ -1050,6 +1064,45 @@ async fn a_nightly_pass_during_a_write_makes_no_fix_for_the_old_text() {
 }
 
 #[tokio::test]
+async fn a_nightly_pass_during_a_skill_write_makes_no_fix_for_the_old_text() {
+    let Some(w) = world().await else { return };
+    let name = "e2e-release-drill";
+    w.app
+        .post("skills/save", skill(name, "Step one."), &w.alice_device)
+        .await;
+    // Notes on the skill only, so no instruction lock makes the pass wait.
+    w.two_notes(name, None).await;
+    let mut hold = w.app.db.store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM skills WHERE name = $1 FOR UPDATE")
+        .bind(name)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO skill_versions (skill_id, version, title, description, body, change_note, author_id)
+         SELECT skill_id, 2, title, description, 'Step two.', 'e2e', author_id FROM skill_versions",
+    )
+    .execute(&mut *hold)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE skills SET current_version = 2")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
+    tokio::join!(w.nightly(), async {
+        w.blocked(holder, 1).await;
+        hold.commit().await.unwrap();
+    });
+    let fixes = w.text_fixes().await;
+    assert!(fixes.is_empty(), "{fixes:?}");
+    w.app.finish().await;
+}
+
+#[tokio::test]
 async fn a_fix_whose_text_moved_has_no_prompt_and_every_change_of_a_text_ends_its_fixes() {
     let Some(w) = world().await else { return };
     let project = w.project.clone();
@@ -1246,7 +1299,8 @@ async fn a_save_that_shows_an_old_version_is_refused_and_one_without_works_as_be
     w.app
         .post(
             "skills/save",
-            suggestion(name, "Accepted words.", "s1", None),
+            w.current(suggestion(name, "Accepted words.", "s1", None))
+                .await,
             &w.bob_device,
         )
         .await;
@@ -1401,7 +1455,7 @@ async fn an_accept_and_a_direct_edit_or_rollback_that_meet_let_only_the_first_th
         w.app
             .post(
                 "skills/save",
-                suggestion(name, &body, "s1", None),
+                w.current(suggestion(name, &body, "s1", None)).await,
                 &w.bob_device,
             )
             .await;
@@ -1507,7 +1561,8 @@ async fn only_an_admin_and_the_creator_of_a_skill_publish_or_decide_on_it() {
     w.app
         .post(
             "skills/save",
-            suggestion(name, "Bob's words.", "s1", None),
+            w.current(suggestion(name, "Bob's words.", "s1", None))
+                .await,
             &w.bob_device,
         )
         .await;
@@ -1563,7 +1618,8 @@ async fn only_an_admin_and_the_creator_of_a_skill_publish_or_decide_on_it() {
     w.app
         .post(
             "skills/save",
-            suggestion(name, "Later words.", "s2", None),
+            w.current(suggestion(name, "Later words.", "s2", None))
+                .await,
             &w.bob_device,
         )
         .await;
@@ -1593,6 +1649,75 @@ async fn only_an_admin_and_the_creator_of_a_skill_publish_or_decide_on_it() {
     assert_eq!(can(&w.bob).await, (false, false));
     assert_eq!(w.decide(&open, "accept", &w.bob).await.0, 403);
     assert_eq!(w.decide(&open, "accept", &w.admin).await.0, 204);
+    w.app.finish().await;
+}
+
+#[tokio::test]
+async fn a_skill_rewrite_of_an_older_version_is_refused_and_an_old_client_shows_as_unknown() {
+    let Some(w) = world().await else { return };
+    let name = "e2e-release-drill";
+    w.app
+        .post("skills/save", skill(name, "Step one."), &w.alice_device)
+        .await;
+    // The agent read version 1; then the owner saved version 2.
+    w.app
+        .post("skills/save", skill(name, "Step one, the owner."), &w.alice)
+        .await;
+    let rewrite = suggestion(name, "Step one, rewritten.", "s1", None);
+    let mut old_number = rewrite.clone();
+    old_number["version"] = json!(1);
+    let mut next_number = rewrite.clone();
+    next_number["version"] = json!(3);
+    for body in [rewrite.clone(), old_number, next_number] {
+        let (status, reply) = w.send("POST", "skills/save", body, &w.alice_device).await;
+        assert_eq!(status, 409, "{reply}");
+        assert_eq!(reply["code"], "text_changed", "{reply}");
+        assert_eq!(
+            reply["error"],
+            "version 2 is current. Read it with skill_get, apply your change, send version 2"
+        );
+    }
+    let review = w.review(name, None, &w.alice).await;
+    assert!(list(&review, "suggestions").is_empty(), "{review}");
+    let mut read = rewrite.clone();
+    read["version"] = json!(2);
+    w.app.post("skills/save", read, &w.alice_device).await;
+    let review = w.review(name, None, &w.alice).await;
+    assert_eq!(review["suggestions"][0]["base_version"], 2, "{review}");
+
+    // A 0.1.24 client names no session and no version: kept, and said to be of unknown version.
+    let old_client = json!({"name": name, "title": "E2E release drill", "description": "d",
+        "body": "Step one, from before.", "change_note": "from an old client"});
+    w.app
+        .post("skills/save", old_client.clone(), &w.bob_device)
+        .await;
+    // The one of the two open suggestions whose version nobody could say.
+    let unknown = |review: &Value| {
+        list(review, "suggestions")
+            .iter()
+            .find(|item| item["base_version"] == 0)
+            .unwrap()
+            .clone()
+    };
+    let now = unknown(&w.review(name, None, &w.alice).await);
+    let found = now["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (now["base_version"].as_i64(), now["outdated"].as_bool()),
+        (Some(0), Some(false))
+    );
+    // It was held to the text it met, so a later edit still ends it.
+    w.app
+        .post("skills/save", skill(name, "Step one, again."), &w.alice)
+        .await;
+    let now = unknown(&w.review(name, None, &w.alice).await);
+    assert_eq!(now["outdated"], true, "{now}");
+    let (status, reply) = w.decide(&found, "accept", &w.alice).await;
+    assert_eq!(status, 409, "{reply}");
+    w.app.post("skills/save", old_client, &w.bob_device).await;
+    let fresh = unknown(&w.review(name, None, &w.alice).await);
+    assert_eq!(fresh["outdated"], false, "{fresh}");
+    let fresh = fresh["id"].as_str().unwrap();
+    assert_eq!(w.decide(fresh, "accept", &w.alice).await.0, 204);
     w.app.finish().await;
 }
 

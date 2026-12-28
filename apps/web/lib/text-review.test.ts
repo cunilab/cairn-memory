@@ -83,6 +83,12 @@ test("the skill sheet sends the version it shows and keeps the form when the tex
   assert.match(sheet, /value=\{note \?\? skill\.my_note \?\? ""\}/);
 });
 
+test("a suggestion of unknown version says so", () => {
+  const panel = read("../components/text-review.tsx");
+  assert.match(panel, /item\.base_version === 0 \? \(/);
+  assert.match(panel, /The version this was written for is unknown/);
+});
+
 test("the buttons that publish a skill show only to who may use them", () => {
   const sheet = read("../app/skills/_components/skill-sheet.tsx");
   assert.match(sheet, /skill\.can_edit && !archived && !historical/);

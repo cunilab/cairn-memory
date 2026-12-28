@@ -31,7 +31,7 @@ Safely upgrade the Cairn server, console, and client devices across release vers
 
 ## Upgrading to 0.1.25
 
-Back up, then upgrade the server, then the web console, then each device. 0.1.25 runs migration 0046, which adds two tables and four indexes and changes no row. One index is built on the audit log, so the first start can take a moment on a large store. An older `cairn` keeps working: its votes and notes are kept, and its save of an existing skill makes a suggestion. Notes and suggestions on instructions, and the new tool texts, need the device update. One rule is stricter: in the console, only a server admin or the account that created a skill can change it now.
+Back up, then upgrade the server, then the web console, then each device. 0.1.25 runs migration 0046, which adds two tables and four indexes and changes no row. One index is built on the audit log, so the first start can take a moment on a large store. An older `cairn` keeps working: its votes and notes are kept, and its save of an existing skill makes a suggestion, shown with an unknown version. Notes and suggestions on instructions, and the new tool texts, need the device update. One rule is stricter: in the console, only a server admin or the account that created a skill can change it now.
 
 A step back to a 0.1.24 server starts and runs: it ignores the new tables. The rows stay for the next 0.1.25 start. While 0.1.24 runs, an agent's save publishes again, notes are not kept and suggestions cannot be decided. An open F14 fix has no prompt there, and its first nightly pass marks it resolved. A suggestion written for a text that changed meanwhile is outdated after the return. See [0.1.25](releases/0.1.25.md).
 

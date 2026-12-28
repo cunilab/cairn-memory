@@ -76,6 +76,7 @@ pub struct TextSuggestion {
     pub mine: bool,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub created_at: i64,
+    /// The version it was written from; 0 when the client could not say.
     pub base_version: i32,
     /// Written for a text that is no longer current, so it cannot be accepted.
     pub outdated: bool,
@@ -330,6 +331,12 @@ pub(crate) async fn insert_note(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// Whether a suggestion still fits the text. A negative version is one its author could not name,
+/// and holds it to the version it met all the same.
+fn written_for(base_version: i32, base_hash: &str, target: &Target) -> bool {
+    base_version.abs() == target.version && base_hash == target.hash
 }
 
 /// Stores a suggestion for the target as it is now. It replaces this author's open one.
@@ -744,13 +751,16 @@ impl Store {
                 Ok(TextSuggestion {
                     id: row.try_get("suggestion_id")?,
                     outdated: status == "open"
-                        && (base_version != target.version
-                            || row.try_get::<String, _>("base_hash")? != target.hash),
+                        && !written_for(
+                            base_version,
+                            &row.try_get::<String, _>("base_hash")?,
+                            &target,
+                        ),
                     status,
                     author: row.try_get("email")?,
                     mine: row.try_get::<Option<bool>, _>("mine")?.unwrap_or(false),
                     created_at: row.try_get("created_at")?,
-                    base_version,
+                    base_version: base_version.max(0),
                     change_note: row.try_get("change_note")?,
                     text: TextParts {
                         title: row.try_get("title")?,
@@ -861,11 +871,13 @@ impl Store {
             if target.archived {
                 return Err(StoreError::Conflict("skill is archived".into()));
             }
-            if base_version != target.version
-                || row.try_get::<String, _>("base_hash")? != target.hash
-            {
+            if !written_for(
+                base_version,
+                &row.try_get::<String, _>("base_hash")?,
+                &target,
+            ) {
                 return Err(StoreError::TextChanged(format!(
-                    "written for version {base_version}; version {} is current, so it cannot be accepted",
+                    "the text changed after this was written; version {} is current, so it cannot be accepted",
                     target.version
                 )));
             }
@@ -920,7 +932,7 @@ impl Store {
             json!({
                 "name": target.name,
                 "suggestion_id": id,
-                "version": base_version,
+                "version": base_version.abs(),
                 "reason": reason,
             }),
         )

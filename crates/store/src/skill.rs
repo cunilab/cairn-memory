@@ -524,8 +524,9 @@ impl Store {
     }
 
     /// An agent's save. A new name becomes a skill at once. For an existing one the text is kept
-    /// as a suggestion and the current version stays; `base` is the version the agent read.
-    /// Returns the current skill and whether this was a suggestion.
+    /// as a suggestion and the current version stays; `base` is the version the agent read, which
+    /// a client that names its session must send. Returns the current skill and whether this was a
+    /// suggestion.
     pub async fn save_skill_from_agent(
         &self,
         writer: &Writer<'_>,
@@ -551,14 +552,13 @@ impl Store {
         }
         let (id, _, current, archived) = lock_skill(&mut tx, &draft.name).await?;
         active(archived)?;
-        if let Some(base) = base
-            && base != current
-        {
+        // A client before 0.1.25 names no session and cannot send a version either.
+        if base.map_or(writer.session_id.is_some(), |base| base != current) {
             return Err(StoreError::TextChanged(format!(
-                "version {current} is current, not {base}: read it with skill_get and send again"
+                "version {current} is current. Read it with skill_get, apply your change, send version {current}"
             )));
         }
-        let target = skill_target(&mut tx, &id).await?;
+        let mut target = skill_target(&mut tx, &id).await?;
         let now = target.current.clone();
         if draft.title.trim().is_empty() {
             draft.title = now.title.clone().unwrap_or_default();
@@ -576,6 +576,10 @@ impl Store {
             return Err(StoreError::Validation(
                 "that is already the current text".into(),
             ));
+        }
+        if base.is_none() {
+            // The author could not name it: the version it met, stored negative, shown as unknown.
+            target.version = -current;
         }
         let suggestion = Draft {
             title: parts.title.as_deref(),

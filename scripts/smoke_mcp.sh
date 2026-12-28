@@ -166,7 +166,7 @@ try:
         return json.loads(reply.stdout)
 
     # 0.1.25: an agent's save of an existing skill is a suggestion; the current version stays.
-    chat_saved = chat_skill("skill_save", dict(skill, body="Chat-saved body. token=zzz999", change_note="E2E chat edit"))
+    chat_saved = chat_skill("skill_save", dict(skill, body="Chat-saved body. token=zzz999", change_note="E2E chat edit", version=1))
     assert chat_saved["suggested"] is True and chat_saved["version"] == 1, chat_saved
     assert "not published" in chat_saved["message"], chat_saved
     chat_read = chat_skill("skill_get", {"name_or_id": first_skill["id"]})

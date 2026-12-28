@@ -100,13 +100,18 @@ function Suggestion({
       <p className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">Suggested change</span>
         <span className="text-muted-foreground">
-          by {item.mine ? "you" : (item.author ?? "a removed account")} · <Time value={item.created_at} /> · written for version {item.base_version}
+          by {item.mine ? "you" : (item.author ?? "a removed account")} · <Time value={item.created_at} />{item.base_version > 0 ? ` · written for version ${item.base_version}` : null}
         </span>
         {item.outdated ? <Badge variant="destructive">Outdated</Badge> : null}
       </p>
+      {item.base_version === 0 ? (
+        <p role="note" className="text-sm font-medium">The version this was written for is unknown. Read it against the current text before you accept.</p>
+      ) : null}
       {item.outdated ? (
         <p role="note" className="text-sm text-destructive">
-          {item.base_version === review.version
+          {item.base_version === 0
+            ? "The text changed after this arrived."
+            : item.base_version === review.version
             ? `The text changed after this was written for version ${item.base_version}.`
             : `Written for version ${item.base_version}; version ${review.version} is current.`} It cannot be accepted.
         </p>
