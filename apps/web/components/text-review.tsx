@@ -16,7 +16,7 @@ import type { TextReview as Review } from "@/lib/generated/TextReview";
 import type { TextSuggestion } from "@/lib/generated/TextSuggestion";
 import { loginHref, SessionRequiredError } from "@/lib/session";
 import { diffText, isLonger, sizeChange } from "@/lib/text-diff";
-import { notesBehind } from "@/lib/text-review";
+import { notesBehind, refusedDecision } from "@/lib/text-review";
 
 const FIELDS = [
   ["title", "Title"],
@@ -233,12 +233,9 @@ export function TextReview({
       toast.success(action === "accept" ? "Suggestion accepted" : "Suggestion refused");
       onDecided?.();
     } catch (failure) {
-      if (failure instanceof ApiError && failure.code === "text_changed") {
-        setActionError("Nothing was changed: the text changed meanwhile. Check the suggestion again.");
-        onStale?.();
-      } else {
-        fail(failure, setActionError);
-      }
+      const own = failure instanceof ApiError ? refusedDecision(failure, onStale) : null;
+      if (own) setActionError(own);
+      else fail(failure, setActionError);
     } finally {
       setBusy(false);
       setReads((value) => value + 1);

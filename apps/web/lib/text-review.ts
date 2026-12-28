@@ -13,6 +13,17 @@ export function notesBehind(notes: TextNote[], suggestion: { base_version: numbe
 }
 
 /**
+ * A decision the server refused. Any conflict means the page is behind, also when somebody else had
+ * already decided, so whatever shows this text reads it again. Returns the panel's own words for it,
+ * or null to show the server's.
+ */
+export function refusedDecision(failure: { status: number; code: string | null }, onStale?: () => void): string | null {
+  if (failure.status !== 409) return null;
+  onStale?.();
+  return failure.code === "text_changed" ? "Nothing was changed: the text changed meanwhile. Check the suggestion again." : null;
+}
+
+/**
  * Typed text over a text that was saved meanwhile: a field the person changed keeps their words,
  * any other field takes the new ones.
  */

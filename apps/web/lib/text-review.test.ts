@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { ALLOWED } from "./proxy.ts";
-import { moveEdit, notesBehind, rebase, startEdit } from "./text-review.ts";
+import { moveEdit, notesBehind, rebase, refusedDecision, startEdit } from "./text-review.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const panel = read("../components/text-review.tsx");
@@ -54,7 +54,6 @@ test("the panel names what it compares, takes one reason for both, and drops an 
   assert.match(panel, /decide\(item\.id, "accept", reason\)/);
   assert.match(panel, /body: JSON\.stringify\(reason\.trim\(\) \? \{ reason: reason\.trim\(\) \} : \{\}\)/);
   assert.match(panel, /setReview\(next\);\s+setLoadError\(""\);/);
-  assert.match(panel, /failure\.code === "text_changed"[\s\S]{0,200}onStale\?\.\(\)/);
 });
 
 test("typed text stays over a newer version, and untouched fields take the new text", () => {
@@ -81,6 +80,16 @@ test("the skill sheet sends the version it shows and keeps the form when the tex
   // The vote note outlives an accepted suggestion, which changes the version.
   assert.doesNotMatch(sheet, /<form key=\{skill\.version\}/);
   assert.match(sheet, /value=\{note \?\? skill\.my_note \?\? ""\}/);
+});
+
+test("every conflict reads the text again, also a decision somebody else made", () => {
+  let reads = 0;
+  const stale = () => { reads += 1; };
+  assert.equal(refusedDecision({ status: 409, code: "conflict" }, stale), null);
+  assert.match(refusedDecision({ status: 409, code: "text_changed" }, stale) ?? "", /changed meanwhile/);
+  assert.equal(refusedDecision({ status: 403, code: "forbidden" }, stale), null);
+  assert.equal(reads, 2);
+  assert.match(panel, /const own = failure instanceof ApiError \? refusedDecision\(failure, onStale\) : null;/);
 });
 
 test("a conflict reads the open fix again, and a running save holds Bring back", () => {
