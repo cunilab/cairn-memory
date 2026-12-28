@@ -1,0 +1,376 @@
+{
+  "memories": [
+    [
+      "quartz-claim",
+      "quartzClaim"
+    ],
+    [
+      "quartz-path",
+      "src/jobs/quartz_queue.rs"
+    ],
+    [
+      "claim-job",
+      "claim_job"
+    ],
+    [
+      "user-id",
+      "user_id"
+    ],
+    [
+      "user-prose",
+      "user receives invitations"
+    ],
+    [
+      "http-symbol",
+      "HTTPServer"
+    ],
+    [
+      "http-prose",
+      "http server"
+    ],
+    [
+      "retrieval",
+      "retrieve"
+    ],
+    [
+      "retry",
+      "retryBudget"
+    ],
+    [
+      "budget-prose",
+      "budget for monitor repairs"
+    ],
+    [
+      "cache",
+      "CacheWriter"
+    ],
+    [
+      "cache-path",
+      "lib/cache/snapshot_writer.ts"
+    ],
+    [
+      "shard",
+      "read_shard"
+    ],
+    [
+      "tls",
+      "TLSConfig"
+    ],
+    [
+      "csv",
+      "parseCSVHeader"
+    ],
+    [
+      "json",
+      "encode_json_frame"
+    ],
+    [
+      "socket",
+      "network/socket_pool.py"
+    ],
+    [
+      "build",
+      "cargo test --workspace"
+    ],
+    [
+      "install",
+      "npm ci"
+    ],
+    [
+      "schema",
+      "migrate_schema"
+    ],
+    [
+      "version",
+      "release 4.7.2"
+    ],
+    [
+      "version-near",
+      "release 4.7.3"
+    ],
+    [
+      "failure",
+      "error: unable to hydrate quartzClaim"
+    ],
+    [
+      "exact-filename",
+      "quartz_queue.rs"
+    ],
+    [
+      "english",
+      "configure notification settings"
+    ],
+    [
+      "indonesian",
+      "pengaturan notifikasi dikirim melalui antrean"
+    ],
+    [
+      "phrase",
+      "local artifact mirror"
+    ],
+    [
+      "phrase-reverse",
+      "artifact local mirror"
+    ],
+    [
+      "alpha",
+      "alphaToken"
+    ],
+    [
+      "beta",
+      "beta_client"
+    ],
+    [
+      "transfer",
+      "handoffRouter"
+    ],
+    [
+      "report",
+      "usage_report"
+    ],
+    [
+      "health",
+      "checkHealth"
+    ],
+    [
+      "export",
+      "export_archive"
+    ],
+    [
+      "timer",
+      "jitterDelay"
+    ],
+    [
+      "printer",
+      "printInvoice"
+    ],
+    [
+      "dashboard",
+      "openDashboard"
+    ],
+    [
+      "fixture",
+      "testFixture"
+    ],
+    [
+      "process",
+      "runWorker"
+    ],
+    [
+      "manual",
+      "garden watering handbook"
+    ]
+  ],
+  "queries": [
+    {
+      "query": "quartz claim",
+      "expected": "quartz-claim",
+      "also": [
+        "failure"
+      ]
+    },
+    {
+      "query": "quartz_queue",
+      "expected": "quartz-path",
+      "also": [
+        "exact-filename"
+      ]
+    },
+    {
+      "query": "quartz_queue.rs",
+      "expected": "exact-filename",
+      "also": [
+        "quartz-path"
+      ]
+    },
+    {
+      "query": "src/jobs/quartz_queue.rs",
+      "expected": "quartz-path",
+      "also": []
+    },
+    {
+      "query": "claimJob",
+      "expected": "claim-job",
+      "also": []
+    },
+    {
+      "query": "user_id",
+      "expected": "user-id",
+      "also": []
+    },
+    {
+      "query": "HTTPServer",
+      "expected": "http-symbol",
+      "also": [
+        "http-prose"
+      ]
+    },
+    {
+      "query": "http server",
+      "expected": "http-prose",
+      "also": [
+        "http-symbol"
+      ]
+    },
+    {
+      "query": "retrieve",
+      "expected": "retrieval",
+      "also": []
+    },
+    {
+      "query": "retry budget",
+      "expected": "retry",
+      "also": []
+    },
+    {
+      "query": "cache writer",
+      "expected": "cache",
+      "also": []
+    },
+    {
+      "query": "snapshot writer",
+      "expected": "cache-path",
+      "also": []
+    },
+    {
+      "query": "readShard",
+      "expected": "shard",
+      "also": []
+    },
+    {
+      "query": "tls config",
+      "expected": "tls",
+      "also": []
+    },
+    {
+      "query": "csv header",
+      "expected": "csv",
+      "also": []
+    },
+    {
+      "query": "json frame",
+      "expected": "json",
+      "also": []
+    },
+    {
+      "query": "socket_pool.py",
+      "expected": "socket",
+      "also": []
+    },
+    {
+      "query": "cargo test --workspace",
+      "expected": "build",
+      "also": []
+    },
+    {
+      "query": "npm ci",
+      "expected": "install",
+      "also": []
+    },
+    {
+      "query": "migrateSchema",
+      "expected": "schema",
+      "also": []
+    },
+    {
+      "query": "4.7.2",
+      "expected": "version",
+      "also": []
+    },
+    {
+      "query": "error: unable to hydrate quartzClaim",
+      "expected": "failure",
+      "also": []
+    },
+    {
+      "query": "notification setting",
+      "expected": "english",
+      "also": []
+    },
+    {
+      "query": "pengaturan notifikasi",
+      "expected": "indonesian",
+      "also": []
+    },
+    {
+      "query": "\"local artifact\"",
+      "expected": "phrase",
+      "also": []
+    },
+    {
+      "query": "mirror -artifact",
+      "expected": null,
+      "also": []
+    },
+    {
+      "query": "alphaToken",
+      "expected": "alpha",
+      "also": []
+    },
+    {
+      "query": "usage report",
+      "expected": "report",
+      "also": []
+    },
+    {
+      "query": "garden handbook",
+      "expected": "manual",
+      "also": []
+    },
+    {
+      "query": "retr",
+      "expected": null,
+      "also": []
+    },
+    {
+      "query": "nebulisticRenderer",
+      "expected": null,
+      "also": []
+    },
+    {
+      "query": "zircon oscillator",
+      "expected": null,
+      "also": []
+    },
+    {
+      "query": "absentPath.rs",
+      "expected": null,
+      "also": []
+    },
+    {
+      "query": "nonexistent_pool",
+      "expected": null,
+      "also": []
+    },
+    {
+      "query": "\"quartz claim\"",
+      "expected": null,
+      "also": []
+    },
+    {
+      "query": "-retrieve foxtrot",
+      "expected": null,
+      "also": []
+    },
+    {
+      "query": "9.9.9",
+      "expected": null,
+      "also": []
+    },
+    {
+      "query": "gryphon",
+      "expected": null,
+      "also": []
+    },
+    {
+      "query": "warna pelangi",
+      "expected": null,
+      "also": []
+    },
+    {
+      "query": "quasar telescope",
+      "expected": null,
+      "also": []
+    }
+  ]
+}

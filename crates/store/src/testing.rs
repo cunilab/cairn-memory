@@ -32,6 +32,13 @@ impl TestDb {
         &self.url
     }
 
+    /// Opens another pool on this test's disposable, already migrated schema.
+    pub async fn limited_store(&self, max_connections: u32) -> Store {
+        Store::connect_with_limit(self.url(), self.store.schema(), max_connections)
+            .await
+            .expect("connect test pool")
+    }
+
     /// Drops the schema. A panicking test leaks its schema, which is harmless.
     pub async fn finish(self) {
         let schema = self.store.schema().to_owned();

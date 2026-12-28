@@ -214,6 +214,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0045_prompt_recall",
         include_str!("../../../migrations/0045_prompt_recall.sql"),
     ),
+    (
+        "0048_code_names",
+        include_str!("../../../migrations/0048_code_names.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on
@@ -282,6 +286,14 @@ pub struct Store {
 impl Store {
     /// Opens a pool whose every connection has `search_path = <schema>, public`. Does not migrate.
     pub async fn connect(database_url: &str, schema: &str) -> Result<Self> {
+        Self::connect_with_limit(database_url, schema, 8).await
+    }
+
+    pub(crate) async fn connect_with_limit(
+        database_url: &str,
+        schema: &str,
+        max_connections: u32,
+    ) -> Result<Self> {
         if schema.is_empty()
             || !schema
                 .chars()
@@ -294,7 +306,7 @@ impl Store {
         let options = PgConnectOptions::from_str(database_url)?;
         let search_path = format!("SET search_path = {schema}, public");
         let pool = PgPoolOptions::new()
-            .max_connections(8)
+            .max_connections(max_connections)
             .after_connect(move |conn, _| {
                 let statement = search_path.clone();
                 Box::pin(async move {

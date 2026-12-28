@@ -993,15 +993,19 @@ impl Store {
         if agent {
             scope = format!("{scope} AND NOT {}", kept_away("m"));
         }
-        let readable: HashSet<String> = sqlx::query_scalar(&format!(
-            "SELECT m.memory_id FROM memories m WHERE m.memory_id = ANY($2) AND {scope}"
-        ))
-        .bind(person_id)
-        .bind(&others)
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .collect();
+        let readable: HashSet<String> = if others.is_empty() {
+            HashSet::new()
+        } else {
+            sqlx::query_scalar(&format!(
+                "SELECT m.memory_id FROM memories m WHERE m.memory_id = ANY($2) AND {scope}"
+            ))
+            .bind(person_id)
+            .bind(&others)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .collect()
+        };
         let mut links: HashMap<String, Vec<Link>> = HashMap::new();
         for row in &link_rows {
             let (source, target): (String, String) =

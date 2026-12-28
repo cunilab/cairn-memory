@@ -61,6 +61,7 @@ async fn migrate_twice_is_a_no_op() {
             "0043_hook_close_evidence",
             "0044_rule_deliveries",
             "0045_prompt_recall",
+            "0048_code_names",
         ]
     );
     let tables: i64 = sqlx::query_scalar(
@@ -1083,6 +1084,7 @@ async fn fixes_migration_additive() {
     versions.push("0043_hook_close_evidence".into());
     versions.push("0044_rule_deliveries".into());
     versions.push("0045_prompt_recall".into());
+    versions.push("0048_code_names".into());
 
     versions.sort();
     let after_versions: Vec<String> =

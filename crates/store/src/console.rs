@@ -8,6 +8,7 @@ use crate::memory::{
     MEMORY_SELECT_WITH_DETAIL, TRUST_SQL, active_project_memory, collection_memory, owned,
     search_matches, status_match_sql, visible_with_archive,
 };
+use crate::retrieve::code_names::ConsoleCodeSql;
 use crate::stats::durable_unused;
 use crate::usage::{never_used, was_pushed};
 use crate::view::{PinQuota, ScopeCounts};
@@ -118,10 +119,11 @@ fn use_sql(used: Option<ConsoleUse>) -> String {
     }
 }
 
-fn where_sql(filter: &ConsoleFilter) -> String {
-    let predicate = match filter.mode {
-        ConsoleMatch::Related => search_matches("websearch_to_tsquery('english', $7)"),
-        ConsoleMatch::Exact | ConsoleMatch::Browse => literal_predicate("$7"),
+fn where_sql(filter: &ConsoleFilter, code: Option<&ConsoleCodeSql>) -> String {
+    let predicate = match (filter.mode, code) {
+        (ConsoleMatch::Related, Some(code)) => code.matches.clone(),
+        (ConsoleMatch::Related, None) => search_matches("websearch_to_tsquery('english', $7)"),
+        (ConsoleMatch::Exact | ConsoleMatch::Browse, _) => literal_predicate("$7"),
     };
     let status_sql = status_match_sql("$5");
     format!(
@@ -186,7 +188,14 @@ impl Store {
             .iter()
             .map(|status| status.as_str().to_owned())
             .collect();
-        let where_sql = where_sql(filter);
+        let code = if filter.mode == ConsoleMatch::Related {
+            filter.q.as_deref().and_then(ConsoleCodeSql::for_related)
+        } else {
+            None
+        };
+        let where_sql = where_sql(filter, code.as_ref());
+        let prefix = code.as_ref().map_or("", |code| code.input.as_str());
+        let join = if code.is_some() { "CROSS JOIN q" } else { "" };
         let mut tx = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)
@@ -198,7 +207,7 @@ impl Store {
         let mut scopes = ScopeCounts::default();
         for row in bind(
             &format!(
-                "SELECT m.scope, count(*)::bigint AS total FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id WHERE {where_sql} GROUP BY m.scope"
+                "{prefix} SELECT m.scope, count(*)::bigint AS total FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id {join} WHERE {where_sql} GROUP BY m.scope"
             ),
             person_id,
             &every_scope,
@@ -232,14 +241,18 @@ impl Store {
         };
         let page = if grouped { 1 } else { filter.page.min(pages) };
         let offset = (page - 1) * filter.page_size;
-        let order = order_sql(filter);
+        let default_order = order_sql(filter);
+        let order = match &code {
+            Some(code) => format!("{}, {default_order}", code.order),
+            _ => default_order.to_owned(),
+        };
         let (picked, order) = if grouped {
             (
                 format!(
                     "m.memory_id IN (SELECT ranked.memory_id FROM (
                         SELECT m.memory_id, row_number() OVER (PARTITION BY m.scope ORDER BY {order}) AS place
                           FROM memories m LEFT JOIN usage u ON u.memory_id = m.memory_id
-                          LEFT JOIN projects proj ON proj.project_id = m.project_id
+                          LEFT JOIN projects proj ON proj.project_id = m.project_id {join}
                          WHERE {where_sql}) ranked WHERE ranked.place <= {GROUP_ROWS})"
                 ),
                 format!(
@@ -247,12 +260,12 @@ impl Store {
                 ),
             )
         } else {
-            (where_sql, order.to_owned())
+            (where_sql, order)
         };
         let rows = bind(
             &format!(
-                "{MEMORY_SELECT_WITH_DETAIL}
-                 LEFT JOIN projects proj ON proj.project_id = m.project_id
+                "{prefix} {MEMORY_SELECT_WITH_DETAIL}
+                 LEFT JOIN projects proj ON proj.project_id = m.project_id {join}
                  WHERE {picked}
                  ORDER BY {order}
                  LIMIT $10 OFFSET $11"

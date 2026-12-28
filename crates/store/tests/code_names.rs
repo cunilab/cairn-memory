@@ -1,0 +1,321 @@
+use cairn_core::capture::WorkContext;
+use cairn_core::retrieve::filter::Filter;
+use cairn_store::console::{ConsoleFilter, ConsoleMatch};
+use cairn_store::testing::{TestDb, save_input};
+use serde::Deserialize;
+use serde_json::json;
+use std::time::Instant;
+
+#[derive(Deserialize)]
+struct Fixture {
+    memories: Vec<(String, String)>,
+    queries: Vec<Question>,
+}
+
+#[derive(Deserialize)]
+struct Question {
+    query: String,
+    expected: Option<String>,
+    also: Vec<String>,
+}
+
+async fn time_eight_searches(
+    store: &cairn_store::Store,
+    filter: &Filter,
+    questions: &[Question],
+    times: &mut Vec<f64>,
+) {
+    for batch in questions.chunks(8) {
+        let mut searches = tokio::task::JoinSet::new();
+        for question in batch {
+            let store = store.clone();
+            let filter = filter.clone();
+            let query = question.query.clone();
+            searches.spawn(async move {
+                let start = Instant::now();
+                store
+                    .search("reader", &query, None, 5, 1200, &filter)
+                    .await
+                    .unwrap();
+                start.elapsed().as_secs_f64() * 1000.0
+            });
+        }
+        while let Some(result) = searches.join_next().await {
+            times.push(result.unwrap());
+        }
+    }
+}
+
+#[tokio::test]
+async fn code_names_search() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("../../../bench/fixtures/code-names.json")).unwrap();
+    let benchmark = std::env::var_os("CAIRN_CODE_NAMES_BENCH");
+    let parallel = std::env::var("CAIRN_CODE_NAMES_CONCURRENCY").as_deref() == Ok("8");
+    sqlx::raw_sql(
+        "INSERT INTO accounts (person_id,email,password_hash) VALUES
+             ('reader','reader@example.test','fixture'), ('other','other@example.test','fixture');
+         INSERT INTO projects(project_id,owner_id,repository,name) VALUES
+             ('fixture','reader','example.test/bench/fixture','E2E Code names'),
+             ('hidden','other','example.test/bench/hidden','E2E Hidden code names');
+         INSERT INTO project_members(project_id,person_id) VALUES ('fixture','reader'), ('hidden','other');",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    for (id, title) in &fixture.memories {
+        sqlx::query(
+            "INSERT INTO memories (memory_id,owner_id,project_id,scope,kind,title,summary,
+                                   evidence_hash,identity_hash)
+             VALUES ($1,'reader','fixture','project','note',$2,'',$1,$1)",
+        )
+        .bind(id)
+        .bind(title)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO memories (memory_id,owner_id,project_id,scope,kind,title,summary,
+                               evidence_hash,identity_hash)
+         VALUES ('hidden','other','hidden','project','note','nebulisticRenderer','','hidden','hidden')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    if benchmark.is_some() {
+        sqlx::query(
+            "INSERT INTO memories (memory_id,owner_id,project_id,scope,kind,title,summary,
+                                   evidence_hash,identity_hash)
+             SELECT 'fill-'||i,'reader','fixture','project','note',
+                    CASE WHEN i % 3 <> 0 THEN
+                        (ARRAY['rotate','decode','publish','review','trace'])[1+i%5]
+                            || 'Module' || i || ' in lib/component_' || i || '/node_buffer.rs'
+                    ELSE (ARRAY['bridge notes','indigo pigment','basil planting'])[1+(i/3)%3] END,
+                    'Synthetic padding note ' || i, 'fill-'||i, 'fill-'||i
+             FROM generate_series(1,10000) AS n(i)",
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
+        sqlx::query("VACUUM ANALYZE memories")
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    let filter = Filter {
+        context: Some(WorkContext {
+            project_id: Some("fixture".into()),
+            ..WorkContext::default()
+        }),
+        ..Filter::default()
+    };
+    let mut results = Vec::new();
+    let mut times = Vec::new();
+    for round in 0..if benchmark.is_some() { 13 } else { 1 } {
+        if round > 0 && parallel {
+            time_eight_searches(store, &filter, &fixture.queries, &mut times).await;
+            continue;
+        }
+        for question in &fixture.queries {
+            let start = Instant::now();
+            let cards = store
+                .search("reader", &question.query, None, 5, 1200, &filter)
+                .await
+                .unwrap();
+            if round > 0 {
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+                continue;
+            }
+            let ids: Vec<_> = cards.results.iter().map(|card| &card.id).collect();
+            let rank = question
+                .expected
+                .as_ref()
+                .and_then(|id| ids.iter().position(|seen| *seen == id))
+                .map(|i| i + 1);
+            let wrong: Vec<_> = ids
+                .iter()
+                .filter(|id| {
+                    question.expected.as_ref() != Some(**id) && !question.also.contains(id)
+                })
+                .collect();
+            assert!(!ids.iter().any(|id| id.as_str() == "hidden"));
+            if benchmark.is_none() {
+                if question.expected.is_some() {
+                    assert!(rank.is_some(), "missing {:?} in {ids:?}", question.query);
+                } else {
+                    assert!(
+                        ids.is_empty(),
+                        "unexpected hits for {:?}: {ids:?}",
+                        question.query
+                    );
+                }
+                if ["HTTPServer", "user_id", "quartz_queue.rs"].contains(&question.query.as_str()) {
+                    assert_eq!(rank, Some(1), "wrong first match for {:?}", question.query);
+                }
+                if question.query == "snapshot writer" {
+                    assert_eq!(
+                        cards.results[0].why.as_deref(),
+                        Some("lexical code name parts")
+                    );
+                }
+            }
+            results.push(json!({
+                "query": question.query,
+                "expected": question.expected,
+                "rank": rank,
+                "ids": ids,
+                "wrong": wrong,
+                "why": cards.results.iter().map(|card| &card.why).collect::<Vec<_>>(),
+            }));
+        }
+    }
+    let prompt = store
+        .prompt_recall(
+            "reader",
+            "code-names-prompt",
+            filter.context.clone().unwrap(),
+            "snapshot writer",
+            None,
+        )
+        .await
+        .unwrap()
+        .0;
+    assert!(prompt.is_empty(), "{prompt}");
+    if let Some(path) = benchmark {
+        times.sort_by(f64::total_cmp);
+        let result = json!({
+            "memories": 10041,
+            "concurrency": if parallel { 8 } else { 1 },
+            "timings": times.len(),
+            "median_ms": (times[times.len() / 2 - 1] + times[times.len() / 2]) / 2.0,
+            "p95_ms": times[times.len() * 95 / 100 - 1],
+            "queries": results,
+            "automatic_prompt": prompt,
+        });
+        std::fs::write(path, serde_json::to_string_pretty(&result).unwrap()).unwrap();
+        if let Some(path) = std::env::var_os("CAIRN_CODE_NAMES_UPGRADE_SQL") {
+            let bytes_before: i64 = sqlx::query_scalar("SELECT pg_total_relation_size('memories')")
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+            let ddl = std::fs::read_to_string(path).unwrap();
+            let mut tx = store.pool().begin().await.unwrap();
+            let start = Instant::now();
+            sqlx::raw_sql(&ddl).execute(&mut *tx).await.unwrap();
+            let lock: String = sqlx::query_scalar(
+                "SELECT mode FROM pg_locks
+                 WHERE relation = 'memories'::regclass AND pid = pg_backend_pid()",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            let lock_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let bytes_after: i64 = sqlx::query_scalar("SELECT pg_total_relation_size('memories')")
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+            println!(
+                "Migration {lock} held for at most {lock_ms:.2} ms. Added {} bytes.",
+                bytes_after - bytes_before
+            );
+
+            let saved = store
+                .save(
+                    "reader",
+                    save_input(json!({
+                        "kind": "note",
+                        "scope": "project",
+                        "title": "Route with signalDispatcher",
+                        "summary": "Connect the invented routing function to the signal bus.",
+                        "reason": "Exercise a write from the old Store against the added index."
+                    })),
+                    filter.context.as_ref().unwrap(),
+                )
+                .await
+                .unwrap();
+            let cards = store
+                .search("reader", "signalDispatcher", None, 5, 1200, &filter)
+                .await
+                .unwrap();
+            assert!(cards.results.iter().any(|card| card.id == saved.id));
+            println!("Pre-migration Store saved and found a new memory with the index installed.");
+        }
+    } else {
+        let related = ConsoleFilter {
+            project_id: Some("fixture".into()),
+            scope: None,
+            kind: None,
+            statuses: Vec::new(),
+            trust: None,
+            branch: None,
+            q: Some("quartz_queue.rs".into()),
+            mode: ConsoleMatch::Related,
+            pinned: false,
+            used: None,
+            grouped: false,
+            page: 1,
+            page_size: 25,
+            see_forgotten: false,
+            include_archived: false,
+        };
+        let page = store.console_memories("reader", &related).await.unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(page.memories[0].id, "exact-filename");
+        assert_eq!(page.memories[1].id, "quartz-path");
+        let unrelated = ConsoleFilter {
+            project_id: None,
+            q: Some("nebulistic renderer".into()),
+            ..related
+        };
+        let page = store.console_memories("reader", &unrelated).await.unwrap();
+        assert_eq!(page.total, 0);
+
+        sqlx::query(
+            "UPDATE memories SET title = 'ghostBuffer shadowCache' WHERE memory_id = 'transfer'",
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let cards = store
+            .search("reader", "ghost cache", None, 5, 1200, &filter)
+            .await
+            .unwrap();
+        assert!(cards.results.is_empty(), "{:?}", cards.results);
+
+        let mut embedding = vec![0.0; 384];
+        embedding[1] = 1.0;
+        let encoded = serde_json::to_string(&embedding).unwrap();
+        sqlx::query("UPDATE memories SET embedding = $1::vector WHERE memory_id = 'cache-path'")
+            .bind(encoded)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let mut query = vec![0.0; 384];
+        query[0] = 1.0;
+        let cards = store
+            .search("reader", "snapshot writer", Some(&query), 5, 1200, &filter)
+            .await
+            .unwrap();
+        assert!(cards.results.is_empty(), "{:?}", cards.results);
+        sqlx::query("UPDATE memories SET embedding = $1::vector WHERE memory_id = 'cache'")
+            .bind(serde_json::to_string(&embedding).unwrap())
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let cards = store
+            .search("reader", "CacheWriter", Some(&query), 5, 1200, &filter)
+            .await
+            .unwrap();
+        assert_eq!(
+            cards.results.first().map(|card| card.id.as_str()),
+            Some("cache")
+        );
+    }
+    db.finish().await;
+}
