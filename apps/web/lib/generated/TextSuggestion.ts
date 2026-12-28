@@ -7,9 +7,13 @@ export type TextSuggestion = { id: string,
  */
 status: string, author: string | null, mine: boolean, created_at: number, 
 /**
- * The version it was written from; 0 when the client could not say.
+ * The version it was written from, or, when `base_known` is false, the one it arrived at.
  */
 base_version: number, 
+/**
+ * False when the client could not say which version it read.
+ */
+base_known: boolean, 
 /**
  * Written for a text that is no longer current, so it cannot be accepted.
  */

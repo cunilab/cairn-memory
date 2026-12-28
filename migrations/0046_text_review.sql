@@ -26,6 +26,8 @@ CREATE TABLE text_suggestions (
     target        text NOT NULL,
     project_id    text REFERENCES projects ON DELETE CASCADE,
     base_version  integer NOT NULL,
+    -- False when the client could not say which version it read; base_version is then the one it met.
+    base_known    boolean NOT NULL DEFAULT true,
     base_hash     text NOT NULL,
     author_id     text REFERENCES accounts ON DELETE SET NULL,
     device_id     text,

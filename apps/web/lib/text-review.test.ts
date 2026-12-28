@@ -102,7 +102,8 @@ test("a conflict reads the open fix again, and a running save holds Bring back",
 
 test("a suggestion of unknown version says so", () => {
   const panel = read("../components/text-review.tsx");
-  assert.match(panel, /item\.base_version === 0 \? \(/);
+  assert.match(panel, /!item\.base_known \? \(/);
+  assert.match(panel, /item\.base_known \? ` · written for version/);
   assert.match(panel, /The version this was written for is unknown/);
 });
 

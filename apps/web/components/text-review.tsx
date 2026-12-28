@@ -100,16 +100,16 @@ function Suggestion({
       <p className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">Suggested change</span>
         <span className="text-muted-foreground">
-          by {item.mine ? "you" : (item.author ?? (review.can_decide ? "a removed account" : "another person"))} · <Time value={item.created_at} />{item.base_version > 0 ? ` · written for version ${item.base_version}` : null}
+          by {item.mine ? "you" : (item.author ?? (review.can_decide ? "a removed account" : "another person"))} · <Time value={item.created_at} />{item.base_known ? ` · written for version ${item.base_version}` : null}
         </span>
         {item.outdated ? <Badge variant="destructive">Outdated</Badge> : null}
       </p>
-      {item.base_version === 0 ? (
+      {!item.base_known ? (
         <p role="note" className="text-sm font-medium">The version this was written for is unknown. Read it against the current text before you accept.</p>
       ) : null}
       {item.outdated ? (
         <p role="note" className="text-sm text-destructive">
-          {item.base_version === 0
+          {!item.base_known
             ? "The text changed after this arrived."
             : item.base_version === review.version
             ? `The text changed after this was written for version ${item.base_version}.`

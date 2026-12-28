@@ -1709,11 +1709,12 @@ async fn a_skill_rewrite_of_an_older_version_is_refused_and_an_old_client_shows_
     w.app
         .post("skills/save", old_client.clone(), &w.bob_device)
         .await;
-    // The one of the two open suggestions whose version nobody could say.
+    // The one of the two open suggestions whose version nobody could say. It still has the number it
+    // met, so the notes on that version show behind it.
     let unknown = |review: &Value| {
         list(review, "suggestions")
             .iter()
-            .find(|item| item["base_version"] == 0)
+            .find(|item| item["base_known"] == false)
             .unwrap()
             .clone()
     };
@@ -1721,7 +1722,7 @@ async fn a_skill_rewrite_of_an_older_version_is_refused_and_an_old_client_shows_
     let found = now["id"].as_str().unwrap().to_owned();
     assert_eq!(
         (now["base_version"].as_i64(), now["outdated"].as_bool()),
-        (Some(0), Some(false))
+        (Some(2), Some(false))
     );
     // It was held to the text it met, so a later edit still ends it.
     w.app
@@ -1736,6 +1737,15 @@ async fn a_skill_rewrite_of_an_older_version_is_refused_and_an_old_client_shows_
     assert_eq!(fresh["outdated"], false, "{fresh}");
     let fresh = fresh["id"].as_str().unwrap();
     assert_eq!(w.decide(fresh, "accept", &w.alice).await.0, 204);
+    // The audit log gives the number and says that the author did not name it.
+    let audited: Value = sqlx::query_scalar(
+        "SELECT metadata FROM audit_events WHERE action = 'text_suggestion_accepted'",
+    )
+    .fetch_one(w.app.db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(audited["base_known"], false, "{audited}");
+    assert_eq!(audited["version"], 3, "{audited}");
     w.app.finish().await;
 }
 

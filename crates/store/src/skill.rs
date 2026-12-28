@@ -558,7 +558,7 @@ impl Store {
                 "version {current} is current. Read it with skill_get, apply your change, send version {current}"
             )));
         }
-        let mut target = skill_target(&mut tx, &id).await?;
+        let target = skill_target(&mut tx, &id).await?;
         let now = target.current.clone();
         if draft.title.trim().is_empty() {
             draft.title = now.title.clone().unwrap_or_default();
@@ -577,15 +577,12 @@ impl Store {
                 "that is already the current text".into(),
             ));
         }
-        if base.is_none() {
-            // The author could not name it: the version it met, stored negative, shown as unknown.
-            target.version = -current;
-        }
         let suggestion = Draft {
             title: parts.title.as_deref(),
             description: parts.description.as_deref(),
             body: &parts.body,
             change_note: &draft.change_note,
+            base_known: base.is_some(),
         };
         store_suggestion(&mut tx, &target, writer, suggestion).await?;
         tx.commit().await?;

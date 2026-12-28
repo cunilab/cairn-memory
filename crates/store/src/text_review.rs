@@ -76,8 +76,10 @@ pub struct TextSuggestion {
     pub mine: bool,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub created_at: i64,
-    /// The version it was written from; 0 when the client could not say.
+    /// The version it was written from, or, when `base_known` is false, the one it arrived at.
     pub base_version: i32,
+    /// False when the client could not say which version it read.
+    pub base_known: bool,
     /// Written for a text that is no longer current, so it cannot be accepted.
     pub outdated: bool,
     pub change_note: String,
@@ -143,6 +145,7 @@ pub(crate) struct Draft<'a> {
     pub description: Option<&'a str>,
     pub body: &'a str,
     pub change_note: &'a str,
+    pub base_known: bool,
 }
 
 /// Every write of an instruction text waits here, so a decision reads the text it replaces.
@@ -333,10 +336,9 @@ pub(crate) async fn insert_note(
     Ok(())
 }
 
-/// Whether a suggestion still fits the text. A negative version is one its author could not name,
-/// and holds it to the version it met all the same.
+/// Whether a suggestion still fits the text.
 fn written_for(base_version: i32, base_hash: &str, target: &Target) -> bool {
-    base_version.abs() == target.version && base_hash == target.hash
+    base_version == target.version && base_hash == target.hash
 }
 
 /// Stores a suggestion for the target as it is now. It replaces this author's open one.
@@ -351,7 +353,7 @@ pub(crate) async fn store_suggestion(
           WHERE target = $1 AND project_id IS NOT DISTINCT FROM $2 AND author_id = $3
             AND status = 'open' AND base_version = $4 AND base_hash = $5
             AND title IS NOT DISTINCT FROM $6 AND description IS NOT DISTINCT FROM $7
-            AND body = $8 AND change_note = $9)",
+            AND body = $8 AND change_note = $9 AND base_known = $10)",
     )
     .bind(&target.id)
     .bind(&target.project_id)
@@ -362,6 +364,7 @@ pub(crate) async fn store_suggestion(
     .bind(draft.description)
     .bind(draft.body)
     .bind(draft.change_note)
+    .bind(draft.base_known)
     .fetch_one(&mut *conn)
     .await?;
     if same {
@@ -381,8 +384,9 @@ pub(crate) async fn store_suggestion(
     .await?;
     sqlx::query(
         "INSERT INTO text_suggestions (suggestion_id, target, project_id, base_version, base_hash,
-                                       author_id, device_id, title, description, body, change_note)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                                       author_id, device_id, title, description, body, change_note,
+                                       base_known)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(new_id("sug"))
     .bind(&target.id)
@@ -395,6 +399,7 @@ pub(crate) async fn store_suggestion(
     .bind(draft.description)
     .bind(draft.body)
     .bind(draft.change_note)
+    .bind(draft.base_known)
     .execute(conn)
     .await?;
     Ok(())
@@ -499,7 +504,7 @@ impl Store {
             let refused: Option<(String, Option<String>)> = sqlx::query_as(
                 "SELECT change_note, reason FROM text_suggestions
                   WHERE target = $1 AND project_id IS NOT DISTINCT FROM $2 AND status = 'refused'
-                    AND abs(base_version) = $3 AND base_hash = $4
+                    AND base_version = $3 AND base_hash = $4
                   ORDER BY decided_at DESC, suggestion_id LIMIT 1",
             )
             .bind(&target.id)
@@ -697,6 +702,7 @@ impl Store {
             description: None,
             body: &body,
             change_note: &change_note,
+            base_known: true,
         };
         store_suggestion(&mut tx, &target, writer, draft).await?;
         tx.commit().await?;
@@ -768,7 +774,7 @@ impl Store {
         let rows = sqlx::query(
             "SELECT s.suggestion_id, s.status, a.email, s.author_id = $3 AS mine,
                     extract(epoch FROM s.created_at)::bigint AS created_at, s.base_version,
-                    s.base_hash, s.change_note, s.title, s.description, s.body, s.reason
+                    s.base_known, s.base_hash, s.change_note, s.title, s.description, s.body, s.reason
                FROM text_suggestions s LEFT JOIN accounts a ON a.person_id = s.author_id
               WHERE s.target = $1 AND s.project_id IS NOT DISTINCT FROM $2 AND s.status <> 'replaced'
                 AND (s.status = 'open' OR s.suggestion_id IN (
@@ -801,7 +807,8 @@ impl Store {
                     author: if may { row.try_get("email")? } else { None },
                     mine: row.try_get::<Option<bool>, _>("mine")?.unwrap_or(false),
                     created_at: row.try_get("created_at")?,
-                    base_version: base_version.max(0),
+                    base_version,
+                    base_known: row.try_get("base_known")?,
                     change_note: row.try_get("change_note")?,
                     text: TextParts {
                         title: row.try_get("title")?,
@@ -895,7 +902,8 @@ impl Store {
             }
         };
         let row = sqlx::query(
-            "SELECT status, base_version, base_hash, author_id, title, description, body, change_note
+            "SELECT status, base_version, base_known, base_hash, author_id, title, description, body,
+                    change_note
                FROM text_suggestions WHERE suggestion_id = $1 FOR UPDATE",
         )
         .bind(id)
@@ -908,6 +916,7 @@ impl Store {
             )));
         }
         let base_version: i32 = row.try_get("base_version")?;
+        let base_known: bool = row.try_get("base_known")?;
         if accept {
             if target.archived {
                 return Err(StoreError::Conflict("skill is archived".into()));
@@ -973,7 +982,8 @@ impl Store {
             json!({
                 "name": target.name,
                 "suggestion_id": id,
-                "version": base_version.abs(),
+                "version": base_version,
+                "base_known": base_known,
                 "reason": reason,
             }),
         )
