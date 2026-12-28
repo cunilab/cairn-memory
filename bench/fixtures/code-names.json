@@ -171,12 +171,45 @@
     [
       "member-setting",
       "server.max_connections"
+    ],
+    [
+      "apart-member",
+      "api.claimWorker then queue.releaseJob"
+    ],
+    [
+      "apart-count",
+      "self.retry_budget then queue.count_items"
+    ],
+    [
+      "apart-cache",
+      "cache_reader then log_writer"
+    ],
+    [
+      "apart-max",
+      "server.max_retries and pool.idle_connections"
+    ],
+    [
+      "one-claim",
+      "Claim the travel refund"
+    ],
+    [
+      "one-quartz",
+      "Order the quartz countertop"
+    ],
+    [
+      "one-retry",
+      "Retry the driving test"
+    ],
+    [
+      "one-cache",
+      "Empty the cache of winter clothes"
     ]
   ],
   "queries": [
     {
       "query": "quartz claim",
       "expected": "quartz-claim",
+      "apart": ["apart-member"],
       "also": [
         "failure"
       ]
@@ -203,6 +236,7 @@
     {
       "query": "claimJob",
       "expected": "claim-job",
+      "apart": ["apart-member", "one-claim"],
       "also": [
         "member-call"
       ]
@@ -239,6 +273,7 @@
     {
       "query": "cache writer",
       "expected": "cache",
+      "apart": ["apart-cache", "one-cache"],
       "also": []
     },
     {
@@ -389,6 +424,7 @@
     {
       "query": "claim_job",
       "expected": "member-call",
+      "apart": ["apart-member", "one-claim"],
       "also": [
         "claim-job"
       ]
@@ -396,11 +432,13 @@
     {
       "query": "retry_count",
       "expected": "member-field",
+      "apart": ["apart-count", "one-retry"],
       "also": []
     },
     {
       "query": "max connections",
       "expected": "member-setting",
+      "apart": ["apart-max"],
       "also": []
     }
   ]

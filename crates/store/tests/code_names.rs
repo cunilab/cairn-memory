@@ -18,6 +18,10 @@ struct Question {
     query: String,
     expected: Option<String>,
     also: Vec<String>,
+    /// Competing cards that hold the words apart or in part. Text search may return them, but
+    /// they must not count as a match of the code name.
+    #[serde(default)]
+    apart: Vec<String>,
 }
 
 async fn time_eight_searches(
@@ -145,6 +149,19 @@ async fn code_names_search() {
                 })
                 .collect();
             assert!(!ids.iter().any(|id| id.as_str() == "hidden"));
+            assert!(
+                !cards
+                    .results
+                    .iter()
+                    .any(|card| question.apart.contains(&card.id)
+                        && card
+                            .why
+                            .as_deref()
+                            .unwrap_or_default()
+                            .contains("code name")),
+                "a competing card matched {:?} as a code name",
+                question.query
+            );
             if benchmark.is_none() {
                 if question.expected.is_some() {
                     assert!(rank.is_some(), "missing {:?} in {ids:?}", question.query);
@@ -159,10 +176,10 @@ async fn code_names_search() {
                     assert_eq!(rank, Some(1), "wrong first match for {:?}", question.query);
                 }
                 if question.query == "snapshot writer" {
-                    assert_eq!(
-                        cards.results[0].why.as_deref(),
-                        Some("lexical code name parts")
-                    );
+                    // The file name may tie with a card that holds one of the words, so it need
+                    // not be first.
+                    let named = &cards.results[rank.unwrap() - 1];
+                    assert_eq!(named.why.as_deref(), Some("lexical code name parts"));
                 }
             }
             results.push(json!({
@@ -287,7 +304,13 @@ async fn code_names_search() {
             .search("reader", "ghost cache", None, 5, 1200, &filter)
             .await
             .unwrap();
-        assert!(cards.results.is_empty(), "{:?}", cards.results);
+        // Cards that hold "cache" in their text may come back; the one with a piece on each of
+        // two names must not.
+        assert!(
+            cards.results.iter().all(|card| card.id != "transfer"),
+            "{:?}",
+            cards.results
+        );
 
         let mut embedding = vec![0.0; 384];
         embedding[1] = 1.0;
@@ -303,7 +326,12 @@ async fn code_names_search() {
             .search("reader", "snapshot writer", Some(&query), 5, 1200, &filter)
             .await
             .unwrap();
-        assert!(cards.results.is_empty(), "{:?}", cards.results);
+        // The match by pieces is far in meaning from the query, so the gate drops it.
+        assert!(
+            cards.results.iter().all(|card| card.id != "cache-path"),
+            "{:?}",
+            cards.results
+        );
         sqlx::query("UPDATE memories SET embedding = $1::vector WHERE memory_id = 'cache'")
             .bind(serde_json::to_string(&embedding).unwrap())
             .execute(store.pool())
