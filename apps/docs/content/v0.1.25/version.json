@@ -1,0 +1,33 @@
+{
+  "nav": [
+    {
+      "text": "Users",
+      "path": "users"
+    },
+    {
+      "text": "Technical",
+      "path": "technical"
+    },
+    {
+      "text": "Glossary",
+      "path": "glossary"
+    }
+  ],
+  "home": {
+    "actions": [
+      {
+        "text": "Quickstart",
+        "path": "users"
+      },
+      {
+        "text": "Deployment guide",
+        "path": "technical/deployment"
+      }
+    ],
+    "example": {
+      "title": "A decision across two sessions",
+      "save": "Give every database test suite a disposable schema.",
+      "recall": "The next agent sees the decision before writing a test."
+    }
+  }
+}

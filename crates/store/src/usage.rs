@@ -112,6 +112,25 @@ pub(crate) fn unmuted(memory: &str, person: &str) -> String {
                           WHERE pu.person_id = {person} AND pu.memory_id = {memory}.memory_id AND pu.muted))")
 }
 
+/// Memory `m` is unused for `person`: no agent of anyone has opened or replaced it
+/// (`usage.fetched`), and no automatic card of it was used in `person`'s sessions
+/// (`push_usage.used`, which can rest on an error not coming back, a guess). The query joins
+/// `usage u`.
+pub(crate) fn never_used(person: &str) -> String {
+    format!(
+        "(coalesce(u.fetched, 0) = 0 AND NOT EXISTS (SELECT 1 FROM push_usage pu
+            WHERE pu.person_id = {person} AND pu.memory_id = m.memory_id AND pu.used > 0))"
+    )
+}
+
+/// Cairn has shown memory `m` automatically in `person`'s sessions.
+pub(crate) fn was_pushed(person: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM push_usage pu
+            WHERE pu.person_id = {person} AND pu.memory_id = m.memory_id AND pu.pushed > 0)"
+    )
+}
+
 impl Store {
     /// A get, a helpful vote, or a supersede is a use of a push, muted or not. It is charged
     /// once to its session's ledger row; with no session, or no row for it, each call credits one
