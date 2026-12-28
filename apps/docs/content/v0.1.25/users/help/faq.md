@@ -12,7 +12,7 @@ Frequently asked questions regarding memory visibility, model requirements, upgr
 ## Who can read a memory?
 
 - **Personal**: Only the account that created the record.
-- **Project**: Accounts registered as members of that project via `.cairn/project.json`.
+- **Project**: Accounts registered as members of that project via `.cairn/project.json`, and the account that wrote the record.
 - **Global**: All authenticated users on the server (e.g. shared skills).
 - **Hermes Gateway**: Personal memories created in chats carry a chat thread tag and are visible only within that thread and the owner's web session.
 - See [Projects and memory scopes](../memory/scopes.md) and [Hermes chat recall](../agents/hermes-gateway.md#hermes-chat-recall).

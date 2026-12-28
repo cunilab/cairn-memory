@@ -105,7 +105,7 @@ Optional paths, command prefixes, and agent ids on a memory. Automatic recall re
 
 ### Project scope
 
-Visible to members of the associated project. Archived project records remain available for read-only inspection in the console.
+Visible to members of the associated project and to the person who wrote the record. Archived project records remain available for read-only inspection in the console.
 
 ### Global scope
 
