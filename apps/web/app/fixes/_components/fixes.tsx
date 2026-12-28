@@ -312,7 +312,7 @@ export function Fixes() {
                   It can remain in evidence or an older version. Rotate the secret now.
                 </p>
               ) : null}
-              <p>Next: {reviewed && suggestion ? "decide on the suggestion" : (selected.action.type?.replaceAll("_", " ") ?? "Report")}</p>
+              {selected.status !== "resolved" && <p>Next: {reviewed && suggestion ? "decide on the suggestion" : (selected.action.type?.replaceAll("_", " ") ?? "Report")}</p>}
               <details>
                 <summary className="cursor-pointer font-medium max-sm:py-3">Diagnostics</summary>
                 <p className="mt-2 font-mono text-xs">{selected.detector}</p>

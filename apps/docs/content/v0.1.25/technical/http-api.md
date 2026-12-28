@@ -94,7 +94,7 @@ A server that has these routes says `"rule_cards": true` in `hook-writer/discove
 | `/skills/feedback` | POST | Device or Web | `name_or_id`, `version?`, `vote`, `note?`, `session_id?`, `context?` | Vote on a skill and keep the note, or leave a note on an instruction |
 | `/text-review` | GET | Web | `name`, `project_id?` | Notes, suggestions and, for an instruction, earlier texts that this account may read. A project the account cannot read answers 404 |
 | `/suggestions/{id}/accept` | POST | Web | `reason?` | Publish a suggestion. 403 unless the account decides on that text; 409 when it is outdated or already decided |
-| `/suggestions/{id}/refuse` | POST | Web | `reason?` | Refuse a suggestion |
+| `/suggestions/{id}/refuse` | POST | Web | `reason?` | Refuse a suggestion. 403 unless the account decides on that text; 409 when it is already decided |
 
 A write of a text that moved answers 409 with code `text_changed` and stores nothing. That covers a save or rollback with an old version, an outdated accept, and a suggestion of an agent that sends a `session_id` without the current version. A suggestion of a client that sends neither is stored with `base_known` false, which means unknown; its `base_version` is the version it arrived at, and the audit entry of its decision says `base_known` false too. A console save names the version it shows: `version` on `/skills/save`, `current_version` on `/skills/{id}/rollback` (whose `version` is the one to bring back), and `versions` (`{"session"?, "stop"?, "chat"?}`) on the agent-instruction writes. `GET` and `POST` of agent instructions give each field its `version`. Without one, the write works as before.
 

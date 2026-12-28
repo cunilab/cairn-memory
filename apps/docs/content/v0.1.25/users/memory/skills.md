@@ -23,7 +23,7 @@ flowchart LR
 - **Search**: `skill_search` searches the global skill library via PostgreSQL full-text search.
 - **Read**: `skill_get` fetches a specific version or defaults to the latest active revision.
 - **Publish**: `skill_save` with a new name creates the skill at once: a stable lowercase name, title, description, Markdown body and change note.
-- **Change**: `skill_save` from an agent on an existing name only makes a [suggestion](#suggested-changes). A person publishes from the web console.
+- **Change**: `skill_save` from an agent on an existing name only makes a [suggestion](#suggested-changes), also when the agent belongs to an admin or to the skill's creator. A person publishes from the web console.
 - **Feedback**: `skill_feedback` records a `helpful` or `wrong` vote (one vote per person and version) and keeps each note.
 
 ## Notes
