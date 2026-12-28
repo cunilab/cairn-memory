@@ -106,6 +106,7 @@ A server that has these routes says `"rule_cards": true` in `hook-writer/discove
 | `/projects/{id}` | GET | Web | None | Fetch project details, members and sessions, including `about` and `is_test` |
 | `/projects/{id}/sessions` | GET | Web | `days?`, `limit?`, `include_no_activity?` | List project sessions. Rows include `no_activity`. Set `include_no_activity=false` to omit brief-only sessions. |
 | `/projects/{id}/about` | POST | Web | `about` | Set the one-line about text. A project member's write is stored and the last write wins. The project page shows Edit about to the owner |
+| `/projects/{id}/ownership` | POST | Web | `personId` | The owner or admin transfers the project to an active member. A closed member returns 409 |
 | `/projects/{id}/archive` | POST | Web | None | Archive project (pauses agent recall). Archiving a test project forgets its handoffs |
 | `/projects/{id}/restore` | POST | Web | None | Restore archived project |
 

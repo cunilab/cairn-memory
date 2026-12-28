@@ -20,9 +20,9 @@ The administrator can close an account and open it again under **Settings → Ac
 
 - **Stops at once**: sign-in, web sessions, and every device of the account: hooks, MCP and background uploads. Signing in to a closed account gets the same answer as a wrong password.
 - **Stays**: memories, projects, skills, votes, notes, sessions and audit entries. What the account shared stays readable for others. Personal memories stay private, also from the administrator. Work the server already received is still finished.
-- **On the computer**: the hook, `cairn setup` and `cairn doctor` say in one short line that the account is closed, and MCP tools give their usual refusal. Captures wait there and are sent after the account is open again. The computer can take up to five minutes to notice that it is open.
-- **Open again**: the person signs in with the old password. Connected devices work again by themselves, and a removed device stays removed. If a device was lost or stolen, tick **Disconnect all devices of this account**; each computer must then be connected again.
-- **Projects**: other members keep their access to a project whose owner is closed. Only the owner can rename it; the administrator can transfer its ownership to another member.
+- Hooks show at most one short line per session when the account is closed. `cairn setup`, `cairn doctor` and MCP tool errors also say when the account is closed. Captures wait on the device and are sent after reopening. Hook recall can take up to five minutes to resume.
+- The person signs in with their current password. Connected devices work again by themselves, and a removed device stays removed. If a device was lost or stolen, tick **Disconnect all devices of this account**. Each computer must then be connected again.
+- Other members keep their access to a project whose owner is closed. Only the owner can rename it. The administrator can transfer ownership to an active member.
 - **Limits**: the administrator account cannot be closed. A password reset does not open a closed account.
 
 ## Device tokens
