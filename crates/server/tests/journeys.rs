@@ -960,13 +960,22 @@ async fn d10_solo_1_relearned_lesson_is_on_the_next_brief() {
             &device,
         )
         .await;
+    // A session start does not list a re-learned fact: search finds it.
     assert!(
-        brief["brief"]
+        !brief["brief"]
             .as_str()
             .unwrap()
             .contains("Relearned journey lease lesson"),
         "{brief}"
     );
+    let found = app
+        .post(
+            "search",
+            json!({"query": "journey lease lesson", "context": {"project_id": project}}),
+            &device,
+        )
+        .await;
+    assert_eq!(found["results"][0]["id"], id, "{found}");
     app.finish().await;
 }
 
@@ -1742,7 +1751,7 @@ async fn d16_cur_6_forgotten_middle_hides_its_text() {
             Some(&device),
         )
         .await;
-    assert_eq!(status, 404, "{restore}");
+    assert_eq!(status, 401, "a console action only: {restore}");
     let a_status: String = sqlx::query_scalar("SELECT status FROM memories WHERE memory_id = $1")
         .bind(&a)
         .fetch_one(app.db.store.pool())
@@ -1756,6 +1765,54 @@ async fn d16_cur_6_forgotten_middle_hides_its_text() {
     // A newer version is still current, so the predecessor stays replaced.
     assert_eq!(a_status, "superseded", "{a_status}");
     assert_eq!(c_status, "active", "{c_status}");
+
+    // The console brings a version back only for its owner, and only once the newer one is forgotten.
+    let other = app.member(&admin, "chain-other").await;
+    let restore = async |id: &str, token: &str| {
+        app.send(
+            "POST",
+            &format!("memories/{id}/restore"),
+            json!({}),
+            Some(token),
+        )
+        .await
+    };
+    let (status, reply) = restore(&a, &admin).await;
+    assert_eq!(status, 409, "{reply}");
+    app.post("forget", json!({"id": c}), &device).await;
+    let gone = app
+        .post("search", json!({"query": "chain quartz"}), &device)
+        .await;
+    assert!(ids(&gone).is_empty(), "{gone}");
+    // Every way a device reads answers as for a forgotten memory; the console still has it.
+    let got = app
+        .post("get", json!({"ids": [a], "field": "reason"}), &device)
+        .await;
+    assert_eq!(got["missing"], json!([a]), "{got}");
+    let got = app
+        .post("get", json!({"ids": [a], "timeline": true}), &device)
+        .await;
+    assert_eq!(got["missing"], json!([a]), "{got}");
+    let one = format!("memories/{a}");
+    let (status, reply) = app.send("GET", &one, json!(null), Some(&device)).await;
+    assert_eq!(status, 404, "{reply}");
+    assert_eq!(app.get(&one, &admin).await["can_restore"], json!(true));
+    hides(&app.get("memories", &device).await, predecessor);
+    assert!(
+        app.get("memories", &admin)
+            .await
+            .to_string()
+            .contains(predecessor)
+    );
+    hides(&app.get("graph", &device).await, predecessor);
+    let (status, reply) = restore(&a, &other).await;
+    assert_eq!(status, 404, "{reply}");
+    let (status, reply) = restore(&a, &admin).await;
+    assert_eq!(status, 200, "{reply}");
+    let back = app
+        .post("search", json!({"query": "chain quartz"}), &device)
+        .await;
+    assert_eq!(ids(&back), [a.as_str()], "{back}");
     app.finish().await;
 }
 

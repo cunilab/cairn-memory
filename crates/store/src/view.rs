@@ -1,7 +1,7 @@
 //! What the console shows of a memory: the stored memory plus where it came from, how it is used,
 //! why it is stale and what it is linked to. Agents never see this shape (`Record` is theirs).
 
-use crate::memory::{account_is_admin, may_edit_pin};
+use crate::memory::{account_is_admin, may_edit_pin, restorable};
 use crate::{Result, Store, epoch};
 use cairn_core::memory::{AppliesWhen, Link, Memory, Relation, Scope, Status, TrustLevel};
 use cairn_core::process::Origin;
@@ -90,6 +90,8 @@ pub struct MemoryView {
     pub pin_position: Option<i32>,
     /// The viewer may pin or unpin this memory.
     pub can_pin: bool,
+    /// An older version of a memory the person forgot, which the viewer may make current again.
+    pub can_restore: bool,
     /// The viewer may reorder the whole pin bucket this memory belongs to.
     pub can_reorder: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -252,6 +254,16 @@ impl Store {
                 stale_cause: m.stale_cause.clone(),
             });
         }
+        let replaced: Vec<&str> = memories
+            .iter()
+            .filter(|memory| memory.status == Status::Superseded && memory.owner == person_id)
+            .map(|memory| memory.id.as_str())
+            .collect();
+        let restorable: std::collections::HashSet<String> =
+            restorable(&self.pool, person_id, &replaced)
+                .await?
+                .into_iter()
+                .collect();
         let is_admin = account_is_admin(&self.pool, person_id).await?;
         let project_ids: Vec<&str> = memories
             .iter()
@@ -397,6 +409,7 @@ impl Store {
                         Scope::Global => false,
                     };
                 let provenance = provenance.remove(&memory.id);
+                let can_restore = restorable.contains(&memory.id);
                 MemoryView {
                     origin: memory.origin,
                     owner_is_me,
@@ -407,6 +420,7 @@ impl Store {
                     pinned_at: memory.pinned_at,
                     pin_position: memory.pin_position,
                     can_pin,
+                    can_restore,
                     can_reorder,
                     provenance,
                     device_name,

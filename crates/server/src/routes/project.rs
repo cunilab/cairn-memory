@@ -330,6 +330,7 @@ pub async fn memories(
                 limit: paging.limit,
                 cursor: paging.cursor,
                 include_archived: caller.device_id.is_none(),
+                agent: caller.device_id.is_some(),
                 ..ListFilter::default()
             },
         )

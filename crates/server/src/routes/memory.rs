@@ -398,7 +398,7 @@ pub async fn list(
                 q: query.q,
                 see_forgotten: account.is_admin && status == Some("forgotten"),
                 include_archived: caller.device_id.is_none(),
-                exclude_chat: caller.device_id.is_some(),
+                agent: caller.device_id.is_some(),
             },
         )
         .await?;
@@ -719,7 +719,16 @@ pub async fn session(
     ))
 }
 
-/// Forget: the owner's memory stays, hidden from search, with its text kept.
+/// Make an older version current again, after forgetting the newer one. A console action.
+pub async fn restore(
+    State(state): State<AppState>,
+    Web(account): Web,
+    Path(id): Path<String>,
+) -> ApiResult<Value> {
+    state.store.restore(&account.person_id, &id).await?;
+    Ok(Json(json!({"id": id, "status": "active"})))
+}
+
 pub async fn accept_held(
     State(state): State<AppState>,
     Web(account): Web,
@@ -729,6 +738,7 @@ pub async fn accept_held(
     Ok(Json(json!({"id": id, "status": "active"})))
 }
 
+/// Forget: the owner's memory stays, hidden from search, with its text kept.
 pub async fn forget(
     State(state): State<AppState>,
     caller: Caller,

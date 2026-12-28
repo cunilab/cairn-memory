@@ -157,14 +157,60 @@ pub(crate) fn visible_with_archive(alias: &str, me: &str, include_archived: bool
     format!("({alias}.status <> 'forgotten' AND {owned} AND {active})")
 }
 
-/// Search uses the caller's project ids loaded once and the shared archive predicate.
+/// True for a replaced memory whose newer version was forgotten, with no current version above
+/// it. For agents it is the same as a forgotten one, on every way they read. The owner still sees
+/// it in the console and can bring it back. Handoffs are not versions of each other, so this never
+/// holds for one.
+///
+/// The set does not depend on the row, so it is worked out once for each place a statement uses
+/// this (lexical search and word weighting hold two), and only when a replaced row is met there:
+/// `under` is what a forgotten version replaced, `above` everything on top of
+/// that, `held` what a current one among those still stands on. Its cost grows with the
+/// forgotten chains, not with the rows read.
+pub(crate) fn kept_away(alias: &str) -> String {
+    format!(
+        "({a}.status = 'superseded' AND {a}.kind <> 'handoff' AND {a}.memory_id IN (
+            WITH RECURSIVE under(id) AS (
+                SELECT l.target_id FROM memories f
+                  JOIN links l ON l.source_id = f.memory_id AND l.relation = 'supersedes'
+                  JOIN memories t ON t.memory_id = l.target_id AND t.kind <> 'handoff'
+                 WHERE f.status = 'forgotten'
+                UNION
+                SELECT l.target_id FROM under
+                  JOIN links l ON l.source_id = under.id AND l.relation = 'supersedes'),
+            above(id) AS (
+                SELECT id FROM under
+                UNION
+                SELECT l.source_id FROM above
+                  JOIN links l ON l.target_id = above.id AND l.relation = 'supersedes'),
+            held(id) AS (
+                SELECT l.target_id FROM above
+                  JOIN memories current ON current.memory_id = above.id AND current.status = 'active'
+                  JOIN links l ON l.source_id = above.id AND l.relation = 'supersedes'
+                UNION
+                SELECT l.target_id FROM held
+                  JOIN links l ON l.source_id = held.id AND l.relation = 'supersedes')
+            SELECT id FROM under EXCEPT SELECT id FROM held))",
+        a = alias
+    )
+}
+
+/// What an agent may read by id or through a link: [`visible`], without what is [`kept_away`].
+pub(crate) fn agent_visible(alias: &str, me: &str) -> String {
+    format!("({} AND NOT {})", visible(alias, me), kept_away(alias))
+}
+
+/// Search uses the caller's project ids loaded once and the shared archive predicate. Search is an
+/// agent read, so what is [`kept_away`] is out too.
 pub(crate) fn searchable(alias: &str, me: &str, projects: &str) -> String {
     let active = active_project_memory(alias);
+    let kept_away = kept_away(alias);
     format!(
         "({a}.status IN ('active','superseded')
           AND {active}
           AND ({a}.owner_id = {me} OR {a}.scope = 'global'
-               OR ({a}.scope = 'project' AND {a}.project_id = ANY({projects}))))",
+               OR ({a}.scope = 'project' AND {a}.project_id = ANY({projects})))
+          AND NOT {kept_away})",
         a = alias
     )
 }
@@ -484,8 +530,8 @@ pub struct ListFilter {
     pub see_forgotten: bool,
     /// A console list filtered to an explicitly selected project.
     pub include_archived: bool,
-    /// A device listing cannot browse chat-tagged personal memories.
-    pub exclude_chat: bool,
+    /// A device is reading: no chat-tagged personal memories, and nothing [`kept_away`].
+    pub agent: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -729,15 +775,21 @@ impl Store {
         self.get_visible(person_id, memory_id, false).await
     }
 
+    /// `console` is the signed-in owner: archived project rows and replaced versions show.
+    /// Otherwise an agent reads, see [`agent_visible`].
     pub async fn get_visible(
         &self,
         person_id: &str,
         memory_id: &str,
-        include_archived: bool,
+        console: bool,
     ) -> Result<Memory> {
+        let scope = if console {
+            visible_with_archive("m", "$1", true)
+        } else {
+            agent_visible("m", "$1")
+        };
         let row = sqlx::query(&format!(
-            "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id = $2 AND {}",
-            visible_with_archive("m", "$1", include_archived)
+            "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id = $2 AND {scope}"
         ))
         .bind(person_id)
         .bind(memory_id)
@@ -745,7 +797,7 @@ impl Store {
         .await?
         .ok_or_else(|| StoreError::NotFound("memory".into()))?;
         let mut memories = vec![memory_from_row(&row)?];
-        self.attach(person_id, &mut memories, include_archived)
+        self.attach(person_id, &mut memories, console, !console)
             .await?;
         Ok(memories.remove(0))
     }
@@ -826,7 +878,7 @@ impl Store {
             .map(|s| s.as_str().to_owned())
             .collect();
         let include_archived = filter.include_archived && filter.project_id.is_some();
-        let scope = if filter.see_forgotten {
+        let mut scope = if filter.see_forgotten {
             let owned = owned("m", "$1");
             if include_archived {
                 owned
@@ -838,7 +890,15 @@ impl Store {
         };
         let q = filter.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
         let matches = search_matches("websearch_to_tsquery('english', $10)");
-        let status_sql = status_match_sql("$5");
+        let mut status_sql = status_match_sql("$5");
+        // For an agent, what is kept away is a forgotten memory: listed only where those are.
+        if filter.agent {
+            if filter.see_forgotten {
+                status_sql = format!("({status_sql} OR {})", kept_away("m"));
+            } else {
+                scope = format!("{scope} AND NOT {}", kept_away("m"));
+            }
+        }
         let rows = sqlx::query(&format!(
             "{MEMORY_SELECT}
              WHERE {scope} AND ($2::text IS NULL OR m.project_id = $2)
@@ -862,7 +922,7 @@ impl Store {
         .bind(&filter.branch)
         .bind(q)
         .bind(filter.trust.map(TrustLevel::as_str))
-        .bind(filter.exclude_chat)
+        .bind(filter.agent)
         .fetch_all(&self.pool)
         .await
         .map_err(|error| match &error {
@@ -888,7 +948,7 @@ impl Store {
             .iter()
             .filter_map(|row| collection_memory(row).transpose())
             .collect::<Result<Vec<_>>>()?;
-        self.attach(person_id, &mut memories, include_archived)
+        self.attach(person_id, &mut memories, include_archived, filter.agent)
             .await?;
         Ok(Page {
             memories,
@@ -897,12 +957,14 @@ impl Store {
     }
 
     /// Fills `entities` and `links` (outgoing and incoming). A link whose other end the reader
-    /// cannot see is left out, so links never reveal a hidden memory.
+    /// cannot see is left out, so links never reveal a hidden memory. For an `agent` that
+    /// includes what is [`kept_away`].
     pub(crate) async fn attach(
         &self,
         person_id: &str,
         memories: &mut [Memory],
         include_archived: bool,
+        agent: bool,
     ) -> Result<()> {
         if memories.is_empty() {
             return Ok(());
@@ -927,9 +989,12 @@ impl Store {
             })
             .filter(|id| !own.contains(id.as_str()))
             .collect();
+        let mut scope = visible_with_archive("m", "$1", include_archived);
+        if agent {
+            scope = format!("{scope} AND NOT {}", kept_away("m"));
+        }
         let readable: HashSet<String> = sqlx::query_scalar(&format!(
-            "SELECT m.memory_id FROM memories m WHERE m.memory_id = ANY($2) AND {}",
-            visible_with_archive("m", "$1", include_archived)
+            "SELECT m.memory_id FROM memories m WHERE m.memory_id = ANY($2) AND {scope}"
         ))
         .bind(person_id)
         .bind(&others)
@@ -979,7 +1044,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(&format!(
             "SELECT m.owner_id, m.status, m.stale_cause, m.scope, m.project_id FROM memories m WHERE m.memory_id = $2 AND {} FOR UPDATE OF m",
-            visible("m", "$1")
+            agent_visible("m", "$1")
         ))
         .bind(person_id)
         .bind(memory_id)
@@ -1313,12 +1378,14 @@ impl Store {
 
     /// Owner only. The row stays `forgotten` with its text, fields, embedding, entities and
     /// links kept, so saving the same thing again is a 409. Pending jobs are cancelled.
-    /// A memory it replaced becomes active again only when every newer version above it is forgotten.
+    /// The versions it replaced stay replaced, and agents no longer see them: see
+    /// [`kept_away`]. The owner can bring one back with [`Store::restore`]. A handoff is not a
+    /// version: forgetting one hides only that one, and the one before it is current again.
     /// True when this call forgot it, false when it already was forgotten.
     pub async fn forget(&self, person_id: &str, memory_id: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
-            "SELECT status, scope, project_id FROM memories WHERE memory_id = $1 AND owner_id = $2 FOR UPDATE",
+            "SELECT kind, status, scope, project_id FROM memories WHERE memory_id = $1 AND owner_id = $2 FOR UPDATE",
         )
         .bind(memory_id)
         .bind(person_id)
@@ -1329,12 +1396,6 @@ impl Store {
         if row.try_get::<String, _>("status")? == "forgotten" {
             return Ok(false);
         }
-        let restored: Vec<String> = sqlx::query_scalar(
-            "SELECT target_id FROM links WHERE source_id = $1 AND relation = 'supersedes'",
-        )
-        .bind(memory_id)
-        .fetch_all(&mut *tx)
-        .await?;
         sqlx::query(
             "UPDATE memories SET status = 'forgotten', stale_cause = NULL, pinned_at = NULL, pin_position = NULL, status_changed_at = now(), updated_at = now()
               WHERE memory_id = $1",
@@ -1346,58 +1407,287 @@ impl Store {
             .bind(memory_id)
             .execute(&mut *tx)
             .await?;
-        for target in restored {
-            crate::project::lock_memory_projects(&mut tx, &[&target]).await?;
-            restore_if_unsuperseded(&mut tx, &target).await?;
+        if row.try_get::<String, _>("kind")? == Kind::Handoff.as_str() {
+            restore_previous_handoffs(&mut tx, person_id, memory_id).await?;
         }
         tx.commit().await?;
         Ok(true)
     }
+
+    /// Owner only. Makes an older version current again, after the person forgot the newer one.
+    /// Which versions may come back is [`restorable`], the same check the console button uses.
+    pub async fn restore(&self, person_id: &str, memory_id: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "SELECT kind, scope, project_id, chat_id_hash, identity_hash FROM memories
+              WHERE memory_id = $1 AND owner_id = $2",
+        )
+        .bind(memory_id)
+        .bind(person_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("memory".into()))?;
+        let scope: Scope = parse(&row, "scope")?;
+        let project_id: Option<String> = row.try_get("project_id")?;
+        // Lock order, as for a save: the status place, projects, then memory rows. A new status
+        // of the same place waits, or is already current when the check below runs.
+        if parse::<Kind>(&row, "kind")? == Kind::Status {
+            lock_status_place(
+                &mut tx,
+                scope,
+                project_id.as_deref(),
+                row.try_get("chat_id_hash")?,
+                person_id,
+            )
+            .await?;
+        }
+        lock_project_memory(&mut tx, scope, project_id.as_deref()).await?;
+        // Every version connected to this one is locked, so no other restore or correction
+        // changes one meanwhile. Projects come before rows, as for archive and save.
+        let chain: Vec<String> = sqlx::query_scalar(
+            "WITH RECURSIVE chain(id) AS (
+                 SELECT $1::text
+                 UNION
+                 SELECT CASE WHEN l.source_id = chain.id THEN l.target_id ELSE l.source_id END
+                   FROM chain JOIN links l ON (l.source_id = chain.id OR l.target_id = chain.id)
+                        AND l.relation = 'supersedes')
+             SELECT id FROM chain",
+        )
+        .bind(memory_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query(
+            "SELECT 1 FROM projects WHERE project_id IN
+                   (SELECT project_id FROM memories WHERE memory_id = ANY($1) AND scope = 'project')
+              ORDER BY project_id FOR SHARE",
+        )
+        .bind(&chain)
+        .fetch_all(&mut *tx)
+        .await?;
+        // Current rows first: a correction locks the version it replaces before any other.
+        sqlx::query(
+            "SELECT 1 FROM memories WHERE memory_id = ANY($1)
+              ORDER BY (status <> 'active'), memory_id FOR UPDATE",
+        )
+        .bind(&chain)
+        .fetch_all(&mut *tx)
+        .await?;
+        if restorable(&mut *tx, person_id, &[memory_id])
+            .await?
+            .is_empty()
+        {
+            return Err(StoreError::Conflict(
+                "this version cannot be brought back: only an older version of a memory you forgot can, while no newer version is current"
+                    .into(),
+            ));
+        }
+        // One version is current: the ones this one replaced are replaced again.
+        sqlx::query(
+            "WITH RECURSIVE older(id) AS (
+                 SELECT target_id FROM links WHERE source_id = $1 AND relation = 'supersedes'
+                 UNION
+                 SELECT l.target_id
+                   FROM older JOIN links l ON l.source_id = older.id AND l.relation = 'supersedes')
+             UPDATE memories SET status = 'superseded', stale_cause = NULL, status_changed_at = now(), updated_at = now()
+              WHERE memory_id IN (SELECT id FROM older) AND memory_id <> $1 AND status = 'active'",
+        )
+        .bind(memory_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE memories SET status = 'active', stale_cause = NULL, status_changed_at = now(), updated_at = now()
+              WHERE memory_id = $1",
+        )
+        .bind(memory_id)
+        .execute(&mut *tx)
+        .await?;
+        take_back_identity(
+            &mut tx,
+            person_id,
+            scope,
+            project_id.as_deref(),
+            memory_id,
+            row.try_get("identity_hash")?,
+            &chain,
+        )
+        .await?;
+        crate::account::audit_tx(
+            &mut tx,
+            person_id,
+            None,
+            "memory_restored",
+            Some(memory_id),
+            serde_json::json!({}),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
 }
 
-/// A superseded row becomes active when every newer version above it is forgotten.
-/// From a forgotten row the walk continues to older versions. `UNION` stops a cycle.
-pub(crate) async fn restore_if_unsuperseded(tx: &mut PgConnection, memory_id: &str) -> Result<()> {
+/// A newer version with the same text took the identity of the restored one. It takes it back,
+/// so saving that text again finds the restored version and not the forgotten one.
+async fn take_back_identity(
+    tx: &mut PgConnection,
+    owner: &str,
+    scope: Scope,
+    project_id: Option<&str>,
+    memory_id: &str,
+    current: &str,
+    chain: &[String],
+) -> Result<()> {
+    let others: Vec<(String, String)> = sqlx::query_as(
+        "SELECT memory_id, identity_hash FROM memories WHERE memory_id = ANY($1) AND memory_id <> $2",
+    )
+    .bind(chain)
+    .bind(memory_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (holder, hash) in others {
+        if cairn_core::id::sha256_hex(&["superseded", memory_id, &hash]) == current
+            && retire_identity_holder(tx, owner, scope.as_str(), project_id, &hash, &holder).await?
+        {
+            sqlx::query("UPDATE memories SET identity_hash = $2 WHERE memory_id = $1")
+                .bind(memory_id)
+                .bind(&hash)
+                .execute(&mut *tx)
+                .await?;
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Of the memories `ids`, those `person_id` may bring back: an older version of a memory they
+/// forgot, with no current version above it or beside it, where every row read or changed is
+/// theirs. A row beside it is current and shares an older version with it, which would leave two
+/// current versions. The console button and the restore route both ask this.
+pub(crate) async fn restorable<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    person_id: &str,
+    ids: &[&str],
+) -> Result<Vec<String>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_scalar(
+        "WITH RECURSIVE newer(origin, id) AS (
+             SELECT id, id FROM unnest($1::text[]) AS id
+             UNION
+             SELECT newer.origin, l.source_id
+               FROM newer JOIN links l ON l.target_id = newer.id AND l.relation = 'supersedes'),
+         asked AS (
+             SELECT newer.origin FROM newer
+               JOIN memories m ON m.memory_id = newer.id
+               LEFT JOIN project_members pm
+                    ON m.scope = 'project' AND pm.project_id = m.project_id AND pm.person_id = $2
+              GROUP BY newer.origin
+             HAVING bool_or(m.status = 'forgotten') AND NOT bool_or(m.status = 'active')
+                AND bool_and(m.owner_id = $2 OR pm.person_id IS NOT NULL)),
+         older(origin, id) AS (
+             SELECT origin, origin FROM asked
+             UNION
+             SELECT older.origin, l.target_id
+               FROM older JOIN links l ON l.source_id = older.id AND l.relation = 'supersedes'),
+         beside(origin, id) AS (
+             SELECT origin, id FROM older
+             UNION
+             SELECT beside.origin, l.source_id
+               FROM beside JOIN links l ON l.target_id = beside.id AND l.relation = 'supersedes'),
+         blocked AS (
+             SELECT beside.origin FROM beside
+               JOIN memories m ON m.memory_id = beside.id AND m.status = 'active'
+              WHERE NOT EXISTS (SELECT 1 FROM older
+                     WHERE older.origin = beside.origin AND older.id = beside.id)
+             UNION
+             -- One status is current in a place, whether or not a link joins the two.
+             SELECT asked.origin FROM asked
+               JOIN memories m ON m.memory_id = asked.origin AND m.kind = 'status'
+               JOIN memories other ON other.kind = 'status' AND other.status = 'active'
+                    AND other.scope = m.scope AND other.project_id IS NOT DISTINCT FROM m.project_id
+                    AND other.chat_id_hash IS NOT DISTINCT FROM m.chat_id_hash
+                    AND (m.scope = 'project' OR other.owner_id = m.owner_id)
+              WHERE NOT EXISTS (SELECT 1 FROM older
+                     WHERE older.origin = asked.origin AND older.id = other.memory_id)
+             UNION
+             SELECT older.origin FROM older
+               JOIN memories m ON m.memory_id = older.id
+               LEFT JOIN projects p ON p.project_id = m.project_id
+              WHERE (older.id = older.origin OR m.status = 'active')
+                AND (m.owner_id <> $2 OR (m.scope = 'project' AND (p.archived_at IS NOT NULL
+                     OR NOT EXISTS (SELECT 1 FROM project_members pm
+                          WHERE pm.project_id = m.project_id AND pm.person_id = $2)))))
+         SELECT asked.origin FROM asked JOIN memories m ON m.memory_id = asked.origin
+          WHERE m.status = 'superseded' AND m.kind <> 'handoff'
+            AND asked.origin NOT IN (SELECT origin FROM blocked)",
+    )
+    .bind(ids)
+    .bind(person_id)
+    .fetch_all(db)
+    .await?)
+}
+
+/// Each handoff is the record of its own session. Forgetting one hides only that one, and the one
+/// it replaced is current again, as in 0.1.24: from a forgotten one the walk continues to the one
+/// before it.
+async fn restore_previous_handoffs(
+    tx: &mut PgConnection,
+    person_id: &str,
+    memory_id: &str,
+) -> Result<()> {
     let ids: Vec<String> = sqlx::query_scalar(
         "WITH RECURSIVE down(id) AS (
-             SELECT $1::text
+             SELECT target_id FROM links WHERE source_id = $1 AND relation = 'supersedes'
              UNION
              SELECT l.target_id
-               FROM links l
-               JOIN down d ON l.source_id = d.id
-               JOIN memories cur ON cur.memory_id = d.id
-              WHERE l.relation = 'supersedes' AND cur.status = 'forgotten')
+               FROM down
+               JOIN memories cur ON cur.memory_id = down.id AND cur.status = 'forgotten'
+               JOIN links l ON l.source_id = down.id AND l.relation = 'supersedes')
          SELECT id FROM down",
     )
     .bind(memory_id)
     .fetch_all(&mut *tx)
     .await?;
+    if ids.is_empty() {
+        return Ok(());
+    }
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
     crate::project::lock_memory_projects(tx, &refs).await?;
     // Active and superseded versions above count as not forgotten.
     sqlx::query(
-        "WITH RECURSIVE up(id, origin) AS (
-             SELECT l.source_id, u.id
-               FROM links l
-               JOIN unnest($1::text[]) AS u(id) ON l.target_id = u.id
-              WHERE l.relation = 'supersedes'
+        "WITH RECURSIVE newer(origin, id) AS (
+             SELECT id, id FROM unnest($1::text[]) AS id
              UNION
-             SELECT l.source_id, up.origin
-               FROM links l
-               JOIN up ON l.target_id = up.id
-              WHERE l.relation = 'supersedes')
+             SELECT newer.origin, l.source_id
+               FROM newer JOIN links l ON l.target_id = newer.id AND l.relation = 'supersedes')
          UPDATE memories AS m
             SET status = 'active', stale_cause = NULL, status_changed_at = now(), updated_at = now()
-           FROM unnest($1::text[]) AS d(id)
-          WHERE m.memory_id = d.id
+          WHERE m.memory_id = ANY($1) AND m.kind = 'handoff' AND m.owner_id = $2
             AND m.status = 'superseded'
             AND NOT EXISTS (
-                  SELECT 1 FROM up
-                    JOIN memories s ON s.memory_id = up.id
-                   WHERE up.origin = m.memory_id AND s.status <> 'forgotten')",
+                  SELECT 1 FROM newer JOIN memories s ON s.memory_id = newer.id
+                   WHERE newer.origin = m.memory_id AND newer.id <> newer.origin
+                     AND s.status <> 'forgotten')",
     )
     .bind(&ids)
+    .bind(person_id)
     .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
+/// After a wrong automatic merge is split, the replaced note is current again, unless another
+/// version still replaces it.
+pub(crate) async fn restore_if_unsuperseded(tx: &mut PgConnection, memory_id: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE memories
+            SET status = 'active', stale_cause = NULL, status_changed_at = now(), updated_at = now()
+          WHERE memory_id = $1 AND status = 'superseded'
+            AND NOT EXISTS (SELECT 1 FROM links
+                 WHERE target_id = $1 AND relation = 'supersedes')",
+    )
+    .bind(memory_id)
+    .execute(tx)
     .await?;
     Ok(())
 }
@@ -1421,7 +1711,7 @@ pub(crate) async fn link_tx(
     let row = sqlx::query(&format!(
         "SELECT m.owner_id, m.scope, m.project_id FROM memories m WHERE m.memory_id = $2 AND {}
            AND m.chat_id_hash IS NOT DISTINCT FROM (SELECT chat_id_hash FROM memories WHERE memory_id = $3)",
-        visible("m", "$1")
+        agent_visible("m", "$1")
     ))
     .bind(person_id)
     .bind(target)
@@ -1500,7 +1790,7 @@ async fn correction_row(
         "SELECT m.owner_id, m.scope, m.project_id, m.status, m.identity_hash, m.detail, m.applies_when
            FROM memories m WHERE m.memory_id = $2 AND {}
             AND m.chat_id_hash IS NOT DISTINCT FROM $3{lock}",
-        visible("m", "$1")
+        agent_visible("m", "$1")
     ))
     .bind(person_id)
     .bind(target)
@@ -2395,7 +2685,15 @@ async fn resolve_identity_conflict(
     .fetch_one(&mut *tx)
     .await?;
     let mut status: Status = parse(&existing, "status")?;
-    if status == Status::Forgotten {
+    let kept = status == Status::Superseded
+        && sqlx::query_scalar::<_, bool>(&format!(
+            "SELECT {} FROM memories m WHERE m.memory_id = $1",
+            kept_away("m")
+        ))
+        .bind(existing.try_get::<&str, _>("memory_id")?)
+        .fetch_one(&mut *tx)
+        .await?;
+    if status == Status::Forgotten || kept {
         return Err(StoreError::Conflict("forgotten".into()));
     }
     let accepting_held = !hold && status == Status::Held && new.origin != Origin::System;

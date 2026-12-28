@@ -39,6 +39,10 @@ missing_entities: Array<string>, links: Array<LinkView>, project_archived: boole
  */
 can_pin: boolean, 
 /**
+ * An older version of a memory the person forgot, which the viewer may make current again.
+ */
+can_restore: boolean, 
+/**
  * The viewer may reorder the whole pin bucket this memory belongs to.
  */
 can_reorder: boolean, provenance?: MemoryProvenance, detail?: string, trust_level: TrustLevel, trust: string, id: string, owner: string, project_id: string | null, scope: Scope, kind: Kind, title: string, summary: string, reason?: string, 

@@ -2242,19 +2242,33 @@ async fn worker_then_or_after_developer(
         worktree: Some(worktree.to_owned()),
         ..WorkContext::default()
     };
-    let brief = store
-        .brief(person, &work, None, BriefBudget::Extended)
+    let found = last_handoffs(store, person, &work).await;
+    let summary = &found.results[0].summary;
+    assert!(
+        summary.contains(&format!("publish the harbor notes for {worktree}")),
+        "{worktree}: {found:?}"
+    );
+    assert!(
+        !summary.contains(&format!("ship the worker page for {worktree}")),
+        "{worktree}: {found:?}"
+    );
+}
+
+/// What an agent gets from `memory_search` with `kind: "handoff"`.
+async fn last_handoffs(
+    store: &cairn_store::Store,
+    person: &str,
+    work: &WorkContext,
+) -> cairn_core::retrieve::pack::Cards {
+    let filter = cairn_core::retrieve::filter::Filter {
+        kind: Some(Kind::Handoff),
+        context: Some(work.clone()),
+        ..Default::default()
+    };
+    store
+        .search(person, "last handoff", None, 5, 4_000, &filter)
         .await
         .unwrap()
-        .text;
-    assert!(
-        brief.contains(&format!("publish the harbor notes for {worktree}")),
-        "{worktree}: {brief}"
-    );
-    assert!(
-        !brief.contains(&format!("ship the worker page for {worktree}")),
-        "{worktree}: {brief}"
-    );
 }
 
 #[tokio::test]
@@ -2708,12 +2722,8 @@ async fn handoffs_form_a_chain_and_brief_shows_latest() {
         .unwrap()
         .text;
     assert!(
-        brief.contains(&rows[1].0),
-        "brief shows the richer handoff: {brief}"
-    );
-    assert!(
-        !brief.contains(&rows[2].0),
-        "brief skips the thin newest: {brief}"
+        !brief.contains(&rows[1].0) && !brief.contains(&rows[2].0),
+        "a session start lists no handoff: {brief}"
     );
     let cards = store
         .search(
@@ -3705,16 +3715,8 @@ async fn a_handoff_points_at_another_sessions_overlapping_handoff() {
             .detail
             .contains("Another session also left a handoff")
     );
-    let brief = store
-        .brief(&person, &work, Some("after-overlap"), BriefBudget::Extended)
-        .await
-        .unwrap();
-    assert!(
-        brief.text.contains("Another session also left a handoff")
-            && brief.text.contains(&pointer.replaced_handoff.id),
-        "{}",
-        brief.text
-    );
+    let found = last_handoffs(store, &person, &work).await;
+    assert_eq!(found.results[0].id, active.id, "{found:?}");
 
     // Sequential: the replaced handoff is older than this session.
     handoff_prompt(
@@ -4067,4 +4069,93 @@ async fn distill_phrase(
     store.end_session(person, session).await.unwrap();
     let report = store.distill_session(person, session).await.unwrap();
     assert!(report.notes >= 1, "{session} wrote no note");
+}
+
+#[tokio::test]
+async fn forgetting_a_handoff_brings_the_one_before_it_back() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("a").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/one", None)
+        .await
+        .unwrap();
+    for (session, file) in [
+        ("first", "src/alpha_parser.rs"),
+        ("second", "src/bravo_queue.rs"),
+        ("third", "src/charlie_index.rs"),
+    ] {
+        let (handoff, _) =
+            distill_checkout(store, &me, session, file, &project.project_id, None).await;
+        assert!(handoff);
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT memory_id, status FROM memories WHERE kind = 'handoff' ORDER BY created_at",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+    let [first, second, third] = ids[..] else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(
+        links(&db)
+            .await
+            .into_iter()
+            .filter(|(source, ..)| source == third)
+            .collect::<Vec<_>>(),
+        [(
+            third.to_owned(),
+            second.to_owned(),
+            "supersedes".to_owned(),
+            "system".to_owned()
+        )]
+    );
+    let statuses = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT status FROM memories WHERE kind = 'handoff' ORDER BY created_at")
+            .fetch_all(store.pool())
+            .await
+            .unwrap()
+    };
+    let search = async |query: &str| -> Vec<String> {
+        let filter = cairn_core::retrieve::filter::Filter {
+            kind: Some(Kind::Handoff),
+            context: Some(WorkContext {
+                project_id: Some(project.project_id.clone()),
+                repository: Some("github.com/acme/one".into()),
+                branch: Some("feat".into()),
+                worktree: Some("wt-1".into()),
+                ..WorkContext::default()
+            }),
+            ..Default::default()
+        };
+        store
+            .search(&me, query, None, 5, 4_000, &filter)
+            .await
+            .unwrap()
+            .results
+            .into_iter()
+            .map(|card| card.id)
+            .collect()
+    };
+
+    store.forget(&me, third).await.unwrap();
+    assert_eq!(statuses().await, ["superseded", "active", "forgotten"]);
+    assert_eq!(search("bravo_queue").await, [second]);
+    assert_eq!(search("where did we stop").await, [second]);
+
+    store.forget(&me, second).await.unwrap();
+    assert_eq!(statuses().await, ["active", "forgotten", "forgotten"]);
+    assert_eq!(search("alpha_parser").await, [first]);
+    assert_eq!(search("where did we stop").await, [first]);
+    let view = store
+        .memory_views(&me, vec![store.get(&me, first).await.unwrap()])
+        .await
+        .unwrap();
+    assert!(!view[0].can_restore);
+    assert!(store.restore(&me, first).await.is_err());
+    db.finish().await;
 }

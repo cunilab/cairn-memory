@@ -295,7 +295,7 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         let include_archived =
             filter.include_archived && (filter.pinned || filter.project_id.is_some());
-        self.attach(person_id, &mut memories, include_archived)
+        self.attach(person_id, &mut memories, include_archived, false)
             .await?;
         Ok(ConsoleRows {
             memories,

@@ -51,16 +51,21 @@ pub fn relevance(g: &GateInput) -> f32 {
     }
 }
 
-/// The lowest relevance an automatic prompt card needs from the search score alone.
+/// The lowest relevance at which the search score alone makes a note a candidate after a message.
+/// Also the bar for a skill hint.
 pub const PROMPT_RELEVANCE_MIN: f32 = 0.60;
+/// The lowest relevance at which the score of words and meaning alone shows a note after a message.
+/// A note below it can still be shown for the rare words it shares. The bench prompts cannot tell
+/// 0.60 from 0.80 here, so this is a choice for silence: see `bench/prompt-recall-0.1.25.md`.
+pub const PROMPT_CARD_MIN: f32 = 0.70;
 /// Share of the prompt's word weight (rare words weigh more) that lets a note speak up. Set on 24
 /// task prompts and 59 off-topic ones over the bench corpus, without a model: see
 /// `bench/prompt-recall-0.1.24.md`.
 pub const PROMPT_WEIGHT_MIN: f32 = 0.35;
 /// One rare word in common is a coincidence too often.
 const PROMPT_SHARED_MIN: usize = 2;
-/// A second card needs this share of the best card's score.
-pub const PROMPT_SECOND_CARD: f32 = 0.7;
+/// Notes that fit, with a score within this share of the best one, fit equally well: use decides.
+pub const PROMPT_TIE: f32 = 0.95;
 
 /// The words one text of the prompt shares with a note.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -78,11 +83,26 @@ pub struct SharedWords {
 pub fn prompt_relevance(g: &GateInput, shared: SharedWords) -> Option<f32> {
     let search = relevance(g);
     let search = (keep(g) && search >= PROMPT_RELEVANCE_MIN).then_some(search);
-    let words = (shared.count >= PROMPT_SHARED_MIN
-        && shared.weight >= PROMPT_WEIGHT_MIN
-        && g.cosine.is_none_or(|cosine| cosine >= COSINE_WITH_WORDS))
-    .then_some(shared.weight);
+    let words = enough_words(g, shared).then_some(shared.weight);
     [search, words].into_iter().flatten().reduce(f32::max)
+}
+
+/// Whether a candidate fits the message well enough to be its card. A shared file, folder or name
+/// does not count here: it makes a note a candidate, but a message that names a folder is not about
+/// every note of that folder, and opening the file brings its notes anyway.
+pub fn prompt_fits_well(g: &GateInput, shared: SharedWords) -> bool {
+    let text = GateInput {
+        entity_hit: false,
+        ..*g
+    };
+    enough_words(g, shared) || (keep(&text) && relevance(&text) >= PROMPT_CARD_MIN)
+}
+
+/// The words path: enough rare words in common, and some meaning when there is a vector.
+fn enough_words(g: &GateInput, shared: SharedWords) -> bool {
+    shared.count >= PROMPT_SHARED_MIN
+        && shared.weight >= PROMPT_WEIGHT_MIN
+        && g.cosine.is_none_or(|cosine| cosine >= COSINE_WITH_WORDS)
 }
 
 /// How much a prompt word says about a note that has it: `notes` in the store, `with_word` of them
@@ -159,6 +179,27 @@ mod tests {
             None
         );
         assert!(prompt_relevance(&input(false, 0.2, Some(0.40)), words(3, 0.6)).is_some());
+    }
+
+    #[test]
+    fn a_card_must_fit_better_than_a_candidate() {
+        let none = SharedWords::default();
+        let below = input(false, 0.65, None);
+        assert_eq!(prompt_relevance(&below, none), Some(0.65));
+        assert!(!prompt_fits_well(&below, none));
+        assert!(prompt_fits_well(&input(false, PROMPT_CARD_MIN, None), none));
+        // Rare words in common show it at any search score.
+        let words = SharedWords {
+            count: 2,
+            coverage: 0.2,
+            weight: 0.4,
+        };
+        assert!(prompt_fits_well(&input(false, 0.2, None), words));
+        // A shared folder or name makes a candidate, not a card.
+        let named = input(true, 0.0, Some(0.2));
+        assert_eq!(prompt_relevance(&named, none), Some(ENTITY_RELEVANCE));
+        assert!(!prompt_fits_well(&named, none));
+        assert!(prompt_fits_well(&input(true, 0.0, None), words));
     }
 
     #[test]

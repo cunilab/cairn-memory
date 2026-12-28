@@ -1,7 +1,7 @@
 use crate::embed::vector_text;
 use crate::memory::{
-    MEMORY_COLUMNS, MEMORY_SELECT, MEMORY_SELECT_WITH_DETAIL, SEARCH_VECTOR, collection_memory,
-    memory_from_row, search_matches, searchable, visible,
+    MEMORY_COLUMNS, MEMORY_SELECT, MEMORY_SELECT_WITH_DETAIL, SEARCH_VECTOR, agent_visible,
+    collection_memory, memory_from_row, search_matches, searchable, visible,
 };
 use crate::skill::prompt_skill;
 use crate::usage::{
@@ -34,7 +34,7 @@ use cairn_core::retrieve::rank::{adjust, adjust_with};
 use serde::Serialize;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
-use sqlx::{Postgres, Row};
+use sqlx::{Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 
 /// Fused hits whose neighbours are added to the candidate pool.
@@ -419,11 +419,16 @@ pub struct Topic {
 /// Candidate channels for hybrid search. Each returns `(memory_id, score)` for memories the
 /// person may see; fusion is `cairn_core::retrieve::hybrid::fuse`.
 impl Store {
-    /// Every memory the person can see, with entities and links. Step 5 replaces this for search.
-    pub async fn visible_memories(&self, person_id: &str) -> Result<Vec<Memory>> {
-        let rows = sqlx::query(&format!(
-            "{MEMORY_SELECT} WHERE {} ORDER BY m.updated_at DESC, m.memory_id DESC",
+    /// Every memory the person can see, with entities and links, as an `agent` or their console
+    /// reads it. Step 5 replaces this for search.
+    pub async fn visible_memories(&self, person_id: &str, agent: bool) -> Result<Vec<Memory>> {
+        let scope = if agent {
+            agent_visible("m", "$1")
+        } else {
             visible("m", "$1")
+        };
+        let rows = sqlx::query(&format!(
+            "{MEMORY_SELECT} WHERE {scope} ORDER BY m.updated_at DESC, m.memory_id DESC"
         ))
         .bind(person_id)
         .fetch_all(&self.pool)
@@ -432,7 +437,7 @@ impl Store {
             .iter()
             .map(memory_from_row)
             .collect::<Result<Vec<_>>>()?;
-        self.attach(person_id, &mut memories, false).await?;
+        self.attach(person_id, &mut memories, false, agent).await?;
         Ok(memories)
     }
 
@@ -663,11 +668,11 @@ fn scored(rows: Vec<sqlx::postgres::PgRow>) -> Result<Vec<(String, f32)>> {
 }
 
 impl Store {
-    /// Visible memories by id, with entities and links. Unknown and hidden ids are absent.
+    /// The memories an agent reads by id, with entities and links. Unknown and hidden ids are absent.
     pub async fn memories_by_ids(&self, person_id: &str, ids: &[String]) -> Result<Vec<Memory>> {
         let rows = sqlx::query(&format!(
             "{MEMORY_SELECT_WITH_DETAIL} WHERE m.memory_id = ANY($2) AND {} AND m.chat_id_hash IS NULL",
-            visible("m", "$1")
+            agent_visible("m", "$1")
         ))
         .bind(person_id)
         .bind(ids)
@@ -677,7 +682,7 @@ impl Store {
             .iter()
             .map(memory_from_row)
             .collect::<Result<Vec<_>>>()?;
-        self.attach(person_id, &mut memories, false).await?;
+        self.attach(person_id, &mut memories, false, true).await?;
         Ok(memories)
     }
 
@@ -787,6 +792,9 @@ impl Store {
         hits = current_project_first(hits, filter);
         if filter.kind == Some(Kind::Handoff) {
             hits = one_handoff_per_checkout(hits);
+            if hits.is_empty() {
+                hits.extend(self.newest_handoff(person_id, filter).await?);
+            }
         }
         let cards = pack(&hits, limit, budget);
         if weights.is_none() {
@@ -799,14 +807,15 @@ impl Store {
     /// Puts the current version in the place of each replaced memory, once. The old one matched the
     /// query, but its text is no longer true, and the new one may use other words. A chain with no
     /// current version the person can search, or whose current version was voted wrong, keeps its old
-    /// card, labelled as before. A search by
-    /// recorded time asks for history and skips this.
+    /// card, labelled as before. A search by recorded time asks for history and skips this.
+    /// What a forgotten newer version keeps away never gets here: see `kept_away`.
     async fn current_versions(
         &self,
         person_id: &str,
         hits: Vec<Hit>,
         filter: &Filter,
     ) -> Result<Vec<Hit>> {
+        // A handoff is not replaced by the next one: it is the record of its session.
         let old: Vec<&str> = hits
             .iter()
             .filter(|hit| {
@@ -858,6 +867,55 @@ impl Store {
             })
             .filter(|hit| seen.insert(hit.memory.id.clone()))
             .collect())
+    }
+
+    /// The card of a handoff search that matched nothing: the last useful handoff of this
+    /// checkout or chat, as 0.1.24 chose the one for a session start. A session start no longer
+    /// lists it, and "where did we stop" shares no word with it. A handoff voted wrong is skipped.
+    /// The checkout and every filter of the search narrow before the newest are read.
+    async fn newest_handoff(&self, person_id: &str, filter: &Filter) -> Result<Option<Hit>> {
+        let Some(context) = filter
+            .context
+            .as_ref()
+            .filter(|context| context.repository.is_some() || context.chat.is_some())
+        else {
+            return Ok(None);
+        };
+        let narrow = Narrow::from(filter);
+        // A missing branch or worktree matches only a handoff that has none.
+        let statement = format!(
+            "{MEMORY_SELECT}
+              WHERE {} AND m.owner_id = $1
+                AND (m.chat_id_hash = $2 OR ($2::text IS NULL AND m.chat_id_hash IS NULL
+                     AND m.repo = $3 AND m.repo_branch IS NOT DISTINCT FROM $4
+                     AND m.repo_worktree IS NOT DISTINCT FROM $5
+                     AND m.project_id IS NOT DISTINCT FROM $6))
+                AND NOT EXISTS (SELECT 1 FROM usage w WHERE w.memory_id = m.memory_id AND w.wrong > 0){}
+              ORDER BY m.created_at DESC, m.memory_id LIMIT 50",
+            searchable(
+                "m",
+                "$1",
+                "ARRAY(SELECT project_id FROM project_members WHERE person_id = $1)"
+            ),
+            narrow.sql("m", "$1", 7)
+        );
+        let query = sqlx::query(&statement)
+            .bind(person_id)
+            .bind(chat_key(context.chat.as_ref()))
+            .bind(&context.repository)
+            .bind(&context.branch)
+            .bind(&context.worktree)
+            .bind(&context.project_id);
+        let rows = narrow.bind(query).fetch_all(&self.pool).await?;
+        let memories = rows
+            .iter()
+            .map(memory_from_row)
+            .collect::<Result<Vec<_>>>()?;
+        Ok(preferred_handoff(&memories).map(|memory| Hit {
+            memory: memory.clone(),
+            score: 0.0,
+            why: "no match for the query: the last useful handoff".to_owned(),
+        }))
     }
 
     /// Every fused candidate with its gate inputs and whether the gate keeps it, for calibration.
@@ -1202,7 +1260,7 @@ impl Store {
             .into_iter()
             .unzip();
         if with_attachments {
-            self.attach(person_id, &mut memories, false).await?;
+            self.attach(person_id, &mut memories, false, true).await?;
         }
         sources
             .into_iter()
@@ -1411,6 +1469,9 @@ impl Store {
                 || (memory.kind == Kind::Rule && memory.scope == Scope::Personal))
                 .then(|| named_preference(prompt, &memory.title, &memory.summary))
                 .flatten();
+            // Only a note that fits very well is ranked: a looser one must neither push it out
+            // nor stand in the way of a confirmed paraphrase.
+            let mut fits = named.is_some();
             let relevance = if named.is_some() {
                 Some(gate::relevance(&input).max(gate::ENTITY_RELEVANCE))
             } else {
@@ -1435,6 +1496,7 @@ impl Store {
                         {
                             best_paraphrase = Some((cosine, vector));
                         }
+                        fits |= gate::prompt_fits_well(&input, shared);
                         gate::prompt_relevance(&input, shared)
                     })
                     .max_by(f32::total_cmp);
@@ -1443,7 +1505,7 @@ impl Store {
                 }
                 relevance
             };
-            if let Some(relevance) = relevance {
+            if let Some(relevance) = relevance.filter(|_| fits) {
                 ranked.push((relevance * (1.0 + adjust(memory, &context, now)), memory));
             }
         }
@@ -1467,9 +1529,6 @@ impl Store {
             return Ok((String::new(), false));
         }
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-        if let Some(&(best, _)) = ranked.first() {
-            ranked.retain(|(score, _)| *score >= best * gate::PROMPT_SECOND_CARD);
-        }
 
         // Rank outside the lock, then recheck the session ledger and mute state before committing.
         let mut tx = self.pool.begin().await?;
@@ -1478,15 +1537,6 @@ impl Store {
         let remaining = SESSION_PUSH_LIMIT.saturating_sub(shown.recall_count);
         if remaining == 0 {
             return Ok((String::new(), true));
-        }
-        let skill =
-            if context.chat.is_none() && !shown.ids.iter().any(|id| id.starts_with("skill_")) {
-                prompt_skill(&mut tx, prompt, PROMPT_RELEVANCE_MIN).await?
-            } else {
-                None
-            };
-        if skill.is_none() && ranked.is_empty() {
-            return Ok((String::new(), false));
         }
         let ids: Vec<_> = ranked.iter().map(|(_, memory)| &memory.id).collect();
         let mut narrow = Narrow::from(&filter);
@@ -1504,53 +1554,61 @@ impl Store {
             .iter()
             .map(|row| row.try_get("memory_id"))
             .collect::<std::result::Result<_, sqlx::Error>>()?;
-        let chosen: Vec<_> = ranked
-            .into_iter()
-            .filter(|(_, memory)| {
-                eligible.contains(&memory.id) && !shown.withheld.contains(&memory.id)
-            })
-            .take(2.min(remaining - usize::from(skill.is_some())))
-            .map(|(_, memory)| (memory, card_age(memory.created_at, now)))
-            .collect();
-        let skill_title = skill
-            .as_ref()
-            .map(|(_, title, _)| format!("Skill: {title}"));
-        let mut notes = Vec::new();
-        if let (Some((_, _, description)), Some(title)) = (&skill, &skill_title) {
-            notes.push((
-                "",
-                title.as_str(),
-                description.as_str(),
-                "matches your prompt",
-                "",
-            ));
-        }
-        notes.extend(chosen.iter().map(|(memory, age)| {
-            (
+        // What this session may see; the best of them is the card, or its equal that was used.
+        ranked.retain(|(_, memory)| {
+            eligible.contains(&memory.id) && !shown.withheld.contains(&memory.id)
+        });
+        let chosen = most_used_of_equals(&mut tx, person_id, &ranked).await?;
+        // A skill hint takes the place only when no memory fits.
+        let skill = if chosen.is_none()
+            && context.chat.is_none()
+            && !shown.ids.iter().any(|id| id.starts_with("skill_"))
+        {
+            prompt_skill(&mut tx, prompt, PROMPT_RELEVANCE_MIN).await?
+        } else {
+            None
+        };
+        let prompt_note = cairn_core::retrieve::brief::prompt_note;
+        let mut ids = Vec::new();
+        let text = if let Some(memory) = chosen {
+            let age = card_age(memory.created_at, now);
+            let note = (
                 memory.id.as_str(),
                 memory.title.as_str(),
                 memory.summary.as_str(),
                 "",
                 age.as_str(),
-            )
-        }));
-        let (text, count) = cairn_core::retrieve::brief::prompt_notes(&notes, max_bytes);
-        let skill_shown = count > 0 && skill.is_some();
-        if let Some((id, ..)) = skill.filter(|_| skill_shown) {
-            sqlx::query("INSERT INTO session_skill_shown (person_id, session_id, skill_id) VALUES ($1, $2, $3)")
-                .bind(person_id)
-                .bind(session_id)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        let ids: Vec<_> = chosen
-            .into_iter()
-            .take(count - usize::from(skill_shown))
-            .map(|(memory, ..)| memory.id.clone())
-            .collect();
+            );
+            let text = prompt_note(note, max_bytes);
+            if !text.is_empty() {
+                ids.push(memory.id.clone());
+            }
+            text
+        } else if let Some((id, title, description)) = &skill {
+            let title = format!("Skill: {title}");
+            let note = (
+                "",
+                title.as_str(),
+                description.as_str(),
+                "matches your prompt",
+                "",
+            );
+            let text = prompt_note(note, max_bytes);
+            if !text.is_empty() {
+                sqlx::query("INSERT INTO session_skill_shown (person_id, session_id, skill_id) VALUES ($1, $2, $3)")
+                    .bind(person_id)
+                    .bind(session_id)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            text
+        } else {
+            return Ok((String::new(), false));
+        };
+        let last_slot = !text.is_empty() && remaining == 1;
         finish_push(tx, person_id, session, "prompt", &ids, &read_at).await?;
-        Ok((text, count == remaining))
+        Ok((text, last_slot))
     }
 
     /// The session brief reserves only the cards it renders.
@@ -1671,6 +1729,8 @@ impl Store {
         excluded.extend(pins.iter().map(|pin| pin.id.clone()));
 
         let unmuted = unmuted("m", "$1");
+        // The handoff and the re-learned notes below are not listed. They are read so that the
+        // brief is never longer than 0.1.24 made it: see `session_brief`.
         let mut handoff = if context.repository.is_some() || context.chat.is_some() {
             let rows = sqlx::query(&format!(
                 "{MEMORY_SELECT}
@@ -2268,12 +2328,12 @@ impl Store {
         person_id: &str,
         filter: &GraphFilter,
         cap: Option<usize>,
-        exclude_chat: bool,
+        agent: bool,
     ) -> Result<Graph> {
         let cap = node_cap(cap)?;
-        let mut memories = self.visible_memories(person_id).await?;
+        let mut memories = self.visible_memories(person_id, agent).await?;
         memories.retain(|memory| memory.status != Status::Held);
-        if exclude_chat {
+        if agent {
             memories.retain(|memory| memory.chat_id_hash.is_none());
         }
         let links: Vec<_> = memories.iter().flat_map(|m| m.links.clone()).collect();
@@ -2368,6 +2428,48 @@ fn one_handoff_per_checkout(hits: Vec<Hit>) -> Vec<Hit> {
     }
     sort_best_first(&mut out);
     out
+}
+
+/// The first of the candidates, which are sorted by score, unless another fits equally well and
+/// has been used more: a used card, an open by an agent or a helpful vote. Being shown does not
+/// count, and a note nobody used stays a candidate.
+async fn most_used_of_equals<'a>(
+    tx: &mut Transaction<'_, Postgres>,
+    person_id: &str,
+    ranked: &[(f32, &'a Memory)],
+) -> Result<Option<&'a Memory>> {
+    let Some(&(best, first)) = ranked.first() else {
+        return Ok(None);
+    };
+    let equals: Vec<&Memory> = ranked
+        .iter()
+        .filter(|(score, _)| *score >= best * gate::PROMPT_TIE)
+        .map(|&(_, memory)| memory)
+        .collect();
+    if equals.len() < 2 {
+        return Ok(Some(first));
+    }
+    let ids: Vec<&str> = equals.iter().map(|memory| memory.id.as_str()).collect();
+    let used: Vec<(String, i32)> = sqlx::query_as(
+        "SELECT memory_id, used FROM push_usage WHERE person_id = $1 AND memory_id = ANY($2)",
+    )
+    .bind(person_id)
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    let uses = |memory: &Memory| {
+        let cards = used.iter().find(|(id, _)| *id == memory.id);
+        i64::from(cards.map_or(0, |&(_, used)| used))
+            + i64::from(memory.usage.fetched)
+            + i64::from(memory.usage.helpful)
+    };
+    let mut chosen = first;
+    for &memory in &equals[1..] {
+        if uses(memory) > uses(chosen) {
+            chosen = memory;
+        }
+    }
+    Ok(Some(chosen))
 }
 
 fn gate_input(pool: &Pool, id: &str, c: &Candidate) -> GateInput {
