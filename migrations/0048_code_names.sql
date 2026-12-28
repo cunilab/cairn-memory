@@ -4,10 +4,11 @@ CREATE FUNCTION cairn_code_tokens(document text, fields jsonb)
 RETURNS TABLE (name text, parts text[])
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
 BEGIN ATOMIC
+    -- Every dot piece stays: in `api.claimJob` or `server.max_connections` the last one is the
+    -- member, not a file extension.
     SELECT lower(token), regexp_split_to_array(
-        lower(regexp_replace(regexp_replace(
-            regexp_replace(filename, '[.][A-Za-z0-9_]+$', ''),
-            '([A-Z])([A-Z][a-z])', '\1 \2', 'g'),
+        lower(regexp_replace(
+            regexp_replace(filename, '([A-Z])([A-Z][a-z])', '\1 \2', 'g'),
             '([a-z0-9])([A-Z])', '\1 \2', 'g')),
         '[_ .-]+'
     ) || CASE WHEN filename ~ '[.][A-Za-z]' THEN ARRAY[lower(filename)] ELSE '{}' END

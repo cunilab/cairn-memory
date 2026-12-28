@@ -159,6 +159,18 @@
     [
       "manual",
       "garden watering handbook"
+    ],
+    [
+      "member-call",
+      "api.claimJob"
+    ],
+    [
+      "member-field",
+      "self.retry_count"
+    ],
+    [
+      "member-setting",
+      "server.max_connections"
     ]
   ],
   "queries": [
@@ -191,7 +203,9 @@
     {
       "query": "claimJob",
       "expected": "claim-job",
-      "also": []
+      "also": [
+        "member-call"
+      ]
     },
     {
       "query": "user_id",
@@ -370,6 +384,23 @@
     {
       "query": "quasar telescope",
       "expected": null,
+      "also": []
+    },
+    {
+      "query": "claim_job",
+      "expected": "member-call",
+      "also": [
+        "claim-job"
+      ]
+    },
+    {
+      "query": "retry_count",
+      "expected": "member-field",
+      "also": []
+    },
+    {
+      "query": "max connections",
+      "expected": "member-setting",
       "also": []
     }
   ]
