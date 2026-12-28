@@ -36,6 +36,7 @@ When automatic context is insufficient, instruct your agent to call `memory_sear
 | --- | --- | --- |
 | `quartz claim` | Could miss a note that only says `quartzClaim` | Finds `quartzClaim` |
 | `quartz_queue.rs` | Could miss a note that only gives the path | Finds `src/jobs/quartz_queue.rs` |
+| `oauth_client` | Could miss a note that only says `OAuthClient` | Finds `OAuthClient` |
 
 ## When a record does not appear
 

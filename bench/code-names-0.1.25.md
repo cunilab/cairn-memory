@@ -1,15 +1,15 @@
 # Code names in explicit search
 
-The [fixture](fixtures/code-names.json) has 51 invented memories and 43 queries. Eight of the memories are competing cards. They hold the words of a query apart or in part, and none of them counts as a match of the code name. Plain text search can still return them. A match by pieces counts as half the words, so a card with one of two words can rank level with it or above it. The Store test calls the same explicit search and relevance gate as the server, with embeddings off. The timing run starts from 10,052 memories, including 10,000 padding memories, of which 6,667 have both a symbol and a path. It times 516 searches per version after one warm-up pass on local PostgreSQL 17 in Docker.
+The [fixture](fixtures/code-names.json) has 55 invented memories and 46 queries. Ten of the memories are competing cards. They hold the words of a query apart, in part or inside a longer word. None of them counts as a match of a joined name, though plain text search can still return them. A match by pieces counts as half the words, so a card with one of two words can rank level with it or above it. The Store test calls the same explicit search and relevance gate as the server, with embeddings off. The timing run starts from 10,056 memories, including 10,000 padding memories, of which 6,667 have both a symbol and a path. It times 516 searches per version after one warm-up pass on local PostgreSQL 17 in Docker.
 
 | Measure | Before | After |
 | --- | ---: | ---: |
-| Expected memories in the first five | 19/31 | 31/31 |
-| Expected memories in first place | 17/31 | 23/31 |
+| Expected memories in the first five | 19/34 | 34/34 |
+| Expected memories in first place | 17/34 | 24/34 |
 | Expected misses that stay empty | 12/12 | 12/12 |
-| Wrong cards in the first five | 16 | 16 |
-| Median search time | 17.71 ms | 17.13 ms |
-| 95th-percentile search time | 22.90 ms | 22.32 ms |
+| Wrong cards in the first five | 18 | 19 |
+| Median search time | 19.05 ms | 17.99 ms |
+| 95th-percentile search time | 25.08 ms | 23.62 ms |
 
 The automatic prompt for `snapshot writer` stayed empty in both runs. The direct search recovers the memory that names the file. Other acceptable returned cards are listed in the fixture.
 
@@ -22,6 +22,9 @@ The automatic prompt for `snapshot writer` stayed empty in both runs. The direct
 | `claimJob` | `claim-job` | Miss | 1 | — | — |
 | `user_id` | `user-id` | 1 | 1 | `user-prose` | `user-prose` |
 | `HTTPServer` | `http-symbol` | 1 | 1 | — | — |
+| `oauth_client` | `cut-client` | Miss | 2 | `beta` | `beta` |
+| `GitHubToken` | `cut-file` | Miss | 1 | — | — |
+| `server` | `member-setting` | Miss | 3 | — | `apart-max` |
 | `http server` | `http-prose` | 1 | 1 | — | — |
 | `retrieve` | `retrieval` | 1 | 1 | — | — |
 | `retry budget` | `retry` | Miss | 5 | `one-retry`, `apart-max`, `apart-count`, `budget-prose` | `one-retry`, `apart-max`, `apart-count`, `budget-prose` |
@@ -37,7 +40,7 @@ The automatic prompt for `snapshot writer` stayed empty in both runs. The direct
 | `migrateSchema` | `schema` | Miss | 1 | — | — |
 | `4.7.2` | `version` | 1 | 1 | — | — |
 | `error: unable to hydrate quartzClaim` | `failure` | 1 | 1 | — | — |
-| `notification setting` | `english` | 1 | 1 | — | — |
+| `notification setting` | `english` | 1 | 1 | `inside-rate` | `inside-rate` |
 | `pengaturan notifikasi` | `indonesian` | 1 | 1 | — | — |
 | `"local artifact"` | `phrase` | 1 | 1 | — | — |
 | `mirror -artifact` | — | Empty | Empty | — | — |
@@ -69,8 +72,8 @@ One run of each version per load. No other Cargo or Rust compiler process was ru
 
 | Searches at once | Median before | Median after | P95 before | P95 after |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 17.71 ms | 17.13 ms | 22.90 ms | 22.32 ms |
-| 8 | 25.65 ms | 26.00 ms | 56.88 ms | 39.70 ms |
+| 1 | 19.05 ms | 17.99 ms | 25.08 ms | 23.62 ms |
+| 8 | 22.07 ms | 26.87 ms | 34.71 ms | 42.73 ms |
 
 Set CAIRN_CODE_NAMES_CONCURRENCY=8 to run eight searches at once.
 
@@ -89,4 +92,4 @@ Set CAIRN_CODE_NAMES_CONCURRENCY=8 to run eight searches at once.
 | Console Related `server config` | 5630 ms, 9855 found | 5518 ms, 9871 found |
 | Console Related `node_buffer` | 3606 ms, none found | 7204 ms, 9888 found |
 
-Migration 0048 took 6.7 seconds on these rows, saves waited up to 6.5 seconds, and the index is 2.2 MB.
+The key for a name cut another way was added after these runs. With it, the same searches measured within 24 ms of the code without it, in alternating runs. Migration 0048 then took 7.5 seconds on these rows, saves waited up to 7.3 seconds, and the index is 2.8 MB, up from 2.2 MB.
