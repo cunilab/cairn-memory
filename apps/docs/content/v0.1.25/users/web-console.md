@@ -63,7 +63,7 @@ Skill history says "by you" or "by another person".
 
 ## Notes and suggestions
 
-A skill's sheet, each instruction editor and an F14 fix show the same panel: the notes, newest first, and the suggested changes. A suggestion shows the text before and after, its change note, the notes behind it, who suggested it and the size in bytes and about how many tokens. **Accept** publishes it. **Refuse** takes an optional reason. A skill with a suggestion is marked **Suggested change** in the list. Who may decide is in [Skills](memory/skills.md#suggested-changes).
+A skill's sheet, each instruction editor and an F14 fix show the same panel: the notes, newest first, and the suggested changes. A suggestion shows the text before and after, its change note, the notes behind it, who suggested it and the size in bytes and about how many tokens. **Accept** publishes it. **Refuse** stores nothing but the decision. Both take an optional reason. An outdated suggestion is compared with the current text, and the panel says so. A skill with a suggestion is marked **Suggested change** in the list. Who may decide is in [Skills](memory/skills.md#suggested-changes).
 
 ## Fixes
 
@@ -107,6 +107,6 @@ flowchart TD
 
 F13 is a copy-prompt card for a memory saved 3 or more times. Only exact duplicates can raise a memory's proof count. See [Trust and corrections](memory/trust.md).
 
-F14 appears after the nightly pass when two sessions left a `wrong` note on the current text of a skill or instruction. **Copy prompt** gives an agent the notes as data, the text's name and limit, and asks for the smallest change as a suggestion. The fix closes by itself when a new version is accepted or saved. **Ignore** works as for other fixes. Like the rest of this page, F14 is for the administrator.
+F14 appears after the nightly pass when two sessions left a `wrong` note on the current text of a skill or instruction. **Copy prompt** gives an agent the notes as data, the text's name and limit, and asks for the smallest change as a suggestion. While a suggestion for the current text is waiting, the fix says so instead of offering the prompt again. A fix whose text has moved offers no prompt. The fix closes by itself when a new version is accepted or saved. **Ignore** works as for other fixes. Like the rest of this page, F14 is for the administrator.
 
 See [Accounts and authentication](../technical/security.md) and [Trust and corrections](memory/trust.md).

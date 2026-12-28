@@ -32,6 +32,8 @@ When a person corrects an agent, or a step fails, the agent votes `wrong` with a
 
 - Each note is kept with its version, account, device, session and time. The same words from the same session count once. One session can keep 5 notes on one version.
 - A note on a skill can be read by the account that wrote it and by server admins. A note on an instruction can be read by its writer and by those who decide on that instruction. Everyone else sees only how many there are.
+- A note stays on the text that is current when it arrives. A note on an instruction cannot name an older one.
+- A session is what the client reports. Two devices that report none, as before 0.1.25, count as two sessions. A session or project id that is empty, over 512 bytes or holds control characters or a secret is refused.
 - Secrets are redacted as for memories. Do not put private or project details in a note.
 - Votes cast before 0.1.25 and their notes stay as they were and are not listed.
 
@@ -39,7 +41,7 @@ Two `wrong` notes from two sessions on the current text put it on the [Fixes](..
 
 ## Suggested changes
 
-An agent suggests a new text, and a person compares it with the current one and accepts or refuses it. Each account and text has one open suggestion; a newer one replaces it. A suggestion written for a version that is no longer current cannot be accepted.
+An agent suggests a new text, and a person compares it with the current one and accepts or refuses it, with a reason if they want one. Each account and text has one open suggestion; a newer one that is stored replaces it. A suggestion written for a version that is no longer current cannot be accepted.
 
 | Text | Who accepts or refuses |
 | --- | --- |
@@ -47,7 +49,7 @@ An agent suggests a new text, and a person compares it with the current one and 
 | A global instruction | A server admin |
 | A project instruction | The project's owner or a server admin |
 
-Accepting and refusing need a browser sign-in, never a device token, and both are in the audit log. An archived skill takes no suggestion, and saving its name does not bring it back.
+Accepting and refusing need a browser sign-in, never a device token, and both are in the audit log. A project's owner is checked again while the decision is written, so a transfer in between counts. An archived skill takes no suggestion, and saving its name does not bring it back.
 
 ## Instructions
 
@@ -55,8 +57,9 @@ Agents name the instruction texts `instruction:session`, `instruction:stop` and 
 
 - The name means the text the session got: the project's own text when it has one, else the global text. A chat gets the global text.
 - `instruction:session@global` names the global text. `instruction:session@<project id>` is taken only from that project's folder.
-- `version` is ignored: the note or suggestion goes to the text that is current.
-- A note is required, with vote `wrong` or `helpful`. In a suggestion, `body` is the whole new text, at most 600 bytes.
+- A note is required, with vote `wrong` or `helpful`, and goes to the text that is current; its `version` is ignored.
+- A suggestion names the scope (`@global` or `@<project id>`) and the `version` it was written from. `body` is the whole new text, at most 600 bytes. With a bare name, no version or an old one, nothing is stored, and the refusal gives the name, the version and the current text to work from.
+- A version counts the changes of the text that scope reads. A project without its own text reads the global one, so its version moves with the global text too.
 - This needs a `cairn` from 0.1.25. An older one is told to run `cairn update`.
 
 ## Limits and governance
@@ -70,7 +73,8 @@ Agents name the instruction texts `instruction:session`, `instruction:stop` and 
 | **Body** | 32,000 UTF-8 bytes | Full Markdown procedure or workflow |
 | **Search query** | 1,024 UTF-8 bytes | Maximum query length |
 
-- **Web console**: Browse revision history, inspect author timestamps, or roll back by republishing an earlier revision. An instruction lists its earlier texts, and **Bring back** saves one again.
+- **Web console**: Browse revision history, inspect author timestamps, or roll back by republishing an earlier revision. An instruction lists its earlier texts, in the order they were written, and **Bring back** saves one again. An entry without own text means the inherited text of today, which can differ from the one of then.
+- **Two people**: The console sends the version its page shows with a save, a bring-back or a rollback. When the text changed meanwhile, nothing is stored, the console says so and the typed text stays. A client that sends no version writes as before.
 - **Size**: The console shows each suggested change's size before and after, and says when agents will read more text.
 - **Admin archive**: Administrators can archive skills to hide them from agent search without deleting data.
 

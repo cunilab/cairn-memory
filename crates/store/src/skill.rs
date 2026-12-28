@@ -1,6 +1,7 @@
 use crate::memory::visible;
 use crate::text_review::{
-    Draft, TextParts, Writer, close_text_fixes, insert_note, skill_target, store_suggestion,
+    Draft, TextParts, Writer, check_ids, close_text_fixes, insert_note, skill_target,
+    store_suggestion,
 };
 use crate::{Result, Store, StoreError};
 use cairn_core::capture::redact_sensitive_content;
@@ -155,9 +156,13 @@ pub(crate) fn single_line(field: &str, raw: &str, max: usize) -> Result<String> 
 
 fn text(field: &str, raw: &str, max: usize, multiline: bool) -> Result<String> {
     let value = if multiline { raw } else { raw.trim() };
-    if value.trim().is_empty() || value.len() > max {
+    if value.trim().is_empty() {
+        return Err(StoreError::Validation(format!("{field} is required")));
+    }
+    if value.len() > max {
         return Err(StoreError::Validation(format!(
-            "{field} must be between 1 and {max} bytes"
+            "{field} is {} bytes; the limit is {max}",
+            value.len()
         )));
     }
     if value
@@ -171,10 +176,20 @@ fn text(field: &str, raw: &str, max: usize, multiline: bool) -> Result<String> {
     let redacted = redact_sensitive_content(value);
     if redacted.len() > max {
         return Err(StoreError::Validation(format!(
-            "{field} exceeds {max} bytes after redaction"
+            "{field} is {} bytes after redaction; the limit is {max}",
+            redacted.len()
         )));
     }
     Ok(redacted)
+}
+
+fn unchanged_since(shown: Option<i32>, current: i32) -> Result<()> {
+    match shown {
+        Some(shown) if shown != current => Err(StoreError::TextChanged(format!(
+            "this skill changed meanwhile: version {current} is current, not {shown}. Nothing was saved."
+        ))),
+        _ => Ok(()),
+    }
 }
 
 fn valid_name(name: &str) -> Result<()> {
@@ -188,7 +203,8 @@ fn valid_name(name: &str) -> Result<()> {
         || redact_sensitive_content(name) != name
     {
         return Err(StoreError::Validation(format!(
-            "name must be 1 to {NAME_MAX} bytes of lowercase letters or digits separated by single hyphens"
+            "name must be 1 to {NAME_MAX} bytes of lowercase letters or digits separated by single hyphens; this one is {} bytes",
+            name.len()
         )));
     }
     Ok(())
@@ -420,6 +436,27 @@ impl Store {
         draft: SkillDraft,
         create_only: bool,
     ) -> Result<SkillDetail> {
+        self.publish_skill(person, draft, create_only, None).await
+    }
+
+    /// A save from the console, which names the version its page showed. Refused once another
+    /// version is current.
+    pub async fn save_skill_from_console(
+        &self,
+        person: &str,
+        draft: SkillDraft,
+        shown: Option<i32>,
+    ) -> Result<SkillDetail> {
+        self.publish_skill(person, draft, false, shown).await
+    }
+
+    async fn publish_skill(
+        &self,
+        person: &str,
+        draft: SkillDraft,
+        create_only: bool,
+        shown: Option<i32>,
+    ) -> Result<SkillDetail> {
         let draft = draft.validated()?;
         let mut tx = self.pool.begin().await?;
         let created: Option<String> = sqlx::query_scalar(
@@ -438,6 +475,7 @@ impl Store {
             None => {
                 let (id, _, version, archived) = lock_skill(&mut tx, &draft.name).await?;
                 active(archived)?;
+                unchanged_since(shown, version)?;
                 (id, version + 1)
             }
         };
@@ -458,6 +496,7 @@ impl Store {
         base: Option<i32>,
     ) -> Result<(SkillDetail, bool)> {
         let person = writer.person_id;
+        check_ids(writer)?;
         valid_name(&draft.name)?;
         let mut tx = self.pool.begin().await?;
         let created: Option<String> = sqlx::query_scalar(
@@ -478,7 +517,7 @@ impl Store {
         if let Some(base) = base
             && base != current
         {
-            return Err(StoreError::Conflict(format!(
+            return Err(StoreError::TextChanged(format!(
                 "version {current} is current, not {base}: read it with skill_get and send again"
             )));
         }
@@ -540,11 +579,13 @@ impl Store {
         key: &str,
         version: i32,
         change_note: &str,
+        shown: Option<i32>,
     ) -> Result<SkillDetail> {
         let change_note = text("change note", change_note, NOTE_MAX, false)?;
         let mut tx = self.pool.begin().await?;
         let (id, _, latest, archived) = lock_skill(&mut tx, key).await?;
         active(archived)?;
+        unchanged_since(shown, latest)?;
         let next = latest + 1;
         let inserted = sqlx::query(
             "INSERT INTO skill_versions (skill_id, version, title, description, body, change_note, author_id)
@@ -578,6 +619,7 @@ impl Store {
             .filter(|s| !s.is_empty())
             .map(|s| text("vote note", s, NOTE_MAX, false))
             .transpose()?;
+        check_ids(writer)?;
         let vote = match vote {
             SkillVote::Helpful => "helpful",
             SkillVote::Wrong => "wrong",

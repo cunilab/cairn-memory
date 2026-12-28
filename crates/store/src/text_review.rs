@@ -3,7 +3,7 @@
 //! when the text is one project's.
 
 use crate::account::audit_tx;
-use crate::instructions::{self, FIELDS};
+use crate::instructions::{self, InstructionSource};
 use crate::skill::{insert_version, lock_skill, set_current, single_line};
 use crate::{Result, Store, StoreError};
 use cairn_core::capture::redact_sensitive_content;
@@ -15,6 +15,9 @@ use cairn_core::skill::{BODY_MAX, DESCRIPTION_MAX, NOTE_MAX, NOTES_PER_SESSION, 
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
+
+const PROJECT_DECIDERS: &str =
+    "only the project's owner or a server admin can decide on its agent instructions";
 
 /// Shown when an older `cairn` reaches an instruction: it cannot say which project it works in.
 pub const UPDATE_CAIRN: &str =
@@ -172,26 +175,20 @@ pub(crate) async fn skill_target(conn: &mut PgConnection, key: &str) -> Result<T
     })
 }
 
-/// The text of one field at one scope. Its version counts the changes in the audit log.
+/// The text of one field at one scope, with its version from the audit log.
 pub(crate) async fn instruction_target(
     conn: &mut PgConnection,
     field: usize,
     project_id: Option<&str>,
 ) -> Result<Target> {
+    // The version first: a write between the two reads then leaves the version too old, which
+    // refuses a save, never a version that is newer than the text it goes with.
+    let version = instructions::version(conn, field, project_id).await?;
     let text = instructions::text_at(conn, field, project_id).await?;
-    let changes: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_events
-          WHERE action = $1 AND subject_id IS NOT DISTINCT FROM $2 AND metadata ->> 'field' = $3",
-    )
-    .bind(instructions::INSTRUCTIONS_AUDIT)
-    .bind(project_id)
-    .bind(FIELDS[field])
-    .fetch_one(conn)
-    .await?;
     Ok(Target {
         id: NAMES[field].to_owned(),
         project_id: project_id.map(str::to_owned),
-        version: i32::try_from(changes + 1).unwrap_or(i32::MAX),
+        version,
         hash: sha256_hex(&[&text]),
         name: NAMES[field].to_owned(),
         current: TextParts {
@@ -201,6 +198,27 @@ pub(crate) async fn instruction_target(
         },
         archived: false,
     })
+}
+
+/// A session or project id that cannot be one is refused, never dropped: a dropped session
+/// would count with its device, and a dropped project would move the note to the global text.
+pub(crate) fn check_ids(writer: &Writer<'_>) -> Result<()> {
+    for (what, value) in [
+        ("session_id", writer.session_id),
+        ("context.project_id", writer.project_id),
+    ] {
+        if value.is_some_and(|id| {
+            id.trim().is_empty()
+                || id.len() > SESSION_ID_MAX
+                || id.chars().any(char::is_control)
+                || redact_sensitive_content(id) != id
+        }) {
+            return Err(StoreError::Validation(format!(
+                "{what} must be 1 to {SESSION_ID_MAX} bytes with no control characters or secrets"
+            )));
+        }
+    }
+    Ok(())
 }
 
 async fn member(conn: &mut PgConnection, person: &str, project: &str) -> Result<bool> {
@@ -221,18 +239,20 @@ async fn writer_scope(
     field: usize,
     scope: Scope<'_>,
 ) -> Result<Option<String>> {
+    check_ids(writer)?;
     let agent = writer.device_id.is_some();
     if agent && writer.session_id.is_none() {
         return Err(StoreError::Validation(UPDATE_CAIRN.into()));
     }
     Ok(match scope {
         Scope::Global => None,
+        // The text the session brief of this person and project gives, from the same function.
         Scope::Session => match writer.project_id {
-            // The chat instruction has no project text.
-            Some(id) if field != 2 && member(conn, writer.person_id, id).await? => {
-                instructions::own_text(conn, field, id)
-                    .await?
-                    .map(|_| id.to_owned())
+            Some(id)
+                if instructions::brief_source(conn, writer.person_id, Some(id), field).await?
+                    == InstructionSource::Project =>
+            {
+                Some(id.to_owned())
             }
             _ => None,
         },
@@ -251,15 +271,6 @@ async fn writer_scope(
     })
 }
 
-fn session_of<'a>(writer: &Writer<'a>) -> Option<&'a str> {
-    writer.session_id.filter(|id| {
-        !id.is_empty()
-            && id.len() <= SESSION_ID_MAX
-            && !id.chars().any(char::is_control)
-            && redact_sensitive_content(id) == *id
-    })
-}
-
 /// Keeps one note on the target as it is at `version`. The caller holds the lock of the text.
 pub(crate) async fn insert_note(
     conn: &mut PgConnection,
@@ -269,7 +280,7 @@ pub(crate) async fn insert_note(
     vote: &str,
     note: &str,
 ) -> Result<()> {
-    let session = session_of(writer);
+    let session = writer.session_id;
     // A person types each note; an agent in a loop must not fill the table.
     if writer.device_id.is_some() {
         let kept: i64 = sqlx::query_scalar(
@@ -415,8 +426,15 @@ pub(crate) async fn noted_targets(conn: &mut PgConnection) -> Result<Vec<Noted>>
     )
     .fetch_all(&mut *conn)
     .await?;
+    // Held until the pass commits, so no text changes between this check and the fix it writes.
+    if rows.iter().any(|row| NAMES.contains(&row.0.as_str())) {
+        lock_instructions(conn).await?;
+    }
     let mut noted = Vec::new();
     for (id, project, version, hash, notes, sessions) in rows {
+        if !NAMES.contains(&id.as_str()) {
+            lock_skill(conn, &id).await?;
+        }
         let target = match NAMES.iter().position(|name| *name == id) {
             Some(field) => instruction_target(conn, field, project.as_deref()).await?,
             None => skill_target(conn, &id).await?,
@@ -469,6 +487,18 @@ impl Store {
             .bind(PROMPT_NOTES)
             .fetch_all(&mut **conn)
             .await?;
+            // A fix made for an earlier text has no prompt: the next pass resolves it.
+            let made_for = cairn_core::fixes::f14(
+                &target.id,
+                target.project_id.as_deref(),
+                target.version,
+                &target.hash,
+                0,
+                2,
+            );
+            if made_for.is_none_or(|now| fix["fingerprint"] != now.0.as_str()) {
+                continue;
+            }
             let fix_id = fix["fix_id"].as_str().unwrap_or_default().to_owned();
             let project_name = fix["project_name"].as_str().map(str::to_owned);
             fix["prompt"] = json!(prompt(&fix_id, &target, project_name.as_deref(), &notes));
@@ -493,6 +523,7 @@ fn prompt(fix: &str, target: &Target, project_name: Option<&str>, notes: &[Strin
             None => format!("{}@global", target.name),
         };
         data["current_text"] = json!(target.current.body);
+        let version = target.version;
         if let Some(project) = project_name {
             data["project"] = json!(project);
         }
@@ -503,7 +534,7 @@ fn prompt(fix: &str, target: &Target, project_name: Option<&str>, notes: &[Strin
             ""
         };
         format!(
-            "Rewrite current_text with the smallest change that solves the notes, at most {MAX_INSTRUCTION_BYTES} bytes (it is {bytes} bytes now). Send it with skill_save (name {name}, body, change_note).{place}"
+            "Rewrite current_text with the smallest change that solves the notes, at most {MAX_INSTRUCTION_BYTES} bytes (it is {bytes} bytes now). Send it with skill_save (name {name}, version {version}, body, change_note).{place}"
         )
     };
     format!(
@@ -570,13 +601,16 @@ impl Store {
         Ok(())
     }
 
-    /// An agent's better instruction text. A person accepts it before anything changes.
+    /// An agent's better instruction text. A person accepts it before anything changes. It names
+    /// the text and the version it was written from; otherwise nothing is stored and the refusal
+    /// holds all the agent needs to send it again.
     pub async fn suggest_instruction(
         &self,
         writer: &Writer<'_>,
         name: &str,
         body: &str,
         change_note: &str,
+        version: Option<i32>,
     ) -> Result<()> {
         let (field, scope) = parse_name(name)
             .ok_or_else(|| StoreError::NotFound("instruction".into()))?
@@ -591,6 +625,16 @@ impl Store {
         lock_instructions(&mut tx).await?;
         let project = writer_scope(&mut tx, writer, field, scope).await?;
         let target = instruction_target(&mut tx, field, project.as_deref()).await?;
+        if scope == Scope::Session || version != Some(target.version) {
+            // `writer_scope` gave a project only to its members, so the text may be shown.
+            let place = target.project_id.as_deref().unwrap_or("global");
+            return Err(StoreError::TextChanged(format!(
+                "not stored. Send name {}@{place} with version {}, your change applied to the current text, which is data: {}",
+                target.name,
+                target.version,
+                json!(target.current.body)
+            )));
+        }
         if target.current.body == body {
             return Err(StoreError::Validation(
                 "that is already the current text".into(),
@@ -763,8 +807,7 @@ impl Store {
             })?;
         if !may {
             return Err(StoreError::Forbidden(if project.is_some() {
-                "only the project's owner or a server admin can decide on its agent instructions"
-                    .into()
+                PROJECT_DECIDERS.into()
             } else {
                 "only a server admin can decide on the global agent instructions".into()
             }));
@@ -774,6 +817,13 @@ impl Store {
         let target = match field {
             Some(field) => {
                 lock_instructions(&mut tx).await?;
+                // Ownership may have moved while this waited. The check of a normal edit holds
+                // the project row until the decision and its audit entry are committed.
+                if let Some(id) = project
+                    && !instructions::lock_project_owner(&mut tx, person, is_admin, id).await?
+                {
+                    return Err(StoreError::Forbidden(PROJECT_DECIDERS.into()));
+                }
                 instruction_target(&mut tx, field, project).await?
             }
             None => {
@@ -802,7 +852,7 @@ impl Store {
             if base_version != target.version
                 || row.try_get::<String, _>("base_hash")? != target.hash
             {
-                return Err(StoreError::Conflict(format!(
+                return Err(StoreError::TextChanged(format!(
                     "written for version {base_version}; version {} is current, so it cannot be accepted",
                     target.version
                 )));

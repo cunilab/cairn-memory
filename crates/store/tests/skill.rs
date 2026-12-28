@@ -112,7 +112,7 @@ async fn versions_are_immutable_and_votes_are_per_person_and_version() {
     );
 
     let rolled_back = store
-        .roll_back_skill(&alice, id, 1, "E2E restore old steps")
+        .roll_back_skill(&alice, id, 1, "E2E restore old steps", None)
         .await
         .unwrap();
     assert_eq!(rolled_back.card.version, 4);

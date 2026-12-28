@@ -229,6 +229,8 @@ const MIGRATION_LOCK: i64 = 0x6361_6972;
 pub enum StoreError {
     Validation(String),
     Conflict(String),
+    /// The text moved since the caller read it (HTTP 409 `text_changed`); nothing was stored.
+    TextChanged(String),
     NotFound(String),
     Forbidden(String),
     DeviceUnauthorized,
@@ -246,6 +248,7 @@ impl std::fmt::Display for StoreError {
         match self {
             Self::Validation(m) => write!(f, "validation error: {m}"),
             Self::Conflict(m) => write!(f, "conflict: {m}"),
+            Self::TextChanged(m) => write!(f, "text changed: {m}"),
             Self::NotFound(m) => write!(f, "not found: {m}"),
             Self::Forbidden(m) => write!(f, "forbidden: {m}"),
             Self::DeviceUnauthorized => f.write_str("device authorization failed"),

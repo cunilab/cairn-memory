@@ -20,6 +20,8 @@ pub enum ErrorCode {
     InvalidCredentials,
     Quality,
     Conflict,
+    /// The skill or instruction moved since the caller read it.
+    TextChanged,
     NotFound,
     Internal,
 }
@@ -86,6 +88,9 @@ impl From<StoreError> for ApiError {
             StoreError::Validation(m) => Self::invalid(m),
             StoreError::Quality(m) => Self::new(StatusCode::BAD_REQUEST, ErrorCode::Quality, m),
             StoreError::Conflict(m) => Self::new(StatusCode::CONFLICT, ErrorCode::Conflict, m),
+            StoreError::TextChanged(m) => {
+                Self::new(StatusCode::CONFLICT, ErrorCode::TextChanged, m)
+            }
             StoreError::NotFound(m) => Self::new(
                 StatusCode::NOT_FOUND,
                 ErrorCode::NotFound,

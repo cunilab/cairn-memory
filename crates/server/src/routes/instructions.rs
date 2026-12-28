@@ -22,6 +22,17 @@ pub struct Update {
     stop_nudge: Option<String>,
     #[serde(default)]
     chat_instruction: Option<String>,
+    /// The versions the console showed, for the fields it changes. Without one the field is
+    /// written as before 0.1.25.
+    #[serde(default)]
+    versions: Versions,
+}
+
+#[derive(Default, Deserialize)]
+pub struct Versions {
+    session: Option<i32>,
+    stop: Option<i32>,
+    chat: Option<i32>,
 }
 
 impl From<Update> for InstructionsUpdate {
@@ -30,6 +41,11 @@ impl From<Update> for InstructionsUpdate {
             session_instruction: update.session_instruction,
             stop_nudge: update.stop_nudge,
             chat_instruction: update.chat_instruction,
+            versions: [
+                update.versions.session,
+                update.versions.stop,
+                update.versions.chat,
+            ],
         }
     }
 }

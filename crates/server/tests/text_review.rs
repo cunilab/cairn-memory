@@ -3,8 +3,11 @@
 
 mod common;
 
+use cairn_store::instructions::InstructionSource;
 use common::App;
 use serde_json::{Value, json};
+use sqlx::{Postgres, Transaction};
+use std::time::Duration;
 
 struct World {
     app: App,
@@ -106,6 +109,71 @@ impl World {
         open[0]["id"].as_str().unwrap().to_owned()
     }
 
+    /// An instruction suggestion as an agent makes it: the first try names no version and is
+    /// refused with the name, the version and the text to work from; the second sends them.
+    async fn suggest(&self, name: &str, body: &str, project: Option<&str>, token: &str) {
+        let first = suggestion(name, body, "s1", project);
+        let (status, reply) = self.send("POST", "skills/save", first.clone(), token).await;
+        assert_eq!(status, 409, "{reply}");
+        assert_eq!(reply["code"], "text_changed", "{reply}");
+        let (name, version) = named(&reply);
+        let mut second = first;
+        second["name"] = json!(name);
+        second["version"] = json!(version);
+        self.app.post("skills/save", second, token).await;
+    }
+
+    /// The transaction every write of an instruction waits for.
+    async fn hold_instructions(&self) -> (Transaction<'static, Postgres>, i32) {
+        let mut hold = self.app.db.store.pool().begin().await.unwrap();
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('cairn-instructions:' || current_schema(), 0))",
+        )
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+        let holder = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *hold)
+            .await
+            .unwrap();
+        (hold, holder)
+    }
+
+    /// Waits until `count` other transactions wait for the holder, or gives up after two seconds:
+    /// without the lock under test nothing waits, and the assertions after it say what went wrong.
+    async fn blocked(&self, holder: i32, count: i64) {
+        for _ in 0..100 {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0
+                    AND pid <> $1 AND datname = current_database()
+                    AND ($1 = ANY(pg_blocking_pids(pid))
+                         OR EXISTS (SELECT 1 FROM unnest(pg_blocking_pids(pid)) b(other)
+                                     WHERE $1 = ANY(pg_blocking_pids(b.other))))",
+            )
+            .bind(holder)
+            .fetch_one(self.app.db.store.pool())
+            .await
+            .unwrap();
+            if waiting >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Two wrong notes from two sessions on the text the two devices read.
+    async fn two_notes(&self, name: &str, project: Option<&str>) {
+        for (session, token) in [("n1", &self.alice_device), ("n2", &self.alice_device)] {
+            self.app
+                .post(
+                    "skills/feedback",
+                    note(name, session, session, project),
+                    token,
+                )
+                .await;
+        }
+    }
+
     async fn decide(&self, id: &str, action: &str, token: &str) -> (u16, Value) {
         self.send(
             "POST",
@@ -115,6 +183,15 @@ impl World {
         )
         .await
     }
+}
+
+/// The name and version a refusal of an instruction suggestion tells the agent to send.
+fn named(reply: &Value) -> (String, i64) {
+    let error = reply["error"].as_str().unwrap();
+    let rest = error.split_once("Send name ").expect(error).1;
+    let (name, rest) = rest.split_once(" with version ").expect(error);
+    let version = rest.split_once(',').expect(error).0.parse().expect(error);
+    (name.to_owned(), version)
 }
 
 fn list<'a>(value: &'a Value, key: &str) -> &'a Vec<Value> {
@@ -685,25 +762,21 @@ async fn instructions_are_decided_by_those_who_change_them_and_can_be_brought_ba
         )
         .await;
 
-    w.app
-        .post(
-            "skills/save",
-            suggestion(stop, "Save lessons with reasons.", "s1", Some(&project)),
-            &carol_device,
-        )
-        .await;
-    w.app
-        .post(
-            "skills/save",
-            suggestion(
-                &format!("{stop}@global"),
-                "Save global lessons.",
-                "s1",
-                Some(&project),
-            ),
-            &carol_device,
-        )
-        .await;
+    w.suggest(
+        stop,
+        "Save lessons with reasons.",
+        Some(&project),
+        &carol_device,
+    )
+    .await;
+    let everywhere = format!("{stop}@global");
+    w.suggest(
+        &everywhere,
+        "Save global lessons.",
+        Some(&project),
+        &carol_device,
+    )
+    .await;
     let id = w.open_suggestion(stop, Some(&project), &carol).await;
     let global = w.open_suggestion(stop, None, &carol).await;
     let review = w.review(stop, Some(&project), &carol).await;
@@ -748,6 +821,598 @@ async fn instructions_are_decided_by_those_who_change_them_and_can_be_brought_ba
         .await;
     assert_eq!(status, 400, "{reply}");
     assert!(reply["error"].as_str().unwrap().contains("600"), "{reply}");
+    w.app.finish().await;
+}
+
+#[tokio::test]
+async fn an_instruction_suggestion_names_the_text_and_the_version_it_was_written_from() {
+    let Some(w) = world().await else { return };
+    let project = w.project.clone();
+    let stop = "instruction:stop";
+    let global = format!("{stop}@global");
+    let path = format!("projects/{project}/agent-instructions");
+    w.app
+        .post(
+            "agent-instructions",
+            json!({"stop_nudge": "Save lessons."}),
+            &w.admin,
+        )
+        .await;
+    w.two_notes(stop, Some(&project)).await;
+    w.nightly().await;
+    let prompt = w.text_fixes().await[0]["prompt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        prompt.contains(&format!("name {global}, version 2,")),
+        "{prompt}"
+    );
+
+    // The prompt was copied, then the owner changed the text: the rewrite of the old one is
+    // refused, and the answer holds what is needed to do it again.
+    w.app
+        .post(
+            "agent-instructions",
+            json!({"stop_nudge": "Save lessons. Say why."}),
+            &w.admin,
+        )
+        .await;
+    let mut old = suggestion(&global, "Save lessons, please.", "s1", Some(&project));
+    old["version"] = json!(2);
+    let (status, reply) = w.send("POST", "skills/save", old, &w.alice_device).await;
+    assert_eq!(status, 409, "{reply}");
+    assert_eq!(reply["code"], "text_changed");
+    assert_eq!(named(&reply), (global.clone(), 3));
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("\"Save lessons. Say why.\""),
+        "{reply}"
+    );
+
+    // A bare name or no version stores nothing either, and leaves the open suggestion alone.
+    w.suggest(
+        stop,
+        "Save lessons and why.",
+        Some(&project),
+        &w.alice_device,
+    )
+    .await;
+    let id = w.open_suggestion(stop, None, &w.admin).await;
+    let mut bare = suggestion(stop, "Other words.", "s1", Some(&project));
+    bare["version"] = json!(3);
+    for body in [
+        bare,
+        suggestion(&global, "Other words.", "s1", Some(&project)),
+    ] {
+        let (status, reply) = w.send("POST", "skills/save", body, &w.alice_device).await;
+        assert_eq!(status, 409, "{reply}");
+        assert_eq!(named(&reply), (global.clone(), 3), "{reply}");
+    }
+    assert_eq!(w.open_suggestion(stop, None, &w.admin).await, id);
+    let review = w.review(stop, None, &w.admin).await;
+    assert_eq!(
+        review["suggestions"][0]["text"]["body"],
+        "Save lessons and why."
+    );
+
+    // A project without its own text reads the global one: its version moves with it, so an
+    // old rewrite for the project cannot look current.
+    let own = format!("{stop}@{project}");
+    let (_, reply) = w
+        .send(
+            "POST",
+            "skills/save",
+            suggestion(&own, "x", "s2", Some(&project)),
+            &w.alice_device,
+        )
+        .await;
+    let (_, before) = named(&reply);
+    w.app
+        .post(
+            "agent-instructions",
+            json!({"stop_nudge": "Save every lesson."}),
+            &w.admin,
+        )
+        .await;
+    let mut old = suggestion(&own, "Orchard lessons.", "s2", Some(&project));
+    old["version"] = json!(before);
+    let (status, reply) = w
+        .send("POST", "skills/save", old.clone(), &w.alice_device)
+        .await;
+    assert_eq!(status, 409, "{reply}");
+    assert_eq!(named(&reply), (own.clone(), before + 1));
+    // With its own text the project no longer moves with the global one.
+    w.app
+        .post(&path, json!({"stop_nudge": "Orchard only."}), &w.alice)
+        .await;
+    let read = w.app.get(&path, &w.alice).await["stop_nudge"]["version"].clone();
+    w.app
+        .post(
+            "agent-instructions",
+            json!({"stop_nudge": "Save."}),
+            &w.admin,
+        )
+        .await;
+    assert_eq!(
+        w.app.get(&path, &w.alice).await["stop_nudge"]["version"],
+        read
+    );
+    // Someone who cannot read the project is told nothing of its text.
+    let (status, reply) = w
+        .send(
+            "POST",
+            "skills/save",
+            suggestion(&own, "x", "s3", Some(&project)),
+            &w.bob_device,
+        )
+        .await;
+    assert_eq!(status, 404, "{reply}");
+    assert!(!reply.to_string().contains("Orchard"), "{reply}");
+    w.app.finish().await;
+}
+
+#[tokio::test]
+async fn a_project_that_changed_owner_while_a_decision_waited_is_checked_again() {
+    let Some(w) = world().await else { return };
+    let project = w.project.clone();
+    let stop = format!("instruction:stop@{project}");
+    let carol = w.app.member(&w.admin, "e2e-carol").await;
+    let carol_device = w.app.device(&carol, "E2E carol laptop").await;
+    w.app
+        .post(
+            "projects/init",
+            json!({"repository": "git.example.test/e2e/orchard", "project_id": project}),
+            &carol_device,
+        )
+        .await;
+    w.suggest(&stop, "Carol decides now.", Some(&project), &carol_device)
+        .await;
+    let id = w
+        .open_suggestion("instruction:stop", Some(&project), &w.alice)
+        .await;
+    let carol_id = sqlx::query_scalar::<_, String>(
+        "SELECT person_id FROM accounts WHERE email = 'e2e-carol@example.test'",
+    )
+    .fetch_one(w.app.db.store.pool())
+    .await
+    .unwrap();
+
+    let (hold, holder) = w.hold_instructions().await;
+    let (decided, ()) = tokio::join!(w.decide(&id, "accept", &w.alice), async {
+        w.blocked(holder, 1).await;
+        let transfer = json!({"personId": carol_id});
+        let path = format!("projects/{project}/ownership");
+        let (status, reply) = w.send("POST", &path, transfer, &w.alice).await;
+        assert!(status < 300, "{status} {reply}");
+        hold.commit().await.unwrap();
+    });
+    assert_eq!(decided.0, 403, "{decided:?}");
+    let review = w.review("instruction:stop", Some(&project), &carol).await;
+    assert_eq!(review["suggestions"][0]["status"], "open", "{review}");
+    w.app.finish().await;
+}
+
+#[tokio::test]
+async fn a_nightly_pass_during_a_write_makes_no_fix_for_the_old_text() {
+    let Some(w) = world().await else { return };
+    let skill_name = "e2e-release-drill";
+    w.app
+        .post(
+            "skills/save",
+            skill(skill_name, "Step one."),
+            &w.alice_device,
+        )
+        .await;
+    w.two_notes(skill_name, None).await;
+    w.two_notes("instruction:stop", None).await;
+
+    // A change of each text is under way: it holds the lock its writers take.
+    let (mut hold, holder) = w.hold_instructions().await;
+    sqlx::query("INSERT INTO server_state (key, value) VALUES ('agent_stop_nudge', 'New words.')")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO audit_events (audit_id, person_id, action, metadata, created_at)
+         SELECT 'aud_e2e', person_id, 'agent_instructions_changed',
+                '{\"field\":\"stop_nudge\",\"old\":\"\",\"new\":\"New words.\"}', clock_timestamp()
+           FROM accounts WHERE is_admin",
+    )
+    .execute(&mut *hold)
+    .await
+    .unwrap();
+    sqlx::query("SELECT 1 FROM skills WHERE name = $1 FOR UPDATE")
+        .bind(skill_name)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO skill_versions (skill_id, version, title, description, body, change_note, author_id)
+         SELECT skill_id, 2, title, description, 'Step two.', 'e2e', author_id FROM skill_versions",
+    )
+    .execute(&mut *hold)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE skills SET current_version = 2")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    tokio::join!(w.nightly(), async {
+        w.blocked(holder, 1).await;
+        hold.commit().await.unwrap();
+    });
+    let fixes = w.text_fixes().await;
+    assert!(fixes.is_empty(), "{fixes:?}");
+    w.app.finish().await;
+}
+
+#[tokio::test]
+async fn a_fix_whose_text_moved_has_no_prompt_and_every_change_of_a_text_ends_its_fixes() {
+    let Some(w) = world().await else { return };
+    let project = w.project.clone();
+    let stop = "instruction:stop";
+    let own = format!("{stop}@{project}");
+    let skill_name = "e2e-release-drill";
+    w.app
+        .post(
+            "skills/save",
+            skill(skill_name, "Step one."),
+            &w.alice_device,
+        )
+        .await;
+    w.two_notes(skill_name, None).await;
+    // The project inherits the global Stop reminder; the notes are on the project's reading.
+    w.two_notes(&own, Some(&project)).await;
+    // Ten asked sessions and no saves: the noisy-project fix that switches the reminder off.
+    let owner: String =
+        sqlx::query_scalar("SELECT person_id FROM accounts WHERE email = 'e2e-alice@example.test'")
+            .fetch_one(w.app.db.store.pool())
+            .await
+            .unwrap();
+    for (session, age) in (0..10)
+        .map(|i| (format!("asked-{i}"), 1))
+        .chain([("first".to_owned(), 15)])
+    {
+        sqlx::query("INSERT INTO sessions (person_id, session_id, project_id, started_at, nudge_asked, nudge_saved) VALUES ($1, $2, $3, now() - make_interval(days => $4), true, false)")
+            .bind(&owner)
+            .bind(session)
+            .bind(&project)
+            .bind(age)
+            .execute(w.app.db.store.pool())
+            .await
+            .unwrap();
+    }
+    let status = async |name: &str| -> Vec<(String, Value)> {
+        w.text_fixes()
+            .await
+            .iter()
+            .filter(|fix| fix["subject_name"] == name)
+            .map(|fix| {
+                (
+                    fix["status"].as_str().unwrap().to_owned(),
+                    fix["prompt"].clone(),
+                )
+            })
+            .collect()
+    };
+
+    w.nightly().await;
+    assert_eq!(status(stop).await[0].0, "pending");
+    // The global text changes: the project that reads it has a new text too.
+    w.app
+        .post(
+            "agent-instructions",
+            json!({"stop_nudge": "Say why."}),
+            &w.admin,
+        )
+        .await;
+    assert_eq!(status(stop).await[0].0, "resolved");
+
+    // Switching the project's reminder off ends the fix about the text before.
+    w.two_notes(&own, Some(&project)).await;
+    w.nightly().await;
+    assert!(status(stop).await.iter().any(|fix| fix.0 == "pending"));
+    let (id, fingerprint): (String, String) = sqlx::query_as(
+        "SELECT fix_id, fingerprint FROM fixes WHERE detector = 'F10' AND status = 'pending'",
+    )
+    .fetch_one(w.app.db.store.pool())
+    .await
+    .unwrap();
+    w.app
+        .post(
+            &format!("admin/fixes/{id}/apply"),
+            json!({"fingerprint": fingerprint}),
+            &w.admin,
+        )
+        .await;
+    assert!(
+        status(stop).await.iter().all(|fix| fix.0 == "resolved"),
+        "{:?}",
+        status(stop).await
+    );
+
+    // A fix left open for a text that is gone shows no prompt.
+    sqlx::query(
+        "INSERT INTO skill_versions (skill_id, version, title, description, body, change_note, author_id)
+         SELECT skill_id, 2, title, description, 'Step two.', 'e2e', author_id FROM skill_versions",
+    )
+        .execute(w.app.db.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE skills SET current_version = 2")
+        .execute(w.app.db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        status(skill_name).await,
+        [("pending".to_owned(), Value::Null)]
+    );
+    w.app.finish().await;
+}
+
+#[tokio::test]
+async fn ids_that_cannot_be_ids_are_refused_and_a_bare_name_is_the_text_the_brief_gives() {
+    let Some(w) = world().await else { return };
+    let project = w.project.clone();
+    let session = "instruction:session";
+    w.app
+        .post(
+            "skills/save",
+            skill("e2e-release-drill", "Step one."),
+            &w.alice_device,
+        )
+        .await;
+    for (name, sent, inside) in [
+        ("e2e-release-drill", "s".repeat(513), None),
+        (session, String::new(), None),
+        (session, "s1".to_owned(), Some("a\nb")),
+        ("e2e-release-drill", "s1".to_owned(), Some(" ")),
+    ] {
+        let (status, reply) = w
+            .send(
+                "POST",
+                "skills/feedback",
+                note(name, "x", &sent, inside),
+                &w.alice_device,
+            )
+            .await;
+        assert_eq!(status, 400, "{reply}");
+        assert!(reply["error"].as_str().unwrap().contains("512"), "{reply}");
+    }
+
+    // Before and after the project has its own text, a member's note and a stranger's land on
+    // the text their own session brief gives.
+    for round in 0..2 {
+        for (index, (person, device, web)) in [
+            ("e2e-alice", &w.alice_device, &w.alice),
+            ("e2e-bob", &w.bob_device, &w.bob),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = format!("round {round} by {person}");
+            w.app
+                .post(
+                    "skills/feedback",
+                    note(session, &text, &text, Some(&project)),
+                    device,
+                )
+                .await;
+            let id: String = sqlx::query_scalar("SELECT person_id FROM accounts WHERE email = $1")
+                .bind(format!("{person}@example.test"))
+                .fetch_one(w.app.db.store.pool())
+                .await
+                .unwrap();
+            let brief = w
+                .app
+                .db
+                .store
+                .effective_instructions(&id, Some(&project))
+                .await
+                .unwrap()
+                .session_instruction;
+            let scope = (brief.source == InstructionSource::Project).then_some(project.as_str());
+            assert_eq!(
+                scope.is_some(),
+                round == 1 && index == 0,
+                "{person} {round}"
+            );
+            let review = w.review(session, scope, web).await;
+            assert!(texts(&review).contains(&text.as_str()), "{review}");
+        }
+        w.app
+            .post(
+                &format!("projects/{project}/agent-instructions"),
+                json!({"session_instruction": "Orchard: ask first."}),
+                &w.alice,
+            )
+            .await;
+    }
+    w.app.finish().await;
+}
+
+#[tokio::test]
+async fn a_save_that_shows_an_old_version_is_refused_and_one_without_works_as_before() {
+    let Some(w) = world().await else { return };
+    let name = "e2e-release-drill";
+    let created = w
+        .app
+        .post("skills/save", skill(name, "Step one."), &w.alice_device)
+        .await;
+    let id = created["id"].as_str().unwrap();
+    w.app
+        .post(
+            "skills/save",
+            suggestion(name, "Accepted words.", "s1", None),
+            &w.bob_device,
+        )
+        .await;
+    let open = w.open_suggestion(name, None, &w.alice).await;
+    let (status, reply) = w
+        .send(
+            "POST",
+            &format!("suggestions/{open}/accept"),
+            json!({"reason": "reads well"}),
+            &w.alice,
+        )
+        .await;
+    assert_eq!(status, 204, "{reply}");
+    let review = w.review(name, None, &w.alice).await;
+    assert_eq!(review["suggestions"][0]["reason"], "reads well", "{review}");
+
+    // The page still showed version 1: neither the edit form nor a rollback goes over version 2.
+    let mut form = skill(name, "Typed on the old page.");
+    form["version"] = json!(1);
+    let rollback = json!({"version": 1, "change_note": "e2e back", "current_version": 1});
+    for (path, body) in [
+        ("skills/save".to_owned(), form),
+        (format!("skills/{id}/rollback"), rollback),
+    ] {
+        let (status, reply) = w.send("POST", &path, body, &w.alice).await;
+        assert_eq!(status, 409, "{reply}");
+        assert_eq!(reply["code"], "text_changed", "{reply}");
+    }
+    let history = w.app.get(&format!("skills/{name}/history"), &w.alice).await;
+    assert_eq!(history.as_array().unwrap().len(), 2, "{history}");
+    w.app
+        .post(
+            &format!("skills/{id}/rollback"),
+            json!({"version": 1, "change_note": "e2e back", "current_version": 2}),
+            &w.alice,
+        )
+        .await;
+    w.app
+        .post(
+            "skills/save",
+            skill(name, "No version, as before."),
+            &w.alice,
+        )
+        .await;
+
+    let path = format!("projects/{}/agent-instructions", w.project);
+    let shown = w.app.get(&path, &w.alice).await["stop_nudge"]["version"]
+        .as_i64()
+        .unwrap();
+    w.app
+        .post(&path, json!({"stop_nudge": "First."}), &w.alice)
+        .await;
+    let body = json!({"stop_nudge": "Over it.", "versions": {"stop": shown}});
+    let (status, reply) = w.send("POST", &path, body, &w.alice).await;
+    assert_eq!(status, 409, "{reply}");
+    assert_eq!(reply["code"], "text_changed", "{reply}");
+    let now = w.app.get(&path, &w.alice).await;
+    assert_eq!(now["stop_nudge"]["text"], "First.");
+    let version = now["stop_nudge"]["version"].clone();
+    w.app
+        .post(
+            &path,
+            json!({"stop_nudge": "Second.", "versions": {"stop": version}}),
+            &w.alice,
+        )
+        .await;
+    w.app
+        .post(&path, json!({"stop_nudge": "Third."}), &w.alice)
+        .await;
+    w.app.finish().await;
+}
+
+#[tokio::test]
+async fn a_replacement_and_an_accept_that_meet_leave_one_outcome_each_way() {
+    let Some(w) = world().await else { return };
+    let stop = "instruction:stop@global";
+    for accept_first in [true, false] {
+        let body = format!("First words {accept_first}.");
+        w.suggest(stop, &body, None, &w.alice_device).await;
+        let id = w.open_suggestion("instruction:stop", None, &w.admin).await;
+        let version = w.review("instruction:stop", None, &w.admin).await["version"].clone();
+        let mut newer = suggestion(stop, &format!("Newer words {accept_first}."), "s1", None);
+        newer["version"] = version;
+        let (hold, holder) = w.hold_instructions().await;
+        let accept = async {
+            if !accept_first {
+                w.blocked(holder, 1).await;
+            }
+            w.decide(&id, "accept", &w.admin).await
+        };
+        let replace = async {
+            if accept_first {
+                w.blocked(holder, 1).await;
+            }
+            w.send("POST", "skills/save", newer.clone(), &w.alice_device)
+                .await
+        };
+        let release = async {
+            w.blocked(holder, 2).await;
+            hold.commit().await.unwrap();
+        };
+        let (accepted, replaced, ()) = tokio::join!(accept, replace, release);
+        let review = w.review("instruction:stop", None, &w.admin).await;
+        if accept_first {
+            // The accept wins; the newer text was written from the version it replaced.
+            assert_eq!(
+                (accepted.0, replaced.0),
+                (204, 409),
+                "{accepted:?} {replaced:?}"
+            );
+            assert_eq!(review["current"]["body"], body.as_str());
+        } else {
+            assert_eq!(
+                (accepted.0, replaced.0),
+                (409, 200),
+                "{accepted:?} {replaced:?}"
+            );
+            assert_eq!(
+                review["suggestions"][0]["text"]["body"],
+                "Newer words false."
+            );
+        }
+    }
+    // Who cannot read a project gets the same answer for a suggestion that exists and one that
+    // does not.
+    let project = w.project.clone();
+    let own = format!("instruction:stop@{project}");
+    w.suggest(&own, "Orchard words.", Some(&project), &w.alice_device)
+        .await;
+    let id = w
+        .open_suggestion("instruction:stop", Some(&project), &w.alice)
+        .await;
+    assert_eq!(
+        w.decide(&id, "accept", &w.bob).await,
+        w.decide("sug_missing", "accept", &w.bob).await
+    );
+    w.app.finish().await;
+}
+
+#[tokio::test]
+async fn instruction_history_is_in_the_order_of_writing() {
+    let Some(w) = world().await else { return };
+    let (hold, holder) = w.hold_instructions().await;
+    let body = json!({"stop_nudge": "Waited for the lock."});
+    let (_, released) = tokio::join!(
+        w.send("POST", "agent-instructions", body, &w.admin),
+        async {
+            w.blocked(holder, 1).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let at: f64 =
+                sqlx::query_scalar("SELECT extract(epoch FROM clock_timestamp())::float8")
+                    .fetch_one(w.app.db.store.pool())
+                    .await
+                    .unwrap();
+            hold.commit().await.unwrap();
+            at
+        }
+    );
+    let written: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM created_at)::float8 FROM audit_events
+          WHERE action = 'agent_instructions_changed'",
+    )
+    .fetch_one(w.app.db.store.pool())
+    .await
+    .unwrap();
+    assert!(written >= released, "{written} {released}");
     w.app.finish().await;
 }
 

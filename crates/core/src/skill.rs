@@ -7,7 +7,7 @@ pub const NOTE_MAX: usize = 240;
 /// The most notes one session may leave on one version of a skill or instruction.
 pub const NOTES_PER_SESSION: i64 = 5;
 /// The longest session id kept with a note, in bytes.
-pub const SESSION_ID_MAX: usize = 128;
+pub const SESSION_ID_MAX: usize = 512;
 pub const DEFAULT_LIMIT: u32 = 5;
 pub const MAX_LIMIT: u32 = 20;
 /// The most rows one console list page may ask for; agents stay at `MAX_LIMIT`.

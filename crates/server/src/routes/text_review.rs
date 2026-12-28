@@ -44,10 +44,18 @@ pub async fn accept(
     State(state): State<AppState>,
     Web(account): Web,
     Path(id): Path<String>,
+    body: Option<Json<Reason>>,
 ) -> Result<StatusCode, ApiError> {
+    let reason = body.and_then(|Json(body)| body.reason);
     state
         .store
-        .decide_suggestion(&account.person_id, account.is_admin, &id, true, None)
+        .decide_suggestion(
+            &account.person_id,
+            account.is_admin,
+            &id,
+            true,
+            reason.as_deref(),
+        )
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

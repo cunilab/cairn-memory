@@ -148,7 +148,8 @@ pub async fn history(
 pub struct Save {
     #[serde(flatten)]
     draft: SkillDraft,
-    /// The version the agent read, for a suggestion.
+    /// The version the writer read: the agent's for a suggestion, the console's page for a
+    /// publish.
     version: Option<i32>,
     session_id: Option<String>,
     context: Option<Context>,
@@ -164,7 +165,7 @@ pub async fn save(
     if caller.device_id.is_none() {
         let saved = state
             .store
-            .save_skill(&caller.account.person_id, body.draft, false)
+            .save_skill_from_console(&caller.account.person_id, body.draft, body.version)
             .await?;
         return Ok(Json(json!(saved.card)));
     }
@@ -173,7 +174,13 @@ pub async fn save(
     if draft.name.starts_with(NAME_PREFIX) {
         state
             .store
-            .suggest_instruction(&writer, &draft.name, &draft.body, &draft.change_note)
+            .suggest_instruction(
+                &writer,
+                &draft.name,
+                &draft.body,
+                &draft.change_note,
+                body.version,
+            )
             .await?;
         return Ok(Json(json!({
             "name": draft.name,
@@ -212,8 +219,11 @@ pub async fn create(
 
 #[derive(Deserialize)]
 pub struct Rollback {
+    /// The version to bring back.
     version: i32,
     change_note: String,
+    /// The version the console showed as current.
+    current_version: Option<i32>,
 }
 
 pub async fn rollback(
@@ -225,7 +235,13 @@ pub async fn rollback(
     Ok(Json(
         state
             .store
-            .roll_back_skill(&account.person_id, &key, body.version, &body.change_note)
+            .roll_back_skill(
+                &account.person_id,
+                &key,
+                body.version,
+                &body.change_note,
+                body.current_version,
+            )
             .await?,
     ))
 }

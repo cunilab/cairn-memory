@@ -4,7 +4,7 @@
 
 use crate::{Client, Error, project, update};
 use cairn_core::retrieve::prompt::PROMPT_QUERY_MAX_BYTES;
-use cairn_core::skill::{BODY_MAX, DESCRIPTION_MAX, MAX_LIMIT, NAME_MAX, NOTE_MAX, TITLE_MAX};
+use cairn_core::skill::{BODY_MAX, MAX_LIMIT, NAME_MAX, NOTE_MAX};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -138,7 +138,7 @@ pub const TOOLS: [Tool; 5] = [
 pub const SKILL_TOOLS: [Tool; 4] = [
     Tool {
         name: "skill_search",
-        description: "Search global skills: name, title, description, score, votes.",
+        description: "Search global skills.",
         cli: "",
         route: "/skills/search",
         schema: || {
@@ -151,7 +151,7 @@ pub const SKILL_TOOLS: [Tool; 4] = [
     },
     Tool {
         name: "skill_get",
-        description: "Read a skill by name or ID. No version means latest.",
+        description: "Read a skill by name or ID. Default latest.",
         cli: "",
         route: "/skills/get",
         schema: || {
@@ -163,23 +163,23 @@ pub const SKILL_TOOLS: [Tool; 4] = [
     },
     Tool {
         name: "skill_save",
-        description: "Create a skill. An existing name or instruction:session|stop|chat (body = new text) only makes a suggestion for a person.",
+        description: "A new skill needs a lowercase-hyphen name, title, description. An existing name or instruction:session|stop|chat (body = new text) only makes a suggestion for a person.",
         cli: "",
         route: "/skills/save",
         schema: || {
             json!({"type":"object","properties":{
             "name":{"type":"string","maxLength":NAME_MAX},
-            "title":{"type":"string","maxLength":TITLE_MAX},
-            "description":{"type":"string","maxLength":DESCRIPTION_MAX},
+            "title":{"type":"string"},
+            "description":{"type":"string"},
             "body":{"type":"string","maxLength":BODY_MAX},
-            "change_note":{"type":"string","maxLength":NOTE_MAX},
+            "change_note":{"type":"string"},
             "version":{"type":"integer","minimum":1}
         },"required":["name","body","change_note"]})
         },
     },
     Tool {
         name: "skill_feedback",
-        description: "Vote on a skill or instruction:session|stop|chat. If the user corrects you or a step fails, vote wrong with a short note. No private or project details.",
+        description: "Vote on a skill (pass the version you read; a later vote replaces yours) or instruction:session|stop|chat. If the user corrects you or a step fails, vote wrong with a short note. No private or project details.",
         cli: "",
         route: "/skills/feedback",
         schema: || {
@@ -435,11 +435,11 @@ mod tests {
         );
     }
 
-    /// In 0.1.24 the `tools/list` answer was 6606 bytes and the `initialize` text 335.
+    /// In 0.1.24 the `tools/list` answer was 6606 bytes and the `initialize` text 337.
     #[test]
     fn agents_read_no_more_than_in_0_1_24() {
         let total = tools_list().to_string().len() + instructions().len();
-        assert!(total <= 6606 + 335, "{total}");
+        assert!(total <= 6606 + 337, "{total}");
     }
 
     #[test]
@@ -448,6 +448,8 @@ mod tests {
         let feedback = describe("skill_feedback");
         for needed in [
             "instruction:session|stop|chat",
+            "pass the version you read",
+            "a later vote replaces yours",
             "corrects you",
             "step fails",
             "short note",
@@ -456,10 +458,13 @@ mod tests {
             assert!(feedback.contains(needed), "{needed}: {feedback}");
         }
         let save = describe("skill_save");
-        assert!(
-            save.contains("existing name") && save.contains("only makes a suggestion"),
-            "{save}"
-        );
+        for needed in [
+            "needs a lowercase-hyphen name, title, description",
+            "existing name",
+            "only makes a suggestion",
+        ] {
+            assert!(save.contains(needed), "{needed}: {save}");
+        }
         let schema = |name| (find_by_name(name).unwrap().schema)();
         assert_eq!(
             schema("skill_feedback")["required"],

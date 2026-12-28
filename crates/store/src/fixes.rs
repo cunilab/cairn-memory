@@ -629,6 +629,16 @@ impl Store {
         version: &str,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
+        // F10 writes an instruction. Its writers take the text lock before any fix row, so this
+        // does too.
+        let writes_text: Option<bool> =
+            sqlx::query_scalar("SELECT detector = 'F10' FROM fixes WHERE fix_id=$1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if writes_text == Some(true) {
+            crate::text_review::lock_instructions(&mut tx).await?;
+        }
         let row = sqlx::query("SELECT detector,fingerprint,status,fix_type,action,subject_id,person_id FROM fixes WHERE fix_id=$1 FOR UPDATE")
             .bind(id).fetch_optional(&mut *tx).await?
             .ok_or_else(|| crate::StoreError::NotFound("fix".into()))?;
@@ -689,9 +699,6 @@ impl Store {
             sqlx::query("SAVEPOINT fix_action")
                 .execute(&mut *tx)
                 .await?;
-            if detector == "F10" {
-                crate::text_review::lock_instructions(&mut tx).await?;
-            }
             let before = match apply_server_action(&mut tx, &action, admin).await {
                 Ok(before) => before,
                 Err(_) => {
@@ -793,17 +800,13 @@ async fn apply_server_action(
             .bind(id)
             .fetch_one(&mut **tx)
             .await?;
-            sqlx::query(
-                "UPDATE projects SET stop_nudge='off',updated_at=now() WHERE project_id=$1",
-            )
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
-            if before.as_deref() != Some("off") {
-                // The change is part of the text's history like a change in the console.
-                let old = before.as_deref().unwrap_or_default();
-                crate::instructions::audit_change(tx, admin, None, Some(id), 1, old, "off").await?;
-            }
+            // The write of a console change: history, and the end of a fix about the old text.
+            let off = [(1, "off".to_owned())];
+            crate::instructions::write(tx, admin, None, Some(id), &off).await?;
+            sqlx::query("UPDATE projects SET updated_at=now() WHERE project_id=$1")
+                .bind(id)
+                .execute(&mut **tx)
+                .await?;
             Ok(json!({"stop_nudge":before}))
         }
         "add_alias" => {

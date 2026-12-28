@@ -32,7 +32,7 @@ Accounts own device credentials and personal memories. Project membership contro
 | `hook_streams`, `hook_receipts`, `hook_brief_stages` | Ordered delivery from hooks. A stream names the device that may write a session, its installation and writer epochs, and how far the session is committed. A receipt keeps each applied sequence, transport ID, digest and outcome, so a retry is not applied twice. A brief stage holds an ordered brief's redacted context until the first matching capture, or until it expires. `devices.hook_installation_epoch` and `hook_installation_hash` bind the device's installation proof. |
 | `jobs`, `schema_version` | Transactional job queue claims and applied migration history ledger. |
 | `skills`, `skill_versions`, `skill_votes` | Global procedural skill library with immutable revision history. |
-| `text_notes`, `text_suggestions` | Notes on skills and instructions, one row per note, and agents' suggested texts with the version and hash they were written for. Added by `0046_text_review.sql`, which also indexes the instruction changes in `audit_events`. An instruction's earlier texts and its version number come from those audit rows. |
+| `text_notes`, `text_suggestions` | Notes on skills and instructions, one row per note, and agents' suggested texts with the version and hash they were written for. Added by `0046_text_review.sql`, which creates four indexes, one of them on the instruction changes in `audit_events`. An instruction's earlier texts and its version number come from those audit rows. |
 
 Global scope on a memory is the Library. An agent save must pass the Library guard. New Library entries start as candidates, and the Library is not part of the session brief. Short one-word project names are checked when they follow “project”, “repo” or “repository”, with or without quotes.
 
@@ -59,7 +59,7 @@ Later migrations add the columns and the `status` kind:
 - `0041_session_runs.sql` adds `sessions.run_generation`, `close_provenance`, `run_nudge_asked` and `run_nudge_saved`, a trigger that marks `unknown` when a server that does not know them ends or reopens a session, and `observations.observation_order` with its index. Existing observations keep no order number.
 - `0042_hook_streams.sql` adds the two `devices` columns, `hook_streams`, `hook_receipts` and `hook_brief_stages`.
 - `0043_hook_close_evidence.sql` adds `hook_receipts.callback_chain` and `hook_brief_stages.transferred_device_id`.
-- `0046_text_review.sql` adds `text_notes`, `text_suggestions` and one index on `audit_events`. It changes no existing row.
+- `0046_text_review.sql` adds `text_notes`, `text_suggestions` and four indexes, one of them on `audit_events`. It changes no existing row.
 - `0044_rule_deliveries.sql` adds `memories.rule_revision` and `memories.rule_published_at`, the trigger that sets them when a title or summary changes, and the `rule_deliveries` table. Existing rows keep revision 1 and their creation time.
 
 See [Migration rules](contributing.md#migrations), [Scopes](../users/memory/scopes.md), and [Processing](processing.md).

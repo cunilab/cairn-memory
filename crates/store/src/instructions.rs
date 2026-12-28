@@ -2,9 +2,9 @@
 //! project override, then global text, then the built-in default. Global texts sit in
 //! `server_state`; a project's overrides are columns of `projects`.
 
-use crate::account::audit_tx;
 use crate::{Result, Store, StoreError};
 use cairn_core::account::ADMIN_ONLY_ERROR;
+use cairn_core::id::new_id;
 use cairn_core::instructions::{
     DEFAULT_CHAT_INSTRUCTION, DEFAULT_SESSION_INSTRUCTION, DEFAULT_STOP_NUDGE,
     MAX_INSTRUCTION_BYTES, NAMES, validate_instruction,
@@ -44,6 +44,8 @@ pub struct InstructionField {
     /// What applies when `own` is cleared: the global text or the built-in default.
     pub inherited: String,
     pub inherited_source: InstructionSource,
+    /// The version of this text at this scope. A save that sends it is refused once it moved.
+    pub version: i32,
 }
 
 /// The fields at one scope. The chat instruction is global.
@@ -65,6 +67,9 @@ pub struct InstructionsUpdate {
     pub session_instruction: Option<String>,
     pub stop_nudge: Option<String>,
     pub chat_instruction: Option<String>,
+    /// The versions the person saw, in the order of the fields. A field without one is written
+    /// whatever its version.
+    pub versions: [Option<i32>; 3],
 }
 
 fn default_text(field: usize) -> &'static str {
@@ -97,6 +102,7 @@ fn field(
         own,
         inherited,
         inherited_source,
+        version: 0,
     }
 }
 
@@ -168,52 +174,103 @@ pub(crate) async fn text_at(
     .text)
 }
 
-/// A project's override, `None` when it has none.
-pub(crate) async fn own_text(
-    conn: &mut PgConnection,
-    field_index: usize,
-    project_id: &str,
-) -> Result<Option<String>> {
-    Ok(project_values(conn, project_id).await?[field_index]
-        .clone()
-        .filter(|text| !text.is_empty()))
+/// One change that moved the text of a field at a scope, oldest first.
+struct Change {
+    old: String,
+    at: i64,
+    by: Option<String>,
+    /// Made at this scope itself, not inherited from a global change.
+    own: bool,
 }
 
-/// The texts before the current one, newest first, read from the audit log.
+/// Every change of the text a scope reads, in the order of writing. A project's text also moves
+/// with the global one while the project has none of its own.
+async fn changes(
+    conn: &mut PgConnection,
+    field_index: usize,
+    project_id: Option<&str>,
+) -> Result<Vec<Change>> {
+    // The action is written out, so the partial index on it applies.
+    let sql = format!(
+        "SELECT coalesce(e.metadata ->> 'old', '') AS old,
+                extract(epoch FROM e.created_at)::bigint AS at, a.email,
+                e.subject_id IS NOT DISTINCT FROM $1 AS own
+           FROM audit_events e LEFT JOIN accounts a ON a.person_id = e.person_id
+          WHERE e.action = '{INSTRUCTIONS_AUDIT}' AND e.metadata ->> 'field' = $2
+            AND (e.subject_id = $1
+                 OR (e.subject_id IS NULL AND ($1::text IS NULL OR coalesce((
+                        SELECT x.metadata ->> 'new' FROM audit_events x
+                         WHERE x.action = '{INSTRUCTIONS_AUDIT}' AND x.subject_id = $1
+                           AND x.metadata ->> 'field' = $2
+                           AND (x.created_at, x.audit_id) < (e.created_at, e.audit_id)
+                         ORDER BY x.created_at DESC, x.audit_id DESC LIMIT 1), '') = '')))
+          ORDER BY e.created_at, e.audit_id"
+    );
+    let rows: Vec<(String, i64, Option<String>, bool)> = sqlx::query_as(&sql)
+        .bind(project_id)
+        .bind(FIELDS[field_index])
+        .fetch_all(conn)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(old, at, by, own)| Change { old, at, by, own })
+        .collect())
+}
+
+/// The version of the text a scope reads: one more than the changes that moved it.
+pub(crate) async fn version(
+    conn: &mut PgConnection,
+    field_index: usize,
+    project_id: Option<&str>,
+) -> Result<i32> {
+    let changes = changes(conn, field_index, project_id).await?;
+    Ok(i32::try_from(changes.len() + 1).unwrap_or(i32::MAX))
+}
+
+/// The texts saved at this scope before the current one, newest first.
 pub(crate) async fn history(
     conn: &mut PgConnection,
     field_index: usize,
     project_id: Option<&str>,
 ) -> Result<Vec<TextRevision>> {
-    let rows: Vec<(String, String, i64, Option<String>)> = sqlx::query_as(
-        "SELECT coalesce(e.metadata ->> 'old', ''), coalesce(e.metadata ->> 'new', ''),
-                extract(epoch FROM e.created_at)::bigint, a.email
-           FROM audit_events e LEFT JOIN accounts a ON a.person_id = e.person_id
-          WHERE e.action = $1 AND e.subject_id IS NOT DISTINCT FROM $2
-            AND e.metadata ->> 'field' = $3
-          ORDER BY e.created_at, e.audit_id",
-    )
-    .bind(INSTRUCTIONS_AUDIT)
-    .bind(project_id)
-    .bind(FIELDS[field_index])
-    .fetch_all(conn)
-    .await?;
     let mut texts = Vec::new();
     let mut changed: (Option<i64>, Option<String>) = (None, None);
-    for (version, (old, _, at, by)) in (1..).zip(rows) {
+    for (version, change) in (1..).zip(changes(conn, field_index, project_id).await?) {
+        if !change.own {
+            continue;
+        }
         texts.push(TextRevision {
             version,
-            text: old,
+            text: change.old,
             changed_at: changed.0,
             changed_by: changed.1,
         });
-        changed = (Some(at), by);
+        changed = (Some(change.at), change.by);
     }
     texts.reverse();
     Ok(texts)
 }
 
-/// The audit event of one changed text, which is also its history.
+/// The view a console reads, with the version of each text. The versions are read first, so a
+/// write in between can only make one too old.
+async fn versioned(conn: &mut PgConnection, project_id: Option<&str>) -> Result<AgentInstructions> {
+    let mut versions = [1; 3];
+    for (i, known) in versions.iter_mut().enumerate() {
+        if i < 2 || project_id.is_none() {
+            *known = version(conn, i, project_id).await?;
+        }
+    }
+    let mut now = view(conn, project_id).await?;
+    now.session_instruction.version = versions[0];
+    now.stop_nudge.version = versions[1];
+    if let Some(chat) = &mut now.chat_instruction {
+        chat.version = versions[2];
+    }
+    Ok(now)
+}
+
+/// The audit event of one changed text, which is also its history. Its time is the moment of
+/// writing, under the lock, not the start of a transaction that may have waited for it.
 pub(crate) async fn audit_change(
     conn: &mut PgConnection,
     person_id: &str,
@@ -223,24 +280,97 @@ pub(crate) async fn audit_change(
     old: &str,
     new: &str,
 ) -> Result<()> {
-    audit_tx(
-        conn,
-        person_id,
-        device_id,
-        INSTRUCTIONS_AUDIT,
-        project_id,
-        serde_json::json!({
-            "scope": if project_id.is_some() { "project" } else { "global" },
-            "field": FIELDS[field_index],
-            "old": old,
-            "new": new,
-        }),
+    sqlx::query(
+        "INSERT INTO audit_events (audit_id, person_id, device_id, action, subject_id, metadata, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())",
     )
-    .await
+    .bind(new_id("aud"))
+    .bind(person_id)
+    .bind(device_id)
+    .bind(INSTRUCTIONS_AUDIT)
+    .bind(project_id)
+    .bind(serde_json::json!({
+        "scope": if project_id.is_some() { "project" } else { "global" },
+        "field": FIELDS[field_index],
+        "old": old,
+        "new": new,
+    }))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// A change of a global text ends the fixes of the projects that read it.
+async fn close_inherited_fixes(conn: &mut PgConnection, field_index: usize) -> Result<()> {
+    sqlx::query(&format!(
+        "UPDATE fixes SET status = 'resolved', done_at = now(), quiet_seen_at = NULL
+          WHERE detector = 'F14' AND subject_id = $1 AND status IN ('pending', 'waiting', 'failed')
+            AND project_id IN (SELECT project_id FROM projects WHERE coalesce({}, '') = '')",
+        FIELDS[field_index]
+    ))
+    .bind(NAMES[field_index])
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Writes checked texts at one scope. The caller holds `lock_instructions` and has checked that
 /// the person may change them. An empty text clears the field.
+/// The source of one field in the texts the session brief carries for this person and project.
+pub(crate) async fn brief_source(
+    conn: &mut PgConnection,
+    person_id: &str,
+    project_id: Option<&str>,
+    field_index: usize,
+) -> Result<InstructionSource> {
+    let brief = brief_view(conn, person_id, project_id).await?;
+    Ok(match field_index {
+        0 => brief.session_instruction.source,
+        1 => brief.stop_nudge.source,
+        // The chat instruction has no project text.
+        _ => InstructionSource::Global,
+    })
+}
+
+/// What applies to the person's project, or globally without one or for a project they are not a
+/// member of.
+async fn brief_view(
+    conn: &mut PgConnection,
+    person_id: &str,
+    project_id: Option<&str>,
+) -> Result<AgentInstructions> {
+    let member = match project_id {
+        Some(id) => {
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM project_members WHERE person_id = $1 AND project_id = $2)",
+            )
+            .bind(person_id)
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?
+        }
+        None => false,
+    };
+    view(conn, project_id.filter(|_| member)).await
+}
+
+/// Locks the project row, which a transfer also takes, and says whether the person may change the
+/// project's instructions: its owner or a server admin.
+pub(crate) async fn lock_project_owner(
+    conn: &mut PgConnection,
+    person_id: &str,
+    is_admin: bool,
+    project_id: &str,
+) -> Result<bool> {
+    let owner: String =
+        sqlx::query_scalar("SELECT owner_id FROM projects WHERE project_id = $1 FOR UPDATE")
+            .bind(project_id)
+            .fetch_optional(conn)
+            .await?
+            .ok_or_else(|| StoreError::NotFound("project".into()))?;
+    Ok(owner == person_id || is_admin)
+}
+
 pub(crate) async fn write(
     conn: &mut PgConnection,
     person_id: &str,
@@ -288,6 +418,10 @@ pub(crate) async fn write(
         }
         audit_change(conn, person_id, device_id, project_id, i, &old, new).await?;
         close_text_fixes(conn, NAMES[i], project_id, "resolved").await?;
+        // A project without its own text reads the global one, so its text changed as well.
+        if project_id.is_none() && i < 2 {
+            close_inherited_fixes(conn, i).await?;
+        }
     }
     Ok(())
 }
@@ -327,7 +461,7 @@ impl Store {
                 return Err(StoreError::NotFound("project".into()));
             }
         }
-        view(&mut conn, project_id).await
+        versioned(&mut conn, project_id).await
     }
 
     /// The texts the hook gets with the session brief: what applies to the person's project (or
@@ -338,19 +472,7 @@ impl Store {
         project_id: Option<&str>,
     ) -> Result<AgentInstructions> {
         let mut conn = self.pool.acquire().await?;
-        let member = match project_id {
-            Some(id) => {
-                sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM project_members WHERE person_id = $1 AND project_id = $2)",
-                )
-                .bind(person_id)
-                .bind(id)
-                .fetch_one(&mut *conn)
-                .await?
-            }
-            None => false,
-        };
-        view(&mut conn, project_id.filter(|_| member)).await
+        brief_view(&mut conn, person_id, project_id).await
     }
 
     /// Saves the given fields at the global scope (a server admin only) or for one project (its
@@ -387,25 +509,27 @@ impl Store {
         lock_instructions(&mut tx).await?;
         match project_id {
             None if !is_admin => return Err(StoreError::Forbidden(ADMIN_ONLY_ERROR.into())),
-            Some(id) => {
-                let owner: String = sqlx::query_scalar(
-                    "SELECT owner_id FROM projects WHERE project_id = $1 FOR UPDATE",
-                )
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or_else(|| StoreError::NotFound("project".into()))?;
-                if owner != person_id && !is_admin {
-                    return Err(StoreError::Forbidden(
-                        "only the project's owner or a server admin can change its agent instructions"
-                            .into(),
-                    ));
+            Some(id) if !lock_project_owner(&mut tx, person_id, is_admin, id).await? => {
+                return Err(StoreError::Forbidden(
+                    "only the project's owner or a server admin can change its agent instructions"
+                        .into(),
+                ));
+            }
+            _ => {}
+        }
+        for (i, _) in &changes {
+            if let Some(seen) = update.versions[*i] {
+                let current = version(&mut tx, *i, project_id).await?;
+                if seen != current {
+                    return Err(StoreError::TextChanged(format!(
+                        "{} changed meanwhile: version {current} is current, not {seen}. Nothing was saved.",
+                        NAMES[*i]
+                    )));
                 }
             }
-            None => {}
         }
         write(&mut tx, person_id, device_id, project_id, &changes).await?;
-        let now = view(&mut tx, project_id).await?;
+        let now = versioned(&mut tx, project_id).await?;
         tx.commit().await?;
         Ok(now)
     }
