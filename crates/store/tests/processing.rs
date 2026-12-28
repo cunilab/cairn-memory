@@ -2242,19 +2242,33 @@ async fn worker_then_or_after_developer(
         worktree: Some(worktree.to_owned()),
         ..WorkContext::default()
     };
-    let brief = store
-        .brief(person, &work, None, BriefBudget::Extended)
+    let found = last_handoffs(store, person, &work).await;
+    let summary = &found.results[0].summary;
+    assert!(
+        summary.contains(&format!("publish the harbor notes for {worktree}")),
+        "{worktree}: {found:?}"
+    );
+    assert!(
+        !summary.contains(&format!("ship the worker page for {worktree}")),
+        "{worktree}: {found:?}"
+    );
+}
+
+/// What an agent gets from `memory_search` with `kind: "handoff"`.
+async fn last_handoffs(
+    store: &cairn_store::Store,
+    person: &str,
+    work: &WorkContext,
+) -> cairn_core::retrieve::pack::Cards {
+    let filter = cairn_core::retrieve::filter::Filter {
+        kind: Some(Kind::Handoff),
+        context: Some(work.clone()),
+        ..Default::default()
+    };
+    store
+        .search(person, "last handoff", None, 5, 4_000, &filter)
         .await
         .unwrap()
-        .text;
-    assert!(
-        brief.contains(&format!("publish the harbor notes for {worktree}")),
-        "{worktree}: {brief}"
-    );
-    assert!(
-        !brief.contains(&format!("ship the worker page for {worktree}")),
-        "{worktree}: {brief}"
-    );
 }
 
 #[tokio::test]
@@ -2708,12 +2722,8 @@ async fn handoffs_form_a_chain_and_brief_shows_latest() {
         .unwrap()
         .text;
     assert!(
-        brief.contains(&rows[1].0),
-        "brief shows the richer handoff: {brief}"
-    );
-    assert!(
-        !brief.contains(&rows[2].0),
-        "brief skips the thin newest: {brief}"
+        !brief.contains(&rows[1].0) && !brief.contains(&rows[2].0),
+        "a session start lists no handoff: {brief}"
     );
     let cards = store
         .search(
@@ -3705,16 +3715,8 @@ async fn a_handoff_points_at_another_sessions_overlapping_handoff() {
             .detail
             .contains("Another session also left a handoff")
     );
-    let brief = store
-        .brief(&person, &work, Some("after-overlap"), BriefBudget::Extended)
-        .await
-        .unwrap();
-    assert!(
-        brief.text.contains("Another session also left a handoff")
-            && brief.text.contains(&pointer.replaced_handoff.id),
-        "{}",
-        brief.text
-    );
+    let found = last_handoffs(store, &person, &work).await;
+    assert_eq!(found.results[0].id, active.id, "{found:?}");
 
     // Sequential: the replaced handoff is older than this session.
     handoff_prompt(
@@ -4067,4 +4069,355 @@ async fn distill_phrase(
     store.end_session(person, session).await.unwrap();
     let report = store.distill_session(person, session).await.unwrap();
     assert!(report.notes >= 1, "{session} wrote no note");
+}
+
+#[tokio::test]
+async fn forgetting_a_handoff_brings_the_one_before_it_back() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("a").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/one", None)
+        .await
+        .unwrap();
+    for (session, file) in [
+        ("first", "src/alpha_parser.rs"),
+        ("second", "src/bravo_queue.rs"),
+        ("third", "src/charlie_index.rs"),
+    ] {
+        let (handoff, _) =
+            distill_checkout(store, &me, session, file, &project.project_id, None).await;
+        assert!(handoff);
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT memory_id, status FROM memories WHERE kind = 'handoff' ORDER BY created_at",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+    let [first, second, third] = ids[..] else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(
+        links(&db)
+            .await
+            .into_iter()
+            .filter(|(source, ..)| source == third)
+            .collect::<Vec<_>>(),
+        [(
+            third.to_owned(),
+            second.to_owned(),
+            "supersedes".to_owned(),
+            "system".to_owned()
+        )]
+    );
+    let statuses = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT status FROM memories WHERE kind = 'handoff' ORDER BY created_at")
+            .fetch_all(store.pool())
+            .await
+            .unwrap()
+    };
+    let search = async |query: &str| -> Vec<String> {
+        let filter = cairn_core::retrieve::filter::Filter {
+            kind: Some(Kind::Handoff),
+            context: Some(WorkContext {
+                project_id: Some(project.project_id.clone()),
+                repository: Some("github.com/acme/one".into()),
+                branch: Some("feat".into()),
+                worktree: Some("wt-1".into()),
+                ..WorkContext::default()
+            }),
+            ..Default::default()
+        };
+        store
+            .search(&me, query, None, 5, 4_000, &filter)
+            .await
+            .unwrap()
+            .results
+            .into_iter()
+            .map(|card| card.id)
+            .collect()
+    };
+
+    store.forget(&me, third).await.unwrap();
+    assert_eq!(statuses().await, ["superseded", "active", "forgotten"]);
+    assert_eq!(search("bravo_queue").await, [second]);
+    assert_eq!(search("where did we stop").await, [second]);
+
+    store.forget(&me, second).await.unwrap();
+    assert_eq!(statuses().await, ["active", "forgotten", "forgotten"]);
+    assert_eq!(search("alpha_parser").await, [first]);
+    assert_eq!(search("where did we stop").await, [first]);
+    let view = store
+        .memory_views(&me, vec![store.get(&me, first).await.unwrap()])
+        .await
+        .unwrap();
+    assert!(!view[0].can_restore);
+    assert!(store.restore(&me, first).await.is_err());
+    db.finish().await;
+}
+
+/// Enough files and open lines that each handoff list passes its own limit while the lists
+/// together do not fit in one memory, plus a note with a reason over its limit.
+async fn long_session(store: &cairn_store::Store, person: &str, session: &str) {
+    let mut captures = Vec::new();
+    for index in 0..20 {
+        let file = format!("src/module{index:02}/{}.rs", "p".repeat(60));
+        captures.push((
+            "edit",
+            format!("Edit {file}\nstep {index}"),
+            Some(file.clone()),
+        ));
+        captures.push((
+            "prompt",
+            format!("todo: step {index:02} is blocked {}", "x".repeat(250)),
+            None,
+        ));
+    }
+    captures.push((
+        "assistant",
+        format!(
+            "Decision: keep the queue in Postgres\nReason: {}\n\nDead end: retried the lock - it timed out",
+            "one database is enough here. ".repeat(50)
+        ),
+        None,
+    ));
+    for (index, (kind, content, file)) in captures.iter().enumerate() {
+        store
+            .capture(
+                person,
+                capture(
+                    &format!("{session}-{index}"),
+                    session,
+                    kind,
+                    content,
+                    None,
+                    None,
+                    file.as_deref(),
+                ),
+            )
+            .await
+            .unwrap();
+    }
+    store.end_session(person, session).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stopped_job_of_a_long_session_succeeds_after_the_update() {
+    use cairn_core::memory::validate::FIELDS_MAX_BYTES;
+    use cairn_core::process::jobs::{JobEnd, JobKind};
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("p").await;
+    long_session(store, &person, "long").await;
+    let job = store
+        .claim_jobs(JobKind::Distill, 1)
+        .await
+        .unwrap()
+        .remove(0);
+    // What the older server left behind.
+    store
+        .settle_job(
+            &job.job_id,
+            job.claim_id.as_deref().unwrap(),
+            JobEnd::Quarantine("validation error: fields must be at most 4096 bytes".into()),
+        )
+        .await
+        .unwrap();
+    // Another session of the same checkout wrote a handoff in the meantime.
+    store
+        .capture(
+            &person,
+            capture(
+                "other-e",
+                "other",
+                "edit",
+                "Edit src/other.rs\nx",
+                None,
+                None,
+                Some("src/other.rs"),
+            ),
+        )
+        .await
+        .unwrap();
+    store.end_session(&person, "other").await.unwrap();
+    store.distill_session(&person, "other").await.unwrap();
+
+    store
+        .retry_quarantined_after_upgrade("0.1.24")
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .retry_quarantined_after_upgrade("0.1.25")
+            .await
+            .unwrap(),
+        1
+    );
+    let jobs = store.claim_jobs(JobKind::Distill, 10).await.unwrap();
+    assert!(jobs.iter().any(|claimed| claimed.job_id == job.job_id));
+    let report = store.distill_session(&person, "long").await.unwrap();
+    assert!(report.handoff, "{report:?}");
+    assert_eq!((report.notes, report.skipped), (1, 0), "{report:?}");
+
+    let fields: serde_json::Value = sqlx::query_scalar(
+        "SELECT fields FROM memories WHERE owner_id = $1 AND kind = 'handoff' AND status = 'active'",
+    )
+    .bind(&person)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(fields.to_string().len() <= FIELDS_MAX_BYTES, "{fields}");
+    assert!(
+        fields["replaced_handoff"]["id"].is_string(),
+        "the pointer to the newer session still fits: {fields}"
+    );
+    for key in ["next_steps", "open_questions", "files", "dead_ends"] {
+        assert!(
+            fields[key].as_array().is_some_and(|list| !list.is_empty()),
+            "{key}: {fields}"
+        );
+    }
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_note_that_cannot_be_saved_is_skipped_and_counted() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("p").await;
+    let twin = "Decision: keep the queue in Postgres\nReason: one database is enough here";
+    let say = async |event: &str, session: &str, content: &str| {
+        store
+            .capture(
+                &person,
+                capture(event, session, "assistant", content, None, None, None),
+            )
+            .await
+            .unwrap();
+    };
+    say("a", "first", twin).await;
+    store.end_session(&person, "first").await.unwrap();
+    assert_eq!(
+        store.distill_session(&person, "first").await.unwrap().notes,
+        1
+    );
+    // No size limit refuses what distill makes. A stored twin that cannot be read still does.
+    for statement in [
+        "ALTER TABLE memories DROP CONSTRAINT memories_origin_check",
+        "UPDATE memories SET origin = 'unreadable' WHERE kind = 'decision'",
+    ] {
+        sqlx::query(statement).execute(store.pool()).await.unwrap();
+    }
+
+    say("b", "mixed", twin).await;
+    say(
+        "c",
+        "mixed",
+        "Decision: money is stored as integer cents\nReason: totals never drift that way",
+    )
+    .await;
+    say("d", "only", twin).await;
+    store
+        .capture(
+            &person,
+            capture(
+                "edit",
+                "mixed",
+                "edit",
+                "Edit src/a.rs\nx",
+                None,
+                None,
+                Some("src/a.rs"),
+            ),
+        )
+        .await
+        .unwrap();
+    store.end_session(&person, "mixed").await.unwrap();
+    let report = store.distill_session(&person, "mixed").await.unwrap();
+    assert_eq!((report.notes, report.skipped), (1, 1), "{report:?}");
+    assert!(report.handoff, "{report:?}");
+    let events = store
+        .list_audit(&person, &Default::default())
+        .await
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.action == "session_distilled" && event.metadata["skipped"] == 1),
+        "{events:?}"
+    );
+
+    store.end_session(&person, "only").await.unwrap();
+    let report = store.distill_session(&person, "only").await.unwrap();
+    assert_eq!((report.notes, report.skipped), (0, 1), "{report:?}");
+    let reasons: Option<Vec<String>> = sqlx::query_scalar(
+        "SELECT why_none FROM sessions WHERE person_id = $1 AND session_id = 'only'",
+    )
+    .bind(&person)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(
+        reasons
+            .as_ref()
+            .is_some_and(|reasons| reasons.contains(&"all_skipped".to_owned())),
+        "{reasons:?}"
+    );
+    db.finish().await;
+}
+
+/// The review case: the store accepts the id of a capture, and redaction makes it longer than
+/// evidence may be.
+#[tokio::test]
+async fn an_event_id_too_long_to_store_costs_neither_the_handoff_nor_a_note() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("p").await;
+    let grows = format!("{} token=x", "x".repeat(292));
+    let long = "y".repeat(301);
+    for (event, kind, content) in [
+        (grows.as_str(), "prompt", "todo: verify the queue retry"),
+        (
+            long.as_str(),
+            "assistant",
+            "Decision: keep the queue in Postgres\nReason: one database is enough here",
+        ),
+        (
+            "good",
+            "assistant",
+            "Decision: money is stored as integer cents\nReason: totals never drift that way",
+        ),
+    ] {
+        store
+            .capture(
+                &person,
+                capture(event, "s1", kind, content, None, None, None),
+            )
+            .await
+            .unwrap();
+    }
+    store.end_session(&person, "s1").await.unwrap();
+    let report = store.distill_session(&person, "s1").await.unwrap();
+    assert!(report.handoff, "{report:?}");
+    assert_eq!((report.notes, report.skipped), (2, 0), "{report:?}");
+    // No stored id is a cut one.
+    let evidence: Vec<String> = sqlx::query_scalar(
+        "SELECT item FROM memories, unnest(evidence) AS item WHERE owner_id = $1 ORDER BY item",
+    )
+    .bind(&person)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(evidence, ["good"]);
+    db.finish().await;
 }

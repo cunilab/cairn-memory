@@ -3572,6 +3572,25 @@ fn one_corrupt_journal_holds_only_its_session_until_it_can_be_read() {
         .next()
         .unwrap()
         .path();
+    // The hook returns once the capture is synced to the session's journal.
+    assert!(
+        std::fs::read_dir(&bad).unwrap().flatten().any(|entry| {
+            entry.path().extension().is_some_and(|end| end == "journal")
+                && String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap())
+                    .contains("admitted before the damage")
+        }),
+        "the capture is on disk"
+    );
+    // The checkpoint is not part of that: a hook has up to 50 ms to write it, less when its own
+    // time is nearly spent, and otherwise leaves it to the session's next hook. So give it more.
+    wait_until(|| {
+        let published = bad.join("checkpoint").exists();
+        if !published {
+            env.run("SessionStart", &env.payload("bad", json!({})));
+        }
+        published
+    });
+    assert!(server.observed().is_empty(), "no hook sent it");
     let checkpoint = std::fs::read(bad.join("checkpoint")).unwrap();
     std::fs::write(bad.join("checkpoint"), "not a checkpoint").unwrap();
     write_queue(
@@ -5245,7 +5264,8 @@ fn mcp_search_finds_a_checkpoint_note_and_handoff_in_the_same_checkout() {
         &handoff_context(&server),
         false,
     );
-    assert!(brief.contains("verify exponential backoff"), "{brief}");
+    // A session start lists neither the handoff nor the decision: search finds both.
+    assert!(!brief.contains("verify exponential backoff"), "{brief}");
     assert!(!brief.contains("bound queue concurrency"), "{brief}");
 
     let mut mcp = team.owner.mcp_in(&dir);
@@ -5256,10 +5276,18 @@ fn mcp_search_finds_a_checkpoint_note_and_handoff_in_the_same_checkout() {
         json!({"query": "verify exponential backoff"}),
     );
     assert_eq!(handoff["results"][0]["kind"], "handoff", "{handoff}");
+    let stopped = mcp.ok(
+        "memory_search",
+        json!({"query": "where did we stop", "kind": "handoff"}),
+    );
+    assert_eq!(
+        stopped["results"][0]["id"], handoff["results"][0]["id"],
+        "{stopped}"
+    );
 }
 
 #[test]
-fn the_next_session_brief_carries_the_task_and_the_agents_next_step() {
+fn the_next_session_finds_the_task_and_the_agents_next_step_by_search() {
     let Some(server) = Server::start() else {
         return;
     };
@@ -5307,24 +5335,29 @@ fn the_next_session_brief_carries_the_task_and_the_agents_next_step() {
     server.distill(&team.owner_id, "work");
 
     assert!(injected(&run("SessionStart", "next", json!({}))).is_none());
-    let brief = stored_brief(
-        &server,
-        &team.owner_id,
-        "next",
-        &handoff_context(&server),
-        false,
+    let start = injected(&run("UserPromptSubmit", "next", json!({"prompt": "hello"})));
+    let start = start.unwrap_or_default();
+    assert!(!start.contains("Task: Fix the queue"), "{start}");
+    let mut mcp = team.owner.mcp_in(&dir);
+    let found = mcp.ok(
+        "memory_search",
+        json!({"query": "where did we stop", "kind": "handoff"}),
     );
+    let summary = found["results"][0]["summary"].as_str().unwrap_or_default();
     for part in [
         "Task: Fix the queue so it prints ok",
         "Next: add a retry test for the queue",
         "1 open item",
         "Last activity:",
-        "Open: keep the old timeout?",
     ] {
-        assert!(brief.contains(part), "{part}: {brief}");
+        assert!(summary.contains(part), "{part}: {found}");
     }
-    assert!(!brief.contains("Fixed the loop"), "{brief}");
-    let _ = run("UserPromptSubmit", "next", json!({"prompt": "hello"}));
+    let got = mcp.ok(
+        "memory_get",
+        json!({"ids": [found["results"][0]["id"]], "detail": true}),
+    );
+    assert!(got.to_string().contains("keep the old timeout?"), "{got}");
+    assert!(!got.to_string().contains("Fixed the loop"), "{got}");
 }
 
 #[test]
@@ -5379,23 +5412,17 @@ fn a_grok_task_naming_a_command_flag_reaches_the_handoff() {
         ))
         .is_none()
     );
-    let brief = stored_brief(
-        &server,
-        &team.owner_id,
-        "next",
-        &handoff_context(&server),
-        false,
+    let mut mcp = team.owner.mcp_in(&dir);
+    let found = mcp.ok(
+        "memory_search",
+        json!({"query": "where did we stop", "kind": "handoff"}),
     );
+    let summary = found["results"][0]["summary"].as_str().unwrap_or_default();
     assert!(
-        brief.contains(
+        summary.contains(
             "Task: Add a pin note to README.md, then run python3 violet_latch.py --pin once and stop."
         ),
-        "{brief}"
-    );
-    let _ = run(
-        "UserPromptSubmit",
-        "claude",
-        json!({"session_id": "next", "cwd": dir, "prompt": "hello"}),
+        "{found}"
     );
 }
 

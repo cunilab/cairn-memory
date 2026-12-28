@@ -12,7 +12,7 @@ The memory list and detail sheet show the lifecycle badge (such as **Active**, *
 ```mermaid
 stateDiagram-v2
   accTitle: Active, held, stale label, superseded, forgotten
-  accDescr: An automated session's note starts held. An exact save from a normal session or acceptance in the console makes it active. A later distill leaves it held. Forget hides it and keeps the row. Stale is a label on an active memory. Superseding or forgetting clears the label. A replaced memory stays replaced while any newer version in the chain remains. It becomes active again only when every newer version is forgotten. Forgotten leaves normal retrieval. The row keeps its title and embedding.
+  accDescr: An automated session's note starts held. An exact save from a normal session or acceptance in the console makes it active. A later distill leaves it held. Forget hides it and keeps the row. Stale is a label on an active memory. Superseding or forgetting clears the label. A replaced memory stays replaced, also after the newer version is forgotten, until its owner brings it back in the console. A replaced handoff becomes active again by itself. Forgotten leaves normal retrieval. The row keeps its title and embedding.
   [*] --> Active
   [*] --> Held: automated distill
   Held --> Active: exact normal save or console acceptance
@@ -21,7 +21,7 @@ stateDiagram-v2
   Active --> Superseded: supersede
   Active --> Forgotten: forget
   Superseded --> Forgotten: forget
-  Superseded --> Active: all newer forgotten
+  Superseded --> Active: newer forgotten, owner brings it back
   Forgotten --> [*]
 ```
 
@@ -33,7 +33,7 @@ Cairn evaluates confidence in order:
 
 1. **[Doubted](../../glossary.md#doubted)**: Displayed after a wrong vote or when the record is stale. One wrong vote marks the record doubted and removes it from automatic push. An owner's own wrong vote immediately withdraws the note from automatic recall and the console's still-live count. That vote, or wrong votes from two people, adds the stale label and lowers the note's search rank. A missing label stays, and votes do not change lifecycle status.
 2. **[New](../../glossary.md#new)**: A distilled candidate note, an unverified group-chat save, a new Library entry, or an agent save whose title or summary is weak or that looks like a duplicate of another note. Ranks lower and stays out of Now. Distillation writes handoffs and candidate notes and keeps the uncut source in `detail`. A typed `Gotcha:` needs an immediate `Fix:` line, and a typed `Procedure:` needs two immediate `Step:` lines, so the automatic note gives the agent an action it can take. A note saved or distilled from a recorded automated session is [held](../../glossary.md#held). Search and automatic recall leave it out. The session page shows it with a Held badge, and the Memories status filter can show it. The owner can select **Accept held note**. A normal session can also activate the same ID by saving the same identity, reason, detail, `supersedes` and `contradicts`. For this match, omitted detail counts as empty. An ordinary save that differs from a held correction saves independently. A different save that matches a held note's ordinary identity returns the held ID and explains how to accept it.
-3. **[Proven](../../glossary.md#proven)**: Validated with at least two helpful votes or a proof count of at least three from exact repeat saves. Proven one-liners come first in Now, then the newest. A memory saved 3 or more times is [re-learned](../../glossary.md#re-learned).
+3. **[Proven](../../glossary.md#proven)**: Validated with at least two helpful votes or a proof count of at least three from exact repeat saves. Proven one-liners come first in the brief, then the newest. A memory saved 3 or more times is [re-learned](../../glossary.md#re-learned).
 4. **[Normal](../../glossary.md#normal)**: Standard verified memory.
 
 ```mermaid
@@ -62,7 +62,8 @@ flowchart TD
   A wrong vote can label the earlier version stale. While it is still active, accepting a held correction can supersede it.
 - **Contradict**: Save a `contradicts: "<id>"` link when disputing a record owned by another person or project.
 - **Similarity hint**. Each distinct save gets its own id. When an active memory of the same kind in the same cohort has a matching claim and a cosine similarity of at least 0.85, the reply adds `Similar to <id> '<title>': if this is the same lesson, save again with supersedes=<id>; otherwise keep both.` The personal cohort has the same owner and chat, and the same project except for rules and preferences. The project cohort has the same project. Handoffs, statuses, global and system saves, exact duplicates, and saves with `supersedes` or `contradicts` get no similarity hint. Only exact duplicates can raise the proof count. Consolidation can add a `relates` link at a cosine similarity of at least 0.75 when it detects no negation or enable/disable flip. The 0.92 threshold applies to cross-project promotion. A change in negation, enable/disable wording, numbers or versions can rule out a duplicate hint or promotion. Detail can vary.
-- **Forget**: Call `memory_forget` or `cairn forget <id>` to hide an owned memory from normal retrieval. The row keeps its title and embedding. A version it replaced stays replaced while any newer version in the chain remains, and becomes active again only when every newer version is forgotten. Forgetting a middle version does not bring the older one back. Age alone never deletes or hides records.
+- **Forget**: Call `memory_forget` or `cairn forget <id>` to hide an owned memory from normal retrieval. The row keeps its title and embedding. Forgetting a memory does not bring its older versions back. For your agents they are forgotten too: search (also by date), browsing, `memory_get` and links leave them out, and only the console still shows them. Handoffs are not versions of each other: forgetting one hides only that one, and the handoff it replaced is active again.
+- **Bring back**: Open an older version in the console and select **Bring this version back**. It becomes the current one. The button shows only to its owner, after the newer version was forgotten, when no other version of it is current. A status also needs its place to have no other current status. A newer version may be another member's, when it is a memory of a project you belong to; every version the button changes must be yours. A project memory also needs you to be a member of a project that is not archived. Age alone never deletes or hides records.
 
 ## Read the counters
 

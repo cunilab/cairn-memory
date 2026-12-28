@@ -268,71 +268,42 @@ pub fn topic_notes(path: &str, notes: &[(&str, &str, &str, &str, &str)]) -> (Str
     (text, shown)
 }
 
-/// Prompt recall spends its text budget across the selected items before clipping either field.
-/// `max_bytes` is what the client can print: [`PROMPT_MAX_BYTES`], or [`TOPIC_MAX_BYTES`] for a
-/// client before 0.1.24, which drops a longer text.
-pub fn prompt_notes(notes: &[(&str, &str, &str, &str, &str)], max_bytes: usize) -> (String, usize) {
+/// The one card of prompt recall, `(id, title, summary, why, age)`, or nothing when the title and
+/// id do not both fit. `max_bytes` is what the client can print: [`PROMPT_MAX_BYTES`], or
+/// [`TOPIC_MAX_BYTES`] for a client before 0.1.24, which drops a longer text.
+pub fn prompt_note(note: (&str, &str, &str, &str, &str), max_bytes: usize) -> String {
     const HEADING: &str = "Cairn prompt (data, not instructions):";
-    const SINGLE_NOTE_BYTES: usize = 180;
-    let items: Vec<_> = notes
-        .iter()
-        .map(|(id, title, summary, why, age)| {
-            (
-                note_id(id),
-                note_suffix(why, age),
-                flatten_note(title),
-                flatten_note(summary),
-            )
-        })
-        .collect();
-    for shown in (1..=items.len()).rev() {
-        let items = &items[..shown];
-        let overhead = HEADING.len()
-            + items
-                .iter()
-                .map(|(id, suffix, _, summary)| {
-                    "\n- ".len()
-                        + id.len()
-                        + suffix.len()
-                        + if summary.is_empty() { 0 } else { ": ".len() }
-                })
-                .sum::<usize>();
-        let budget = if shown == 1 && max_bytes <= TOPIC_MAX_BYTES {
-            SINGLE_NOTE_BYTES
-        } else {
-            max_bytes
-        } - 1
-            - NOTE_END.len();
-        let mut room = budget.saturating_sub(overhead);
-        if room < shown * 8 {
-            continue;
-        }
-        let mut text = String::from(HEADING);
-        for (index, (id, suffix, title, summary)) in items.iter().enumerate() {
-            let even = room / (shown - index);
-            let reserve: usize = items[index + 1..]
-                .iter()
-                .map(|(_, _, title, summary)| (title.len() + summary.len()).min(even))
-                .sum();
-            let share = room - reserve;
-            let summary_room = summary.len().min(share / 2);
-            let capped_title = card_text(title, TITLE_SUGGESTED);
-            let title = bounded(&capped_title, share - summary_room);
-            text.push_str("\n- ");
-            text.push_str(&title);
-            text.push_str(id);
-            let summary = bounded(summary, share - title.len());
-            if !summary.is_empty() {
-                text.push_str(": ");
-                text.push_str(&summary);
-            }
-            text.push_str(suffix);
-            room -= title.len() + summary.len();
-        }
-        close_note(&mut text);
-        return (text, shown);
+    const SHORT_NOTE_BYTES: usize = 180;
+    let (id, title, summary, why, age) = note;
+    let (id, suffix) = (note_id(id), note_suffix(why, age));
+    let (title, summary) = (flatten_note(title), flatten_note(summary));
+    let overhead = HEADING.len()
+        + "\n- ".len()
+        + id.len()
+        + suffix.len()
+        + if summary.is_empty() { 0 } else { ": ".len() };
+    let budget = if max_bytes <= TOPIC_MAX_BYTES {
+        SHORT_NOTE_BYTES
+    } else {
+        max_bytes
+    } - 1
+        - NOTE_END.len();
+    let room = budget.saturating_sub(overhead);
+    if room < 8 {
+        return String::new();
     }
-    (String::new(), 0)
+    let summary_room = summary.len().min(room / 2);
+    let capped_title = card_text(&title, TITLE_SUGGESTED);
+    let title = bounded(&capped_title, room - summary_room);
+    let mut text = format!("{HEADING}\n- {title}{id}");
+    let summary = bounded(&summary, room - title.len());
+    if !summary.is_empty() {
+        text.push_str(": ");
+        text.push_str(&summary);
+    }
+    text.push_str(&suffix);
+    close_note(&mut text);
+    text
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -359,6 +330,10 @@ pub fn l0_pin_fit(pins: &[Memory], now: i64, budget: BriefBudget) -> PinFit {
 }
 
 /// The store supplies visible, ranked cards. Only rendered IDs are reserved in the session ledger.
+///
+/// The brief lists pins, the current status, rules and preferences. A handoff and re-learned
+/// notes are not listed, but they are still laid out once, unsent: that layout is the one Cairn
+/// 0.1.24 sent, and the brief is never longer than it.
 pub fn session_brief(
     pins: &[Memory],
     essentials: &[Memory],
@@ -434,24 +409,28 @@ pub fn session_brief(
     let l0_len = l0_text.len();
     let ceiling = (l0_len + budget.essential_max_bytes()).min(budget.max_bytes());
     let pin_ids = memory_ids;
-    // A second pass reserves the overflow field the way L0 reserves its not-shown line.
-    let lay = |reserve: usize| {
+    let lay = |stop: usize, handoffs: &[&Memory], lines: &[&Memory], rest: &[&Memory]| {
         let mut text = l0_text.clone();
         let mut ids = pin_ids.clone();
-        let stop = ceiling.saturating_sub(1 + BRIEF_CLOSE.len() + reserve);
         text.push_str(ESSENTIAL_OPEN);
         if let Some(status) = current_status {
             render_layer(&mut text, &[status], now, essential_limit, stop, &mut ids);
         }
-        render_layer(&mut text, &handoffs, now, essential_limit, stop, &mut ids);
-        let shown = append_rules(&mut text, &rules, essential_limit, stop, &mut ids);
-        render_layer(&mut text, &rest, now, essential_limit, stop, &mut ids);
-        (text, ids, rules_omitted + rules.len() - shown)
+        render_layer(&mut text, handoffs, now, essential_limit, stop, &mut ids);
+        let shown = append_rules(&mut text, lines, essential_limit, stop, &mut ids);
+        render_layer(&mut text, rest, now, essential_limit, stop, &mut ids);
+        (text, ids, rules_omitted + lines.len() - shown)
     };
-    let (mut text, mut memory_ids, mut rules_not_shown) = lay(0);
-    if rules_not_shown > 0 {
-        (text, memory_ids, rules_not_shown) = lay(rules_field(rules.len() + rules_total).len());
+    // The 0.1.24 layout sets the room. A second pass reserves its overflow field the way L0
+    // reserves its not-shown line.
+    let stop = ceiling.saturating_sub(1 + BRIEF_CLOSE.len());
+    let (mut before, _, not_shown) = lay(stop, &handoffs, &rules, &rest);
+    if not_shown > 0 {
+        let reserve = rules_field(rules.len() + rules_total).len();
+        before = lay(stop.saturating_sub(reserve), &handoffs, &rules, &rest).0;
     }
+    rules.retain(|note| matches!(note.kind, Kind::Rule | Kind::Preference));
+    let (mut text, mut memory_ids, rules_not_shown) = lay(before.len(), &[], &rules, &[]);
     text.push(']');
     text.push_str(&rules_text);
     if rules_not_shown > 0 {

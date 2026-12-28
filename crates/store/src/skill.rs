@@ -313,7 +313,9 @@ impl Store {
         let version: i32 = row.try_get("version")?;
         let source_id: Option<String> = row.try_get("source_memory_id")?;
         let source = if version == current {
-            self.skill_source(person, source_id.as_deref()).await?
+            // Only the console opens an archived skill; an agent does not see a source kept away.
+            self.skill_source(person, source_id.as_deref(), !allow_archived)
+                .await?
         } else {
             None
         };
@@ -336,16 +338,21 @@ impl Store {
         &self,
         person: &str,
         memory_id: Option<&str>,
+        agent: bool,
     ) -> Result<Option<SkillSource>> {
         let Some(memory_id) = memory_id else {
             return Ok(None);
+        };
+        let scope = if agent {
+            crate::memory::agent_visible("m", "$1")
+        } else {
+            crate::memory::visible("m", "$1")
         };
         let row = sqlx::query(&format!(
             "SELECT m.title, m.project_id, p.name AS project_name
                FROM memories m
                LEFT JOIN projects p ON p.project_id = m.project_id
-              WHERE m.memory_id = $2 AND {}",
-            crate::memory::visible("m", "$1")
+              WHERE m.memory_id = $2 AND {scope}"
         ))
         .bind(person)
         .bind(memory_id)

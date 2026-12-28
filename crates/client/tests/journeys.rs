@@ -698,7 +698,16 @@ fn d9_device_1_other_checkout_brief_skips_the_handoff() {
         "d9-device-day10",
         json!({"prompt": "hello"}),
     ));
-    assert!(brief_a.contains("publish the journey lease"), "{brief_a}");
+    assert!(brief_a.contains("Shared journey schedule"), "{brief_a}");
+    assert!(!brief_a.contains("publish the journey lease"), "{brief_a}");
+    let found = home_a.mcp_in(&repo_a).ok(
+        "memory_search",
+        json!({"query": "where did we stop", "kind": "handoff"}),
+    );
+    assert!(
+        found.to_string().contains("publish the journey lease"),
+        "{found}"
+    );
 }
 
 /// D10-MULTI-1. Grok's first tool result shows the project rule once, not another checkout's handoff.

@@ -39,7 +39,7 @@ Seamlessly continue development across machines or teammates:
 
 - **Configure device**: Add a new token under **Settings → Devices** or join from a teammate account.
 - **Attach repo**: Open the repository checkout and run `cairn init`. Any member can set the one-line about with `cairn init --about "..."`. The last write wins. A name that starts with `E2E ` is a test project.
-- **[Handoffs](../glossary.md#handoff)**: Project members automatically receive project-scoped decisions. Personal handoffs track your account and checkout context. Ask your agent for the last handoff if the brief is incomplete.
+- **[Handoffs](../glossary.md#handoff)**: Project members automatically receive project-scoped decisions. Personal handoffs track your account and checkout context. The brief does not carry the handoff: ask your agent for the last one.
 
 ## Capture controls
 

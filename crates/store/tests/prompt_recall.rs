@@ -382,3 +382,254 @@ async fn an_indonesian_prompt_finds_other_forms_of_its_words() {
     assert_eq!(recall(store, &me, "s2", &work, quiet).await, "");
     db.finish().await;
 }
+
+/// Saves two notes that share the same words with `AMBER`, so both fit equally well.
+async fn twins(store: &Store, person: &str, work: &WorkContext) -> [String; 2] {
+    let summary = "Restart the amber relay before the cobalt queue, then watch the gauge.";
+    [
+        save(store, person, work, "fact", "Amber relay order", summary).await,
+        save(store, person, work, "fact", "Amber relay sequence", summary).await,
+    ]
+}
+
+const AMBER: &str = "Restart the amber relay and the cobalt queue after the release.";
+
+async fn uses(store: &Store, person: &str, id: &str, pushed: i32, used: i32) {
+    sqlx::query(
+        "INSERT INTO push_usage (person_id, memory_id, pushed, used) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (person_id, memory_id) DO UPDATE SET pushed = $3, used = $4",
+    )
+    .bind(person)
+    .bind(id)
+    .bind(pushed)
+    .bind(used)
+    .execute(store.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_message_brings_one_note_and_of_two_equals_the_used_one() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "one-card").await;
+    fill(store, &me, &work).await;
+    let [first, second] = twins(store, &me, &work).await;
+
+    let text = recall(store, &me, "plain", &work, AMBER).await;
+    assert_eq!(text.matches("(id ").count(), 1, "{text}");
+    // Never used is not hidden: the other one follows in the same session.
+    let next = recall(store, &me, "plain", &work, AMBER).await;
+    assert_eq!(next.matches("(id ").count(), 1, "{next}");
+    assert_ne!(text, next);
+
+    // Being shown counts nothing, use decides, whichever of the two it is.
+    for (session, used, other) in [("a", &first, &second), ("b", &second, &first)] {
+        uses(store, &me, used, 1, 3).await;
+        uses(store, &me, other, 50, 0).await;
+        let text = recall(store, &me, session, &work, AMBER).await;
+        assert!(text.contains(&format!("(id {used})")), "{session}: {text}");
+    }
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_skill_hint_takes_the_place_only_when_no_note_fits() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "skill-place").await;
+    fill(store, &me, &work).await;
+    let [first, second] = twins(store, &me, &work).await;
+    store
+        .save_skill(
+            &me,
+            cairn_store::skill::SkillDraft {
+                name: "restart-the-relay".into(),
+                title: "Restart the amber relay".into(),
+                description: "Restart the amber relay and the cobalt queue after a release.".into(),
+                body: "1. Stop the queue. 2. Restart the relay.".into(),
+                change_note: "First version".into(),
+            },
+            true,
+        )
+        .await
+        .unwrap();
+
+    let text = recall(store, &me, "with-note", &work, AMBER).await;
+    assert!(!text.contains("Skill:"), "{text}");
+    assert!(
+        text.contains(&format!("(id {first})")) || text.contains(&format!("(id {second})")),
+        "{text}"
+    );
+    store.forget(&me, &first).await.unwrap();
+    store.forget(&me, &second).await.unwrap();
+    let text = recall(store, &me, "without-note", &work, AMBER).await;
+    assert!(text.contains("Skill: Restart the amber relay"), "{text}");
+    assert_eq!(text.matches("\n- ").count(), 1, "{text}");
+    db.finish().await;
+}
+
+/// Half of the prompt's words and a near vector make a candidate, not a note that fits very well.
+#[tokio::test]
+async fn a_middling_match_is_not_shown() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "middling").await;
+    let id = save(
+        store,
+        &me,
+        &work,
+        "fact",
+        "Lantern schedule",
+        "The lantern is wound every second Monday by the night shift.",
+    )
+    .await;
+    let hash = store.embed_items(std::slice::from_ref(&id)).await.unwrap()[0]
+        .source_hash
+        .clone();
+    let ask = async |session: &str, cosine: f32| {
+        // A stored vector is kept until it is cleared.
+        sqlx::query("UPDATE memories SET embedding = NULL")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        store
+            .upsert_embedding(&id, &hash, &tilted(cosine))
+            .await
+            .unwrap();
+        store
+            .prompt_recall(
+                &me,
+                session,
+                work.clone(),
+                "harbor lantern",
+                Some(&tilted(1.0)),
+            )
+            .await
+            .unwrap()
+            .0
+    };
+    // Relevance (0.5 + (0.85 - 0.25) / 0.75) / 2 = 0.65: found by search, too weak for a card.
+    assert_eq!(ask("middling", 0.85).await, "");
+    // (0.5 + (0.97 - 0.25) / 0.75) / 2 = 0.73: shown.
+    assert!(ask("close", 0.97).await.contains(&id));
+    db.finish().await;
+}
+
+async fn embed_at(store: &Store, id: &str, cosine: f32) {
+    let ids = [id.to_owned()];
+    let hash = store.embed_items(&ids).await.unwrap()[0]
+        .source_hash
+        .clone();
+    store
+        .upsert_embedding(id, &hash, &tilted(cosine))
+        .await
+        .unwrap();
+}
+
+/// Notes that are only candidates rank above the one that fits very well. They must not push it
+/// out, and alone they must not stand in the way of a confirmed paraphrase.
+#[tokio::test]
+async fn a_looser_note_never_beats_one_that_fits() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "third").await;
+    fill(store, &me, &work).await;
+    let note = async |title: &str, summary: &str, cosine: f32| {
+        let id = save(store, &me, &work, "fact", title, summary).await;
+        embed_at(store, &id, cosine).await;
+        id
+    };
+    // One of the two words and a near vector: relevance 0.65, a candidate only.
+    note(
+        "Lantern schedule",
+        "The night shift winds it every second Monday.",
+        0.85,
+    )
+    .await;
+    note(
+        "Lantern supplier",
+        "Spare glass comes from the shop by the station.",
+        0.85,
+    )
+    .await;
+    // Both words: it fits very well, though its score of 0.60 is the lowest.
+    let fit = note(
+        "Harbor lantern cover",
+        "The harbor lantern is covered in rain.",
+        0.40,
+    )
+    .await;
+    let text = store
+        .prompt_recall(
+            &me,
+            "third",
+            work.clone(),
+            "harbor lantern",
+            Some(&tilted(1.0)),
+        )
+        .await
+        .unwrap()
+        .0;
+    assert!(text.contains(&format!("(id {fit})")), "{text}");
+    db.finish().await;
+
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "paraphrase").await;
+    fill(store, &me, &work).await;
+    let loose = save(
+        store,
+        &me,
+        &work,
+        "fact",
+        "Lantern schedule",
+        "The night shift winds it every second Monday.",
+    )
+    .await;
+    embed_at(store, &loose, 0.85).await;
+    let meant = save(
+        store,
+        &me,
+        &work,
+        "fact",
+        "Quay light upkeep",
+        "Clean the glass before the evening watch.",
+    )
+    .await;
+    embed_at(store, &meant, 0.80).await;
+    let text = store
+        .prompt_recall_with_semantics(
+            &me,
+            "paraphrase",
+            work.clone(),
+            "harbor lantern",
+            Some(&tilted(1.0)),
+            &[],
+            None,
+            PROMPT_MAX_BYTES,
+            async |titles| {
+                Some(
+                    titles
+                        .iter()
+                        .map(|(title, _)| *title == "Quay light upkeep")
+                        .collect(),
+                )
+            },
+        )
+        .await
+        .unwrap()
+        .0;
+    assert!(text.contains(&format!("(id {meant})")), "{text}");
+    db.finish().await;
+}

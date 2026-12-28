@@ -166,7 +166,7 @@ fn deepseek_question_command_and_prompt_replay_one_late_rule() {
     assert_eq!(ledger[0].0, "s2");
 }
 
-/// Developer then worker. The next session brief keeps the developer's handoff.
+/// Developer then worker. The next session finds the developer's handoff.
 #[test]
 fn orca_worker_session_keeps_the_developer_handoff() {
     require_db();
@@ -253,8 +253,14 @@ fn orca_worker_session_keeps_the_developer_handoff() {
         "orca-next",
         json!({"prompt": "hello"}),
     ));
-    assert!(brief.contains("publish the harbor notes"), "{brief}");
-    assert!(!brief.contains("ship the worker page"), "{brief}");
+    assert!(!brief.contains("publish the harbor notes"), "{brief}");
+    let found = home.mcp_in(&repo).ok(
+        "memory_search",
+        json!({"query": "where did we stop", "kind": "handoff"}),
+    );
+    let found = found.to_string();
+    assert!(found.contains("publish the harbor notes"), "{found}");
+    assert!(!found.contains("ship the worker page"), "{found}");
 }
 
 /// An Orca worker's note stays out of search until the developer saves the same text.
@@ -366,7 +372,7 @@ fn held_worker_note_is_found_only_after_the_developer_saves_it() {
     assert!(found_ids.contains(&held_id.as_str()), "{found}");
 }
 
-/// Two overlapping sessions in one checkout. The next brief names the other handoff.
+/// Two overlapping sessions in one checkout. The later handoff names the other one.
 #[test]
 fn overlapping_sessions_point_at_the_other_handoff() {
     require_db();
@@ -442,20 +448,26 @@ fn overlapping_sessions_point_at_the_other_handoff() {
         "pointer-next",
         json!({"prompt": "hello"}),
     ));
-    assert!(
-        brief.contains("Another session also left a handoff") && brief.contains("quartz"),
-        "{brief}"
-    );
-    let pointed = brief
-        .split("Another session also left a handoff:")
-        .nth(1)
-        .and_then(|rest| rest.split('(').nth(1))
-        .and_then(|rest| rest.split(')').next())
-        .unwrap_or("")
-        .trim()
-        .to_owned();
-    assert!(pointed.starts_with("mem_"), "{brief}");
+    assert!(!brief.contains("handoff:"), "{brief}");
     let mut mcp = home.mcp_in(&repo);
+    let newest = mcp.ok(
+        "memory_search",
+        json!({"query": "where did we stop", "kind": "handoff"}),
+    );
+    let newest = mcp.ok(
+        "memory_get",
+        json!({"ids": [newest["results"][0]["id"]], "detail": true}),
+    );
+    let text = newest.to_string();
+    assert!(
+        text.contains("Another session also left a handoff") && text.contains("quartz"),
+        "{newest}"
+    );
+    let pointed = newest["memories"][0]["fields"]["replaced_handoff"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(pointed.starts_with("mem_"), "{newest}");
     let got = mcp.ok("memory_get", json!({"ids": [pointed], "detail": true}));
     let shown = got.to_string();
     assert!(

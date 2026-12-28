@@ -263,12 +263,14 @@ async fn brief_keeps_proven_essentials_ahead_of_hundreds_of_newer_rules() {
         .await
         .unwrap()
         .text;
-    for (what, id) in [("handoff", &handoff), ("file rule", &file_rule)] {
-        assert!(
-            brief.contains(id.as_str()),
-            "{what} is missing from the brief: {brief}"
-        );
-    }
+    assert!(
+        brief.contains(file_rule.as_str()),
+        "file rule is missing from the brief: {brief}"
+    );
+    assert!(
+        !brief.contains(handoff.as_str()),
+        "a session start lists no handoff, proven or not: {brief}"
+    );
     assert!(
         !brief.contains(preference.as_str()),
         "rules fill the one-liner budget before a preference: {brief}"
@@ -283,10 +285,6 @@ async fn brief_keeps_proven_essentials_ahead_of_hundreds_of_newer_rules() {
     assert!(
         file_rule_at < newer,
         "the proven rule leads newer unproven rules: {brief}"
-    );
-    assert!(
-        brief.find(&handoff).unwrap() < file_rule_at,
-        "the handoff stays ahead of the list: {brief}"
     );
     db.finish().await;
 }

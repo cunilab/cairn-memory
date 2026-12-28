@@ -3,13 +3,13 @@
 
 use super::common::{Agent, PASSWORD, checkout, device_token, web};
 use super::require_db;
-use super::{Live, hook_at, injected, join_checkout, unsent_ids};
+use super::{Live, hook_at, injected, join_checkout, project_id, unsent_ids};
 use cairn_client::{Client, Config};
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 
 /// D12-OFF-6. Observe and the first brief fail together. The fallback shows once,
-/// the queued event replays, and the handoff shows once after reconnect.
+/// the queued event replays, and the session brief shows once after reconnect.
 #[test]
 fn d12_off_6_outage_replays_the_brief_once() {
     require_db();
@@ -83,6 +83,20 @@ fn d12_off_6_outage_replays_the_brief_once() {
             .await
             .unwrap()
     });
+    let rule = "Renew the journey lease";
+    Client::new(Config::new(&live.url, &token).unwrap())
+        .post(
+            "/cairn-memory/remember",
+            &json!({
+                "kind": "rule",
+                "scope": "project",
+                "title": rule,
+                "summary": "Renew it before it ends.",
+                "reason": "The brief after the outage has to carry something.",
+                "context": {"project_id": project_id(&repo)}
+            }),
+        )
+        .unwrap();
     live.open.store(false, Ordering::SeqCst);
     let failed = hook_at(
         &home.home,
@@ -95,7 +109,7 @@ fn d12_off_6_outage_replays_the_brief_once() {
     let failed_text = injected(&failed);
     let fallback = cairn_core::instructions::DEFAULT_SESSION_INSTRUCTION;
     assert!(failed_text.contains(fallback), "{failed_text}");
-    assert!(!failed_text.contains(&title), "{failed_text}");
+    assert!(!failed_text.contains(rule), "{failed_text}");
     assert_eq!(failed_text.matches(fallback).count(), 1, "{failed_text}");
     assert!(
         !unsent_ids(&home.home, &live).is_empty(),
@@ -106,7 +120,7 @@ fn d12_off_6_outage_replays_the_brief_once() {
     super::common::expire_backoff(&home.home, "d12-off-6-day2");
     let _ = std::fs::remove_file(home.home.join("cairn/server-down.json"));
     // The hook's brief request stops at 2s and, once the fallback was shown,
-    // injects nothing. Parallel load missed a handoff that was already stored.
+    // injects nothing. Parallel load missed a memory that was already stored.
     // The brief text is what that request injects.
     let (repository, branch, worktree, project_id): (
         Option<String>,
@@ -145,10 +159,11 @@ fn d12_off_6_outage_replays_the_brief_once() {
         })
     };
     let brief_text = brief_of(context.clone());
-    assert!(brief_text.contains(&title), "{brief_text}");
-    assert_eq!(brief_text.matches(&title).count(), 1, "{brief_text}");
+    assert_eq!(brief_text.matches(rule).count(), 1, "{brief_text}");
+    // A handoff is found by search, not listed.
+    assert!(!brief_text.contains(&title), "{brief_text}");
     let again = brief_of(context);
-    assert!(!again.contains(&title), "{again}");
+    assert!(!again.contains(rule), "{again}");
     let recovered = hook_at(
         &home.home,
         &repo,
@@ -168,7 +183,7 @@ fn d12_off_6_outage_replays_the_brief_once() {
         json!({"prompt": "Explain the quartz latch again"}),
     );
     let later_text = injected(&later);
-    assert!(!later_text.contains(&title), "{later_text}");
+    assert!(!later_text.contains(rule), "{later_text}");
     assert!(!later_text.contains(fallback), "{later_text}");
     // The repeated prompt is not sent again. The next different prompt replays the queue.
     assert!(

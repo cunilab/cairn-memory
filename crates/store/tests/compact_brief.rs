@@ -191,13 +191,14 @@ async fn compact_brief_restores_cards_without_counting_them_twice() {
         .brief(&person, &context, Some("s1"), budget)
         .await
         .unwrap();
-    for id in ["pin", "rule", "preference", "status", "handoff"] {
+    for id in ["pin", "rule", "preference", "status"] {
         assert!(
             first.memory_ids.iter().any(|shown| shown == id),
             "{}",
             first.text
         );
     }
+    assert!(!first.text.contains("handoff"), "{}", first.text);
     let data: serde_json::Value = serde_json::from_str(
         first
             .text
@@ -220,7 +221,7 @@ async fn compact_brief_restores_cards_without_counting_them_twice() {
         .fetch_all(store.pool())
     };
     let before = ledger().await.unwrap();
-    assert_eq!(before.len(), 5);
+    assert_eq!(before.len(), 4);
     assert!(
         before
             .iter()
@@ -287,8 +288,7 @@ async fn automated_session_gets_its_card() {
 }
 
 #[tokio::test]
-async fn same_session_handoff_is_not_shown_twice() {
-    // When distill already wrote this session's handoff, the compact brief shows the card only.
+async fn a_distilled_handoff_is_not_listed_before_or_after_compaction() {
     let Some(db) = cairn_store::testing::TestDb::new().await else {
         return;
     };
@@ -306,14 +306,11 @@ async fn same_session_handoff_is_not_shown_twice() {
     .unwrap();
     let plain = db
         .store
-        .brief(&person, &work(), Some("s1"), BriefBudget::Extended)
+        .brief(&person, &work(), Some("s2"), BriefBudget::Extended)
         .await
         .unwrap()
         .text;
-    assert!(
-        plain.contains(&id),
-        "the ordinary brief shows the handoff: {plain}"
-    );
+    assert!(!plain.contains(&id), "{plain}");
     let compact = db
         .store
         .brief_for(&person, &work(), Some("s1"), BriefBudget::Extended, true)
@@ -321,8 +318,5 @@ async fn same_session_handoff_is_not_shown_twice() {
         .unwrap()
         .text;
     assert_card(&compact);
-    assert!(
-        !compact.contains(&id),
-        "the same-session handoff is in the compact brief: {compact}"
-    );
+    assert!(!compact.contains(&id), "{compact}");
 }
