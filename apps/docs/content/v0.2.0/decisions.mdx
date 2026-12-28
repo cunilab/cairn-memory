@@ -7,13 +7,13 @@ description: "What the owner chose for 0.2.0, what else was possible, and what e
 
 # Decisions
 
-**Decided by the owner: the first 13 on December 26 as recommended, and 14 and 15 after reading the draft. On December 28 decision 5 was turned around, 6 got an addition, 9 a condition, and 16 is new.** The other options stay here, so you can see why. Two carry a condition: [9](#d9) and [11](#d11).
+**Decided by the owner: the first 13 on December 26 as recommended, and 14 and 15 after reading the draft. On December 28 decision 5 was turned around, 6 got an addition, 9 a condition, and 16 came in. On December 29 came 17.** The other options stay here, so you can see why. Two carry a condition: [9](#d9) and [11](#d11).
 
 ```mermaid
 flowchart LR
   accTitle: When each decision is needed
-  accDescr: Decisions 3, 11 and 12 are needed before the first tests. Decisions 1, 2, 4, 5, 6, 7, 8 and 13 are needed before the core. Decision 9 follows from the search model test and is needed before row 14 of the build plan. Decisions 10 and 14 are needed before row 20, decision 15 before row 28, and decision 16 before row 30.
-  A[Tests: 3, 11, 12] --> B[Core: 1, 2, 4 to 8, 13] --> C[Then: 9, 10, 14, 15, 16]
+  accDescr: Decisions 3, 11 and 12 are needed before the first tests. Decisions 1, 2, 4, 5, 6, 7, 8 and 13 are needed before the core. Decision 9 follows from the search model test and is needed before row 14 of the build plan. Decisions 10 and 14 are needed before row 20, decision 15 before row 28, decision 16 before row 30, and decision 17 before row 44.
+  A[Tests: 3, 11, 12] --> B[Core: 1, 2, 4 to 8, 13] --> C[Then: 9, 10, 14 to 17]
 ```
 
 Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the numbers: limits and pass marks are still starting values.
@@ -36,6 +36,7 @@ Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the n
 | [14](#d14) | Do people use the app or commands? | The app. Commands are for agents | 20 |
 | [15](#d15) | How do you get into a project? | By working in it. No invitations | 28 |
 | [16](#d16) | What may reach other projects? | A lesson that proved itself there. Never a rule or a decision | 30 |
+| [17](#d17) | Does the server need Docker? | No. Docker, or a direct install | 44 |
 
 ## 1. Does a code always mean the same words? [#d1]
 
@@ -49,7 +50,7 @@ Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the n
 | Option | Effect |
 | --- | --- |
 | **No, it only asks the agent** (chosen) | No fact is lost. Until an agent settles them, the newer one is shown and names the older one |
-| Yes, when words are very similar | Fewer questions. In the 0.1.16 test this would have dropped 306 of 2,000 different facts |
+| Yes, when words are very similar | Fewer questions. In a test this would have dropped 306 of 2,000 different facts |
 
 ## 3. What may the start of a session cost? [#d3]
 
@@ -90,13 +91,13 @@ Every rule costs tokens in every session.
 | Option | Effect |
 | --- | --- |
 | **No, only your own words make one** (chosen) | Rules stay few and yours. What an agent finds out becomes a lesson |
-| Yes, as in 0.1 | Good habits spread faster. The list of rules grows without you |
+| Yes | Good habits spread faster. The list of rules grows without you |
 
-An agent without hooks can't make rules then, and neither can a program from 0.1: its rules are saved as lessons. You can, in the app.
+An agent without hooks can't make rules then, and neither can an old program: its rules are saved as lessons. You can, in the app.
 
 | Two exceptions | Why |
 | --- | --- |
-| Rules and pinned memories copied from 0.1 stay rules, although an agent may have written them | Nothing is lost in the move |
+| Rules and pinned memories copied from an older server stay rules, although an agent may have written them | Nothing is lost in the move |
 | An agent may **carry a rule on**: the check of the old one is broken, and the check of the new one holds. Never for a rule with `stop` | Else a rule would wait for you each time a file changes. The memory says “changed by an agent, the file changed”, and history makes it easy to undo |
 
 ## 7. Two people say different things. Who wins? [#d7]
@@ -111,17 +112,17 @@ An agent without hooks can't make rules then, and neither can a program from 0.1
 
 | Option | Effect |
 | --- | --- |
-| **In new tables beside the old ones** (chosen) | The way back to 0.1 is simple. The database is larger during 0.2 |
+| **In new tables beside the old ones** (chosen) | The way back is simple. The database is larger for a while |
 | In the old tables, with new columns | Less to copy. The way back is hard to prove |
 
 ## 9. Which search model? [#d9]
 
-**Two conditions.** Row 4 of the [build plan](./plan.mdx) first measures Cairn with [search words](./technical/recall.mdx#search-words) and without any model. Then a model must pass [the test](./technical/languages.mdx#the-test). If it fails, today's model stays.
+**Two conditions.** Row 4 of the [build plan](./plan.mdx) first measures Cairn with [search words](./technical/recall.mdx#search-words) and without any model. Then a model must pass [the test](./technical/languages.mdx#the-test). If it fails, the small English model all-MiniLM-L6-v2 stays.
 
 | Option | Effect |
 | --- | --- |
 | **None is needed. multilingual-e5-small, 8-bit, comes along if it passes** (chosen) | The pass marks count without a model. The model finds what nobody thought of. The server image grows by about 45 MB. Speed isn't measured yet |
-| Keep today's model | Nothing changes. The docs promise English and Indonesian words only |
+| Keep the small English model | The docs promise English and Indonesian words only |
 
 ## 10. An installer for Windows? [#d10]
 
@@ -143,7 +144,7 @@ An agent without hooks can't make rules then, and neither can a program from 0.1
 
 | Option | Effect |
 | --- | --- |
-| **On `main`, switched off until the release** (chosen) | Small pull requests, and 0.1 fixes can still be released. The new code is reached only with `CAIRN_V2=1` |
+| **On `main`, switched off until the release** (chosen) | Small pull requests, and fixes for the released version can still go out. The new code is reached only with `CAIRN_V2=1` |
 | On a long branch | `main` stays clean. One very large merge at the end |
 
 ## 13. One team or several on a server? [#d13]
@@ -166,7 +167,7 @@ What an agent can't do, because it needs your browser: manage accounts and compu
 
 | Option | Effect |
 | --- | --- |
-| **By working in it, as in 0.1** (chosen) | The project holds `.cairn/project.json`. With an account and your first message to an agent there, you are a member. Nobody manages a list |
+| **By working in it** (chosen) | The project holds `.cairn/project.json`. With an account and your first message to an agent there, you are a member. Nobody manages a list |
 | By an invitation | The owner decides about each person. One more thing to send, open and wait for |
 
 An account is still needed, and the administrator adds it in the app. The project file alone must not open a server, because in a public repository everyone can read it.
@@ -178,10 +179,31 @@ An account is still needed, and the administrator adds it in the app. The projec
 | **A general lesson, by proof** (chosen) | It comes in your own other projects at once. For everybody only when its advice was used and worked in two other projects, and never failed. In a toy simulation 1% of wrong lessons and 61% of good ones got that far |
 | When it worked once after it was shown | In the same simulation 75% of wrong ones get in, because agents often solve the problem alone |
 | When an agent says it was right | 97% of wrong ones get in. Agents [often call their own wrong results right](https://arxiv.org/pdf/2608.00017) |
-| When two projects save nearly the same words, as in 0.1 | Hardly ever happens. That is why the library is empty today |
+| When two projects save nearly the same words | Hardly ever happens, so the library stays empty |
 | When somebody shares it on purpose (the plan until December 27) | Work for you |
 
 Rules, decisions, personal memories and projects marked as client work never travel. The numbers come from a simulation and rest on its assumptions. How it works: [The library](./technical/spaces.mdx#the-library).
+
+## 17. Does the server need Docker? [#d17]
+
+**New on December 29:** the owner asked for both ways, and for more than one system.
+
+| Option | Effect |
+| --- | --- |
+| **No. Docker, or a direct install with `--direct`** (chosen) | Works where Docker isn't allowed or wanted. With `--direct` you bring PostgreSQL 17 with pgvector, and Node.js. Your own proxy does HTTPS |
+| Docker only | One way to build, test and explain. Shuts some people out |
+| Cairn brings its own PostgreSQL | One line on every system, without anything to install before. Cairn would then have to update a database program by itself, on three systems. It can still come later |
+
+| System | Server in Docker | Server, direct | Client |
+| --- | --- | --- | --- |
+| Linux, x86-64 and arm64 | Yes | Yes | Yes |
+| macOS, Apple silicon | Yes | Yes | Yes |
+| macOS, Intel | Yes | No | **Yes, new in 0.2.0** |
+| Windows, x86-64 | Yes | Yes, with a database elsewhere | Yes |
+
+Picks behind it, not chosen by the owner: a client for Intel Macs is built from now on, because the client needs little for it. A direct server isn't built for them. On Windows, pgvector has no ready installer, so a direct server there uses a database on another computer.
+
+How to install both ways: [Install the server](./start-server.mdx).
 
 ## Rules that no pull request may break [#rules]
 
@@ -191,7 +213,7 @@ Rules, decisions, personal memories and projects marked as client work never tra
 | People use the app, and only for important things. Commands stay few and are for agents. Nothing typed in a terminal counts as a person's word | Owner, December 26 and 28 |
 | No memory is ever deleted or rewritten. All of it is history. The one exception is the characters of a leaked secret | Owner, December 28. The exception: [decision 5](#d5) |
 | Cairn never connects to a chat or mail app. A harness does that and tells Cairn only the place | Owner, December 28 |
-| Data of 0.1 moves without loss | Owner, December 28 |
+| Data of older versions moves without loss | Owner, December 28 |
 | Decisions, rules and personal things of a project never reach another project | Owner, December 28 |
 | No LLM and no AI key, on the server or on a computer. The agent at work is the only AI. The small search model only compares texts and is optional | Owner, December 28 |
 | Cairn stands beside the agent, never between the agent and its model. It changes no output, no prompt and no file, and never says that it saved tokens | Pick, December 28 |
@@ -199,7 +221,7 @@ Rules, decisions, personal memories and projects marked as client work never tra
 | No test, trial or script uses the owner’s Claude Code usage | Owner, December 26 |
 | Each version of the docs is its own complete folder | Owner, December 26 |
 | Personal memories never show in a group | Owner, December 24 |
-| The app keeps today's format. It informs, without decoration | Owner, December 25 |
-| A memory never disappears because of age or because nobody used it | Fixed since 0.1 |
-| Migrations only add | Fixed since 0.1 |
-| The first account is the only administrator | Fixed since 0.1 |
+| The app keeps its format. It informs, without decoration | Owner, December 25 |
+| A memory never disappears because of age or because nobody used it | Fixed from the start |
+| Migrations only add | Fixed from the start |
+| The first account is the only administrator | Fixed from the start |

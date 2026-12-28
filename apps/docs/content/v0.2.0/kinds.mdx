@@ -1,0 +1,151 @@
+---
+id: CM-20-KINDS
+title: "Kinds of memory"
+status: draft
+description: "What Cairn keeps, how it is sorted, who sorts it, and which kind fits what you want to remember."
+---
+
+# Kinds of memory
+
+**There are only two kinds of memory: a rule and a lesson.** A rule must always be followed. A lesson is everything else worth knowing. Beside them Cairn keeps four other things that aren't memories, because they change or because nobody has to write them.
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Rule</h3><div className="bub cairn"><b>b6ny</b>Never deploy on a Friday.</div><p className="small quiet">You said it. It comes at every start.</p></div><div className="chat"><h3>Lesson</h3><div className="bub cairn"><b>p2xd</b>Run make db-up before npm test. Without the database the tests hang.</div><p className="small quiet">An agent found it out. It comes when it fits.</p></div><div className="chat"><h3>Work</h3><div className="bub cairn"><b>Rewrite checkout</b>Next: payment page.</div><p className="small quiet">A goal. It changes until it is done.</p></div><div className="chat"><h3>Known error</h3><div className="bub cairn"><b>query data is out of date</b>Worked again after cargo sqlx prepare.</div><p className="small quiet">Cairn noticed it. Nobody saved it.</p></div><div className="chat"><h3>Command that works</h3><div className="bub cairn"><b>test</b><code>cargo test -q</code></div><p className="small quiet">Learned from sessions where it worked.</p></div><div className="chat"><h3>Skill</h3><div className="bub cairn"><b>release-checklist</b>Version 4, in Markdown.</div><p className="small quiet">A long guide with many steps.</p></div></div><figcaption>Everything that Cairn keeps, with one example of each.</figcaption></figure>
+
+## Side by side
+
+| | What it holds | Who makes it | When an agent gets it | Size | How it ends |
+| --- | --- | --- | --- | --- | --- |
+| **Rule** | What must always be followed | Only you, in your own words | At every start. With a command or file: at that moment | 240 characters, and up to 8,000 more on request | You change it. Or an agent carries it on, when the file that proved it has changed |
+| **Lesson** | A fact, a decision, a trap, a way to do something | Any agent, or you | At the start if there are few. Else when it fits | The same | A newer answer replaces it |
+| **Work** | A goal, what is done, what is next, dead ends | The agent, or Cairn from the session | At the start of your next session | 240 characters for the goal, 10 lines for each list | Done, or quiet after 7 days |
+| **Known error** | The one line that went wrong, and what lay between it and success | Cairn, by itself | When the same error comes back | 200 characters | Never |
+| **Command that works** | How to test, build, check or start this project | Cairn, by itself | At the start, at most 4 | One command for each job | When it hasn't worked for 14 days, while others have |
+| **Skill** | A guide of many steps | An agent or you, on purpose | When the agent looks for it, or a name fits | 32,000 bytes | You or the administrator archive it |
+
+If you know the words from books about AI memory: rules and skills are *procedural* memory, lessons are mostly *semantic*, known errors and work are *episodic*. Cairn uses none of these words, because an agent has to pick the right box in one second.
+
+## Which kind for what
+
+| You want to keep | It becomes | Example |
+| --- | --- | --- |
+| Something that must always happen, or never | Rule | “Never deploy on a Friday” |
+| How you like answers | Rule in your own space | “Answer in short sentences” |
+| A decision and its reason | Lesson. The other option goes into `instead_of` | “Use date-fns, not moment, because of its size.” Warns before `npm install moment` |
+| A trap | Lesson with the command that leads into it | “Run make db-up before npm test” |
+| A fact that isn't in the code | Lesson | “Staging runs on port 4100” |
+| A fact that a file proves | Lesson with a check | “Uploads are limited to 50 MB”, check: `limits.toml` |
+| Steps, up to a page | Lesson. The answer names the first step, the rest goes into `more` | “To renew the certificate, start with …” |
+| Steps, longer than a page, for many projects | Skill | A release checklist |
+| Something that ends on a day | Lesson or rule with an end date | “Code freeze until January 4” |
+| A case where another memory doesn't count | Exception, tied to that memory | “In Bali shipping is free from 300,000” |
+| Where you stopped | Work | “Next: payment page” |
+| What you tried and what failed | A dead end in your work | “Mocking the clock: the ORM ignores it” |
+| Something a new teammate can read in the code | Nothing | “The tests are in `tests/`” |
+| A password | Nothing. Cairn blanks it | |
+
+## Six questions that sort a memory
+
+There are no folders and no tags to keep in order. Each memory has one answer to each of six questions. **You answer none of them.** The agent answers three when it saves, and Cairn the rest.
+
+```mermaid
+flowchart LR
+  accTitle: Six questions about one memory
+  accDescr: A memory is sorted by six questions. Must it always be followed: rule or lesson. Who may read it: the space. What is it about: topic and subject. Where did it come from: a person, the work, or outside. Does it count now: the state. What is it tied to: a command, a file, a reason, another memory.
+  M[One memory] --> A[1. Always?]
+  M --> B[2. Who reads it?]
+  M --> C[3. About what?]
+  M --> D[4. From where?]
+  M --> E[5. Counts now?]
+  M --> F[6. Tied to what?]
+```
+
+### 1. Must it always be followed?
+
+| Value | Effect | Set by |
+| --- | --- | --- |
+| Rule | Comes at every start, whole. Never leaves its project by itself | A person's exact words |
+| Rule with `stop` | Also blocks the command it names | A person who asked for that |
+| Lesson | Comes when it fits | The agent |
+
+### 2. Who may read it? [#space]
+
+A memory lives in exactly one **space**.
+
+| Space | Who reads it | Example | A memory goes here when |
+| --- | --- | --- | --- |
+| `me` | Only you | “Answer in short sentences” | You work outside a project, or say “for me” |
+| `project` | Everyone who works in the project | “Staging runs on port 4100” | You work in the project. This is the usual one |
+| `team` | Everyone in one of the team's projects | “Staging first, then production” | You say “for the whole team” |
+| `chat` | One chat or mail thread | “We meet at 19:00” | It was said there |
+| `library` | Everyone on your server | “Run cargo sqlx prepare after …” | Its advice worked in two other projects |
+
+[Who can read what](./who.mdx)
+
+### 3. What is it about? [#about]
+
+| Label | What it is | Example | Used for |
+| --- | --- | --- | --- |
+| **Topic** | One or two words. The agent picks them | `Uploads` | The list of topics at the start. Two memories with one topic may clash |
+| **Subject** | The thing in the world it is about, with its version | `sqlx 0.8` | Which other projects may get it |
+| **Shelf** | Follows from the subject. Nobody picks it | Package | Order in the library |
+| **Names** | Files, commands, functions and errors in the text. Cairn finds them | `limits.toml` | Finding it at the right moment |
+
+The seven shelves:
+
+| Shelf | Subjects, such as | Can it reach other projects? |
+| --- | --- | --- |
+| Language | rust, typescript, python | Yes, if they use it |
+| Package | sqlx, next, tauri | Yes, with the same main version |
+| Tool | git, docker, pnpm | Yes, if they use it |
+| Service | postgresql, github-actions | Yes, if they use it |
+| Platform | macos, windows, claude-code | Yes, on such computers and agents |
+| Practice | testing, migrations | Not by itself, because decisions hide here |
+| Private | A project, person, organisation or thing | Never |
+
+### 4. Where did it come from? [#origin]
+
+Cairn sets this from the way a text came in, and never from what the text says.
+
+| Origin | What it is | What it may do |
+| --- | --- | --- |
+| Person | Words you typed, or the app | Everything |
+| Work | What an agent found out in the project | Everything but make a rule |
+| Outside | A web page, a mail, somebody else in a chat | Be shown, marked “from outside”. Never be a rule, block a command, replace your words or reach the library |
+
+### 5. Does it count now? [#state]
+
+| State | Meaning | Comes by itself? |
+| --- | --- | --- |
+| Current | It counts | Yes |
+| Waiting | The writer wasn't sure, or it would push a person's words aside | No |
+| Disputed | Its check broke, or somebody said it is wrong | No |
+| Replaced | A newer answer took its place | No, you get the newer one |
+| Retired | Forgotten, or its end date passed | No |
+
+No state means deleted, and none is reached by getting old. [How a state changes](./technical/memory-model.mdx#who-may-change-a-state)
+
+### 6. What is it tied to? [#ties]
+
+| Tie | Names | Effect |
+| --- | --- | --- |
+| Mistake, `instead_of` | A command | The memory comes when an agent runs it |
+| Check | A line in a file | The memory is hidden when the line is gone |
+| Replaces | An older memory | The old one becomes history and leads here |
+| Reason, `because` | The memory it rests on | It goes quiet when that one changes |
+| Exception, `except` | The memory it is an exception to | The two always come together |
+| Clash | A memory that may say something else | An agent is asked which one counts |
+| End date, `until` | A day | It retires by itself |
+
+## One memory with all its labels
+
+<figure className="scene not-prose"><div className="mem"><div><span><code>k7fq</code></span><span className="tag current">Current</span></div><p>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</p><p className="chk ok">Check: limits.toml says 50MB</p><p className="hist">Lesson · Space: project Shop · Topic: Uploads · From: work<br />Comes at: curl -F, upload.rs · Replaces h2vu: 20 MB<br />Search words: biggest file a customer can send, ukuran maksimal berkas<br />Saved by Sam’s Claude Code, December 3</p></div><figcaption>An agent reads the code and the sentence. Everything else is there to bring it at the right moment, and to take it away in time.</figcaption></figure>
+
+## Who does the sorting
+
+| | Does |
+| --- | --- |
+| **You** | Nothing. You can move nothing into a wrong place, because there is no place to move it to |
+| **The agent** | Writes the sentence and the topic. Says if it is general, and what it is about |
+| **Cairn** | Space, shelf, names, origin, state, proof, version |
+
+All fields with their limits: [memory model](./technical/memory-model.mdx#fields).

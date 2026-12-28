@@ -7,23 +7,9 @@ description: "Cairn connects all the agents it finds on a computer. Each needs a
 
 # Your agents
 
-In 0.2.0, the line that [starts Cairn](./start.mdx) or [connects a computer](./team.mdx) does this by itself. Later you just say it:
+The line that [starts Cairn](./start.mdx) or [connects a computer](./team.mdx) does this by itself. Later you just say it:
 
 <div className="chat not-prose" style={{maxWidth: '560px'}}><div className="bub"><b>You</b>Connect Codex to Cairn too.</div><div className="bub cmd">$ cairn setup --agent codex --yes</div><div className="bub"><b>Agent</b>Connected. In Codex, type /hooks once and trust Cairn’s hooks.</div></div>
-
-<details>
-<summary>Today, in 0.1.24</summary>
-
-```console title="Works today"
-$ cairn setup
-Choose the agents that should use Cairn.
-up/down move, space tick, enter apply, esc cancel
-> [x] Claude Code      found
-  [x] Codex            found
-  [-] OpenCode         not found: no opencode on PATH
-```
-
-</details>
 
 | Agent | After setup | Good to know |
 | --- | --- | --- |
@@ -36,23 +22,19 @@ up/down move, space tick, enter apply, esc cancel
 
 ## Windows
 
-| Where you type | Today | In 0.2.0 |
-| --- | --- | --- |
-| PowerShell | Works | Works |
-| Git Bash | `cairn` can say **“not configured”** after a setup in PowerShell | Works |
-| Installer script | None. Use the PowerShell steps in the [README](https://github.com/cunilab/cairn-memory#2-install-and-configure-the-first-device) | Planned, [decision 10](./decisions.mdx#d10) |
+| Where you type | Works |
+| --- | --- |
+| PowerShell, Windows Terminal | Yes |
+| Git Bash | Yes. Settings stay in `%APPDATA%\cairn` |
+| WSL | Yes, as its own Linux computer. [Install the client](./start-client.mdx) inside it |
 
-The reason: Git Bash and PowerShell make 0.1 look for its settings in two different folders. **Until 0.2.0, run `cairn` in a normal PowerShell window**, or point Git Bash to the same file:
-
-```console title="Works today"
-$ export CAIRN_CONFIG="$APPDATA/cairn/config.json"
-```
+The installer is one line in PowerShell. How each agent starts its hooks on Windows: [how agents connect](./technical/agents.mdx#on-windows).
 
 ## Another agent
 
 Any agent that speaks MCP can use Cairn’s tools with the command `cairn mcp`. Without hooks it has to search, and it can’t make rules: Cairn can’t see your words there. A rule you can make in the app.
 
-In 0.2.0 a program that brings an agent into chats or mail, such as OpenClaw, connects through [one contract](./technical/spaces.mdx#chats).
+A program that brings an agent into chats or mail, such as OpenClaw, connects through [one contract](./technical/spaces.mdx#chats).
 
 <Pair>
 
@@ -63,8 +45,6 @@ In 0.2.0 a program that brings an agent into chats or mail, such as OpenClaw, co
 Tell another agent: “disconnect Codex from Cairn”. Cairn takes out only what it put in.
 
 To take Cairn off the computer, say that. It disconnects all agents first, so none keeps a hook that is gone. Your memories stay on the server.
-
-Today: untick the agents in `cairn setup`, then delete the program and its settings folder.
 
 </div>
 

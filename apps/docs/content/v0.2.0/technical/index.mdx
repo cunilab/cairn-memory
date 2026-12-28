@@ -1,11 +1,11 @@
 ---
 id: CM-ARCH-001
-title: "Architecture"
+title: "The design"
 status: draft
-description: "The parts of Cairn 0.2.0, what each one does, and the choices behind them."
+description: "For whoever builds it: which code does what, which page has the exact rules, and the choices behind them."
 ---
 
-# Architecture
+# The design
 
 ```mermaid
 flowchart TD
@@ -23,6 +23,8 @@ flowchart TD
   C -->|HTTPS, device key| S
   P[People] -->|browser| W
 ```
+
+How the parts work together, in pictures: [Architecture](../architecture.mdx). This page is the way into the exact rules.
 
 ## Who does what
 
@@ -49,13 +51,17 @@ flowchart LR
 | What a memory holds, and its states | [Memory model](memory-model.mdx) |
 | Save, and find clashes | [Saving and clashes](saving.mdx) |
 | Find, fit and show | [Recall](recall.mdx) |
+| What is recorded in a session, blanked and sent | [Recording a session](capture.mdx) |
 | Prove it in the checkout | [Checks and branches](checks.mdx) |
 | Search in more languages | [Languages](languages.mdx) |
 | Who may read it, and what travels to other projects | [Spaces and access](spaces.mdx) |
+| How each agent is connected | [How agents connect](agents.mdx) |
 | Exact tools, commands and routes | [Interfaces](interfaces.mdx) |
-| Tables, the move from 0.1, the way back | [Data model](data-model.mdx), [as SQL](sql.mdx) |
+| What the server does in the background | [Jobs](jobs.mdx) |
+| Every table | [Data model](data-model.mdx), [as SQL](sql.mdx) |
 | Keys, secrets, blanking one | [Security](security.mdx) |
 | Install, update, back up, repair | [Operations](operations.mdx) |
+| Take over the data of an older server | [The move](move.mdx) |
 
 The order of building is in the [build plan](../plan.mdx).
 
@@ -78,21 +84,9 @@ The order of building is in the [build plan](../plan.mdx).
 | People use the app, agents use commands | A person shouldn’t have to learn a command line | Decided, [D14](../decisions.mdx#d14) |
 | No invitations | Working in the project is enough | Decided, [D15](../decisions.mdx#d15) |
 | A code always means the same words | An agent that read `k7fq` an hour ago has the right text | Decided, [D1](../decisions.mdx#d1) |
-| Similar words only pick what to ask about | In the 0.1.16 test, similarity alone would have dropped 306 of 2,000 different facts | Decided, [D2](../decisions.mdx#d2) |
+| Similar words only pick what to ask about | In a test, similarity alone would have dropped 306 of 2,000 different facts | Decided, [D2](../decisions.mdx#d2) |
 | All rules are shown, in up to two parts | A rule that is missing without a word is worse than 2,000 more tokens | Decided, [D3](../decisions.mdx#d3) |
 | Checks run in the reader's checkout, just before showing | A branch has its own truth | Decided, [D4](../decisions.mdx#d4) |
+| Docker or a direct install | Docker isn't allowed or wanted everywhere | Decided, [D17](../decisions.mdx#d17) |
 | Access is tested in the server and again in the database | One forgotten filter would show everything | Decided on December 24 |
-| 0.2 keeps its memories in new tables | The 0.1 server finds its own tables as it left them | Decided, [D8](../decisions.mdx#d8) |
-
-### Kept from 0.1
-
-These parts work in 0.1.24 and stay as they are. Don't rebuild them.
-
-| Part | Where it is described |
-| --- | --- |
-| Hook events, the outbox and ordered delivery | [Agent hooks](hooks/index.md) |
-| Redaction before anything is sent or stored | [Redaction](hooks/index.md#redaction) |
-| How an automated session is recognised | [Agent hooks](hooks/index.md#events) |
-| Skills and their tools | [Server HTTP API of 0.1](http-api.md#skills) |
-| Accounts, sign-in sessions and device keys | [Security](security.mdx) |
-| The rules for code, tests and releases | [Development](contributing.md) |
+| Memories live in new tables | An older server finds its own tables as it left them | Decided, [D8](../decisions.mdx#d8) |

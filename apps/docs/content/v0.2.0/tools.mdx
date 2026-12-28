@@ -54,8 +54,8 @@ m3tz Run `cargo sqlx prepare` after every query change.  [elsewhere, sqlx 0.8, w
 end
 ```
 
-Five memories take 149 tokens in this form, and 533 in 0.1.24. Counted with a GPT tokenizer on made-up memories, and Claude counts differently. [The format](./technical/recall.mdx#the-text-an-agent-gets)
+Five memories take 149 tokens in this form, and 232 as JSON. Counted with a GPT tokenizer on made-up memories, and Claude counts differently. [The format](./technical/recall.mdx#the-text-an-agent-gets)
 
-The skill tools from 0.1 stay as they are. Programs that use the 0.1 tools keep working during 0.2.
+Four more tools are for [skills](./skills.mdx): `skill_search`, `skill_get`, `skill_save` and `skill_feedback`.
 
 Exact types, limits, replies and errors: [interfaces](./technical/interfaces.mdx).

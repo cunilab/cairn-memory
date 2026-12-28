@@ -1,16 +1,16 @@
 ---
 id: CM-DOC-TECHNICAL-DATA-MODEL
-title: "Data model and the move from 0.1"
+title: "Data model"
 status: draft
-description: "The new tables, how 0.1 memories are copied, and the way back."
+description: "Every table of the database: what it holds, who may read it, and how long it is kept."
 ---
 
-# Data model and the move from 0.1
+# Data model
 
 ```mermaid
 flowchart LR
   accTitle: The new tables of 0.2
-  accDescr: A space holds many items. An item has checks, names, search words, reasons, a source, its record from 0.1 and one vector. Pairs connect two items that may disagree. A delivery notes one item shown or held back in one session. An item can be about one subject, and a project uses many subjects. A project also has errors with how they ended, and commands that work.
+  accDescr: A space holds many items. An item has checks, names, search words, reasons, a source, its old record if it was copied, and one vector. Pairs connect two items that may disagree. A delivery notes one item shown or held back in one session. An item can be about one subject, and a project uses many subjects. A project also has errors with how they ended, and commands that work.
   TE --> SP[spaces]
   SP --> I[items]
   I --> C[item_checks]
@@ -27,9 +27,9 @@ flowchart LR
   PR --> RU[project_runs]
 ```
 
-The 0.1 tables stay, and 0.2 doesn't write to its `memories` table. Accounts, devices, projects, members, sessions, observations, jobs and skills are used by both.
+There are three groups: 27 tables for [memories and what belongs to them](#new-tables), 18 for [accounts, projects, events, jobs and skills](#shared), and the ones of an older server, which are [only read once](#old).
 
-## New tables
+## Tables for memories [#new-tables]
 
 All in the schema `cairn`, 27 tables. As SQL: [tables and access rules](sql.mdx). Times are `timestamptz`.
 
@@ -69,7 +69,7 @@ All in the schema `cairn`, 27 tables. As SQL: [tables and access rules](sql.mdx)
 | `until` | date, may be empty | |
 | `counts_from`, `counts_to` | time | For `as_of`. `counts_to` is empty while it counts |
 | `saved_by`, `device_id`, `agent`, `session_id` | text | Who and where |
-| `answer_hash` | text | Finds the same words again. Unique in one space for `current` and `waiting`, except for copied ones: two people may have saved the same sentence in 0.1 |
+| `answer_hash` | text | Finds the same words again. Unique in one space for `current` and `waiting`, except for copied ones: two people may have saved the same sentence |
 | `words` | `tsvector`, made by the database | English, Indonesian and unchanged words |
 
 ### The others [#others]
@@ -81,11 +81,11 @@ All in the schema `cairn`, 27 tables. As SQL: [tables and access rules](sql.mdx)
 | `item_source` | `code`, `kind` (`failed`, `worked`, `proof`), `content`, `at`. Taken by Cairn. Only for members of its project |
 | `item_held` | `code`, `project_id`, `worked`, `person_id`, `version`, `at`. Where its advice was used |
 | `item_alarms` | `code`, `command`, `session_id`, `at`. A warning came, the command ran anyway and worked |
-| `item_origin` | `code`, `old_id`, `record`, `links`, `aliases`, `names`, `votes`, `usage`. The complete record of 0.1 |
+| `item_origin` | `code`, `old_id`, `record`, `links`, `aliases`, `names`, `votes`, `usage`. The complete old record of a copied memory |
 | `subjects` | `subject`, `shelf`, `public` |
 | `project_stack` | `project_id`, `subject`, `version`, `seen_at` |
 | `item_checks` | `code`, `n`, `path`, `has`, `held_commit`, `last_result`, `last_branch`, `last_at` |
-| `item_names` | `code`, `kind`, `name`. Kinds as `entities` in 0.1 |
+| `item_names` | `code`, `kind`, `name`. Kinds: file, command, symbol, error, term |
 | `item_vectors` | `code`, `model`, `source_hash`, `vector(384)` |
 | `pairs` | `pair_id`, `older`, `newer`, `points`, `signs`, `state` (`open`, `settled`), `choice`, `settled_by`, `settled_at`. One row for each two codes |
 | `works` | The fields of [Work](memory-model.mdx#work), `person_id`, `project_id`, `session_id`, `updated_at` |
@@ -102,11 +102,44 @@ All in the schema `cairn`, 27 tables. As SQL: [tables and access rules](sql.mdx)
 | `repairs` | `repair_id`, `fault`, `place`, `did`, `worked`, `at`. For the page Fixes. Holds no text of a memory |
 | `item_log` | `code`, `from_state`, `to_state`, `reason`, `person_id`, `device_id`, `at`. Never deleted, holds no text |
 
-New columns in old tables: `projects.team_id`, `projects.closed`, `accounts.closed_at`. `devices.agent` accepts any name of small letters, digits and hyphens, so every harness can connect.
+New columns beside them: `projects.team_id`, `projects.closed`, `accounts.closed_at`. `devices.agent` accepts any name of small letters, digits and hyphens, so every harness can connect.
 
-Closing an account sets `closed_at` **and** the status that 0.1 reads. Else a closed person could sign in again after the way back.
+Closing an account sets `closed_at` **and** the status that the sign-in reads.
 
-### Logins of the database
+## Accounts, projects, events, jobs, skills [#shared]
+
+| Table | Holds | Kept |
+| --- | --- | --- |
+| `accounts` | A person: email, password as Argon2, administrator or not, `closed_at` | For good |
+| `web_sessions` | Who is signed in to the app. SHA-256 of the key | Until sign-out or the end date |
+| `devices` | A computer: name, agent, SHA-256 of its key, when it was last seen | For good, marked when revoked |
+| `audit_events` | Sign-ins, new and closed accounts, new and revoked computers | For good |
+| `projects` | Name, one line about it, owner, team, client work or not, archived or not | For good |
+| `project_members` | Who works in a project | Until they are removed |
+| `sessions` | One session of an agent: when, where, which agent, automated or not | For good |
+| `observations` | [Recorded events](capture.mdx) | 7 days after the session, 30 at most |
+| `hook_streams`, `hook_receipts`, `hook_brief_stages` | The order of events from each computer, and what has arrived | As long as a computer may send again |
+| `jobs` | [Work for the background](jobs.mdx) | Until it is done |
+| `schema_version`, `server_state` | Which migrations ran, what the server remembers about itself | For good |
+| `skills`, `skill_versions`, `skill_votes`, `session_skill_shown` | [Skills](../skills.mdx), each version, who said it helped, what was shown | For good |
+
+## Tables of an older server [#old]
+
+`memories`, `entities`, `links`, `memory_aliases`, `memory_sessions`, `usage`, `usage_votes`, `push_usage`, `session_shown`, `rule_deliveries`, `retrieval_log`, `retrieval_traces`, `lookup_log`, `fixes` and `skill_suggestion_dismissals`. They are read once, for [the copy](move.mdx), and then stay as they are, so the way back works. On a new server they are empty.
+
+## How long things are kept
+
+```mermaid
+flowchart LR
+  accTitle: What is kept how long
+  accDescr: Memories, their history, work, errors, accounts and skills are kept for good. Recorded events are kept for at most 30 days. What was shown is kept for 7 days, and then only numbers for each day. Backups are kept for 7 nights.
+  G[For good: memories, history, work, errors] 
+  M[30 days at most: recorded events]
+  W[7 days: what was shown]
+  B[7 nights: backups]
+```
+
+## Logins of the database
 
 | Login | Used for | May |
 | --- | --- | --- |
@@ -114,84 +147,6 @@ Closing an account sets `closed_at` **and** the status that 0.1 reads. Else a cl
 | `cairn_app` | Every request | Only what the rules in the database allow for the person who asks and for everyone who sees the answer. No delete, and no change of words |
 | `cairn_jobs` | Jobs: vectors, secrets, repairs | Read the text it must work on, and blank a shape it knows. It can't see who said what |
 
-`cairn up` makes the two logins and their passwords. With your own database, the first start makes them, or says which two lines to run if it may not. At its start, the server tests that its login can't go around the rules, and stops if it can.
+`cairn up` makes the two logins and their passwords. With your own database, the first start makes them, or writes a short file that you run once if it may not. At its start, the server tests that its login can't go around the rules, and stops if it can.
 
 The files start at the next free number in `migrations/`. `scripts/check_migrations.py` refuses `DROP`, `TRUNCATE` and deleted columns. One line needs an entry in its list of exceptions: the wider rule for agent names, as migrations 17 and 20 had it.
-
-## The move [#move]
-
-**You run one line.** Paste the install line on the server. It backs up, updates, copies your memories and compares the numbers. Computers on 0.1.24 keep working with a 0.2 server: agents there can save lessons, but no rules.
-
-```mermaid
-flowchart LR
-  accTitle: The move from 0.1
-  accDescr: cairn up --update makes a backup, starts the 0.2 server, which adds tables and copies the memories. It looks for pairs that may disagree, makes new vectors, compares the counts, and only then reports success.
-  B[Backup] --> C[Copy] --> P[Pairs] --> V[Vectors] --> N[Count]
-```
-
-The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it from copying twice.
-
-| 0.1 | 0.2.0 |
-| --- | --- |
-| `rule`, `preference`, and every pinned memory | Rule. Rules and preferences count as said by their owner on their last change, although an agent may have written them. [D6](../decisions.mdx#d6) |
-| `decision`, `gotcha`, `procedure`, `fact`, `note` | Lesson |
-| The newest active `status` of a place | Lesson with the topic `Status`. All older ones: `replaced`, as history |
-| `handoff` | The newest of each place: lesson, and the [work](memory-model.mdx#work) that goes on. All older ones: `replaced`, as history |
-| Scope project, personal, chat, global | Space `project`, `me`, `chat`, `library`. Global rules stay rules for everybody |
-| `applies_here` | `only_project` |
-| `applies_when.commands` | `instead_of` for a gotcha. For others, only names for finding |
-| Status `active` | `current` |
-| `stale_cause` set, or a `wrong` vote | `disputed` |
-| `held` | `waiting` |
-| `superseded` | `replaced`, with its chain |
-| `forgotten` | `retired` |
-| Notes written by the system that nobody ever saw or fetched | `waiting` |
-| Search phrases (`aliases`) | [Search words](recall.mdx#search-words) |
-| Votes, uses, trust, relations, vectors | Votes, uses, trust and relations stay in the copied record and decide nothing. Vectors are made again from the text |
-| **Every column of the old row** | `item_origin`, so the row can be rebuilt |
-
-**Text.** 0.1 allows 200 characters for a title and 1,000 for a summary. The answer has 240.
-
-| Summary | Answer | `more` |
-| --- | --- | --- |
-| Up to 240 characters | The summary | Title, reason, detail, fields |
-| Longer | The title | Summary, reason, detail, fields |
-
-So no word is lost. `more` may hold 24,000 characters for copied memories, because the largest one that 0.1 allows, with 20 proofs, needs more than 16,000. Five proofs go into `proof`, the rest into `more`. Two people who saved the same sentence keep both, as an open pair.
-
-**An older 0.1 server** first runs its missing migrations, then the same copy. Row 17 also runs the copy on a restored backup of real data, before it touches a server.
-
-**Checks.** 0.1 has none to copy, so nothing tests a copied memory at first. The 0.1 search for files that are gone from the default branch ends too. A memory gets a check in two ways:
-
-1. An agent opens a file that the memory names. It comes with the line `no check yet`, and the agent answers `right` with a `check`.
-2. A new answer with a check replaces it.
-
-One that names no file may never get a check.
-
-**Pairs.** The copied memories are compared with each other by the [same points](saving.mdx#how-it-picks). Found pairs are open, nothing is hidden, and agents settle them when they meet them. Two rules of yours that disagree are among them: the later one wins.
-
-**Tested on made-up data with the worst cases of 0.1:** every old row can be rebuilt from `item_origin`, column by column, and no memory is missing. Not tested on real data yet.
-
-## The way back
-
-```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn up --back-to-0.1
-Backup made and tested
-Added to the 0.1 memories: 214 new, 31 corrections
-Server: 0.1.24 is running
-```
-
-| Memories | After the way back |
-| --- | --- |
-| From 0.1, not changed in 0.2 | Exactly as they were |
-| Corrected in 0.2 | The new answer is added. The old one is marked `superseded`, as 0.1 does with a correction |
-| New in 0.2 | Added with their dates and owners. Rule → `rule`, lesson → `fact`, or `gotcha` with `instead_of` |
-| Forgotten in 0.2 | Forgotten in 0.1 too |
-| A blanked secret | Blanked in 0.1 too |
-| Work, teams, pairs, reasons, search words | Stay in the 0.2 tables. 0.1 doesn't show them. Search words of the agent become `aliases` again |
-
-**One thing 0.1 can't keep:** it doesn't know that somebody was removed from a project. Anyone removed in 0.2 could come back by working there with their account. So the command names these people, and you can close their accounts first.
-
-It works because 0.1.24 starts on a database with newer migrations: it runs only the ones it knows. A 0.1 server never sees the 0.2 tables. The one rule of an old table that got wider, the names of agents, only matters when a new computer is added.
-
-This return must pass its test before 0.2.0 is released: [pass marks](../passmarks.mdx).

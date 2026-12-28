@@ -21,25 +21,25 @@ flowchart LR
 
 | Key | Made by | Kept as | Ends |
 | --- | --- | --- | --- |
-| Device key | You, in the app: Settings, Devices. Shown once, as in 0.1 | SHA-256 on the server. On the computer in `config.json`, readable only by you | When you revoke or rotate it, or the account closes |
+| Device key | You, in the app: Settings, Devices. Shown once | SHA-256 on the server. On the computer in `config.json`, readable only by you | When you revoke or rotate it, or the account closes |
 | Browser session | Sign-in with email and password | SHA-256 | Sign-out, end date, password reset |
-| Password | At least 12 bytes, as in 0.1 | Argon2 | — |
+| Password | At least 12 bytes | Argon2 | — |
 | Start link | The install line on the server, for the first account. `cairn up --new-password`, for a forgotten administrator password | SHA-256 of 32 random bytes. It stands after the `#` of the address, so it isn’t sent or logged with the page | After its first use, or 24 hours. Paste the line again for a new one |
 | Database logins | `cairn up`. The server uses one that can’t go around the [access rules](sql.mdx) | In `server/.env`, readable only by you. One password for each | With the server |
 
 - **Wrong passwords slow down, they never lock.** Each wrong answer for an account doubles the wait: 1, 2, 4, up to 8 seconds. A stranger can slow your sign-in, but can't shut you out.
 - **Only the start link can make the first account.** Until then the server answers nothing else, so a stranger who finds the address first gets nowhere.
-- The administrator types a first password for a new account and can know it until that person changes it, as in 0.1.
+- The administrator types a first password for a new account and can know it until that person changes it.
 - The line to connect a computer holds no key. The computer asks for the token, so it isn’t in the shell’s history.
-- Agents refuse an address without HTTPS, except on the same computer, as in 0.1.
+- Agents refuse an address without HTTPS, except on the same computer.
 
 ## Secrets
 
 | When | What happens |
 | --- | --- |
-| Before sending | `cairn` blanks known shapes, as [today](hooks/index.md#redaction) |
+| Before sending | `cairn` blanks [known shapes](capture.mdx#redaction) |
 | Before storing | The server does it again |
-| After an update that knows new shapes | A job goes once over all stored text: `items` and what hangs on them, the copied records, 0.1 `memories`, observations, works. A find becomes `[REDACTED]`, and the owner gets one line in the next opening and in the app |
+| After an update that knows new shapes | A job goes once over all stored text: `items` and what hangs on them, the records of an older server, observations, works. A find becomes `[REDACTED]`, and the owner gets one line in the next opening and in the app |
 
 It finds shapes, not meaning. A password that looks like a normal word is not found: [blank it](#forget-and-blank) in the app. Backups made earlier still hold it. Only you can change the secret itself.
 
@@ -49,7 +49,7 @@ It finds shapes, not meaning. A password that looks like a normal word is not fo
 | --- | --- | --- |
 | For | Something you don't want used any more | A leaked password, or private data of a person who asks for that |
 | Who | You, or an agent with your exact words | The writer, the project's owner or the administrator, in the app. An agent can't. A job does it for the shapes Cairn knows |
-| Words | Stay | Only the marked characters become `[REDACTED]`, in every place: the memory, its search words, names, checks and source, the copied record of 0.1, the old 0.1 row, and the recorded message |
+| Words | Stay | Only the marked characters become `[REDACTED]`, in every place: the memory, its search words, names, checks and source, the record of an older server, and the recorded message |
 | What is left | Everything, as history | Everything else: the memory, its code, dates and history. The log says who blanked something, not what |
 | Undo | `restore` | None |
 | Out of reach | — | Backups, and what an agent has already read |
@@ -73,7 +73,7 @@ It finds shapes, not meaning. A password that looks like a normal word is not fo
 
 | Risk | What helps |
 | --- | --- |
-| Someone with an account gets hold of a project’s file | They can join that project, as in 0.1. The owner sees them under Members and can remove them. Give accounts only to people you’d show the code to |
+| Someone with an account gets hold of a project’s file | They can join that project. The owner sees them under Members and can remove them. Give accounts only to people you’d show the code to |
 | A member of a project saves something false or harmful | Memories are shown as data, not instructions. Each names who saved it. Give accounts only to people you trust |
 | A person with access to the database or its backups | They can read everything. Choose the server's owner with care |
 | An agent that ignores a memory, or a `stop` rule by writing the command another way | A real guard, such as a protected branch |

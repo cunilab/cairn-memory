@@ -22,7 +22,7 @@ sequenceDiagram
   C->>S: POST /v2/recall/done
 ```
 
-One token is counted as 4 bytes, as in 0.1. It is an estimate. A memory is shown whole or not at all.
+One token is counted as 4 bytes. It is an estimate. A memory is shown whole or not at all.
 
 ## The moments
 
@@ -42,6 +42,18 @@ One token is counted as 4 bytes, as in 0.1. It is an estimate. A memory is shown
 - After the opening, `message`, `mistake`, `file` and `failed` share **1,500 tokens for each session**. The last 500 are only for `mistake` and `failed`. A compaction starts the count again.
 - A memory is shown once in a session, except by a search and after a compaction. **A warning is the exception.** `mistake` speaks even when the memory was in the list at the start: once in a session for each command in `instead_of`. With `stop`, it blocks every time.
 - All numbers here are starting values. They live in one file, `crates/core/src/retrieve/budget.rs`.
+
+### From elsewhere, inside the same limits [#from-elsewhere]
+
+These use the 200 tokens of `message` and come after a memory that fits:
+
+| Case | What the agent gets |
+| --- | --- |
+| You made a rule in another session while this one runs | The rule, with the next message. It is the first in line |
+| Your message names another of your projects | One line with its name and ID, so the agent can search there. Not in a chat with others |
+| Your message fits the description of a [skill](../skills.mdx) | One line with the name of the skill |
+| `cairn` on this computer is older than the server | One line, and the agent runs `cairn update` |
+| A secret was blanked after an update, or a backup failed three times | One line, for the person it concerns, once |
 
 ## The opening
 
@@ -98,7 +110,7 @@ No rule is missing without a word. The opening ends with one line for rules that
 
 ## Finding for a moment
 
-The server filters by [space](spaces.mdx) and state first, then looks in three ways and joins the lists by rank, as 0.1 does.
+The server filters by [space](spaces.mdx) and state first, then looks in three ways and joins the lists by rank: a memory that stands high in two of them comes before one that stands high in only one.
 
 | Way | Finds |
 | --- | --- |
@@ -116,7 +128,7 @@ The server filters by [space](spaces.mdx) and state first, then looks in three w
 
 The limit of 0.35 for a message is too strict without a model: in the test the right memory came by itself in 16 of 72 cases, and in 34 with 0.25, where 4 of 72 showed something that didn't fit. Row 13 sets it with the real code.
 
-The limits for meaning depend on the model, so they are set by its test. Order: score, then a check that holds, then the newer one. How often a memory was shown or used never counts, and never holds one back. The app only shows these numbers. In 0.1, hiding what nobody fetched punished memories that said enough, and 0.1.24 took it out.
+The limits for meaning depend on the model, so they are set by its test. Order: score, then a check that holds, then the newer one. How often a memory was shown or used never counts, and never holds one back. The app only shows these numbers. Hiding what nobody opened would punish memories that say enough.
 
 ## Search words
 
@@ -138,15 +150,15 @@ This is a best case: the search words and the questions come from the same write
 
 - They cost about 32 tokens at a save and nothing later, because they are only searched and never shown.
 - **Learned ones:** an agent searches, opens a memory, and its advice is used. Then the search becomes one of its search words, at most 5. That also covers the words your team really uses.
-- 0.1.24 has a field like this, `aliases`. New are the person's language, the learned ones, and that they count as much as the answer.
+- They count as much as the answer itself.
 
 ## Time
 
 | Limit | Value |
 | --- | --- |
-| Server, for one recall | 750 ms, as in 0.1.24 |
+| Server, for one recall | 750 ms |
 | All checks of one moment | 100 ms |
-| `cairn`, waiting for the server | 1 s, as in 0.1.24 |
+| `cairn`, waiting for the server | 1 s |
 | Nothing in time | The hook prints nothing and never blocks the agent |
 
 ## “Why didn't it show this?” [#why]
@@ -210,12 +222,12 @@ end
 - Only members of the project get it, never a group, and it never goes to another project. A lesson does that.
 - Nothing is deleted. The owner of the project can blank a secret in it, in the app.
 
-| 50 real failures: cargo, go, tsc, node, npm, pnpm, eslint, python, pytest, ruff, gcc, make, java, php, ruby, psql, jq, docker, the shell | 0.1.24 | 0.2.0 |
-| --- | --- | --- |
-| The right line is kept | 17, or 19 with the error output apart | **50** |
-| The right line is searched with | 30 | **50** |
-| The same error in another folder, with moved lines, is known again | 28 | **50** |
-| Another error gets another name, of 48 | — | **45**. The other 3 are the same trouble with another word in the command: no lock file, no Docker, no database |
+| 50 real failures: cargo, go, tsc, node, npm, pnpm, eslint, python, pytest, ruff, gcc, make, java, php, ruby, psql, jq, docker, the shell | Result |
+| --- | --- |
+| The right line is kept | **50** |
+| The right line is searched with | **50** |
+| The same error in another folder, with moved lines, is known again | **50** |
+| Another error gets another name, of 48 | **45**. The other 3 are the same trouble with another word in the command: no lock file, no Docker, no database |
 
 This is a draft in Python, not Cairn's code. It was made with half of the failures. On the other half it had 23 of 25 lines right, knew 23 of 25 errors again and kept 21 of 24 apart. After that it was corrected, so **50 is not a fair number for new programs.**
 
@@ -310,14 +322,14 @@ end
 | When there are more, the first line says how to ask for less | An agent narrows its question more often when a hint is there |
 | One memory, one line. A line break inside becomes a space. Exceptions stand under it, two spaces in | Nothing can pretend to be the next memory |
 | Only what isn't normal is written, in brackets | `current`, `project` and a check that holds cost nothing |
-| `end` alone on a line inside a memory is written as `[end]` | As in 0.1 |
+| `end` alone on a line inside a memory is written as `[end]` | So a memory can't end the list early |
 | No parser and no library | Only agents read it. Programs get JSON |
 
-| Memories in one answer | 0.1.24, JSON | 0.2 fields as JSON | As TOON | **Cairn rows** |
-| --- | --- | --- | --- | --- |
-| 1 | 124 | 54 | 54 | **37** |
-| 5 | 533 | 232 | 184 | **149** |
-| 8 | 853 | 368 | 286 | **239** |
+| Memories in one answer | As JSON | As TOON | **Cairn rows** |
+| --- | --- | --- | --- |
+| 1 | 54 | 54 | **37** |
+| 5 | 232 | 184 | **149** |
+| 8 | 368 | 286 | **239** |
 
 Counted with the GPT tokenizer `o200k` on made-up memories, before the first line got all its words. Claude counts differently, so read the relation.
 

@@ -27,7 +27,7 @@ flowchart TD
 
 ## Why it asks
 
-Similar words don't tell a new wording from a new fact. This was measured in the 0.1.16 test:
+Similar words don't tell a new wording from a new fact. This was measured:
 
 | Measured | Result |
 | --- | --- |
@@ -50,7 +50,7 @@ The server compares the new memory with the current and waiting ones in the same
 | The same rare words, but another number, or *not*, *never* or *only* on one side | 2 | 60 seconds and 30 seconds. These words are never left out when texts are compared |
 | Close in meaning | 2 for the closest five | limit from the [model test](languages.mdx) |
 
-The key of a check is the text before the first `=` or `:`. Rare words weigh `ln(1 + memories / memories with the word)`, as in 0.1.24.
+The key of a check is the text before the first `=` or `:`. Rare words weigh `ln(1 + memories / memories with the word)`.
 
 **The points are starting values.** Pull request 3 of the [build plan](../plan.mdx) measures them on at least 200 labelled pairs before anything else is built on them.
 

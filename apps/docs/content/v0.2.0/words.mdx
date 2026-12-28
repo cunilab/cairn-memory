@@ -2,35 +2,44 @@
 id: CM-DRAFT-WORDS
 title: "Words we use"
 status: draft
-description: "Few words, always the same ones. The right column helps if you know 0.1."
+description: "Few words, always the same ones, from A to Z."
 ---
 
 # Words we use
 
 <figure className="scene not-prose"><div className="mem"><div><span><code>k7fq</code> a code</span><span className="tag current">Current: its state</span></div><p>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</p><p className="chk ok">Check: limits.toml says 50MB</p><p className="hist">Topic: Uploads · Space: project Shop · Before, h2vu: 20 MB</p></div><figcaption>One memory with its parts.</figcaption></figure>
 
-| Word | Meaning | In 0.1 |
+| Word | Meaning | More |
 | --- | --- | --- |
-| Memory | One short answer to one thing | Memory, record |
-| Code | Four characters that name a memory. It always means the same words | ID, `mem_…` |
-| Rule | Must always be followed. Only a person makes one | Rule, preference |
-| Lesson | Everything else worth keeping | Decision, gotcha, fact, procedure, note |
-| Topic | One or two words for the list at the start | New |
-| Space | Who can read it | Scope |
-| Search word | What somebody types when they need it. Only searched, never shown | Alias |
-| Reason | The memory it rests on | New |
-| Exception | Always comes with its main memory | New |
-| From outside | Text from a web page, a mail or another speaker. It has no power | New |
-| Library | Lessons that proved themselves in other projects | Global |
-| Shelf | Language, package, tool, service, platform, practice | New |
-| Harness | A program such as Hermes or OpenClaw that brings an agent into chats and mail | — |
-| History | All that was once known. It is never deleted | Superseded, forgotten |
-| Check | A line in a file that proves it | New |
-| Mistake | The command an agent runs just before it needs this memory | New |
-| Clash | Two memories that may disagree. An agent settles it | `contradicts` |
-| State | Current, waiting, disputed, replaced or retired | Status |
-| Work | A goal with its next step | Handoff, status |
-| Opening | What the agent gets when a session starts | Session brief |
-| Moment | An event at which Cairn may speak | Recall event |
-
-Words of 0.1 are in the [0.1 glossary](./glossary.md).
+| **Check** | A line in a file that proves it | [Page](./technical/checks.mdx) |
+| **Checkout** | The files of a project on one computer, on one branch | [Page](./technical/checks.mdx) |
+| **Clash** | Two memories that may disagree. An agent settles it | [Page](./changes.mdx) |
+| **Client** | The program `cairn` on each computer. It connects the agents | [Page](./architecture.mdx) |
+| **Code** | Four characters that name a memory. It always means the same words | [Page](./technical/memory-model.mdx) |
+| **Device key, token** | The secret of one computer. It lets agents there read and write your memories | [Page](./technical/security.mdx#keys) |
+| **Exception** | Always comes with its main memory | [Page](./changes.mdx) |
+| **From outside** | Text from a web page, a mail or another speaker. It has no power | [Page](./kinds.mdx#origin) |
+| **Harness** | A program such as Hermes or OpenClaw that brings an agent into chats and mail | [Page](./chats.mdx) |
+| **History** | All that was once known. It is never deleted | [Page](./technical/memory-model.mdx#history) |
+| **Hook** | A small call that an agent makes by itself at a fixed moment | [Page](./session.mdx) |
+| **Known error** | An error Cairn has seen before, and what ended it | [Page](./technical/recall.mdx#errors-it-has-seen) |
+| **Lesson** | Everything else worth keeping | [Page](./kinds.mdx) |
+| **Library** | Lessons that proved themselves in other projects | [Page](./library.mdx) |
+| **Memory** | One short answer to one thing | [Page](./kinds.mdx) |
+| **Mistake** | The command an agent runs just before it needs this memory | [Page](./sees.mdx) |
+| **Moment** | An event at which Cairn may speak | [Page](./session.mdx) |
+| **Opening** | What the agent gets when a session starts | [Page](./technical/recall.mdx#the-opening) |
+| **Outbox** | Events on a computer that the server doesn’t have yet | [Page](./technical/capture.mdx#outbox) |
+| **Proof** | What the writer saw: the command that failed and the one that worked | [Page](./technical/memory-model.mdx#fields) |
+| **Reason** | The memory it rests on | [Page](./changes.mdx) |
+| **Rule** | Must always be followed. Only a person makes one | [Page](./kinds.mdx) |
+| **Search word** | What somebody types when they need it. Only searched, never shown | [Page](./technical/recall.mdx#search-words) |
+| **Server** | Keeps all memories and serves the app. One for you or your team | [Page](./architecture.mdx) |
+| **Shelf** | Language, package, tool, service, platform, practice | [Page](./library.mdx) |
+| **Skill** | A long guide with versions | [Page](./skills.mdx) |
+| **Space** | Who can read it | [Page](./who.mdx) |
+| **State** | Current, waiting, disputed, replaced or retired | [Page](./how.mdx) |
+| **Subject** | The thing in the world a memory is about, such as `sqlx` | [Page](./kinds.mdx#about) |
+| **Tool** | Something an agent can call when it wants, such as `memory_save` | [Page](./tools.mdx) |
+| **Topic** | One or two words for the list at the start | [Page](./kinds.mdx#about) |
+| **Work** | A goal with its next step | [Page](./work.mdx) |

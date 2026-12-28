@@ -28,7 +28,9 @@ flowchart TD
 | Puts it in | `~/.local/bin/cairn` | `%LOCALAPPDATA%\cairn\bin\cairn.exe` |
 | Checks | The file against `SHA256SUMS` of the release. Wrong: nothing is installed | The same |
 | Administrator rights | Never | Never |
-| Builds | macOS arm64, Linux amd64 and arm64 | amd64 |
+| Client builds | macOS arm64 and x86-64, Linux x86-64 and arm64 | x86-64 |
+| Server builds, for `--direct` | macOS arm64, Linux x86-64 and arm64 with glibc 2.39 or newer | x86-64 |
+| Images, for Docker | x86-64 and arm64 | The same images, in WSL 2 |
 
 The same line starts Cairn, goes on after an error, and updates it. It runs `cairn up` on a new server and `cairn up --update` on one that exists. Options such as `--domain` go behind `sh -s --`, and an update keeps them.
 
@@ -48,6 +50,55 @@ The script from your own server, `https://<your server>/install.sh`, starts no s
 
 The app shows the result of steps 6 and 7. A second run goes on where the first one stopped. Image versions are written down exactly, never as `latest`.
 
+## `cairn up --direct` [#direct]
+
+For a server without Docker: [D17](../decisions.mdx#d17). For people: [Direct, without Docker](../start-server.mdx#direct).
+
+```mermaid
+flowchart TD
+  accTitle: What a direct install starts
+  accDescr: The services of the system start three programs: the server, the app with Node.js, and a nightly backup. The server uses a PostgreSQL that is already there. A proxy that the owner already has can stand in front of the server and the app.
+  PX[Your proxy, if you have one] --> WE[App :3000, Node.js]
+  PX --> SE[cairn-server :3111]
+  WE --> SE
+  SE --> DB[(Your PostgreSQL 17)]
+  BK[Backup, every night] --> DB
+```
+
+| Step | Does | If it fails |
+| --- | --- | --- |
+| 1 | Looks for PostgreSQL 17, pgvector 0.8.0 or newer, Node.js 24 or newer, and free ports 3000 and 3111 | Says which is missing and the line that installs it here. Nothing was changed |
+| 2 | Loads `cairn-server`, the built app and the search model of this release, and compares each with `SHA256SUMS` | Nothing is installed |
+| 3 | Makes the database `cairn`, pgvector in it, and [two logins](data-model.mdx#logins-of-the-database) with new passwords | If it may not: writes `server/first-time.sql`, says the line that runs it, and stops. The same install line goes on |
+| 4 | Runs the migrations | Stops. The old state is there |
+| 5 | Writes the services and starts them. Waits up to 2 minutes for `/health` | Shows the last 30 lines of the log, and takes the services away |
+| 6 | Like steps 5 to 7 above: start link, this computer, one memory as a test | The same |
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Programs in | `~/.local/share/cairn/<version>/` | `~/Library/Application Support/Cairn/<version>/` | `%LOCALAPPDATA%\cairn\server\<version>\` |
+| Services | `systemctl --user`: `cairn-server`, `cairn-web`, `cairn-backup.timer`. `loginctl enable-linger` keeps them on without a signed-in user | launchd, `~/Library/LaunchAgents/`: `cairn.server`, `cairn.web`, `cairn.backup` | Task Scheduler, folder Cairn: the same three |
+| Logs | `journalctl --user -u cairn-server` | `~/Library/Logs/Cairn/` | `%LOCALAPPDATA%\cairn\logs\` |
+| Settings | `server/.env` in the settings folder | The same | The same |
+
+- **It never uses `sudo`.** On Linux, lingering may need the administrator once. Then it shows the line, and Cairn runs only while you are signed in until somebody runs it.
+- On macOS the services start when you sign in. A Mac that must serve without anybody signed in should use Docker or Linux.
+- Both listen on `127.0.0.1` only. A proxy on the same computer opens them to others.
+- **Update:** the new version goes into its own folder beside the old one. Backup, stop, migrate, start, test. If the test fails, the services go back to the old folder and the backup. [The same steps as in Docker](#update-and-back).
+- **PostgreSQL stays yours.** Cairn doesn't update it, change its settings or stop it. `cairn doctor` says when it is too old.
+- `pg_dump` for the backup must be of the same main version as the database. It comes with PostgreSQL.
+
+### Options of the install line [#options]
+
+| Option | Meaning | Kept for updates |
+| --- | --- | --- |
+| `--direct` | Without Docker | Yes |
+| `--domain <name>` | HTTPS with Caddy, in a container. Not with `--direct` | Yes |
+| `--public-url <url>` | The address that people and agents use, behind your own proxy | Yes |
+| `--database-url <url>` | A PostgreSQL that is already there. Its password is asked for, or read from `PGPASSWORD`, so it isn't in the shell's history. It is used once | The address, not the login |
+| `--port-app`, `--port-server` | Other ports than 3000 and 3111 | Yes |
+| `--backup-to <folder>` | A second place for each backup | Yes |
+
 ## Connecting a computer [#connecting]
 
 ```mermaid
@@ -65,17 +116,15 @@ sequenceDiagram
   S-->>B: this computer is connected
 ```
 
-This is the page Devices of 0.1.24. New are two things: one line installs and connects, and all agents found are connected, not one.
+One line installs and connects, and it connects every agent it finds.
 
 ## Where the settings are
 
-| System | Folder | Rule in 0.2.0 |
+| System | Folder | Rule |
 | --- | --- | --- |
-| macOS, Linux | `$XDG_CONFIG_HOME/cairn`, else `~/.config/cairn` | As in 0.1 |
-| Windows | `%APPDATA%\cairn` | Always, also in Git Bash. A file in `~/.config/cairn` from 0.1 is moved there once |
+| macOS, Linux | `$XDG_CONFIG_HOME/cairn`, else `~/.config/cairn` | |
+| Windows | `%APPDATA%\cairn` | Always, also in Git Bash. An older file in `~/.config/cairn` is moved there once |
 | Any | `CAIRN_CONFIG` | Wins over all |
-
-Today, on Windows, 0.1 looks at `HOME` first. Git Bash sets `HOME`, PowerShell doesn't. So the two look in different folders, and one says “not configured”.
 
 ## Update and back
 
@@ -88,7 +137,7 @@ The install line again, or `cairn up --update`. The app shows the line when ther
 | 3 | Waits up to 2 minutes for `/health`, then saves and finds a memory |
 | 4, only on failure | Starts the old images again. Migrations only add, so the old server can use the same database. If it doesn't start either, the backup is restored |
 
-A 0.2 server works with computers on 0.1.24 or 0.2. Update the server first. A computer with an older `cairn` gets one line in the opening, and the agent there runs `cairn update`.
+A server works with computers on the same version or an older one. Update the server first. A computer with an older `cairn` gets one line in the opening, and the agent there runs `cairn update`.
 
 ## Backups
 

@@ -2,7 +2,7 @@
 id: CM-DRAFT-SERVER
 title: "A server for your team"
 status: draft
-description: "You need a Linux server with Docker, and a domain name that points at it."
+description: "A computer that is always on, and a domain name that points at it. With Docker, HTTPS is built in."
 ---
 
 # A server for your team
@@ -15,7 +15,7 @@ description: "You need a Linux server with Docker, and a domain name that points
 
 ## Set it up
 
-Paste this on the server. It is the line from the [quickstart](./start.mdx) with your domain.
+Paste this on the server. It is the line from [Install the server](./start-server.mdx#domain) with your domain. This page shows the way with Docker. [Without Docker](./start-server.mdx#direct), your own proxy does HTTPS.
 
 Then make your account in the app. Only the link it shows can make the first account, so no stranger can become the administrator.
 
@@ -53,12 +53,15 @@ Memories and accounts come along.
 </Pair>
 
 <Callout>
-**The backups are on the same server.** If its disk dies, they die too. Name another disk or a network folder once, in the same line: `--backup-to /mnt/backup`. This is planned too.
+**The backups are on the same server.** If its disk dies, they die too. Name another disk or a network folder once, in the same line: `--backup-to /mnt/backup`.
 </Callout>
 
 ## With your own proxy or database
 
-Use PostgreSQL 17 with pgvector 0.8.0 or newer. Send `/agent/` to the server on port 3111 with `/agent` cut off, and all else to the app on port 3000. The names are in [Settings](./options.mdx).
+| You have | Add | More |
+| --- | --- | --- |
+| A proxy with HTTPS | `--public-url https://cairn.example.com` | Send `/agent/` to the server on port 3111 with `/agent` cut off, and all else to the app on port 3000. [A file for Caddy](./start-server.mdx#domain) |
+| PostgreSQL 17 with pgvector 0.8.0 or newer | `--database-url postgres://…` | [A database you already have](./start-server.mdx#database) |
 
 ## Take it down
 

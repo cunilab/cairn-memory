@@ -9,20 +9,20 @@ description: "Everything a person does with Cairn happens here. It informs, and 
 
 <figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Memories</h3><div className="bub cairn"><b>Personal, only you</b>Answer in short sentences.</div><div className="bub cairn"><b>Project Shop, 4 people</b>Staging runs on port 4100.</div></div><div className="chat"><h3>Sessions</h3><div className="bub cmd">$ npm install</div><div className="bub cairn"><b>Told at this mistake</b>Use pnpm, not npm.</div></div><div className="chat"><h3>Fixes</h3><div className="bub"><b>Codex on lee-mac</b>Hooks were missing. Cairn wrote them again. <em>It worked</em></div></div></div><figcaption>What Cairn knows, what your agents were told, and what Cairn repaired by itself. There is nothing to approve.</figcaption></figure>
 
-**The look of today's app stays**: the same menu, tables and colors. What changes is what the pages say.
+It is made of plain pages with a menu and tables, and no decoration. Each page answers a question.
 
 ## Pages
 
-| Page | Today, 0.1.24 | In 0.2.0 |
+| Page | What it answers | What is on it |
 | --- | --- | --- |
-| Overview | Tokens, and one number for “never used” | [Does Cairn help](./sees.mdx#does-it-help), in one line, and how many tokens Cairn added. Your open work. What Cairn did by itself, and news such as “Lee joined Shop” |
-| Memories | One long list | Grouped: Personal, Project, Team, Chat, Library. Each group says who can read it. The library is sorted by shelf. Open one for its check, proof, your words, what it rests on, its exceptions, search words and history. Forget, restore, blank a secret |
-| Projects | Name, repository, counts | Where the work stopped, its team and chats, which commands work here, which errors came back and what ended them, and if it is client work. **Members** shows who works there, with Remove and Add back for the owner |
-| Sessions | Start, end, counts | What the agent was told, when, for how many tokens, and what was held back. For the last 7 days |
-| Skills | Library, archived, suggestions | Library and archived |
-| Activity | The same system lines again and again | Each change of a memory, with who and why. Jobs and the audit log stay |
-| Relationships | Dots without names | A map of files, commands and names, with the memories that depend on them. Reasons and exceptions are lines between memories |
-| Fixes | A queue where the administrator presses Apply | A record: what was wrong, what Cairn did, and whether it worked. No buttons |
+| **Overview** | What happened, and does it help? | [Does Cairn help](./sees.mdx#does-it-help), in one line, and how many tokens Cairn added. Your open work. What Cairn did by itself, and news such as “Lee joined Shop” |
+| **Memories** | What does Cairn know, and who can read it? | Grouped: Personal, Project, Team, Chat, Library. Each group says who can read it. The library is sorted by shelf. Open one for its check, proof, your words, what it rests on, its exceptions, search words and history. Forget, restore, blank a secret |
+| **Projects** | Where does each project stand? | Where the work stopped, its team and chats, which commands work here, which errors came back and what ended them, and if it is client work. **Members** shows who works there, with Remove and Add back for the owner |
+| **Sessions** | What was my agent told? | What the agent was told, when, for how many tokens, and what was held back. For the last 7 days |
+| **Skills** | Which guides are there? | Library and archived |
+| **Activity** | Who changed what, and why? | Each change of a memory, with who and why. Jobs and the audit log stay |
+| **Relationships** | What depends on this file? | A map of files, commands and names, with the memories that depend on them. Reasons and exceptions are lines between memories |
+| **Fixes** | What did Cairn repair? | A record: what was wrong, what Cairn did, and whether it worked. No buttons |
 
 ## Settings
 
@@ -30,7 +30,7 @@ description: "Everything a person does with Cairn happens here. It informs, and 
 | --- | --- | --- |
 | Devices | You | Make a token, paste one line, rotate, revoke. The line also installs Cairn, and connects all agents it finds |
 | Profile | You | Password |
-| Data | You | Download or load your own memories. What was copied from 0.1 |
+| Data | You | Download or load your own memories. Loaded ones are lessons. Shows what was copied from an older server |
 | Accounts | Administrator | Add an account, new password, close |
 | Server | Administrator | Version and the line to update, back up now, download a backup, the second place |
 
@@ -50,9 +50,9 @@ description: "Everything a person does with Cairn happens here. It informs, and 
 | --- | --- | --- |
 | Overview | `help_days`, `person_days`, `works`, `item_log` | `GET /overview` |
 | Memories | `items`, `item_checks`, `item_asks`, `item_rests`, `pairs`, `spaces` | `POST /memories/search`, `GET /memories/{code}` |
-| Projects | `projects`, `teams`, `works`, `project_removed`, `project_stack`, `project_runs`, `errors`, `error_ends` | The 0.1 routes, `GET /teams`, `GET /projects/{id}/errors` |
+| Projects | `projects`, `teams`, `works`, `project_removed`, `project_stack`, `project_runs`, `errors`, `error_ends` | [The routes for projects](./technical/interfaces.mdx#kept-routes), `GET /teams`, `GET /projects/{id}/errors` |
 | Sessions | `deliveries` | `GET /sessions/{id}/shown` |
-| Activity | `item_log`, jobs, audit | `GET /changes`, the 0.1 routes |
+| Activity | `item_log`, jobs, audit | `GET /changes`, `/admin/jobs`, `/auth/audit` |
 | Relationships | `item_names`, `item_checks`, `item_rests`, `pairs` | `GET /map` |
 | Fixes | `repairs` | `GET /repairs` |
 

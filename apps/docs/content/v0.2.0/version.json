@@ -1,24 +1,18 @@
 {
   "draft": true,
-  "describes": {
-    "version": "0.1.24",
-    "paths": [
-      "technical/hooks/",
-      "technical/http-api",
-      "technical/benchmarks",
-      "users/",
-      "glossary"
-    ]
-  },
   "pictures": true,
   "nav": [
     {
-      "text": "Overview",
-      "path": "overview"
+      "text": "Quickstart",
+      "path": "start"
     },
     {
-      "text": "Decisions",
-      "path": "decisions"
+      "text": "How it works",
+      "path": "how"
+    },
+    {
+      "text": "Architecture",
+      "path": "architecture"
     },
     {
       "text": "Build plan",
@@ -28,12 +22,12 @@
   "home": {
     "actions": [
       {
-        "text": "See the whole plan",
-        "path": "overview"
-      },
-      {
         "text": "Quickstart",
         "path": "start"
+      },
+      {
+        "text": "See the whole plan",
+        "path": "overview"
       }
     ]
   },

@@ -11,7 +11,7 @@ description: "Your agent runs these. You paste one line when you start, and use 
 
 | You want to | Do this |
 | --- | --- |
-| Start Cairn, or update it | Paste [the install line](./start.mdx) on the server |
+| Start Cairn, or update it | Paste [the install line](./start-server.mdx) on the server |
 | Connect a computer | In the app: Settings, Devices |
 | Add or close an account | In the app: Settings, Accounts |
 | Join a project | Nothing. [Work in it](./team.mdx) |
@@ -25,17 +25,17 @@ description: "Your agent runs these. You paste one line when you start, and use 
 
 Most of its work goes through [tools](./tools.mdx). Commands are for the rest, and for agents and scripts without tools.
 
-| Command | What it does | Today, in 0.1.24? |
-| --- | --- | --- |
-| `cairn init ["name"]` | Uses Cairn in a project | Yes |
-| `cairn setup` | Connects or disconnects agents | Yes |
-| `cairn doctor` | Checks every part, and repairs [what it can](./technical/operations.mdx#repairs) | It checks, you repair |
-| `cairn update` | Updates the command on this computer | Yes |
-| `cairn import claude-memory` | Copies Claude Code’s own memory files | Yes |
-| `cairn uninstall` | Takes Cairn off this computer | [By hand](./agents.mdx#disconnect) |
-| `cairn save`, `search`, `get`, `settle` | The same as the tools | With a JSON record, and the long ID |
-| `cairn work` | Shows open work | No |
-| `cairn why <code>` | Says why a memory wasn’t shown | No |
+| Command | What it does |
+| --- | --- |
+| `cairn init ["name"]` | Uses Cairn in a project |
+| `cairn setup` | Connects or disconnects agents |
+| `cairn doctor` | Checks every part, and repairs [what it can](./technical/operations.mdx#repairs) |
+| `cairn update` | Updates the command on this computer |
+| `cairn import claude-memory` | Copies Claude Code’s own memory files |
+| `cairn uninstall` | Takes Cairn off this computer |
+| `cairn save`, `search`, `get`, `settle` | The same as the tools |
+| `cairn work` | Shows open work |
+| `cairn why <code>` | Says why a memory wasn’t shown |
 
 The install line runs `cairn up` on the server. An agent can’t manage people, blank a secret or download backups: a computer’s key has no right to do that. **No command deletes a memory.**
 

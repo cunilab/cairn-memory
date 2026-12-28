@@ -2,7 +2,7 @@
 id: CM-DRAFT-START
 title: "Quickstart"
 status: draft
-description: "Paste one line, make your account in the app, and tell your agent to start. You need Docker, running."
+description: "Cairn has two sides: one server that keeps the memories, and a client on each computer where your agents work."
 ---
 
 # Quickstart
@@ -11,17 +11,28 @@ description: "Paste one line, make your account in the app, and tell your agent 
 A **dashed** block is planned and doesn’t work yet. A plain block works today, and has a Copy button.
 </Callout>
 
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>Server, once</h3><div className="bub cairn"><b>Keeps all memories</b>and shows you the app</div><div className="bub cmd">Docker, or directly on the system</div><p className="small quiet">Linux, macOS or Windows. Your laptop is fine to start with.</p></div><div className="chat"><h3>Client, on each computer</h3><div className="bub cairn"><b>Connects your agents</b>Claude Code, Codex and others</div><div className="bub cmd">one program, cairn</div><p className="small quiet">Linux, macOS or Windows. No Docker, no database.</p></div></div><figcaption>The client asks the server. A laptop can be both.</figcaption></figure>
+
+## Which side do you need?
+
+| Your case | Do |
+| --- | --- |
+| **Only me, one computer** | [Install the server](./start-server.mdx) on it. It connects the agents on this computer too, so you skip the client |
+| **Me, with several computers** | [Server](./start-server.mdx) on one that the others can reach, then the [client](./start-client.mdx) on each of the others |
+| **A team** | [Server](./start-server.mdx#domain) with a domain, then everyone installs the [client](./start-client.mdx) |
+| **My team has a server already** | Only the [client](./start-client.mdx). Ask the administrator for an account |
+
+## Three steps
+
 <Pair>
 
 <div>
 
-## 1. Paste one line
+### 1. Server
 
-It checks the download, starts Cairn and opens the app. Only this computer can reach it. It never uses sudo.
+Paste one line, then make your account in the app. The first account is the administrator.
 
-If a step fails, it stops there and says why. Paste the same line again to go on.
-
-There is no build for Intel Macs. For Windows, see [your agents](./agents.mdx#windows).
+Choose between Docker and a direct install, for your system: **[Install the server](./start-server.mdx)**.
 
 </div>
 
@@ -40,17 +51,20 @@ http://localhost:3000/start#9f2c…
 
 <div>
 
-## 2. Make your account in the app
+### 2. Client
 
-You are the administrator. The link works once, so nobody else can be first.
+On each other computer. The app gives you the line with your server's address, and a token.
 
-Then Cairn connects the agents it finds here, saves a memory, finds it again and forgets it.
-
-In Codex, type `/hooks` once and trust Cairn’s hooks.
+macOS, Linux, Windows and WSL: **[Install the client](./start-client.mdx)**.
 
 </div>
 
-<div className="chat not-prose"><div className="bub"><b>The app: create the first account</b>Email: {'sam@example.com'}<br />Password: ••••••••••••</div><div className="bub cairn"><b>Cairn works</b>Connected: Claude Code, Codex<br />Saved a memory, and found it again</div></div>
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ curl -fsSL \
+  https://cairn.example.com/install.sh | sh
+Paste your token: ••••••••
+Connected: Claude Code, Codex
+```
 
 </Pair>
 
@@ -58,11 +72,11 @@ In Codex, type `/hooks` once and trust Cairn’s hooks.
 
 <div>
 
-## 3. Tell your agent to use it
+### 3. Your project
 
 Close your agent and open it again in your project, so it loads Cairn. Then say it.
 
-The agent writes one small file, `.cairn/project.json`, with the project’s name and ID and no secret. Teammates who work in the project get in through this file.
+The agent writes one small file, `.cairn/project.json`, with the project’s name and ID and no secret. Commit it. Teammates who work in the project get in through this file.
 
 </div>
 
@@ -77,7 +91,17 @@ Tell your agent something it can’t know from the code. Then start a **new** se
 <div className="scene not-prose"><div className="duo"><div className="chat"><h3>First session</h3><div className="bub"><b>You</b>Staging moved to port 4100 in November. Remember that.</div><div className="bub"><b>Agent</b>Saved: staging runs on port 4100.</div></div> <div className="chat"><h3>New session</h3><div className="bub"><b>You</b>Check if staging is up.</div><div className="bub cairn"><b>Cairn, w8kd</b>Staging runs on port 4100, not 4000. It moved in November.</div><div className="bub"><b>Agent</b>It answers on port 4100.</div></div></div></div>
 
 <Callout>
-**One thing changes in Claude Code.** It saves to Cairn from now on, and no longer to its own memory files. Your old files stay. To keep both, tell your agent: “keep your own memory files too”.
+**One thing changes in Claude Code.** It saves to Cairn from now on, and no longer to its own memory files. Your old files stay, and your agent can copy them: “import your own memory files into Cairn”. To keep both, say: “keep your own memory files too”.
 </Callout>
 
-<div className="next not-prose"><Go className="btn go" href="./save.mdx">Save and find</Go><Go className="btn" href="./team.mdx">Share with your team</Go><Go className="btn" href="./fix.mdx">It didn’t work</Go></div>
+## Which systems
+
+| | Server in Docker | Server, direct | Client |
+| --- | --- | --- | --- |
+| **Linux**, x86-64 and arm64 | Yes | Yes | Yes |
+| **macOS**, Apple silicon | Yes | Yes | Yes |
+| **macOS**, Intel | Yes | No | Yes |
+| **Windows**, x86-64 | Yes | Yes, with a database elsewhere | Yes |
+| **WSL 2** in Windows | Yes | Yes, as Linux | Yes, as Linux |
+
+<div className="next not-prose"><Go className="btn go" href="./start-server.mdx">Install the server</Go><Go className="btn" href="./start-client.mdx">Install the client</Go><Go className="btn" href="./daily.mdx">What you do from then on</Go></div>

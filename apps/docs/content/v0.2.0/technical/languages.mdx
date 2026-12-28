@@ -2,7 +2,7 @@
 id: CM-20-LANG
 title: "Languages"
 status: draft
-description: "Today's search model is mainly English. How 0.2.0 chooses one for more languages, and what is promised until then."
+description: "Which languages Cairn understands, what the optional search model adds, and how it is chosen."
 ---
 
 # Languages
@@ -10,29 +10,29 @@ description: "Today's search model is mainly English. How 0.2.0 chooses one for 
 ```mermaid
 flowchart TD
   accTitle: Choosing the search model
-  accDescr: The chosen model multilingual-e5-small, a second one to compare, and today's model run on the same test set. If the chosen model passes in Indonesian and other English words, and loses nothing in English, it is built into the server image. If it fails, today's model stays, and the promise is English and Indonesian words plus exact names.
-  A[Today’s model] --> T[Same test set]
+  accDescr: The chosen model multilingual-e5-small, a second one to compare, and the small English model run on the same test set. If the chosen model passes in Indonesian and other English words, and loses nothing in English, it is built into the server image. If it fails, the small English model stays, and the promise is English and Indonesian words plus exact names.
+  A[Small English model] --> T[Same test set]
   B[multilingual-e5-small] --> T
   C[A second one, to compare] --> T
   T --> P{Better, and fast enough?}
   P -->|yes| N[multilingual-e5-small in 0.2.0]
-  P -->|no| K[Keep today’s model]
+  P -->|no| K[Keep the small English model]
 ```
 
-## Today and planned
+## What works in which language
 
-| Search by | 0.1.24 | 0.2.0 |
-| --- | --- | --- |
-| Exact names: files, commands, errors | Any language | Any language |
-| Words | English, and Indonesian word forms | The same. Other languages with spaces between words: words as written |
-| Search words written by the agent | English and Indonesian word forms | The same, one of them in the person's own language |
-| Meaning | all-MiniLM-L6-v2, trained mainly on English | A plus, not a need. multilingual-e5-small, if it passes the test below. Else as today |
+| Search by | Languages |
+| --- | --- |
+| Exact names: files, commands, errors | Any |
+| Words | English and Indonesian with their word forms. Other languages with spaces between words: words as written. Chinese, Japanese and Thai: not by words |
+| Search words written by the agent | The same, and one of them is in your own language |
+| Meaning, with the search model | A plus, not a need. multilingual-e5-small, if it passes the test below. Else all-MiniLM-L6-v2, which was trained mainly on English |
 
 **Until the test has passed, Cairn promises English and Indonesian only.** It needs no AI key, now or later, and `CAIRN_EMBEDDING_MODEL_DIR` left empty switches the model off.
 
 ## The candidates
 
-| | Today: all-MiniLM-L6-v2 | [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) | [paraphrase-multilingual-MiniLM-L12-v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) |
+| | Small English: all-MiniLM-L6-v2 | [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) | [paraphrase-multilingual-MiniLM-L12-v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) |
 | --- | --- | --- | --- |
 | Model file | 90 MB | 118 MB (8-bit), 470 MB (full) | 118 MB (8-bit), 470 MB (full) |
 | Tokenizer file | 0.7 MB | 17 MB | 9 MB |
@@ -42,19 +42,19 @@ flowchart TD
 
 File sizes are from the model pages, December 2026. Speed, memory and quality in Cairn are **not measured yet**.
 
-Both have 384 numbers, so the column type stays the same. Decided: `multilingual-e5-small`, 8-bit, if it passes the test. Else today's model stays. The other one only shows how good the result is. If it alone passes, that is a new decision. [D9](../decisions.mdx#d9)
+Both have 384 numbers, so the column type stays the same. Decided: `multilingual-e5-small`, 8-bit, if it passes the test. Else the small English model stays. The other one only shows how good the result is. If it alone passes, that is a new decision. [D9](../decisions.mdx#d9)
 
 ## The test
 
 First the 34 tasks run **without any model**, with the search words of the agents. That number is the one to beat. Then each candidate:
 
-| Pass mark | Compared with today's model |
+| Pass mark | Compared with the small English model |
 | --- | --- |
 | Indonesian: the right memory is in the first 5 results | At least 8 of 10 questions |
 | Other English words | At least 8 of 10 questions |
-| English questions that work today (`bench` v1, v2, coding) | No floor goes down |
-| Questions with no right answer | Stay empty as often as today |
-| Slowest 5 of 100 hook recalls | Under 500 ms, the limit of today's bench |
+| English questions of the suites in CI (`bench` v1, v2, coding) | No floor goes down |
+| Questions with no right answer | Stay empty as often |
+| Slowest 5 of 100 hook recalls | Under 500 ms |
 | `amd64` and `arm64` | The same first result |
 
 The limits for “close in meaning” are measured again for the chosen model. Limits of the old model mustn't be copied: each model spreads its scores differently.
@@ -64,4 +64,4 @@ The limits for “close in meaning” are measured again for the chosen model. L
 1. Vectors for 0.2 memories are stored with the name of their model.
 2. After a change, a job makes new vectors, 8 at a time. Search uses names and words for a memory until its vector is ready.
 3. Vectors of different models are never compared.
-4. The vectors in the 0.1 tables stay untouched, so the way back works.
+4. The vectors of an older server stay untouched, so [the way back](move.mdx#the-way-back) works.

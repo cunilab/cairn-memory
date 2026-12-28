@@ -7,26 +7,26 @@ description: "The draft that row 6 of the build plan starts from. It isn't a mig
 
 # Tables and access rules as SQL
 
-The draft for row 6 of the [build plan](../plan.mdx). It ran on throwaway databases, on top of all 45 migrations of 0.1.24. **It isn't a migration yet, and no Cairn server has used it.**
+The draft for row 6 of the [build plan](../plan.mdx). It ran on throwaway databases, on top of the 45 migrations that exist. **It isn't a migration yet, and no Cairn server has used it.**
 
 | Tested on December 28, 2026 | Result |
 | --- | --- |
 | Who can read, save, change, link, remove and blank | **135 of 135 pass** |
-| History, the copy from 0.1, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, errors and commands | **101 of 101 pass** |
+| History, the copy from an older server, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, errors and commands | **101 of 101 pass** |
 | A filter left out on purpose | Every access check reads without any filter in the query. So only the database protects |
 | Five holes made on purpose | All noticed: no rule on `items` (40 checks fail), words of others in the app (1), no lock on `items` and no mark for outside text (3), errors shown in a group (3), an ended error changed (1) |
 | Database | PostgreSQL 16 with pgvector 0.6. **Cairn uses 17 with 0.8.** For the test, the line in migration 3 that asks for 0.8 only gave a notice. Row 6 runs the checks again on 17 in GitHub's checks |
-| Data | Made up, with the worst cases that 0.1 allows. |
+| Data | Made up, with the worst cases that can happen. |
 
 | Not guarded by the database, only by the server | Why |
 | --- | --- |
 | Who may change a person's words | It depends on `said` and on checks. See [Who may change a state](memory-model.mdx#who-may-change-a-state). The database only stops outside text, and rules carried on without a broken check |
 | That the server names the right person and audience | The database trusts what the server says about them |
 | That a general lesson names nothing private | It needs the names of your projects and people. The database only keeps proof, files and long text out |
-| Accounts, computers, projects, skills | They hold no memories. The server's own checks stay as in 0.1 |
+| Accounts, computers, projects, skills | They hold no memories. The server's own checks guard them |
 | Who may read the page Fixes | It holds no text of a memory |
 
-The [copy from 0.1](data-model.mdx#move) was tested as SQL too. It doesn't fill `works` from the newest handoffs yet: that is part of row 17.
+The [copy from an older server](move.mdx) was tested as SQL too. It doesn't fill `works` from the newest handoffs yet: that is part of row 17.
 
 ## Tables
 

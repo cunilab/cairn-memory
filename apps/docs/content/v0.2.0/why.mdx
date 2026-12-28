@@ -1,0 +1,126 @@
+---
+id: CM-20-WHY
+title: "Why it is built this way"
+status: draft
+description: "The problem, what was measured, what others found, which ideas come from where, and what is not proven."
+---
+
+# Why it is built this way
+
+## The problem
+
+An agent starts every session without knowing what the last one learned. Giving it a memory sounds easy, and mostly goes wrong in five ways:
+
+| Problem | What it looks like | What Cairn does about it |
+| --- | --- | --- |
+| **The fact exists and doesn't arrive** | It was saved in other words, or nobody searched | It comes [at the moment it is needed](./technical/recall.mdx#the-moments), and with [search words](./technical/recall.mdx#search-words) in other words |
+| **An old fact is used** | “The limit is 20 MB”, and since May it is 50 | [Checks](./technical/checks.mdx) and [reasons](./technical/memory-model.mdx#reasons-and-exceptions) take it away in time |
+| **Two facts disagree** | Both stay, and the agent picks one | [The agent is asked](./technical/saving.mdx) when the second one is saved |
+| **Too much is shown** | The one useful line is buried | [One memory at a time](./technical/recall.mdx#the-moments), whole |
+| **Something false gets in** | A web page or a mail teaches the agent | [Text from outside has no power](./technical/memory-model.mdx#where-it-came-from) |
+
+## The ten rules of the owner
+
+Everything here has to fit these. They were given on December 28, 2026, and win over every other page.
+
+| | Rule | Where it shows |
+| --- | --- | --- |
+| 1 | Cairn makes no work for you. The agent does all of it | [What you do](./daily.mdx) |
+| 2 | The app informs. Only important things are done there | [The app](./app.mdx) |
+| 3 | The client is for agents. Few commands, few questions | [Commands](./commands.mdx) |
+| 4 | A memory is never removed. All of it is history | [History](./technical/memory-model.mdx#history) |
+| 5 | Chat and mail come through a harness. Cairn never connects to an app | [Chats and mail](./chats.mdx) |
+| 6 | Data of earlier versions moves without loss | [The move](./technical/move.mdx) |
+| 7 | What is useful can reach other projects. Project decisions can't | [Lessons that travel](./library.mdx) |
+| 8 | The library fills, is sorted and is managed | [Shelves](./technical/spaces.mdx#shelves) |
+| 9 | Take the idea of TOON, not the dependency | [Cairn rows](./technical/recall.mdx#the-text-an-agent-gets) |
+| 10 | No LLM and no AI key | [Languages](./technical/languages.mdx) |
+
+## What was measured [#measured]
+
+These are tests of the plan, on made-up data and drafts of the code. **None of them ran on the finished 0.2.0, because it isn't built.**
+
+| Question | Result | Its limit |
+| --- | --- | --- |
+| Does the needed fact arrive, when everything is shown at the start? | 22 of 22, as long as everything fits into 2,000 tokens. Past that 18 or fewer | Then wrong memories come along too: 4 of 4. That is what checks are for |
+| Does a plain notes file do that too? | Yes, 22 of 22, for about 2,220 tokens in each session | It has no checks, and doesn't scale past a small project |
+| Do the database rules hold? | 236 of 236 checks pass: 135 for access, 101 for history, library and the rest | PostgreSQL 16, made-up data. Cairn uses 17 |
+| Would the database notice a missing filter? | Yes. Every access check runs without any filter in the query. Five holes made on purpose were all found | |
+| Do search words of the agent help? | Asked in other words, the right one of 24 facts is in the first five 23 times, without them 8 times. In Indonesian 24 and 12 | A best case: the same writer made the search words and the questions |
+| What do five memories cost to read? | 149 tokens as Cairn rows, 184 as TOON, 232 as JSON | Counted with a GPT tokenizer. Claude's differs |
+| Does history slow the search down? | No. 200,000 memories, 5,000 of them current: 0.6 ms | The database alone |
+| Is the right line of a failed command found? | 50 of 50 real failures of 19 programs. On the 25 that weren't looked at before: 23 | A draft in Python |
+| Is the same error known again on another day? | 50 of 50, and 23 of 25 on the ones not looked at | The same draft |
+| Can similar words decide if two memories mean the same? | No. A limit of 0.85 would drop 306 of 2,000 different facts, while real rewordings reach only 0.60 to 0.91 | |
+| When may a lesson go into the library? | Used and worked in two other projects, never failed: 1% of wrong ones and 61% of good ones get in | A simulation with its own assumptions |
+
+### What is not proven
+
+- That agents solve more tasks with Cairn, or need fewer steps. The tests show what reaches the agent, not what it does with it.
+- That agents judge well if a lesson is general. The proof in two other projects is there to catch their mistakes.
+- How well real agents write search words and reasons.
+- Everything that needs the finished code: speed, PostgreSQL 17, your data, the harness add-ons.
+
+A warning from others: in [a benchmark on real repositories](https://arxiv.org/pdf/2609.23570), 11 of 12 pairs of a memory system and a model were not better than no memory. That is why Cairn [measures its own help](./technical/recall.mdx#does-cairn-help), and why it stays quiet most of the time.
+
+## Ideas, and where they come from
+
+The research was read through a page reader, some of it only in part. Check a number at its source before you use it elsewhere.
+
+| Field | Finding | What Cairn does with it |
+| --- | --- | --- |
+| Memory for agents | One memory helped more than four ([ReasoningBank](https://arxiv.org/pdf/2509.25140), Google) | One at a time, two after a failure |
+| Memory for agents | Memories were worth the most after a failure ([MemCredit](https://arxiv.org/html/2611.15600v1)) | Most awake there, quiet elsewhere |
+| Memory for agents | Too little context is worse than none ([Sufficient Context](https://research.google/blog/deeper-insights-into-retrieval-augmented-generation-the-role-of-sufficient-context/), Google) | A weak match shows nothing |
+| Memory for agents | Old text in the context makes answers worse ([study with 20 models](https://arxiv.org/abs/2612.16519)) | In a clash, the older one comes only as a code |
+| Memory for agents | Memories that name a place in the code, checked just before use ([GitHub Copilot](https://blog.github.com/ai-and-ml/github-copilot/building-an-agentic-memory-system-for-github-copilot/)) | Checks, which cost the agent no tokens |
+| Memory for agents | Agents call their own wrong results right ([Memory Reward Inflation](https://arxiv.org/pdf/2608.00017)) | An agent's opinion never lifts a memory. Only visible use counts |
+| Lessons across projects | Short advice travels, code doesn't ([Memory Transfer Learning](https://arxiv.org/html/2604.14004v1)) | The library holds advice only |
+| Old logic systems | A belief needs its reason, so it can fall with it ([Memories That Outlive Their Reasons](https://arxiv.org/html/2610.25123)) | `because` |
+| Expert systems in a hospital | Exceptions beside a rule, in place of edited rules ([Ripple-down rules](https://ksi.cpsc.ucalgary.ca/KAW/KAW98/kang)) | `except` |
+| Search engines | Adding likely questions to a text makes it easier to find ([Document expansion](https://ar5iv.labs.arxiv.org/html/1904.08375)) | `asks`, written by the agent |
+| Security | Filters that read the text let planted memories through. Rules by origin held ([one](https://arxiv.org/html/2608.21230), [two](https://arxiv.org/html/2606.24322)) | Origin, set by the way a text came in |
+| Medicine | Too many wrong warnings teach people to ignore all ([drug alerts](https://pmc.ncbi.nlm.nih.gov/articles/PMC7646870)) | A lesson that warned wrongly twice gets quiet |
+| Prompt cache | A small change high in the prompt makes the agent pay for all of it again ([Don't Break the Cache](https://arxiv.org/pdf/2601.06007)) | The opening is never rewritten |
+| Cost | The number of steps explains most of the cost, not the tokens ([TurnCost](https://arxiv.org/pdf/2610.15093)) | Fewer searches, not shorter grammar |
+| Software versions | Small updates break other packages too ([study](https://ar5iv.arxiv.org/html/2301.04563)) | A lesson names the version it was seen with |
+| Names for errors | An error can be known by its symptom ([SAP HANA](https://arxiv.org/pdf/2310.06298), [Depot](https://depot.dev/blog/failure-fingerprints)) | Errors it has seen |
+| Instructions for agents | Descriptions of a repository didn't help, commands were followed ([Evaluating AGENTS.md](https://arxiv.org/abs/2602.11988)) | “Works here” holds commands and nothing else |
+
+## Tools that save tokens
+
+Several tools promise to make agents cheaper. Cairn takes ideas from them and no code, and depends on none.
+
+| Tool | How it works | What tests by others found |
+| --- | --- | --- |
+| [caveman](https://github.com/JuliusBrussee/caveman) | Short grammar for answers | The answers get shorter. The whole work: from 19% cheaper to 14% dearer |
+| [rtk](https://github.com/rtk-ai/rtk) | Shortens the output of commands | From 10% cheaper to 13% dearer |
+| [ponytail](https://github.com/DietrichGebert/ponytail) | Questions before code is written | 10% cheaper and 15% less code in the largest test. In another from 2% cheaper to 20% dearer |
+| [Context Mode, Headroom and other proxies](https://cc.bruniaux.com/token-savings/) | Stand between the agent and its model, and cut | From 14% cheaper to 72% dearer |
+
+Few of these differences are larger than chance, and some testers sell a tool of their own. The sources: [a collection by Florian Bruniaux](https://cc.bruniaux.com/token-savings/), who worked on rtk, [Kontext](https://kontext.security/blog/token-saving-tools-benchmark), [Stet](https://www.stet.sh/blog/gpt-56-token-saving-modes), [JetBrains](https://blog.jetbrains.com/ai/2026/07/ponytail-skill-claude-tested/).
+
+| Idea taken | Cairn's own way |
+| --- | --- |
+| One line says what went wrong | Not to shorten the output, but to [know the error again](./technical/recall.mdx#errors-it-has-seen) |
+| Don't solve the same thing twice | Commands and endings are learned from sessions that worked |
+| Cut text says where the rest is | The first line says how to ask for less |
+| *Not*, *never*, *only* and numbers are never dropped | They count when two memories are compared |
+| Is it there already? | A choice also names what you decided against, so installing that gets a warning |
+| Read once | The same search again gives one line |
+
+## Ideas that were left out
+
+| Idea | Why not |
+| --- | --- |
+| Short grammar inside memories | Saves about 3 tokens each, and [shorter input](https://arxiv.org/abs/2606.24083) made answers worse |
+| Cutting outputs, or a proxy | Cairn would stand between the agent and its model, and could break what it cuts |
+| Squeezing text with a small model, as LLMLingua does | It needs a model, drops single words, and works badly in other languages |
+| A person confirms each save | Work for you |
+| More used means higher in the list | What is shown gets used, so it feeds itself |
+| Dropping memories that others cover | Nothing is deleted. The search only looks at what counts now, so it isn't needed |
+| Memories from old commit messages | Only about half were [useful](https://arxiv.org/pdf/2605.18284), and anybody who can commit could plant one |
+| “Tokens saved” in the app | Nobody can see what an agent would have read otherwise |
+| A note when a memory also stands in `AGENTS.md`, a warning before each new package | Not needed enough |
+
+What may come later is on the page [Limits](./limits.mdx#later).

@@ -91,7 +91,7 @@ That goes for rules too. Only a rule with `stop` needs your words, and stays in 
 
 `replaces` on a side branch stores the branch name on the new memory. Both stay `current`, and recall picks by the branch of the checkout. The old one becomes `replaced` for everyone when one of these is reported from the default branch:
 
-1. The branch is merged, found with `git branch --merged`, as in 0.1.
+1. The branch is merged, found with `git branch --merged`.
 2. The new memory has a check, and it holds there. This covers squash merges.
 3. An agent or person answers `right` for the new memory on the default branch.
 

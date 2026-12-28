@@ -25,7 +25,7 @@ flowchart LR
 | `chat` | One chat, mail thread or other place outside a project. Read only there | A harness that works there, such as Hermes or OpenClaw |
 | `library` | Everyone reads. Nobody has to add: it [fills itself](#the-library) | An account |
 
-**There are no invitations.** Working in a project makes you its member, as in 0.1. An account alone opens no project, and the project file alone opens nothing: in a public repository everyone can read it. [D15](../decisions.mdx#d15)
+**There are no invitations.** Working in a project makes you its member. An account alone opens no project, and the project file alone opens nothing: in a public repository everyone can read it. [D15](../decisions.mdx#d15)
 
 **Access is tested twice, on every read and every change.**
 
@@ -46,7 +46,7 @@ A memory you may not read answers `not_found`, never “forbidden”, so its exi
 | Any other folder | `me` | Your own |
 | A chat or a mail thread | `chat` | See [Chats, mail and other places](#chats) |
 
-A lesson saved with `space: "me"` in a project folder is shown only in that project. A rule of yours counts everywhere. That is how 0.1 does it too.
+A lesson saved with `space: "me"` in a project folder is shown only in that project. A rule of yours counts everywhere.
 
 ## Teams
 
@@ -57,7 +57,7 @@ A lesson saved with `space: "me"` in a project folder is shown only in that proj
 | Members | Not stored. Whoever is in one of its projects is in it, and is out with the last one |
 | A project's team | None or one |
 | Who reads its rules | Only who is in one of its projects. An account alone doesn't show them |
-| Rules for everybody | The global rules of 0.1. They come in every opening, last in line |
+| Rules for everybody | Only global rules copied from an older server. A new rule for several projects goes to their team. They come in every opening, last in line |
 | Team rule against your own | The team's rule comes first in the opening, under “Team rules, these win”. Outside the team's projects yours counts |
 
 ## Moving and sharing
@@ -66,9 +66,9 @@ A memory stays where it was saved. The one move is a lesson that proved itself a
 
 ## The library
 
-**Why it is empty in 0.1:** no text tells an agent when to use it, the copy needs two projects with 0.92 alike words while real rewordings reach 0.60 to 0.91, and nothing in it comes at the start of a session. The check of names doesn't help either: it refused 2 of 20 general lessons, and let 8 of 10 project decisions through.
+**A list that agents fill on their own judgement stays empty or fills with noise.** Two projects hardly ever save the same words, and a check of names can't tell a general lesson from a decision: in a test it refused 2 of 20 general lessons and let 8 of 10 project decisions through.
 
-**In 0.2.0 a lesson travels by proof.** A project memory is proven by a line in a file. A library memory is proven by the version in the lock file and by its advice working in other projects.
+**So a lesson travels by proof.** A project memory is proven by a line in a file. A library memory is proven by the version in the lock file and by its advice working in other projects.
 
 ```mermaid
 flowchart LR
@@ -109,7 +109,7 @@ Good lessons that don't get in aren't lost. They still come in your own other pr
 | Private | A project, person, organisation or thing | Never the library. For chats, mail and life outside code |
 
 - **Client work:** the owner marks a project as closed, in the app. Nothing leaves it, not even into the owner's other projects.
-- **Old memories:** `about` is filled from the names they hold. They stay in their project until their advice works elsewhere. What was in the global scope of 0.1 is in the library at once.
+- **Old memories:** `about` is filled from the names they hold. They stay in their project until their advice works elsewhere. What an older server held for everybody is in the library at once.
 - **What readers see:** the lesson, its subject, version and in how many projects it worked. The name of its project, its files and its proof only show to members of that project.
 - **In the app:** one group for each shelf, with nothing to approve.
 
@@ -153,7 +153,7 @@ flowchart TD
 - A place belongs to the account whose agent works there. Another account that knows its ID gets nothing.
 - In the app you see what you yourself said there, and nothing of what others said.
 - In a group, `memory_search` with `projects` is refused, and your open work isn't shown. When something is left out, the agent isn't told, so it can't mention it.
-- Cairn stores hashes of the IDs, not the IDs, as in 0.1.
+- Cairn stores hashes of the IDs, not the IDs.
 - For things outside code, `about` can be a person, an organisation or a thing. These subjects are private.
 
 **A group can't read its project's memories in 0.2.0.** The owner decided on December 24 that it may when everybody in it is a member. That needs a complete list of who is there, and the docs of Hermes and OpenClaw name none. The rule stays, and comes with the first harness that can send such a list: [Later](../limits.mdx#later).

@@ -22,19 +22,19 @@ flowchart TD
   H --> X
 ```
 
-Rows 38 to 43 came on December 28. Their numbers say nothing about the order, their groups do.
+Rows 38 to 43 came on December 28, and 44 and 45 on December 29. Their numbers say nothing about the order, their groups do.
 
 ## Rules for every pull request
 
 1. **A pull request that changes behaviour updates its docs page in the same pull request.** It also changes its status here.
 2. It says before, after, and how it was tested. Its pass mark runs in CI where that is possible.
 3. It stays small: one row, one topic, readable in about 20 minutes. If it grows, split the row first.
-4. New code can't be reached until the release, unless `CAIRN_V2=1` is set. So 0.1 fixes can go out at any time. [Decision 12](./decisions.mdx#d12)
+4. New code can't be reached until the release, unless `CAIRN_V2=1` is set. So fixes for the released version can go out at any time. [Decision 12](./decisions.mdx#d12)
 5. No test uses the owner's Claude Code usage.
-6. A line of [the comparison with 0.1.24](./compare.mdx) that names a row is part of that row: what is deleted, frozen or kept there is checked in the same pull request.
+6. What an older `cairn` program uses keeps working until the version after 0.2: [Programs from 0.1](./technical/move.mdx#programs-from-01). A row that touches it tests that too.
 7. If the code can't do what the page says, stop and change the page first. Ask the owner if a decision changes.
 
-D1 to D16 under “Needs” are [decisions](./decisions.mdx) of the owner. All are made. Two carry a condition: D9 needs test 4, and D11 a second look at the pass marks after tests 1 to 4. An agent that starts a row reads three pages: the row's page, the [pass marks](./passmarks.mdx) and [Development](./technical/contributing.md).
+D1 to D17 under “Needs” are [decisions](./decisions.mdx) of the owner. All are made. Two carry a condition: D9 needs test 4, and D11 a second look at the pass marks after tests 1 to 4. An agent that starts a row reads three pages: the row's page, the [pass marks](./passmarks.mdx) and [Development](./technical/contributing.md).
 
 ## A. Tests on data
 
@@ -42,10 +42,10 @@ The riskiest parts first. No product code, only scripts in `bench/` and pure fun
 
 | | Builds | Must match | Needs | Pass mark | Status |
 | --- | --- | --- | --- | --- | --- |
-| 1 | The 34 tasks in `bench/`, in 3 wordings, and 10 of them reworded by people. Score 0.1.24 with its model, and a notes file | [Pass marks](./passmarks.mdx) | [D11](./decisions.mdx#d11), [D12](./decisions.mdx#d12) | The numbers of #64 come out again without the model | Not started |
+| 1 | The 34 tasks in `bench/`, in 3 wordings, and 10 of them reworded by people. Score the released version with its model, and a notes file | [Pass marks](./passmarks.mdx) | [D11](./decisions.mdx#d11), [D12](./decisions.mdx#d12) | The numbers of #64 come out again without the model | Not started |
 | 2 | **Fitting the rules**: fill the opening with 10, 50, 83 and 120 rules, in Cairn rows. Cut it the way Claude Code and Codex document it | [Recall](./technical/recall.mdx#the-opening) | [D3](./decisions.mdx#d3) | All 50 whole inside the documented limits of both | Not started |
 | 3 | **Finding clashes**: 200 labelled pairs, the points, the 2,000 different facts | [Saving and clashes](./technical/saving.mdx#how-it-picks) | — | 90 of 100 found, at most 15 of 100 asked without need | Not started |
-| 4 | **Search words, then models**: Cairn without a model and with `asks`, then two candidates and today's model against that | [Search words](./technical/recall.mdx#search-words), [Languages](./technical/languages.mdx#the-test) | 1 | 15 of 22 in other words and in Indonesian without a model. Then the table on that page | Not started |
+| 4 | **Search words, then models**: Cairn without a model and with `asks`, then two candidates and the small English model against that | [Search words](./technical/recall.mdx#search-words), [Languages](./technical/languages.mdx#the-test) | 1 | 15 of 22 in other words and in Indonesian without a model. Then the table on that page | Not started |
 
 ## B. The core
 
@@ -73,9 +73,9 @@ The riskiest parts first. No product code, only scripts in `bench/` and pure fun
 
 | | Builds | Must match | Needs | Pass mark | Status |
 | --- | --- | --- | --- | --- | --- |
-| 17 | Copy from 0.1: all rows, their complete old record, and pairs. First on a restored backup | [The move](./technical/data-model.mdx#move) | 9, 16, 39 | Each old row rebuilt and compared, column by column. On made-up worst cases, and on a real backup | Not started |
-| 18 | 0.1 tools and routes on 0.2 memories | [Programs from 0.1](./technical/interfaces.mdx#programs-from-01) | 13, 17 | The smoke tests of 0.1.24 pass with a 0.1.24 client | Not started |
-| 19 | The way back | [The way back](./technical/data-model.mdx#the-way-back) | 17 | Unchanged memories are the same byte for byte. All new ones are there. Removed people are named. A closed account can't sign in | Not started |
+| 17 | Copy from 0.1: all rows, their complete old record, and pairs. First on a restored backup | [The move](./technical/move.mdx) | 9, 16, 39 | Each old row rebuilt and compared, column by column. On made-up worst cases, and on a real backup | Not started |
+| 18 | 0.1 tools and routes on 0.2 memories | [Programs from 0.1](./technical/move.mdx#programs-from-01) | 13, 17 | The smoke tests of 0.1.24 pass with a 0.1.24 client | Not started |
+| 19 | The way back | [The way back](./technical/move.mdx#the-way-back) | 17 | Unchanged memories are the same byte for byte. All new ones are there. Removed people are named. A closed account can't sign in | Not started |
 
 ## D. Run a server
 
@@ -88,6 +88,8 @@ The riskiest parts first. No product code, only scripts in `bench/` and pure fun
 | 24 | Update with the same line, and back if it fails | [Update and back up](./backup.mdx), [Operations](./technical/operations.mdx#update-and-back) | 23 | Stopped at any step, the old version runs with all data | Not started |
 | 25 | `--domain`, HTTPS, starting from a backup, slower sign-in | [A server for your team](./server.mdx), [Security](./technical/security.mdx) | 23 | No first account without the start link. A stranger can't lock you out | Not started |
 | 26 | Repairs by `cairn doctor` and the server | [Something's wrong](./fix.mdx), [Repairs](./technical/operations.mdx#repairs) | 21 | Each fault in the list is repaired, and taken back when the test fails | Not started |
+| 44 | **`--direct`**: finds PostgreSQL, pgvector and Node.js, makes the database, runs server, app and backup as services of the system. `--database-url`, `--public-url`, `--port-app`, `--port-server` | [Direct install](./start-server.mdx#direct), [Operations](./technical/operations.mdx#direct) | 21, 23, 24, [D17](./decisions.mdx#d17) | The marks for “On each system”. If one of the three is missing, nothing was changed. Update, going back and backups pass the same tests as in Docker | Not started |
+| 45 | Client for Intel Macs, and a CI run that installs on each system | [Which systems](./start.mdx#which-systems) | 20, 44 | Each “Yes” in the table is installed once in CI, with a first memory. What CI can't run is tried by hand and noted | Not started |
 | 27 | `cairn uninstall`, also for the server | [Your agents](./agents.mdx), [Operations](./technical/operations.mdx#taking-it-away) | 21 | The settings of all agents are as before. The database is still there, and the install line starts it again | Not started |
 
 ## E. People and the app
@@ -114,7 +116,7 @@ The riskiest parts first. No product code, only scripts in `bench/` and pure fun
 
 | | Builds | Must match | Needs | Pass mark | Status |
 | --- | --- | --- | --- | --- | --- |
-| 37 | All pass marks in one run, `CAIRN_V2` on by default, results on the [benchmarks page](./technical/benchmarks.mdx), “planned” marks removed | [Pass marks](./passmarks.mdx), [What Cairn can't do](./limits.mdx) | All | Every mark is reached | Not started |
+| 37 | All pass marks in one run, `CAIRN_V2` on by default, results on a page of their own, “planned” marks removed | [Pass marks](./passmarks.mdx), [What Cairn can't do](./limits.mdx) | All | Every mark is reached | Not started |
 
 ## Pages without their own row
 
@@ -122,7 +124,8 @@ The riskiest parts first. No product code, only scripts in `bench/` and pure fun
 | --- | --- |
 | [Overview](./overview.mdx), [How it works](./how.mdx), [Words](./words.mdx) | They explain rows 7 to 13. Each of those rows keeps them right |
 | [Commands](./commands.mdx), [Tools](./tools.mdx), [Settings](./options.mdx) | Every row that adds a command, tool or setting changes them |
-| [Compared with 0.1.24](./compare.mdx) | Every row that is named in one of its lines |
+| [Architecture](./architecture.mdx), [A session from start to end](./session.mdx), [Everything it does](./features.mdx), [Kinds of memory](./kinds.mdx), [Questions](./faq.mdx) | They sum up other pages. A row that changes one of those changes them too |
+| [Recording a session](./technical/capture.mdx), [Skills](./skills.mdx) | They describe code that exists and stays. Whoever changes that code keeps them right |
 
 ## What can go on side by side
 
@@ -135,5 +138,6 @@ The riskiest parts first. No product code, only scripts in `bench/` and pure fun
 | Row 39 | 17, 40 |
 | Row 13 and 15 | 41, 42, 43 |
 | Row 21 | 22, 23, 26, 27 |
+| Row 24 | 44, then 45 |
 
-**The first useful result** comes after row 13: memories with checks and warnings work on `main` with `CAIRN_V2=1`, and can be compared with 0.1.24 on the 34 tasks.
+**The first useful result** comes after row 13: memories with checks and warnings work on `main` with `CAIRN_V2=1`, and can be scored on the 34 tasks.
