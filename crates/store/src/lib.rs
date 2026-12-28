@@ -227,6 +227,8 @@ pub enum StoreError {
     NotFound(String),
     Forbidden(String),
     DeviceUnauthorized,
+    AccountClosed,
+    SessionRequired,
     OrderedWriterRequired,
     OrderedSessionConflict,
     /// An agent save that is too thin to keep (HTTP 400 `quality`, one line).
@@ -244,6 +246,8 @@ impl std::fmt::Display for StoreError {
             Self::NotFound(m) => write!(f, "not found: {m}"),
             Self::Forbidden(m) => write!(f, "forbidden: {m}"),
             Self::DeviceUnauthorized => f.write_str("device authorization failed"),
+            Self::AccountClosed => f.write_str("this account is closed"),
+            Self::SessionRequired => f.write_str("account session is expired or revoked"),
             Self::OrderedWriterRequired => f.write_str("ordered writer required"),
             Self::OrderedSessionConflict => f.write_str("ordered session writer conflict"),
             Self::Quality(m) => f.write_str(m),

@@ -1,9 +1,10 @@
 //! `cairn setup`: its options, the guided run and the checklist of agents.
 
 use crate::read_token;
-use cairn_client::{Config, Error, setup, warn_ignored_legacy_config};
+use cairn_client::{Client, Config, Error, setup, warn_ignored_legacy_config};
 use console::{Key, Term};
 use std::io::{self, BufRead, IsTerminal};
+use std::time::Duration;
 
 const FLAGS: [&str; 8] = [
     "--url",
@@ -190,6 +191,9 @@ pub fn run(args: &[String]) -> Result<(), Error> {
         }
         Config::load()?;
     }
+    if !options.remove {
+        warn_if_closed();
+    }
     match options.agent.as_deref() {
         Some(agent) if options.remove => println!("{}", setup::configure(agent, true)?),
         Some(agent) => {
@@ -217,6 +221,17 @@ fn advise(installed: &[&str], gateway: bool) {
     }
     if installed.contains(&"codex") {
         println!("Review and trust the installed hooks with /hooks in Codex before they run.");
+    }
+}
+
+fn warn_if_closed() {
+    // Setup can still finish offline. Only an explicit account closure adds a message.
+    if let Ok(config) = Config::load()
+        && Client::with_timeout(config, Duration::from_secs(1))
+            .get("/cairn-memory/auth/me")
+            .is_err_and(|error| error.account_closed())
+    {
+        eprintln!("cairn: this account is closed");
     }
 }
 
@@ -277,10 +292,11 @@ fn guided(yes: bool) -> Result<(), Error> {
     };
     let token = if has_token { None } else { Some(read_token()?) };
     checklist(yes, || {
-        if url.is_none() && token.is_none() {
-            return Ok(());
+        if url.is_some() || token.is_some() {
+            save(url.as_deref(), token.as_deref())?;
         }
-        save(url.as_deref(), token.as_deref())
+        warn_if_closed();
+        Ok(())
     })
 }
 

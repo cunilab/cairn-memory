@@ -110,7 +110,9 @@ impl Store {
                 "account bootstrap has already completed".into(),
             ));
         }
-        let account = insert_account(&mut tx, &email, &hash, true).await?;
+        let account = insert_account(&mut tx, &email, &hash, true)
+            .await?
+            .ok_or_else(email_registered)?;
         let session = issue_session(&mut tx, account).await?;
         tx.commit().await?;
         Ok(session)
@@ -125,6 +127,15 @@ impl Store {
 
     /// A normal account. The caller (the server) decides that only an admin may call this.
     pub async fn register(&self, email: &str, password: &str) -> Result<Account> {
+        self.register_account(email, password, false).await
+    }
+
+    /// Register from the admin console, where it is safe to explain a closed email conflict.
+    pub async fn admin_register(&self, email: &str, password: &str) -> Result<Account> {
+        self.register_account(email, password, true).await
+    }
+
+    async fn register_account(&self, email: &str, password: &str, admin: bool) -> Result<Account> {
         let email = normalize_email(email)?;
         validate_password(password)?;
         let hash = hash_password(password)?;
@@ -137,7 +148,26 @@ impl Store {
                 "account bootstrap has not completed".into(),
             ));
         }
-        let account = insert_account(&mut tx, &email, &hash, false).await?;
+        let account = match insert_account(&mut tx, &email, &hash, false).await? {
+            Some(account) => account,
+            None if admin => {
+                let closed = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM accounts WHERE email = $1 AND status = 'disabled' AND person_id <> $2)",
+                )
+                .bind(&email)
+                .bind(crate::consolidate::SYSTEM_OWNER)
+                .fetch_one(&mut *tx)
+                .await?;
+                return Err(if closed {
+                    StoreError::Conflict(
+                        "an account with this email already exists and is closed".into(),
+                    )
+                } else {
+                    email_registered()
+                });
+            }
+            None => return Err(email_registered()),
+        };
         tx.commit().await?;
         Ok(account)
     }
@@ -166,6 +196,16 @@ impl Store {
             return Err(invalid());
         }
         let mut tx = self.pool.begin().await?;
+        // Serialize issuance with close and password reset, without holding a lock for Argon2.
+        let current: Option<(String, String)> = sqlx::query_as(
+            "SELECT status, password_hash FROM accounts WHERE person_id = $1 FOR NO KEY UPDATE",
+        )
+        .bind(&account.person_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if !current.is_some_and(|(status, hash)| status == "active" && hash == stored) {
+            return Err(invalid());
+        }
         let session = issue_session(&mut tx, account).await?;
         tx.commit().await?;
         Ok(session)
@@ -213,6 +253,9 @@ impl Store {
 
     /// Admin reset of another account's password.
     pub async fn admin_set_password(&self, person_id: &str, new: &str) -> Result<()> {
+        if person_id == crate::consolidate::SYSTEM_OWNER {
+            return Err(StoreError::NotFound("account".into()));
+        }
         validate_password(new)?;
         self.set_password(person_id, new).await
     }
@@ -228,12 +271,89 @@ impl Store {
         if updated.rows_affected() == 0 {
             return Err(StoreError::NotFound("account".into()));
         }
-        sqlx::query("UPDATE web_sessions SET revoked_at = now() WHERE person_id = $1 AND revoked_at IS NULL")
-            .bind(person_id)
-            .execute(&mut *tx)
-            .await?;
+        revoke_sessions(&mut tx, person_id).await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    pub async fn close_account(&self, admin_id: &str, person_id: &str) -> Result<Account> {
+        self.set_account_status(admin_id, person_id, AccountStatus::Disabled, false)
+            .await
+    }
+
+    pub async fn open_account(
+        &self,
+        admin_id: &str,
+        person_id: &str,
+        disconnect_devices: bool,
+    ) -> Result<Account> {
+        self.set_account_status(
+            admin_id,
+            person_id,
+            AccountStatus::Active,
+            disconnect_devices,
+        )
+        .await
+    }
+
+    async fn set_account_status(
+        &self,
+        admin_id: &str,
+        person_id: &str,
+        status: AccountStatus,
+        disconnect_devices: bool,
+    ) -> Result<Account> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(&format!(
+            "SELECT {ACCOUNT_COLUMNS} FROM accounts
+             WHERE person_id = $1 AND person_id <> $2 FOR NO KEY UPDATE"
+        ))
+        .bind(person_id)
+        .bind(crate::consolidate::SYSTEM_OWNER)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("account".into()))?;
+        let mut account = account_from_row(&row)?;
+        if status == AccountStatus::Disabled && (account.is_admin || person_id == admin_id) {
+            return Err(StoreError::Forbidden(
+                "the admin account cannot be closed".into(),
+            ));
+        }
+        if account.status != status {
+            let (action, metadata) = match status {
+                AccountStatus::Disabled => {
+                    revoke_sessions(&mut tx, person_id).await?;
+                    ("account_closed", serde_json::json!({}))
+                }
+                AccountStatus::Active => {
+                    let count = if disconnect_devices {
+                        sqlx::query("UPDATE devices SET status = 'revoked' WHERE person_id = $1 AND status = 'active'")
+                            .bind(person_id)
+                            .execute(&mut *tx)
+                            .await?
+                            .rows_affected()
+                    } else {
+                        0
+                    };
+                    (
+                        "account_reopened",
+                        serde_json::json!({
+                            "disconnect_devices": disconnect_devices,
+                            "disconnected_devices": count,
+                        }),
+                    )
+                }
+            };
+            sqlx::query("UPDATE accounts SET status = $2 WHERE person_id = $1")
+                .bind(person_id)
+                .bind(status.as_str())
+                .execute(&mut *tx)
+                .await?;
+            audit_tx(&mut tx, admin_id, None, action, Some(person_id), metadata).await?;
+            account.status = status;
+        }
+        tx.commit().await?;
+        Ok(account)
     }
 
     pub async fn list_accounts(&self) -> Result<Vec<Account>> {
@@ -433,12 +553,16 @@ pub(crate) async fn audit_tx(
     Ok(())
 }
 
+fn email_registered() -> StoreError {
+    StoreError::Validation("account email is already registered".into())
+}
+
 async fn insert_account(
     tx: &mut sqlx::PgConnection,
     email: &str,
     password_hash: &str,
     is_admin: bool,
-) -> Result<Account> {
+) -> Result<Option<Account>> {
     let row = sqlx::query(&format!(
         "INSERT INTO accounts (person_id, email, password_hash, is_admin) VALUES ($1, $2, $3, $4)
          ON CONFLICT (email) DO NOTHING RETURNING {ACCOUNT_COLUMNS}"
@@ -449,12 +573,7 @@ async fn insert_account(
     .bind(is_admin)
     .fetch_optional(tx)
     .await?;
-    match row {
-        Some(row) => account_from_row(&row),
-        None => Err(StoreError::Validation(
-            "account email is already registered".into(),
-        )),
-    }
+    row.as_ref().map(account_from_row).transpose()
 }
 
 async fn issue_session(tx: &mut sqlx::PgConnection, account: Account) -> Result<AuthSession> {
@@ -475,4 +594,14 @@ async fn issue_session(tx: &mut sqlx::PgConnection, account: Account) -> Result<
         token,
         expires_at,
     })
+}
+
+async fn revoke_sessions(tx: &mut PgConnection, person_id: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE web_sessions SET revoked_at = now() WHERE person_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(person_id)
+    .execute(tx)
+    .await?;
+    Ok(())
 }

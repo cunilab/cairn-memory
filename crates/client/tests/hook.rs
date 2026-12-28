@@ -2142,6 +2142,70 @@ fn http_401_names_config_keeps_stdout_valid() {
 }
 
 #[test]
+fn closed_account_pauses_recall_and_keeps_unsent_captures() {
+    let closed = Arc::new(AtomicBool::new(true));
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let server = {
+        let closed = closed.clone();
+        let accepted = accepted.clone();
+        fake_with(move |_, request| {
+            if closed.load(Ordering::SeqCst) {
+                return (
+                    401,
+                    json!({"code": "account_closed", "error": "this account is closed"})
+                        .to_string(),
+                );
+            }
+            if request.path.ends_with("/observe") && request.body["kind"] == "edit" {
+                accepted.fetch_add(1, Ordering::SeqCst);
+            }
+            default_reply(request)
+        })
+    };
+    let env = Env::new("hook-closed-account", &server.url);
+    let first = env.prompt("closed-session", "hello");
+    assert!(injected(&first).is_none());
+    assert_eq!(stderr(&first).trim(), "cairn hook: this account is closed");
+    assert_eq!(server.to("brief").len(), 1);
+    let second = env.prompt("closed-session", "hello again");
+    assert!(injected(&second).is_none());
+    assert!(second.stderr.is_empty(), "{}", stderr(&second));
+    assert_eq!(server.to("brief").len(), 1);
+
+    let pause = env.config().with_file_name("account-closed.json");
+    std::fs::write(&pause, "broken pause file").unwrap();
+    let retried = env.prompt("closed-session", "hello once more");
+    assert!(retried.stderr.is_empty(), "{}", stderr(&retried));
+    assert_eq!(server.to("brief").len(), 2);
+    env.edit(
+        "closed-session",
+        "sample.txt",
+        "synthetic edit while the account is closed",
+    );
+    env.drain();
+    assert_eq!(accepted.load(Ordering::SeqCst), 0);
+
+    closed.store(false, Ordering::SeqCst);
+    let limit = Instant::now() + Duration::from_secs(15);
+    while accepted.load(Ordering::SeqCst) == 0 && Instant::now() < limit {
+        env.drain();
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        1,
+        "the queued edit sends even while recall is paused"
+    );
+    assert_eq!(server.to("brief").len(), 2);
+    let mut expired: Value = serde_json::from_slice(&std::fs::read(&pause).unwrap()).unwrap();
+    expired["until"] = json!(0);
+    std::fs::write(pause, expired.to_string()).unwrap();
+    let resumed = env.prompt("closed-session", "hello after reopening");
+    assert!(injected(&resumed).is_some_and(|text| text.starts_with("BRIEF")));
+    assert_eq!(server.to("brief").len(), 3);
+}
+
+#[test]
 fn cairnignore_keeps_only_the_first_prompt_claim() {
     let server = fake();
     let env = Env::new("hook-ignore", &server.url);

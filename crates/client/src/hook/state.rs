@@ -36,6 +36,8 @@ pub struct ProjectRef {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct SessionState {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub account_closed_warned: bool,
     /// Meaningful work since the last stored checkpoint.
     pub dirty: bool,
     /// Meaningful work at any point in the session.

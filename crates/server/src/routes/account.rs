@@ -24,6 +24,13 @@ pub struct PasswordReset {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenAccount {
+    #[serde(default)]
+    disconnect_devices: bool,
+}
+
+#[derive(Deserialize)]
 pub struct PasswordChange {
     current_password: String,
     new_password: String,
@@ -108,7 +115,10 @@ pub async fn register(
     Admin(admin): Admin,
     Json(body): Json<Credentials>,
 ) -> ApiResult<Account> {
-    let account = state.store.register(&body.email, &body.password).await?;
+    let account = state
+        .store
+        .admin_register(&body.email, &body.password)
+        .await?;
     state
         .store
         .record_audit(
@@ -207,6 +217,33 @@ pub async fn audit(
 
 pub async fn accounts(State(state): State<AppState>, Admin(_): Admin) -> ApiResult<Vec<Account>> {
     Ok(Json(state.store.list_accounts().await?))
+}
+
+pub async fn close_account(
+    State(state): State<AppState>,
+    Admin(admin): Admin,
+    Path(person_id): Path<String>,
+) -> ApiResult<Account> {
+    Ok(Json(
+        state
+            .store
+            .close_account(&admin.person_id, &person_id)
+            .await?,
+    ))
+}
+
+pub async fn open_account(
+    State(state): State<AppState>,
+    Admin(admin): Admin,
+    Path(person_id): Path<String>,
+    Json(body): Json<OpenAccount>,
+) -> ApiResult<Account> {
+    Ok(Json(
+        state
+            .store
+            .open_account(&admin.person_id, &person_id, body.disconnect_devices)
+            .await?,
+    ))
 }
 
 pub async fn reset_password(

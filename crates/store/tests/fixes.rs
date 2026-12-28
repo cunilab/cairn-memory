@@ -422,7 +422,7 @@ async fn completing_fixes_clears_prior_quiet() {
     let (owner, memory) = stale_fixture(&db).await;
     let device = db
         .store
-        .register_device(&owner, None, "agent")
+        .register_device(&owner, None, "agent", None)
         .await
         .unwrap();
     let device = device.device.device_id;
