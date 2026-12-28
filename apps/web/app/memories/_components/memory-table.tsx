@@ -198,6 +198,8 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
   }, [data, error, loadedKey, serverQuery, page, set]);
 
   const loading = loadedKey !== serverQuery;
+  // What is left of the previous answer while the next one loads.
+  const stale = loading && data ? "opacity-70" : "";
   const rows = data?.items ?? [];
   const quotas = data?.quotas ?? [];
   const activeFilters = [
@@ -322,7 +324,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
                 onClick={() => resetPage({ scope: item.value || null })}
               >
                 {item.label}
-                {count === null ? null : <span className="font-normal tabular-nums text-muted-foreground">{count.toLocaleString()}</span>}
+                {count === null ? null : <span className={cn("font-normal tabular-nums text-muted-foreground", stale)}>{count.toLocaleString()}</span>}
               </Button>
             );
           })}
@@ -399,7 +401,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
       </p>
       {loading && !data ? <LoadingBlock label="Loading memories…" rows={8} /> : null}
       {data && rows.length === 0 ? (
-        <Empty className="border">
+        <Empty className={cn("border", stale)}>
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <BrainIcon />
@@ -416,7 +418,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
           ) : null}
         </Empty>
       ) : null}
-      <div aria-busy={loading || undefined} className={cn("flex flex-col gap-4", loading && data ? "opacity-70" : "")}>
+      <div aria-busy={loading || undefined} className={cn("flex flex-col gap-4", stale)}>
         {groups.map((group) => (
           <section key={group.key} className="flex flex-col gap-1">
             {group.title ? (
@@ -535,6 +537,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
       </div>
       {data && data.total > 0 && !data.grouped ? (
         <PageNav
+          pending={loading}
           page={data.page}
           pageSize={data.page_size}
           total={data.total}

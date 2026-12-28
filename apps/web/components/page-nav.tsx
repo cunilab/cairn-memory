@@ -9,6 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { cn } from "@/lib/utils";
 
 export const PAGE_SIZES = [25, 50, 100] as const;
 
@@ -24,19 +25,22 @@ export function PageNav({
   total,
   onPage,
   onPageSize,
+  pending = false,
 }: {
   page: number;
   pageSize: number;
   total: number;
   onPage: (page: number) => void;
   onPageSize: (size: number) => void;
+  /** The next answer is loading: dim the old one and ignore clicks, but keep keyboard focus. */
+  pending?: boolean;
 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const start = total === 0 ? 0 : (page - 1) * pageSize + 1;
   const end = Math.min(page * pageSize, total);
   const numbers = windowAround(page, pages);
   return (
-    <nav aria-label="Pagination" className="flex flex-wrap items-center justify-between gap-3 text-sm">
+    <nav aria-label="Pagination" aria-busy={pending || undefined} className={cn("flex flex-wrap items-center justify-between gap-3 text-sm", pending && "opacity-70")}>
       <p className="tabular-nums text-muted-foreground">
         {start}–{end} of {total}
       </p>
@@ -46,6 +50,7 @@ export function PageNav({
             <Select
               items={PAGE_SIZE_ITEMS}
               value={String(pageSize)}
+              readOnly={pending}
               onValueChange={(next) => {
                 if (next == null) return;
                 onPageSize(Number(next));
@@ -63,7 +68,7 @@ export function PageNav({
               </SelectContent>
             </Select>
           </div>
-          <Button type="button" variant="outline" size="icon" aria-label="Previous page" disabled={page <= 1} onClick={() => onPage(page - 1)}>
+          <Button type="button" variant="outline" size="icon" aria-label="Previous page" disabled={pending || page <= 1} focusableWhenDisabled={pending} onClick={() => onPage(page - 1)}>
             <ChevronLeftIcon aria-hidden />
           </Button>
           <div className="hidden items-center gap-2 sm:flex">
@@ -80,6 +85,8 @@ export function PageNav({
                   variant={number === page ? "default" : "outline"}
                   aria-label={`Page ${number}`}
                   aria-current={number === page ? "page" : undefined}
+                  disabled={pending}
+                  focusableWhenDisabled={pending}
                   onClick={() => onPage(number)}
                 >
                   {number}
@@ -88,7 +95,7 @@ export function PageNav({
             )}
           </div>
           <span className="tabular-nums text-muted-foreground sm:hidden">{page} / {pages}</span>
-          <Button type="button" variant="outline" size="icon" aria-label="Next page" disabled={page >= pages} onClick={() => onPage(page + 1)}>
+          <Button type="button" variant="outline" size="icon" aria-label="Next page" disabled={pending || page >= pages} focusableWhenDisabled={pending} onClick={() => onPage(page + 1)}>
             <ChevronRightIcon aria-hidden />
           </Button>
         </div>
