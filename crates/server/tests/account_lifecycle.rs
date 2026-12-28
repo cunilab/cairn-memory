@@ -437,6 +437,12 @@ async fn transfer_waits_for_account_status_and_refuses_a_closed_member() {
 
     app.post(&format!("auth/accounts/{person}/open"), json!({}), &admin)
         .await;
+    assert_eq!(
+        app.send("GET", "devices", Value::Null, Some(&owner))
+            .await
+            .0,
+        401
+    );
     assert_eq!(app.send("POST", &route, body, Some(&admin)).await.0, 204);
     let new_owner: String =
         sqlx::query_scalar("SELECT owner_id FROM projects WHERE project_id = $1")

@@ -320,11 +320,10 @@ impl Store {
             ));
         }
         if account.status != status {
+            // Opening a previously disabled row must not restore any old web sessions.
+            revoke_sessions(&mut tx, person_id).await?;
             let (action, metadata) = match status {
-                AccountStatus::Disabled => {
-                    revoke_sessions(&mut tx, person_id).await?;
-                    ("account_closed", serde_json::json!({}))
-                }
+                AccountStatus::Disabled => ("account_closed", serde_json::json!({})),
                 AccountStatus::Active => {
                     let count = if disconnect_devices {
                         sqlx::query("UPDATE devices SET status = 'revoked' WHERE person_id = $1 AND status = 'active'")
