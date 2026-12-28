@@ -363,6 +363,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
             <AgentInstructionsEditor
               path={`${path}/agent-instructions`}
               scope="project"
+              projectId={projectId}
               canEdit={canTransfer}
             />
           </TabsContent>

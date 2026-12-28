@@ -209,6 +209,14 @@ A note saved or distilled from a recorded automated session, including an Orca w
 
 A helpful or wrong vote. Memory votes affect confidence, and skill votes apply to a specific skill version.
 
+### Note on a skill or instruction
+
+The short text an agent leaves with `skill_feedback` when a skill or instruction was wrong. [Notes](users/memory/skills.md#notes)
+
+### Suggestion
+
+A new text for a skill or instruction that an agent proposed and a person has not yet decided on. It does not change what agents read. [Suggested changes](users/memory/skills.md#suggested-changes)
+
 ### Muting
 
 Before 0.1.24, a memory shown in three sessions and never fetched was hidden from automatic recall. That rule is gone: a card that says enough needs no fetch. The 0.1.24 migration brings back every memory it had muted. A `wrong` vote still stops automatic cards. [Delivery rules](users/memory/layers.md#delivery-rules-and-budgeting)
@@ -321,7 +329,7 @@ The coding-memory bench that CI runs on every change. A neutral first prompt tak
 
 ### Skill
 
-A reusable Markdown procedure in a shared, versioned library. Saving the same skill name creates a new immutable revision. [Skills](users/memory/skills.md)
+A reusable Markdown procedure in a shared, versioned library. A person's save of the same name creates a new immutable revision; an agent's makes a [suggestion](#suggestion). [Skills](users/memory/skills.md)
 
 ### MCP
 

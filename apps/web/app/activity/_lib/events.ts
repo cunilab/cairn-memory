@@ -31,6 +31,8 @@ const AUDIT_LABEL: Record<string, string> = {
   project_archived: "Archived a project",
   project_restored: "Restored a project",
   agent_instructions_changed: "Changed agent instructions",
+  text_suggestion_accepted: "Accepted a suggested change",
+  text_suggestion_refused: "Refused a suggested change",
   memory_forgotten: "Forgot a memory",
   memory_restored: "Brought back an older memory version",
   memories_imported: "Imported memories",

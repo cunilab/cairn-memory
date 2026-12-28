@@ -1,4 +1,7 @@
 use crate::memory::visible;
+use crate::text_review::{
+    Draft, TextParts, Writer, close_text_fixes, insert_note, skill_target, store_suggestion,
+};
 use crate::{Result, Store, StoreError};
 use cairn_core::capture::redact_sensitive_content;
 use cairn_core::id::new_id;
@@ -26,7 +29,10 @@ const ARCHIVE_COLUMNS: &str =
 #[derive(Deserialize)]
 pub struct SkillDraft {
     pub name: String,
+    /// An agent may leave title and description empty to keep the current ones.
+    #[serde(default)]
     pub title: String,
+    #[serde(default)]
     pub description: String,
     pub body: String,
     pub change_note: String,
@@ -42,6 +48,10 @@ pub struct SkillCard {
     pub version: i32,
     pub score: f32,
     pub votes: SkillVotes,
+    /// Set for the console list only: suggestions waiting for a person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub open_suggestions: Option<i64>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -135,7 +145,12 @@ fn card(row: &PgRow) -> Result<SkillCard> {
             helpful: row.try_get("helpful")?,
             wrong: row.try_get("wrong")?,
         },
+        open_suggestions: None,
     })
+}
+
+pub(crate) fn single_line(field: &str, raw: &str, max: usize) -> Result<String> {
+    text(field, raw, max, false)
 }
 
 fn text(field: &str, raw: &str, max: usize, multiline: bool) -> Result<String> {
@@ -162,21 +177,26 @@ fn text(field: &str, raw: &str, max: usize, multiline: bool) -> Result<String> {
     Ok(redacted)
 }
 
+fn valid_name(name: &str) -> Result<()> {
+    if name.len() > NAME_MAX
+        || !name.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+        || redact_sensitive_content(name) != name
+    {
+        return Err(StoreError::Validation(format!(
+            "name must be 1 to {NAME_MAX} bytes of lowercase letters or digits separated by single hyphens"
+        )));
+    }
+    Ok(())
+}
+
 impl SkillDraft {
     fn validated(self) -> Result<Self> {
-        if self.name.len() > NAME_MAX
-            || !self.name.split('-').all(|part| {
-                !part.is_empty()
-                    && part
-                        .bytes()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-            })
-            || redact_sensitive_content(&self.name) != self.name
-        {
-            return Err(StoreError::Validation(format!(
-                "name must be 1 to {NAME_MAX} bytes of lowercase letters or digits separated by single hyphens"
-            )));
-        }
+        valid_name(&self.name)?;
         Ok(Self {
             name: self.name,
             title: text("title", &self.title, TITLE_MAX, false)?,
@@ -187,7 +207,7 @@ impl SkillDraft {
     }
 }
 
-async fn insert_version(
+pub(crate) async fn insert_version(
     db: &mut PgConnection,
     id: &str,
     version: i32,
@@ -210,7 +230,10 @@ async fn insert_version(
     Ok(())
 }
 
-async fn lock_skill(db: &mut PgConnection, key: &str) -> Result<(String, String, i32, bool)> {
+pub(crate) async fn lock_skill(
+    db: &mut PgConnection,
+    key: &str,
+) -> Result<(String, String, i32, bool)> {
     sqlx::query_as(
         "SELECT skill_id, name, current_version, archived_at IS NOT NULL FROM skills
           WHERE skill_id = $1 OR name = $1 FOR UPDATE",
@@ -420,8 +443,95 @@ impl Store {
         };
         insert_version(&mut tx, &id, version, person, draft).await?;
         set_current(&mut tx, &id, version).await?;
+        close_text_fixes(&mut tx, &id, None, "resolved").await?;
         tx.commit().await?;
         self.get_skill(person, &id, Some(version), true).await
+    }
+
+    /// An agent's save. A new name becomes a skill at once. For an existing one the text is kept
+    /// as a suggestion and the current version stays; `base` is the version the agent read.
+    /// Returns the current skill and whether this was a suggestion.
+    pub async fn save_skill_from_agent(
+        &self,
+        writer: &Writer<'_>,
+        mut draft: SkillDraft,
+        base: Option<i32>,
+    ) -> Result<(SkillDetail, bool)> {
+        let person = writer.person_id;
+        valid_name(&draft.name)?;
+        let mut tx = self.pool.begin().await?;
+        let created: Option<String> = sqlx::query_scalar(
+            "INSERT INTO skills (skill_id, name) VALUES ($1, $2)
+             ON CONFLICT (name) DO NOTHING RETURNING skill_id",
+        )
+        .bind(new_id("skill"))
+        .bind(&draft.name)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(id) = created {
+            insert_version(&mut tx, &id, 1, person, draft.validated()?).await?;
+            tx.commit().await?;
+            return Ok((self.get_skill(person, &id, Some(1), false).await?, false));
+        }
+        let (id, _, current, archived) = lock_skill(&mut tx, &draft.name).await?;
+        active(archived)?;
+        if let Some(base) = base
+            && base != current
+        {
+            return Err(StoreError::Conflict(format!(
+                "version {current} is current, not {base}: read it with skill_get and send again"
+            )));
+        }
+        let target = skill_target(&mut tx, &id).await?;
+        let now = target.current.clone();
+        if draft.title.trim().is_empty() {
+            draft.title = now.title.clone().unwrap_or_default();
+        }
+        if draft.description.trim().is_empty() {
+            draft.description = now.description.clone().unwrap_or_default();
+        }
+        let draft = draft.validated()?;
+        let parts = TextParts {
+            title: Some(draft.title),
+            description: Some(draft.description),
+            body: draft.body,
+        };
+        if parts == now {
+            return Err(StoreError::Validation(
+                "that is already the current text".into(),
+            ));
+        }
+        let suggestion = Draft {
+            title: parts.title.as_deref(),
+            description: parts.description.as_deref(),
+            body: &parts.body,
+            change_note: &draft.change_note,
+        };
+        store_suggestion(&mut tx, &target, writer, suggestion).await?;
+        tx.commit().await?;
+        Ok((
+            self.get_skill(person, &id, Some(current), false).await?,
+            true,
+        ))
+    }
+
+    /// Adds the number of open suggestions to each card of the console list.
+    pub async fn mark_open_suggestions(&self, cards: &mut [SkillCard]) -> Result<()> {
+        let ids: Vec<&str> = cards.iter().map(|card| card.id.as_str()).collect();
+        let counts: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT target, count(*) FROM text_suggestions
+              WHERE status = 'open' AND target = ANY($1) GROUP BY target",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?;
+        for card in cards {
+            card.open_suggestions = counts
+                .iter()
+                .find(|(target, _)| *target == card.id)
+                .map(|(_, count)| *count);
+        }
+        Ok(())
     }
 
     pub async fn roll_back_skill(
@@ -447,18 +557,22 @@ impl Store {
             return Err(StoreError::NotFound("skill version".into()));
         }
         set_current(&mut tx, &id, next).await?;
+        close_text_fixes(&mut tx, &id, None, "resolved").await?;
         tx.commit().await?;
         self.get_skill(person, &id, Some(next), true).await
     }
 
+    /// One vote per person and version, and every note kept as its own row. No `version` means
+    /// the current one.
     pub async fn vote_for_skill(
         &self,
-        person: &str,
+        writer: &Writer<'_>,
         key: &str,
-        version: i32,
+        version: Option<i32>,
         vote: SkillVote,
         note: Option<&str>,
     ) -> Result<SkillDetail> {
+        let person = writer.person_id;
         let note = note
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -469,17 +583,22 @@ impl Store {
             SkillVote::Wrong => "wrong",
         };
         let mut tx = self.pool.begin().await?;
-        let (id, _, _, archived) = lock_skill(&mut tx, key).await?;
+        let (id, _, current, archived) = lock_skill(&mut tx, key).await?;
         active(archived)?;
+        let version = version.unwrap_or(current);
         let saved = sqlx::query(
             "INSERT INTO skill_votes (skill_id, version, person_id, vote, note)
              SELECT skill_id, version, $3, $4, $5 FROM skill_versions WHERE skill_id = $1 AND version = $2
              ON CONFLICT (skill_id, version, person_id) DO UPDATE SET vote = EXCLUDED.vote, note = EXCLUDED.note",
         )
-        .bind(&id).bind(version).bind(person).bind(vote).bind(note)
+        .bind(&id).bind(version).bind(person).bind(vote).bind(&note)
         .execute(&mut *tx).await?;
         if saved.rows_affected() == 0 {
             return Err(StoreError::NotFound("skill version".into()));
+        }
+        if let Some(note) = &note {
+            let target = skill_target(&mut tx, &id).await?;
+            insert_note(&mut tx, &target, version, writer, vote, note).await?;
         }
         tx.commit().await?;
         self.get_skill(person, &id, Some(version), true).await
@@ -518,7 +637,7 @@ impl Store {
     }
 }
 
-async fn set_current(db: &mut PgConnection, id: &str, version: i32) -> Result<()> {
+pub(crate) async fn set_current(db: &mut PgConnection, id: &str, version: i32) -> Result<()> {
     sqlx::query("UPDATE skills SET current_version = $2 WHERE skill_id = $1")
         .bind(id)
         .bind(version)

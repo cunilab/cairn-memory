@@ -7,19 +7,20 @@ use crate::{Result, Store, StoreError};
 use cairn_core::account::ADMIN_ONLY_ERROR;
 use cairn_core::instructions::{
     DEFAULT_CHAT_INSTRUCTION, DEFAULT_SESSION_INSTRUCTION, DEFAULT_STOP_NUDGE,
-    MAX_INSTRUCTION_BYTES, validate_instruction,
+    MAX_INSTRUCTION_BYTES, NAMES, validate_instruction,
 };
 use serde::Serialize;
 use sqlx::PgConnection;
 
 /// Audit action written for every changed field; metadata has `scope`, `field`, `old` and `new`.
 pub const INSTRUCTIONS_AUDIT: &str = "agent_instructions_changed";
+use crate::text_review::{TextRevision, close_text_fixes, lock_instructions};
 const GLOBAL_KEYS: [&str; 3] = [
     "agent_session_instruction",
     "agent_stop_nudge",
     "agent_chat_instruction",
 ];
-const FIELDS: [&str; 3] = ["session_instruction", "stop_nudge", "chat_instruction"];
+pub(crate) const FIELDS: [&str; 3] = ["session_instruction", "stop_nudge", "chat_instruction"];
 
 /// Where the text an agent receives comes from.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -147,6 +148,150 @@ async fn view(conn: &mut PgConnection, project_id: Option<&str>) -> Result<Agent
     })
 }
 
+/// The text an agent receives for one field at one scope.
+pub(crate) async fn text_at(
+    conn: &mut PgConnection,
+    field_index: usize,
+    project_id: Option<&str>,
+) -> Result<String> {
+    let global = global_values(conn).await?;
+    let own = match project_id {
+        Some(id) => project_values(conn, id).await?,
+        None => global.clone(),
+    };
+    Ok(field(
+        own[field_index].clone(),
+        global[field_index].as_deref(),
+        default_text(field_index),
+        project_id.is_some(),
+    )
+    .text)
+}
+
+/// A project's override, `None` when it has none.
+pub(crate) async fn own_text(
+    conn: &mut PgConnection,
+    field_index: usize,
+    project_id: &str,
+) -> Result<Option<String>> {
+    Ok(project_values(conn, project_id).await?[field_index]
+        .clone()
+        .filter(|text| !text.is_empty()))
+}
+
+/// The texts before the current one, newest first, read from the audit log.
+pub(crate) async fn history(
+    conn: &mut PgConnection,
+    field_index: usize,
+    project_id: Option<&str>,
+) -> Result<Vec<TextRevision>> {
+    let rows: Vec<(String, String, i64, Option<String>)> = sqlx::query_as(
+        "SELECT coalesce(e.metadata ->> 'old', ''), coalesce(e.metadata ->> 'new', ''),
+                extract(epoch FROM e.created_at)::bigint, a.email
+           FROM audit_events e LEFT JOIN accounts a ON a.person_id = e.person_id
+          WHERE e.action = $1 AND e.subject_id IS NOT DISTINCT FROM $2
+            AND e.metadata ->> 'field' = $3
+          ORDER BY e.created_at, e.audit_id",
+    )
+    .bind(INSTRUCTIONS_AUDIT)
+    .bind(project_id)
+    .bind(FIELDS[field_index])
+    .fetch_all(conn)
+    .await?;
+    let mut texts = Vec::new();
+    let mut changed: (Option<i64>, Option<String>) = (None, None);
+    for (version, (old, _, at, by)) in (1..).zip(rows) {
+        texts.push(TextRevision {
+            version,
+            text: old,
+            changed_at: changed.0,
+            changed_by: changed.1,
+        });
+        changed = (Some(at), by);
+    }
+    texts.reverse();
+    Ok(texts)
+}
+
+/// The audit event of one changed text, which is also its history.
+pub(crate) async fn audit_change(
+    conn: &mut PgConnection,
+    person_id: &str,
+    device_id: Option<&str>,
+    project_id: Option<&str>,
+    field_index: usize,
+    old: &str,
+    new: &str,
+) -> Result<()> {
+    audit_tx(
+        conn,
+        person_id,
+        device_id,
+        INSTRUCTIONS_AUDIT,
+        project_id,
+        serde_json::json!({
+            "scope": if project_id.is_some() { "project" } else { "global" },
+            "field": FIELDS[field_index],
+            "old": old,
+            "new": new,
+        }),
+    )
+    .await
+}
+
+/// Writes checked texts at one scope. The caller holds `lock_instructions` and has checked that
+/// the person may change them. An empty text clears the field.
+pub(crate) async fn write(
+    conn: &mut PgConnection,
+    person_id: &str,
+    device_id: Option<&str>,
+    project_id: Option<&str>,
+    changes: &[(usize, String)],
+) -> Result<()> {
+    let before = match project_id {
+        Some(id) => project_values(conn, id).await?,
+        None => global_values(conn).await?,
+    };
+    for (i, new) in changes {
+        let i = *i;
+        let old = before[i].clone().unwrap_or_default();
+        if old == *new {
+            continue;
+        }
+        match project_id {
+            Some(id) => {
+                sqlx::query(&format!(
+                    "UPDATE projects SET {} = NULLIF($2, '') WHERE project_id = $1",
+                    FIELDS[i]
+                ))
+                .bind(id)
+                .bind(new)
+                .execute(&mut *conn)
+                .await?;
+            }
+            None if new.is_empty() => {
+                sqlx::query("DELETE FROM server_state WHERE key = $1")
+                    .bind(GLOBAL_KEYS[i])
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            None => {
+                sqlx::query(
+                    "INSERT INTO server_state (key, value) VALUES ($1, $2)
+                     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                )
+                .bind(GLOBAL_KEYS[i])
+                .bind(new)
+                .execute(&mut *conn)
+                .await?;
+            }
+        }
+        audit_change(conn, person_id, device_id, project_id, i, &old, new).await?;
+        close_text_fixes(conn, NAMES[i], project_id, "resolved").await?;
+    }
+    Ok(())
+}
+
 impl Store {
     pub async fn chat_instruction(&self) -> Result<String> {
         let own: Option<String> =
@@ -239,6 +384,7 @@ impl Store {
         })
         .collect::<Result<_>>()?;
         let mut tx = self.pool.begin().await?;
+        lock_instructions(&mut tx).await?;
         match project_id {
             None if !is_admin => return Err(StoreError::Forbidden(ADMIN_ONLY_ERROR.into())),
             Some(id) => {
@@ -258,58 +404,7 @@ impl Store {
             }
             None => {}
         }
-        let before = match project_id {
-            Some(id) => project_values(&mut tx, id).await?,
-            None => global_values(&mut tx).await?,
-        };
-        for (i, new) in changes {
-            let old = before[i].clone().unwrap_or_default();
-            if old == new {
-                continue;
-            }
-            match project_id {
-                Some(id) => {
-                    sqlx::query(&format!(
-                        "UPDATE projects SET {} = NULLIF($2, '') WHERE project_id = $1",
-                        FIELDS[i]
-                    ))
-                    .bind(id)
-                    .bind(&new)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                None if new.is_empty() => {
-                    sqlx::query("DELETE FROM server_state WHERE key = $1")
-                        .bind(GLOBAL_KEYS[i])
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                None => {
-                    sqlx::query(
-                        "INSERT INTO server_state (key, value) VALUES ($1, $2)
-                         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                    )
-                    .bind(GLOBAL_KEYS[i])
-                    .bind(&new)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-            }
-            audit_tx(
-                &mut tx,
-                person_id,
-                device_id,
-                INSTRUCTIONS_AUDIT,
-                project_id,
-                serde_json::json!({
-                    "scope": if project_id.is_some() { "project" } else { "global" },
-                    "field": FIELDS[i],
-                    "old": old,
-                    "new": new,
-                }),
-            )
-            .await?;
-        }
+        write(&mut tx, person_id, device_id, project_id, &changes).await?;
         let now = view(&mut tx, project_id).await?;
         tx.commit().await?;
         Ok(now)

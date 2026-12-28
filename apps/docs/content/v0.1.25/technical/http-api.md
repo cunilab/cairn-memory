@@ -90,8 +90,13 @@ A server that has these routes says `"rule_cards": true` in `hook-writer/discove
 | --- | --- | --- | --- | --- |
 | `/skills/search` | POST | Device | `query`, `limit?`, `offset?` | Search global skill library |
 | `/skills/get` | POST | Device | `name_or_id`, `version?` | Retrieve full skill revision |
-| `/skills/save` | POST | Device | `name`, `title`, `description`, `body`, `change_note` | Publish or update skill revision |
-| `/skills/feedback` | POST | Device | `name_or_id`, `version`, `vote` | Vote on skill revision |
+| `/skills/save` | POST | Device or Web | `name`, `title?`, `description?`, `body`, `change_note`, `version?`, `session_id?`, `context?` | A web session publishes. A device creates a new skill, and for an existing skill or an `instruction:` name stores a suggestion |
+| `/skills/feedback` | POST | Device or Web | `name_or_id`, `version?`, `vote`, `note?`, `session_id?`, `context?` | Vote on a skill and keep the note, or leave a note on an instruction |
+| `/text-review` | GET | Web | `name`, `project_id?` | Notes, suggestions and, for an instruction, earlier texts that this account may read. A project the account cannot read answers 404 |
+| `/suggestions/{id}/accept` | POST | Web | None | Publish a suggestion. 409 when it is outdated or already decided |
+| `/suggestions/{id}/refuse` | POST | Web | `reason?` | Refuse a suggestion |
+
+`context` is `{"project_id": ...}`, the project of the calling folder. An `instruction:` target from a device needs `session_id`; without it the answer is 400 and says to update Cairn. The [rules](../users/memory/skills.md#notes) say who reads a note and who decides.
 
 ## Projects
 
@@ -109,6 +114,6 @@ A server that has these routes says `"rule_cards": true` in `hook-writer/discove
 
 | Endpoint | Method | Auth | Parameters | Description |
 | --- | --- | --- | --- | --- |
-| `/admin/fixes` | GET | Admin | `group?`, `status?`, `detector?`, `offset?`, `limit?` | Fix list. `group=history` with `offset` pages the history. `limit` is 1–100 and defaults to 25. The response sets `x-total-count`. F13 is "Review a lesson agents keep re-learning", a copy-prompt card for a memory saved 3 or more times. |
+| `/admin/fixes` | GET | Admin | `group?`, `status?`, `detector?`, `offset?`, `limit?` | Fix list. `group=history` with `offset` pages the history. `limit` is 1–100 and defaults to 25. The response sets `x-total-count`. F13 is "Review a lesson agents keep re-learning", a copy-prompt card for a memory saved 3 or more times. F14 is "Fix a skill or instruction marked wrong", a copy-prompt card with `subject_name`. |
 
 See [Deployment layout](deployment.md) and [Authentication](security.md).

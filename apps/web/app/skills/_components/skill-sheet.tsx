@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { LoadingBlock } from "@/components/states";
+import { TextReview } from "@/components/text-review";
 import { Time } from "@/components/time";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -140,6 +141,13 @@ export function SkillSheet({ id, onClose, onChange }: {
                   <Button type="submit" disabled={busy}>Save rollback as a new version</Button>
                   <Button type="button" variant="ghost" disabled={busy} onClick={() => setRollback(false)}>Cancel</Button>
                 </form>
+              )}
+              {!historical && (
+                <TextReview
+                  name={skill.id}
+                  revision={`${skill.version}:${revision}`}
+                  onDecided={() => { setRevision((value) => value + 1); onChange(skill.id); }}
+                />
               )}
               <pre className="whitespace-pre-wrap break-words rounded-lg border bg-muted p-3 font-mono text-xs">{skill.body}</pre>
               <form key={skill.version} className="space-y-2" onSubmit={(event) => {

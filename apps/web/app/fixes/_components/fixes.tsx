@@ -6,6 +6,7 @@ import { DataTable, type DataColumn } from "@/components/data-table";
 import { FilterSelect } from "@/components/filter-select";
 import { RowLink } from "@/components/row-link";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
+import { TextReview } from "@/components/text-review";
 import { Time } from "@/components/time";
 import { Button } from "@/components/ui/button";
 import {
@@ -30,7 +31,10 @@ type Fix = Parameters<typeof buttonsFor>[0] & {
   detector: string;
   fingerprint: string;
   subject_id: string | null;
+  project_id: string | null;
   project_name: string | null;
+  /** The skill or instruction of an F14 fix. */
+  subject_name?: string;
   device_id: string | null;
   device_name: string | null;
   owner_email: string | null;
@@ -43,8 +47,13 @@ type Search = { query: string | null; email: string; at: number };
 const TABS = ["action", "waiting", "history", "searches", "pending"] as const;
 const NEEDS_ACTION = ["pending", "failed"];
 const WAITING = ["queued", "waiting", "applying"];
-const DETECTORS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13"];
+const DETECTORS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14"];
 const HISTORY_STATUS = ["applying", "done", "failed", "resolved", "ignored", "expired"];
+
+function affected(fix: Fix): string {
+  if (fix.subject_name) return [fix.subject_name, fix.project_name].filter(Boolean).join(" · ");
+  return fix.project_name ?? fix.device_name ?? fix.subject_id ?? "Server";
+}
 
 function historyPath(detector: string, status: string, page: number, pageSize: number) {
   const params = new URLSearchParams({ group: "history" });
@@ -148,8 +157,8 @@ export function Fixes() {
     {
       id: "subject",
       header: "Affected",
-      accessorFn: (fix) => fix.project_name ?? fix.device_name ?? fix.subject_id ?? "Server",
-      cell: ({ row }) => row.original.project_name ?? row.original.device_name ?? row.original.subject_id ?? "Server",
+      accessorFn: affected,
+      cell: ({ row }) => affected(row.original),
     },
     { accessorKey: "status", header: "Status" },
   ];
@@ -244,7 +253,7 @@ export function Fixes() {
               <p>
                 {selected.owner_email
                   ? `Personal memory of ${selected.owner_email}`
-                  : selected.project_name ?? selected.device_name ?? selected.subject_id}
+                  : affected(selected)}
               </p>
               {selected.fix_type === "computer" ? <p>Device: {selected.device_name ?? selected.device_id}</p> : null}
               {selected.fix_type === "computer" ? <p>Runs on {selected.device_name ?? selected.device_id} the next time someone there runs cairn doctor, cairn init or cairn fixes apply.</p> : null}
@@ -259,6 +268,14 @@ export function Fixes() {
                 >
                   Open memory
                 </Button>
+              ) : null}
+              {selected.detector === "F14" && selected.subject_id ? (
+                <TextReview
+                  key={selected.fix_id}
+                  name={selected.subject_id}
+                  projectId={selected.project_id}
+                  onDecided={() => { setSelected(null); void refresh(); }}
+                />
               ) : null}
               {selected.owner_email && selected.prompt ? <p>Only {selected.owner_email} can run this prompt.</p> : null}
               {selected.status === "queued" ? <p>Queued for {selected.device_name}</p> : null}

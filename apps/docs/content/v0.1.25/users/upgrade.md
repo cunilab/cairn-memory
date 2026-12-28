@@ -29,6 +29,12 @@ Safely upgrade the Cairn server, console, and client devices across release vers
    - After `cairn update` to 0.1.21, open Codex once and trust the changed Cairn hook; until then Codex stops every new session at "Hooks need review". See [Codex setup](agents/codex.md).
 5. **Verify with doctor**: Run `cairn doctor` on each machine. Confirm that project memories appear in the console and resolve in agent search queries.
 
+## Upgrading to 0.1.25
+
+Back up, then upgrade the server, then the web console, then each device. 0.1.25 runs migration 0046, which adds two tables and an index and changes no row. An older `cairn` keeps working: its votes and notes are kept, and its save of an existing skill makes a suggestion. Notes and suggestions on instructions, and the new tool texts, need the device update.
+
+A step back to a 0.1.24 server starts and runs: it ignores the new tables. The rows stay for the next 0.1.25 start. While 0.1.24 runs, an agent's save publishes again, notes are not kept and suggestions cannot be decided. An open F14 fix has no prompt there, and its first nightly pass marks it resolved. A suggestion written for a text that changed meanwhile is outdated after the return. See [0.1.25](releases/0.1.25.md).
+
 ## Upgrading to 0.1.24
 
 Back up, then upgrade the server, the web console and each device. 0.1.24 runs migration 0045, which adds a column and an index and clears the mutes. Building the index blocks saves for a moment on a large store. A client before 0.1.24 works with the new server and keeps getting prompt notes of up to 300 bytes. See [0.1.24](releases/0.1.24.md).

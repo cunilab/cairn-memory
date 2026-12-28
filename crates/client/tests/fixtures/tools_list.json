@@ -388,7 +388,7 @@
       "name": "memory_forget"
     },
     {
-      "description": "Search the global skill library. Returns cards with name, title, description, relevance score and votes.",
+      "description": "Search global skills: name, title, description, score, votes.",
       "inputSchema": {
         "properties": {
           "limit": {
@@ -413,7 +413,7 @@
       "name": "skill_search"
     },
     {
-      "description": "Read a skill's full text by name or ID. Omit version for the latest version.",
+      "description": "Read a skill by name or ID. No version means latest.",
       "inputSchema": {
         "properties": {
           "name_or_id": {
@@ -432,7 +432,7 @@
       "name": "skill_get"
     },
     {
-      "description": "Create a global skill or publish a new version with a change note.",
+      "description": "Create a skill. An existing name or instruction:session|stop|chat (body = new text) only makes a suggestion for a person.",
       "inputSchema": {
         "properties": {
           "body": {
@@ -449,18 +449,19 @@
           },
           "name": {
             "maxLength": 64,
-            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
             "type": "string"
           },
           "title": {
             "maxLength": 80,
             "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "required": [
           "name",
-          "title",
-          "description",
           "body",
           "change_note"
         ],
@@ -469,7 +470,7 @@
       "name": "skill_save"
     },
     {
-      "description": "Mark a skill version helpful or wrong, with an optional note. Your latest vote replaces your earlier vote on that version.",
+      "description": "Vote on a skill or instruction:session|stop|chat. If the user corrects you or a step fails, vote wrong with a short note. No private or project details.",
       "inputSchema": {
         "properties": {
           "name_or_id": {
@@ -493,7 +494,6 @@
         },
         "required": [
           "name_or_id",
-          "version",
           "vote"
         ],
         "type": "object"

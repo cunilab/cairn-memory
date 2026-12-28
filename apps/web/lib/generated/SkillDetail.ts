@@ -6,4 +6,8 @@ export type SkillDetail = { body: string, author_id: string, created_at: number,
 /**
  * The procedure this skill was created from, when the reader can see that memory.
  */
-source?: SkillSource, id: string, name: string, title: string, description: string, version: number, score: number, votes: SkillVotes, };
+source?: SkillSource, id: string, name: string, title: string, description: string, version: number, score: number, votes: SkillVotes, 
+/**
+ * Set for the console list only: suggestions waiting for a person.
+ */
+open_suggestions?: number, };

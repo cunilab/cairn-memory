@@ -14,6 +14,7 @@ mod project;
 mod retrieve;
 mod skill;
 mod stats;
+mod text_review;
 
 use crate::AppState;
 use axum::Router;
@@ -217,6 +218,16 @@ pub fn router() -> Router<AppState> {
         .route(
             "/cairn-memory/skills/suggestions/{memory_id}/dismiss",
             post(skill::dismiss),
+        )
+        // notes and suggestions on skills and instructions
+        .route("/cairn-memory/text-review", get(text_review::get))
+        .route(
+            "/cairn-memory/suggestions/{id}/accept",
+            post(text_review::accept),
+        )
+        .route(
+            "/cairn-memory/suggestions/{id}/refuse",
+            post(text_review::refuse),
         )
         // retrieve
         .route("/cairn-memory/search", post(retrieve::search))

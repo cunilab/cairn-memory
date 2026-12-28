@@ -4,7 +4,8 @@
 //! `repository`, and `name`; `run_update` has `target`; `suggest_setup` has `device_id`;
 //! `split_merge` has `source_id` and `target_id`; `redact_secret` has `memory_id` and `fields`;
 //! `nudge_off` has `project_id`; `add_alias` has `memory_id` and redacted `phrase`; `fade` has
-//! `memory_id`; `agent_prompt` has `memory_id` or `project_id`. Report actions are null.
+//! `memory_id`; `agent_prompt` has `memory_id` or `project_id`; `text_prompt` has `target`, a skill id
+//! or instruction name. Report actions are null.
 use crate::account::version_older;
 use crate::capture::redact_sensitive_content;
 use crate::id::sha256_hex;
@@ -191,6 +192,27 @@ pub fn f13(subject: &str, saves: u32) -> Option<Fix> {
             "",
             json!({"saved": saves}),
             json!({"type":"agent_prompt","memory_id":subject}),
+        )
+    })
+}
+
+/// Notes from two sessions say the current text of a skill or instruction is wrong. A new text is
+/// a new fix.
+pub fn f14(
+    target: &str,
+    project_id: Option<&str>,
+    version: i32,
+    hash: &str,
+    notes: i64,
+    sessions: i64,
+) -> Option<Fix> {
+    (sessions >= 2).then(|| {
+        fix(
+            "F14",
+            &format!("{target}@{}", project_id.unwrap_or_default()),
+            &format!("{version}:{hash}"),
+            json!({"notes": notes, "sessions": sessions}),
+            json!({"type":"text_prompt","target":target}),
         )
     })
 }

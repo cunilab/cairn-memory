@@ -14,6 +14,7 @@ const ISSUES: Record<string, string> = {
   F11: "Review a repeated phrase",
   F12: "Review an unused memory",
   F13: "Review a lesson agents keep re-learning",
+  F14: "Fix a skill or instruction marked wrong",
 };
 
 export function issueTitle(detector: string): string {

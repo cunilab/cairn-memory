@@ -1,6 +1,7 @@
 use cairn_store::StoreError;
 use cairn_store::skill::{SkillDraft, SkillVote};
 use cairn_store::testing::TestDb;
+use cairn_store::text_review::Writer;
 
 fn draft(body: &str) -> SkillDraft {
     SkillDraft {
@@ -9,6 +10,14 @@ fn draft(body: &str) -> SkillDraft {
         description: "Rehearse a database migration".into(),
         body: body.into(),
         change_note: "E2E change".into(),
+    }
+}
+
+/// A person voting in the console.
+fn by(person_id: &str) -> Writer<'_> {
+    Writer {
+        person_id,
+        ..Writer::default()
     }
 }
 
@@ -72,15 +81,21 @@ async fn versions_are_immutable_and_votes_are_per_person_and_version() {
     );
 
     store
-        .vote_for_skill(&alice, id, 1, SkillVote::Wrong, None)
+        .vote_for_skill(&by(&alice), id, Some(1), SkillVote::Wrong, None)
         .await
         .unwrap();
     store
-        .vote_for_skill(&bob, id, 1, SkillVote::Helpful, None)
+        .vote_for_skill(&by(&bob), id, Some(1), SkillVote::Helpful, None)
         .await
         .unwrap();
     let vote = store
-        .vote_for_skill(&alice, id, 1, SkillVote::Helpful, Some("token=abc123"))
+        .vote_for_skill(
+            &by(&alice),
+            id,
+            Some(1),
+            SkillVote::Helpful,
+            Some("token=abc123"),
+        )
         .await
         .unwrap();
     assert_eq!((vote.card.votes.helpful, vote.card.votes.wrong), (2, 0));

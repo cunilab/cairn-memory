@@ -165,10 +165,13 @@ try:
                                input=json.dumps(payload), text=True, capture_output=True, check=True)
         return json.loads(reply.stdout)
 
+    # 0.1.25: an agent's save of an existing skill is a suggestion; the current version stays.
     chat_saved = chat_skill("skill_save", dict(skill, body="Chat-saved body. token=zzz999", change_note="E2E chat edit"))
-    assert chat_saved["version"] == 2, chat_saved
+    assert chat_saved["suggested"] is True and chat_saved["version"] == 1, chat_saved
+    assert "not published" in chat_saved["message"], chat_saved
     chat_read = chat_skill("skill_get", {"name_or_id": first_skill["id"]})
-    assert "Chat-saved body" in chat_read["body"] and "zzz999" not in chat_read["body"]
+    assert "Run the build" in chat_read["body"] and "Chat-saved body" not in chat_read["body"]
+    assert "skill_feedback" in chat_read["hint"], chat_read
     assert "chat_id_hash" not in chat_read and "sender_id" not in chat_read
     assert chat_skill("skill_search", {"query": "crates compilation"})["results"][0]["id"] == first_skill["id"]
     assert chat_skill("skill_feedback", dict(vote, vote="wrong"))["votes"] == {"helpful": 0, "wrong": 1}

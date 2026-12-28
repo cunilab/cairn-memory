@@ -569,7 +569,7 @@ fn provider_tool(config: Config, payload: &Payload, agent: &str) -> Value {
             Err(error) => return json!({"error": error.to_string()}),
         };
     let client = Client::identified(config, crate::REQUEST_TIMEOUT, agent, ClientKind::Mcp);
-    crate::tools::call_held(&client, tool, arguments, hold)
+    crate::tools::call_in_session(&client, tool, arguments, hold, payload.session_id())
         .unwrap_or_else(|error| json!({"error": error.to_string()}))
 }
 
@@ -1019,11 +1019,15 @@ impl Hook<'_> {
                 .ok_or_else(|| Error::Input("unknown chat skill tool".into()))?;
             let schema = (tool.schema)();
             require_arguments(tool.name, &schema, arguments)?;
-            let body: serde_json::Map<_, _> = arguments
+            let mut body: serde_json::Map<_, _> = arguments
                 .iter()
                 .filter(|(key, _)| schema["properties"].get(key.as_str()).is_some())
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
+            // A chat has no project folder, so its notes reach the global texts.
+            if matches!(tool.name, "skill_save" | "skill_feedback") {
+                body.insert("session_id".into(), json!(self.session_id));
+            }
             return self.post(
                 &format!("/cairn-memory{}", tool.route),
                 &Value::Object(body),

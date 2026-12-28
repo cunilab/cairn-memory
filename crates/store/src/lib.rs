@@ -23,6 +23,7 @@ pub mod skill;
 pub mod stats;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod text_review;
 pub mod trace;
 pub mod transfer;
 pub mod usage;
@@ -213,6 +214,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0045_prompt_recall",
         include_str!("../../../migrations/0045_prompt_recall.sql"),
+    ),
+    (
+        "0046_text_review",
+        include_str!("../../../migrations/0046_text_review.sql"),
     ),
 ];
 

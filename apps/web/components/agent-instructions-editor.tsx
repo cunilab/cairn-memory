@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
+import { TextReview } from "@/components/text-review";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
@@ -14,6 +15,13 @@ import type { AgentInstructions } from "@/lib/generated/AgentInstructions";
 import { loginHref, SessionRequiredError } from "@/lib/session";
 
 type Key = keyof Omit<AgentInstructions, "max_bytes">;
+
+/** The name agents use for each text. */
+const NAMES: Record<Key, string> = {
+  session_instruction: "instruction:session",
+  stop_nudge: "instruction:stop",
+  chat_instruction: "instruction:chat",
+};
 
 const COPY: Record<Key, { title: string; help: string; preview: (text: string) => string; where: string }> = {
   session_instruction: {
@@ -45,10 +53,13 @@ export function AgentInstructionsEditor({
   path,
   scope,
   canEdit,
+  projectId,
 }: {
   path: string;
   scope: "global" | "project";
   canEdit: boolean;
+  /** Set at the project scope. */
+  projectId?: string;
 }) {
   const router = useRouter();
   const [data, setData] = useState<AgentInstructions | null>(null);
@@ -169,6 +180,13 @@ export function AgentInstructionsEditor({
                 </Button>
               </div>
             ) : null}
+            <TextReview
+              name={NAMES[key]}
+              projectId={projectId}
+              revision={field.text}
+              onDecided={() => setAttempt((n) => n + 1)}
+              onRestore={canEdit ? (text) => void save({ [key]: text }, `${copy.title} brought back`) : undefined}
+            />
           </section>
         );
       })}
