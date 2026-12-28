@@ -1,7 +1,7 @@
 //! What the console shows of a memory: the stored memory plus where it came from, how it is used,
 //! why it is stale and what it is linked to. Agents never see this shape (`Record` is theirs).
 
-use crate::memory::{account_is_admin, forgotten_above, may_edit_pin};
+use crate::memory::{account_is_admin, may_edit_pin, restorable};
 use crate::{Result, Store, epoch};
 use cairn_core::memory::{AppliesWhen, Link, Memory, Relation, Scope, Status, TrustLevel};
 use cairn_core::process::Origin;
@@ -259,10 +259,11 @@ impl Store {
             .filter(|memory| memory.status == Status::Superseded && memory.owner == person_id)
             .map(|memory| memory.id.as_str())
             .collect();
-        let restorable: std::collections::HashSet<String> = forgotten_above(&self.pool, &replaced)
-            .await?
-            .into_iter()
-            .collect();
+        let restorable: std::collections::HashSet<String> =
+            restorable(&self.pool, person_id, &replaced)
+                .await?
+                .into_iter()
+                .collect();
         let is_admin = account_is_admin(&self.pool, person_id).await?;
         let project_ids: Vec<&str> = memories
             .iter()
@@ -408,7 +409,7 @@ impl Store {
                         Scope::Global => false,
                     };
                 let provenance = provenance.remove(&memory.id);
-                let can_restore = !project_archived && restorable.contains(&memory.id);
+                let can_restore = restorable.contains(&memory.id);
                 MemoryView {
                     origin: memory.origin,
                     owner_is_me,

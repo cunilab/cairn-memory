@@ -55,7 +55,7 @@ A line in the agent's final message, `Dead end: what - why`. Distill stores it i
 
 ### Replaced handoff
 
-The handoff a different session wrote after this session started, when this session's handoff replaces it. The new handoff keeps `replaced_handoff` with that id and task, at most 100 characters, and names it in `detail`. The summary stays the same. This session's own checkpoint, a handoff older than this session, and a handoff with the same identity store no pointer. That one stays the one row. The replaced row stays superseded and opens by id. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+The handoff a different session wrote after this session started, when this session's handoff replaces it. The new handoff keeps `replaced_handoff` with that id and task, at most 100 characters, and names it in `detail`. The summary stays the same. This session's own checkpoint, a handoff older than this session, and a handoff with the same identity store no pointer. That one stays the one row. The replaced row stays superseded and opens by id. Handoffs are not versions of each other: each is the record of its own session. Forgetting a handoff hides only that one, and the handoff it replaced is active again. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
 
 ### Evidence
 

@@ -1784,6 +1784,27 @@ async fn d16_cur_6_forgotten_middle_hides_its_text() {
         .post("search", json!({"query": "chain quartz"}), &device)
         .await;
     assert!(ids(&gone).is_empty(), "{gone}");
+    // Every way a device reads answers as for a forgotten memory; the console still has it.
+    let got = app
+        .post("get", json!({"ids": [a], "field": "reason"}), &device)
+        .await;
+    assert_eq!(got["missing"], json!([a]), "{got}");
+    let got = app
+        .post("get", json!({"ids": [a], "timeline": true}), &device)
+        .await;
+    assert_eq!(got["missing"], json!([a]), "{got}");
+    let one = format!("memories/{a}");
+    let (status, reply) = app.send("GET", &one, json!(null), Some(&device)).await;
+    assert_eq!(status, 404, "{reply}");
+    assert_eq!(app.get(&one, &admin).await["can_restore"], json!(true));
+    hides(&app.get("memories", &device).await, predecessor);
+    assert!(
+        app.get("memories", &admin)
+            .await
+            .to_string()
+            .contains(predecessor)
+    );
+    hides(&app.get("graph", &device).await, predecessor);
     let (status, reply) = restore(&a, &other).await;
     assert_eq!(status, 404, "{reply}");
     let (status, reply) = restore(&a, &admin).await;

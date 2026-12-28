@@ -467,6 +467,10 @@ export function MemorySheet() {
     setPending(true);
     try {
       await cairn(`memories/${encodeURIComponent(memory.id)}/${action}`, { method: "POST" });
+      // Take the button away now: the reload below shows the old answer until it lands.
+      setLoaded((previous) => previous?.id === memory.id && previous.memory
+        ? { ...previous, memory: { ...previous.memory, status: "active", can_restore: false } }
+        : previous);
       setAttempt((n) => n + 1);
       announceMemoriesChanged();
       toast.success(done);
@@ -578,7 +582,7 @@ export function MemorySheet() {
             ) : null}
             <SheetDescription className="sr-only">Memory details</SheetDescription>
             {memory ? (
-              <div className="flex flex-wrap items-center gap-2 pt-2">
+              <div className="flex flex-wrap items-center gap-2 pt-2 max-sm:[&_[data-slot=button]]:min-h-11">
                 {canAccept ? (
                   <Button type="button" size="sm" disabled={pending} onClick={() => void activate("accept", "Memory accepted", "Could not accept this memory.")}>
                     Accept held note

@@ -301,10 +301,11 @@ async fn supersedes_and_contradicts_become_links_and_a_status_change() {
         "cannot supersede what you cannot see"
     );
 
-    // A ← B, forget B: A stays replaced.
+    // A ← B, forget B: A stays replaced, gone for an agent and there for the console.
     db.store.forget(&me, &new_id).await.unwrap();
+    assert!(db.store.get(&me, &old).await.is_err());
     assert_eq!(
-        db.store.get(&me, &old).await.unwrap().status,
+        db.store.get_visible(&me, &old, true).await.unwrap().status,
         Status::Superseded
     );
 
@@ -448,7 +449,7 @@ async fn forgetting_keeps_older_versions_away_until_the_owner_brings_one_back() 
             .collect::<Vec<_>>()
     };
     let can_restore = async |id: &str| {
-        let memory = db.store.get(&me, id).await.unwrap();
+        let memory = db.store.get_visible(&me, id, true).await.unwrap();
         db.store.memory_views(&me, vec![memory]).await.unwrap()[0].can_restore
     };
     assert_eq!(found().await, std::slice::from_ref(&new));
@@ -494,7 +495,7 @@ async fn forgetting_keeps_older_versions_away_until_the_owner_brings_one_back() 
 
 async fn visible_titles(store: &Store, person: &str) -> Vec<String> {
     let mut titles: Vec<String> = store
-        .visible_memories(person)
+        .visible_memories(person, false)
         .await
         .unwrap()
         .into_iter()
@@ -586,7 +587,7 @@ async fn visibility_matrix() {
     let mut pointer = rule("member note");
     pointer.scope = Some(Scope::Personal);
     let project_rule = store
-        .visible_memories(&member)
+        .visible_memories(&member, false)
         .await
         .unwrap()
         .into_iter()
@@ -4715,5 +4716,552 @@ async fn script_recheck_changes_only_provable_legacy_candidates_once() {
         "SELECT memory_id, title, summary, status, extract(epoch FROM updated_at)::bigint FROM memories ORDER BY memory_id"
     ).fetch_all(store.pool()).await.unwrap();
     assert_eq!(before, after);
+    db.finish().await;
+}
+
+/// Saves `title` as the correction of `older`.
+async fn correct(
+    db: &TestDb,
+    person: &str,
+    work: &WorkContext,
+    title: &str,
+    older: &str,
+) -> String {
+    let mut newer = rule(title);
+    newer.supersedes = Some(older.into());
+    db.store.save(person, newer, work).await.unwrap().id
+}
+
+/// Whether the console offers to bring `id` back.
+async fn can_restore(db: &TestDb, person: &str, id: &str) -> bool {
+    let memory = db.store.get_visible(person, id, true).await.unwrap();
+    db.store.memory_views(person, vec![memory]).await.unwrap()[0].can_restore
+}
+
+/// The ids an agent's search for `query` returns, sorted.
+async fn found(
+    db: &TestDb,
+    person: &str,
+    query: &str,
+    filter: cairn_core::retrieve::filter::Filter,
+) -> Vec<String> {
+    let mut ids: Vec<String> = db
+        .store
+        .search(person, query, None, 10, 4_000, &filter)
+        .await
+        .unwrap()
+        .results
+        .into_iter()
+        .map(|card| card.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The ids a person's list shows, sorted: the console's, or a device's.
+async fn listed(db: &TestDb, person: &str, agent: bool, status: &str) -> Vec<String> {
+    let filter = ListFilter {
+        statuses: if status.is_empty() {
+            Vec::new()
+        } else {
+            vec![status.parse().unwrap()]
+        },
+        agent,
+        see_forgotten: status == "forgotten",
+        ..ListFilter::default()
+    };
+    let mut ids: Vec<String> = db
+        .store
+        .list(person, &filter)
+        .await
+        .unwrap()
+        .memories
+        .into_iter()
+        .map(|memory| memory.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn sorted(ids: &[&String]) -> Vec<String> {
+    let mut ids: Vec<String> = ids.iter().map(|id| (*id).clone()).collect();
+    ids.sort();
+    ids
+}
+
+fn link_ends(memory: &cairn_core::memory::Memory) -> Vec<String> {
+    let mut ends: Vec<String> = memory
+        .links
+        .iter()
+        .map(|link| {
+            if link.source == memory.id {
+                link.target.clone()
+            } else {
+                link.source.clone()
+            }
+        })
+        .collect();
+    ends.sort();
+    ends
+}
+
+#[tokio::test]
+async fn a_replaced_version_of_a_forgotten_memory_is_forgotten_for_every_agent_read() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let a = db
+        .store
+        .save(&me, rule("Deploy window is Friday"), &work)
+        .await
+        .unwrap()
+        .id;
+    let b = correct(&db, &me, &work, "Deploy window is Tuesday", &a).await;
+    let mut third = rule("Deploy window is Monday");
+    third.supersedes = Some(b.clone());
+    let c = db.store.save(&me, third, &work).await.unwrap().id;
+    let mut other = rule("Deploy notes live in the runbook");
+    other.contradicts = Some(a.clone());
+    let d = db.store.save(&me, other, &work).await.unwrap().id;
+    let by_date = cairn_core::retrieve::filter::Filter {
+        recorded_to: Some(cairn_core::id::now_seconds() + 60),
+        ..Default::default()
+    };
+
+    // A forgotten middle version changes nothing while a newer one is current.
+    db.store.forget(&me, &b).await.unwrap();
+    assert!(db.store.get(&me, &a).await.is_ok());
+    assert!(!can_restore(&db, &me, &a).await);
+    assert!(link_ends(&db.store.get(&me, &d).await.unwrap()).contains(&a));
+
+    db.store.forget(&me, &c).await.unwrap();
+    for query in [Default::default(), by_date] {
+        assert_eq!(found(&db, &me, "window", query).await, Vec::<String>::new());
+    }
+    assert!(db.store.get(&me, &a).await.is_err(), "get by id");
+    let ids = [a.clone(), b.clone(), c.clone(), d.clone()];
+    let read: Vec<String> = db
+        .store
+        .memories_by_ids(&me, &ids)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|memory| memory.id)
+        .collect();
+    assert_eq!(
+        read,
+        std::slice::from_ref(&d),
+        "the agent's get and timeline"
+    );
+    assert_eq!(
+        listed(&db, &me, true, "").await,
+        std::slice::from_ref(&d),
+        "a device's list"
+    );
+    assert_eq!(
+        listed(&db, &me, true, "superseded").await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        listed(&db, &me, true, "forgotten").await,
+        sorted(&[&a, &b, &c]),
+        "an admin's device finds it where it finds forgotten ones"
+    );
+    assert_eq!(
+        listed(&db, &me, false, "").await,
+        sorted(&[&a, &d]),
+        "the console keeps it"
+    );
+    let links = link_ends(&db.store.get(&me, &d).await.unwrap());
+    assert!(links.is_empty(), "no link from an agent's read: {links:?}");
+    assert!(
+        link_ends(&db.store.get_visible(&me, &d, true).await.unwrap()).contains(&a),
+        "the console keeps the link"
+    );
+    let graph = db
+        .store
+        .graph(&me, &Default::default(), None, true)
+        .await
+        .unwrap();
+    assert!(!graph.nodes.iter().any(|node| node.memory_id == a));
+
+    // Every write an agent can aim at it answers as for a forgotten memory.
+    assert!(matches!(
+        db.store.save(&me, rule("Deploy window is Friday"), &work).await,
+        Err(StoreError::Conflict(message)) if message == "forgotten"
+    ));
+    let mut onto = rule("Deploy window is Thursday");
+    onto.supersedes = Some(a.clone());
+    assert!(matches!(
+        db.store.save(&me, onto, &work).await,
+        Err(StoreError::NotFound(_))
+    ));
+    let mut against = rule("Deploy window is never");
+    against.contradicts = Some(a.clone());
+    assert!(matches!(
+        db.store.save(&me, against, &work).await,
+        Err(StoreError::NotFound(_))
+    ));
+    assert!(matches!(
+        db.store.feedback(&me, &a, Vote::Helpful).await,
+        Err(StoreError::NotFound(_))
+    ));
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn two_memories_merged_into_one_both_come_back() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let a = db
+        .store
+        .save(&me, rule("Backups run at midnight"), &work)
+        .await
+        .unwrap()
+        .id;
+    let b = db
+        .store
+        .save(&me, rule("Restores are tested monthly"), &work)
+        .await
+        .unwrap()
+        .id;
+    let merged = correct(&db, &me, &work, "Backups run at night and are tested", &a).await;
+    sqlx::query("INSERT INTO links (source_id, target_id, relation, origin) VALUES ($1, $2, 'supersedes', 'auto')")
+        .bind(&merged)
+        .bind(&b)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE memories SET status = 'superseded' WHERE memory_id = $1")
+        .bind(&b)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    db.store.forget(&me, &merged).await.unwrap();
+
+    for id in [&a, &b] {
+        assert!(can_restore(&db, &me, id).await);
+        db.store.restore(&me, id).await.unwrap();
+    }
+    for id in [&a, &b] {
+        assert_eq!(memory_status(&db.store, id).await, "active");
+    }
+    let audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action = 'memory_restored' AND person_id = $1",
+    )
+    .bind(&me)
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(audits, 2);
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_fork_has_one_current_version() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let a = db
+        .store
+        .save(&me, rule("Releases ship on Monday"), &work)
+        .await
+        .unwrap()
+        .id;
+    let b = correct(&db, &me, &work, "Releases ship on Tuesday", &a).await;
+    let c = correct(&db, &me, &work, "Releases ship on Wednesday", &b).await;
+    db.store.forget(&me, &c).await.unwrap();
+    db.store.restore(&me, &a).await.unwrap();
+    // A is older than B, so bringing B back would replace it: allowed.
+    assert!(can_restore(&db, &me, &b).await);
+    // A second correction of A is beside B: both would be current.
+    let d = correct(&db, &me, &work, "Releases ship on Thursday", &a).await;
+    assert!(!can_restore(&db, &me, &b).await);
+    assert!(matches!(
+        db.store.restore(&me, &b).await,
+        Err(StoreError::Conflict(_))
+    ));
+    assert_eq!(memory_status(&db.store, &d).await, "active");
+    assert_eq!(memory_status(&db.store, &b).await, "superseded");
+
+    // With the fork's newer side forgotten too, either may come back.
+    db.store.forget(&me, &d).await.unwrap();
+    assert!(can_restore(&db, &me, &b).await);
+    db.store.restore(&me, &b).await.unwrap();
+    assert_eq!(memory_status(&db.store, &a).await, "superseded");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_restore_touches_only_the_rows_of_the_person() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let alice = db.person("alice").await;
+    let bob = db.person("bob").await;
+    let (project, _) = db
+        .store
+        .init_project(&alice, "github.com/acme/shared", None)
+        .await
+        .unwrap();
+    db.store
+        .join_project(&bob, &project.project_id, None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let shared = |title: &str| {
+        let mut input = rule(title);
+        input.scope = Some(Scope::Project);
+        input
+    };
+    let a = db
+        .store
+        .save(&alice, shared("Staging resets on Sunday"), &work)
+        .await
+        .unwrap()
+        .id;
+    let mut second = shared("Staging resets on Monday");
+    second.supersedes = Some(a.clone());
+    let b = db.store.save(&bob, second, &work).await.unwrap().id;
+    let mut third = rule("Staging resets on Tuesday");
+    third.scope = Some(Scope::Personal);
+    third.supersedes = Some(b.clone());
+    let c = db.store.save(&bob, third, &work).await.unwrap().id;
+
+    // Bob's versions are above Alice's: neither before nor after he forgets one may she act.
+    assert!(!can_restore(&db, &alice, &a).await);
+    db.store.forget(&bob, &c).await.unwrap();
+    assert!(!can_restore(&db, &alice, &a).await);
+    let refused = db.store.restore(&alice, &a).await.unwrap_err().to_string();
+    assert!(!refused.contains("Bob") && !refused.contains(&b) && !refused.contains(&c));
+
+    // An old store can hold Alice's version current under Bob's. Bob may not replace it.
+    assert!(can_restore(&db, &bob, &b).await);
+    sqlx::query("UPDATE memories SET status = 'active' WHERE memory_id = $1")
+        .bind(&a)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    assert!(!can_restore(&db, &bob, &b).await);
+    assert!(matches!(
+        db.store.restore(&bob, &b).await,
+        Err(StoreError::Conflict(_))
+    ));
+    assert_eq!(memory_status(&db.store, &a).await, "active");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_restore_needs_membership_and_an_open_project() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let owner = db.person("owner").await;
+    let member = db.person("member").await;
+    let (project, _) = db
+        .store
+        .init_project(&owner, "github.com/acme/leaving", None)
+        .await
+        .unwrap();
+    db.store
+        .join_project(&member, &project.project_id, None)
+        .await
+        .unwrap();
+    let work = in_project(&project.project_id);
+    let mut first = rule("Cache keys carry the region");
+    first.scope = Some(Scope::Project);
+    let a = db.store.save(&member, first, &work).await.unwrap().id;
+    let mut second = rule("Cache keys carry the tenant");
+    second.scope = Some(Scope::Project);
+    second.supersedes = Some(a.clone());
+    let b = db.store.save(&member, second, &work).await.unwrap().id;
+    db.store.forget(&member, &b).await.unwrap();
+    assert!(can_restore(&db, &member, &a).await);
+
+    sqlx::query("DELETE FROM project_members WHERE project_id = $1 AND person_id = $2")
+        .bind(&project.project_id)
+        .bind(&member)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    assert!(!can_restore(&db, &member, &a).await, "left the project");
+    assert!(db.store.restore(&member, &a).await.is_err());
+    db.store
+        .join_project(&member, &project.project_id, None)
+        .await
+        .unwrap();
+    assert!(can_restore(&db, &member, &a).await);
+
+    sqlx::query("UPDATE projects SET archived_at = now() WHERE project_id = $1")
+        .bind(&project.project_id)
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    assert!(!can_restore(&db, &member, &a).await, "archived");
+    assert!(db.store.restore(&member, &a).await.is_err());
+    assert_eq!(memory_status(&db.store, &a).await, "superseded");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_restored_version_can_be_saved_again() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let work = WorkContext::default();
+    let claim = |reason: &str| {
+        let mut input = rule("Logs are kept for a week");
+        input.reason = reason.into();
+        input
+    };
+    let a = db
+        .store
+        .save(&me, claim("the first reason"), &work)
+        .await
+        .unwrap()
+        .id;
+    // The same claim with another reason takes the identity of the text.
+    let mut again = claim("a better reason");
+    again.supersedes = Some(a.clone());
+    let b = db.store.save(&me, again, &work).await.unwrap().id;
+    assert_ne!(a, b);
+    db.store.forget(&me, &b).await.unwrap();
+    db.store.restore(&me, &a).await.unwrap();
+
+    let saved = db
+        .store
+        .save(&me, claim("the first reason"), &work)
+        .await
+        .unwrap();
+    assert_eq!(saved.id, a);
+    assert!(saved.deduplicated);
+    db.finish().await;
+}
+
+/// Lock the audit table: a restore stops at its audit row, with its memory rows locked.
+async fn audit_gate(store: &Store) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
+    let mut gate = store.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit_events IN SHARE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap();
+    (gate, pid)
+}
+
+const BLOCKED_BY: &str =
+    "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1";
+
+/// A ← B ← C with C forgotten: A and B may each come back, but not both.
+async fn forgotten_chain(db: &TestDb, me: &str) -> (String, String) {
+    let work = WorkContext::default();
+    let a = db
+        .store
+        .save(me, rule("Reports go out at nine"), &work)
+        .await
+        .unwrap()
+        .id;
+    let b = correct(db, me, &work, "Reports go out at ten", &a).await;
+    let c = correct(db, me, &work, "Reports go out at noon", &b).await;
+    db.store.forget(me, &c).await.unwrap();
+    (a, b)
+}
+
+#[tokio::test]
+async fn two_restores_at_once_leave_one_current_version() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("me").await;
+    let (a, b) = forgotten_chain(&db, &me).await;
+    let (gate, gate_pid) = audit_gate(&db.store).await;
+    let restore = |id: String| {
+        let (store, me) = (db.store.clone(), me.clone());
+        tokio::spawn(async move { store.restore(&me, &id).await })
+    };
+    let first = restore(b.clone());
+    let first_pid = observe_blocked(db.store.pool(), gate_pid, BLOCKED_BY, "first").await;
+    let second = restore(a.clone());
+    observe_blocked(
+        db.store.pool(),
+        first_pid,
+        BLOCKED_BY,
+        "second did not wait",
+    )
+    .await;
+    gate.rollback().await.unwrap();
+    first.await.unwrap().unwrap();
+    assert!(matches!(
+        second.await.unwrap(),
+        Err(StoreError::Conflict(_))
+    ));
+    assert_eq!(memory_status(&db.store, &b).await, "active");
+    assert_eq!(memory_status(&db.store, &a).await, "superseded");
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_restore_and_a_replacing_save_at_once_leave_one_current_version() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let work = WorkContext::default();
+    for (name, restore_first) in [("restore-first", true), ("save-first", false)] {
+        // A is current again; a correction of A races bringing B back over it.
+        let me = db.person(name).await;
+        let (a, b) = forgotten_chain(&db, &me).await;
+        db.store.restore(&me, &a).await.unwrap();
+        let restore = || {
+            let (store, me, b) = (db.store.clone(), me.clone(), b.clone());
+            tokio::spawn(async move { store.restore(&me, &b).await })
+        };
+        let save = || {
+            let (store, me, a, work) = (db.store.clone(), me.clone(), a.clone(), work.clone());
+            tokio::spawn(async move {
+                let mut newer = rule("Reports go out at one");
+                newer.supersedes = Some(a);
+                store.save(&me, newer, &work).await
+            })
+        };
+        // The first one stops at its last write, with its memory rows locked.
+        let (restored, saved) = if restore_first {
+            let (gate, gate_pid) = audit_gate(&db.store).await;
+            let first = restore();
+            let pid = observe_blocked(db.store.pool(), gate_pid, BLOCKED_BY, "restore").await;
+            let second = save();
+            observe_blocked(db.store.pool(), pid, BLOCKED_BY, "save did not wait").await;
+            gate.rollback().await.unwrap();
+            (first.await.unwrap(), second.await.unwrap())
+        } else {
+            let (gate, gate_pid) = usage_gate(&db.store).await;
+            let first = save();
+            let pid = observe_blocked(db.store.pool(), gate_pid, BLOCKED_BY, "save").await;
+            let second = restore();
+            observe_blocked(db.store.pool(), pid, BLOCKED_BY, "restore did not wait").await;
+            gate.rollback().await.unwrap();
+            (second.await.unwrap(), first.await.unwrap())
+        };
+        assert_eq!(restored.is_ok(), restore_first, "{restored:?}");
+        assert_eq!(saved.is_ok(), !restore_first, "{saved:?}");
+        let current: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memories WHERE owner_id = $1 AND status = 'active'",
+        )
+        .bind(&me)
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(current, 1, "restore first: {restore_first}");
+    }
     db.finish().await;
 }

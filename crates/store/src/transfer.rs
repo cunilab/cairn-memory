@@ -95,7 +95,7 @@ impl Store {
             .iter()
             .map(crate::memory::memory_from_row)
             .collect::<Result<Vec<_>>>()?;
-        self.attach(person_id, &mut memories, true).await?;
+        self.attach(person_id, &mut memories, true, false).await?;
         Ok(OwnedExport {
             version: 1,
             exported_at: now_seconds(),

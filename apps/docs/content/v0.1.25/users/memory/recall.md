@@ -29,13 +29,13 @@ Cairn adds at most one memory after a message, and only when it fits very well. 
 When automatic context is insufficient, instruct your agent to call `memory_search`:
 
 - **Keyword queries**: Search specific terms, file paths, tool names, or error messages (`cairn search "PostgreSQL schema"`).
-- **Handoff continuity**: Pass `kind: "handoff"` to retrieve recent session continuity summaries. When no handoff matches the words of the query, as with “where did we stop”, search returns one: the newest handoff of this checkout that you may read. Its `why` says it is the newest one and not a match. Date, branch and version filters still apply, and with no handoff the answer is empty.
+- **Handoff continuity**: Pass `kind: "handoff"` to retrieve recent session continuity summaries. When no handoff matches the words of the query, as with “where did we stop”, search returns one: the last useful handoff of this checkout that you may read. That is the newest one, or the newest with content when the newest is empty. Its `why` says it did not match. Date, branch and version filters still apply, and with no handoff the answer is empty.
 - **Fetch full record**: Call `memory_get` with the returned ID. The summary stays short. Pass `detail: true` (`cairn get <id> --detail`) to read extra context in `detail`.
 
 ## When a record does not appear
 
 1. **Verify scope & membership**: Ensure your account belongs to the project where the memory was saved.
-2. **Check project status**: Confirm the project is active (archived projects are excluded from agent retrieval). A name that starts with `E2E ` marks a test project. It shows like any other project until you archive it. Archiving one also forgets its handoffs.
+2. **Check project status**: Confirm the project is active (the project memories of an archived project are excluded from agent retrieval; your own handoffs are personal and can still be found). A name that starts with `E2E ` marks a test project. It shows like any other project until you archive it. Archiving one also forgets its handoffs.
 3. **Test lexical match**: Query with an exact title word to verify whether the semantic relevance gate dropped a paraphrase.
 4. **Look at the votes**: Any `wrong` vote stops the automatic cards of a memory. Search still finds it.
 5. **Check applies_when, wrong votes, and the stale label**: Automatic recall skips them. Search still returns a labelled memory. A forgotten memory stays out of normal retrieval, and so do the older versions it replaced. Its row keeps the title and embedding.

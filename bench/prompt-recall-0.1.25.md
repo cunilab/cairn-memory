@@ -6,7 +6,7 @@ A message now brings at most one memory, and only one that fits very well. Up to
 
 ## Chosen rule
 
-The one card is a memory that shares at least 2 words carrying 0.35 of the prompt's weight, or has a score of words and meaning of at least 0.70, or is named, or is a confirmed paraphrase. A shared file, folder or name alone does not count. Of the two best candidates, scores within 0.95 of each other are equal, and the one used more wins.
+The one card is a memory that shares at least 2 words carrying 0.35 of the prompt's weight, or has a score of words and meaning of at least 0.70, or is named, or is a confirmed paraphrase. A shared file, folder or name alone does not count. Only memories that fit this well are ranked, and of those only the ones the session may still get. Scores within 0.95 of the best are equal, and the one used more wins.
 
 ## Dev set, with the model
 
@@ -37,7 +37,9 @@ Paraphrase at 0.45 was not taken: it loses 2 right memories to remove 1 wrong ca
 | **chosen** | **14** | **4** | **6** | **2** | **6** | **20** |
 | no score path | 14 | 2 | 8 | 2 | 4 | 18 |
 
-## Held-back set, run once
+## Held-back set
+
+Run once after the limits were chosen, and once more on the final build, which ranks only fitting memories (the review fixes). Both runs gave the rows below. The dev and off-topic sets were also run again on the final build, with and without the model: the same rows as above.
 
 | Rule | Right, of 22 | Wrong, of 22 | Silent, of 22 | Spoke on 20 off-topic | Wrong cards | Cards | Bytes per prompt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -61,7 +63,7 @@ The same with 70 and 226 notes.
 
 ## Whole sessions
 
-What a session got by itself, 0.1.24 against this change. 24 invented sessions per data set: a start, then 9 to 31 messages, file reads and edits, commands and errors, with one compaction. Small has few memories and one re-learned note, typical more and 6, large 150 extra and 14. Both builds got the same captures. Bytes, with tokens in brackets as bytes divided by 4 (Cairn's own estimate). "Median" counts the moments that got text.
+What a session got by itself, 0.1.24 against this change. 24 invented sessions per data set: a start, then 9 to 31 messages, file reads and edits, commands and errors, with one compaction. Small has few memories and one re-learned note, typical more and 6, large 150 extra and 14. Both builds got the same captures. Bytes, with tokens in brackets as bytes divided by 4 (Cairn's own estimate). "Median" counts the moments that got text. Replayed again on the final build after the review fixes: the tables came out the same.
 
 **Small**
 
@@ -104,4 +106,4 @@ All 72 sessions together: median 7300 (1825) → 6324 (1581), maximum 10621 (265
 
 **Small stores got more text, not less.** 0.1.24 listed a re-learned gotcha or decision by title at the start, which counted as shown, so its file or command card was held back. It is no longer listed, so the card appears when that file is opened or that command runs. One session: start 844 → 808, a file card 0 → 272, after compaction 1142 → 1106, a command card 0 → 261.
 
-What is proven by test, not only measured: the session start, also after compaction, is never longer than 0.1.24 made it. The caps per card and the 8 card slots are unchanged. Single file, command and message moments can give more than before.
+What is proven by test, not only measured: given the same pins and memories, the brief formatter never gives a longer text than the frozen 0.1.24 one (6000 generated cases). That test does not cover which memories the database selects, the delivery ledger, the MCP framing, the title the hook extracts or the compaction wrapper; the replay above measured those on invented sessions. The caps per card and the 8 card slots are unchanged. Some single moments give more than before: file and command moments on all three data sets, and one message moment on Typical, none on Small or Large.

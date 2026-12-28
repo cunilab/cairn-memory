@@ -64,9 +64,7 @@ pub const PROMPT_CARD_MIN: f32 = 0.70;
 pub const PROMPT_WEIGHT_MIN: f32 = 0.35;
 /// One rare word in common is a coincidence too often.
 const PROMPT_SHARED_MIN: usize = 2;
-/// Only the two best candidates within this share of the best score can become the card.
-pub const PROMPT_NEAR_BEST: f32 = 0.7;
-/// Two cards with scores within this share of each other fit equally well: use decides.
+/// Notes that fit, with a score within this share of the best one, fit equally well: use decides.
 pub const PROMPT_TIE: f32 = 0.95;
 
 /// The words one text of the prompt shares with a note.

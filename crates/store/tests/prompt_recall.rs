@@ -521,3 +521,115 @@ async fn a_middling_match_is_not_shown() {
     assert!(ask("close", 0.97).await.contains(&id));
     db.finish().await;
 }
+
+async fn embed_at(store: &Store, id: &str, cosine: f32) {
+    let ids = [id.to_owned()];
+    let hash = store.embed_items(&ids).await.unwrap()[0]
+        .source_hash
+        .clone();
+    store
+        .upsert_embedding(id, &hash, &tilted(cosine))
+        .await
+        .unwrap();
+}
+
+/// Notes that are only candidates rank above the one that fits very well. They must not push it
+/// out, and alone they must not stand in the way of a confirmed paraphrase.
+#[tokio::test]
+async fn a_looser_note_never_beats_one_that_fits() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "third").await;
+    fill(store, &me, &work).await;
+    let note = async |title: &str, summary: &str, cosine: f32| {
+        let id = save(store, &me, &work, "fact", title, summary).await;
+        embed_at(store, &id, cosine).await;
+        id
+    };
+    // One of the two words and a near vector: relevance 0.65, a candidate only.
+    note(
+        "Lantern schedule",
+        "The night shift winds it every second Monday.",
+        0.85,
+    )
+    .await;
+    note(
+        "Lantern supplier",
+        "Spare glass comes from the shop by the station.",
+        0.85,
+    )
+    .await;
+    // Both words: it fits very well, though its score of 0.60 is the lowest.
+    let fit = note(
+        "Harbor lantern cover",
+        "The harbor lantern is covered in rain.",
+        0.40,
+    )
+    .await;
+    let text = store
+        .prompt_recall(
+            &me,
+            "third",
+            work.clone(),
+            "harbor lantern",
+            Some(&tilted(1.0)),
+        )
+        .await
+        .unwrap()
+        .0;
+    assert!(text.contains(&format!("(id {fit})")), "{text}");
+    db.finish().await;
+
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (store, me) = (&db.store, db.person("me").await);
+    let work = project(store, &me, "paraphrase").await;
+    fill(store, &me, &work).await;
+    let loose = save(
+        store,
+        &me,
+        &work,
+        "fact",
+        "Lantern schedule",
+        "The night shift winds it every second Monday.",
+    )
+    .await;
+    embed_at(store, &loose, 0.85).await;
+    let meant = save(
+        store,
+        &me,
+        &work,
+        "fact",
+        "Quay light upkeep",
+        "Clean the glass before the evening watch.",
+    )
+    .await;
+    embed_at(store, &meant, 0.80).await;
+    let text = store
+        .prompt_recall_with_semantics(
+            &me,
+            "paraphrase",
+            work.clone(),
+            "harbor lantern",
+            Some(&tilted(1.0)),
+            &[],
+            None,
+            PROMPT_MAX_BYTES,
+            async |titles| {
+                Some(
+                    titles
+                        .iter()
+                        .map(|(title, _)| *title == "Quay light upkeep")
+                        .collect(),
+                )
+            },
+        )
+        .await
+        .unwrap()
+        .0;
+    assert!(text.contains(&format!("(id {meant})")), "{text}");
+    db.finish().await;
+}

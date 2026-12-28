@@ -12,7 +12,7 @@ The memory list and detail sheet show the lifecycle badge (such as **Active**, *
 ```mermaid
 stateDiagram-v2
   accTitle: Active, held, stale label, superseded, forgotten
-  accDescr: An automated session's note starts held. An exact save from a normal session or acceptance in the console makes it active. A later distill leaves it held. Forget hides it and keeps the row. Stale is a label on an active memory. Superseding or forgetting clears the label. A replaced memory stays replaced, also after the newer version is forgotten, until its owner brings it back in the console. Forgotten leaves normal retrieval. The row keeps its title and embedding.
+  accDescr: An automated session's note starts held. An exact save from a normal session or acceptance in the console makes it active. A later distill leaves it held. Forget hides it and keeps the row. Stale is a label on an active memory. Superseding or forgetting clears the label. A replaced memory stays replaced, also after the newer version is forgotten, until its owner brings it back in the console. A replaced handoff becomes active again by itself. Forgotten leaves normal retrieval. The row keeps its title and embedding.
   [*] --> Active
   [*] --> Held: automated distill
   Held --> Active: exact normal save or console acceptance
@@ -62,8 +62,8 @@ flowchart TD
   A wrong vote can label the earlier version stale. While it is still active, accepting a held correction can supersede it.
 - **Contradict**: Save a `contradicts: "<id>"` link when disputing a record owned by another person or project.
 - **Similarity hint**. Each distinct save gets its own id. When an active memory of the same kind in the same cohort has a matching claim and a cosine similarity of at least 0.85, the reply adds `Similar to <id> '<title>': if this is the same lesson, save again with supersedes=<id>; otherwise keep both.` The personal cohort has the same owner and chat, and the same project except for rules and preferences. The project cohort has the same project. Handoffs, statuses, global and system saves, exact duplicates, and saves with `supersedes` or `contradicts` get no similarity hint. Only exact duplicates can raise the proof count. Consolidation can add a `relates` link at a cosine similarity of at least 0.75 when it detects no negation or enable/disable flip. The 0.92 threshold applies to cross-project promotion. A change in negation, enable/disable wording, numbers or versions can rule out a duplicate hint or promotion. Detail can vary.
-- **Forget**: Call `memory_forget` or `cairn forget <id>` to hide an owned memory from normal retrieval. The row keeps its title and embedding. Forgetting a memory does not bring its older versions back: briefs, cards and search leave them out. A search by recorded date asks for history and can still show them.
-- **Bring back**: Open an older version in the console and select **Bring this version back**. It becomes the current one. Only its owner can do this, and only after the newer version was forgotten. Age alone never deletes or hides records.
+- **Forget**: Call `memory_forget` or `cairn forget <id>` to hide an owned memory from normal retrieval. The row keeps its title and embedding. Forgetting a memory does not bring its older versions back. For your agents they are forgotten too: search (also by date), browsing, `memory_get` and links leave them out, and only the console still shows them. Handoffs are not versions of each other: forgetting one hides only that one, and the handoff it replaced is active again.
+- **Bring back**: Open an older version in the console and select **Bring this version back**. It becomes the current one. The button shows only to its owner, after the newer version was forgotten, when no other version of it is current and every version it touches is theirs. A project memory also needs you to be a member of a project that is not archived. Age alone never deletes or hides records.
 
 ## Read the counters
 

@@ -4070,3 +4070,92 @@ async fn distill_phrase(
     let report = store.distill_session(person, session).await.unwrap();
     assert!(report.notes >= 1, "{session} wrote no note");
 }
+
+#[tokio::test]
+async fn forgetting_a_handoff_brings_the_one_before_it_back() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let me = db.person("a").await;
+    let (project, _) = store
+        .init_project(&me, "github.com/acme/one", None)
+        .await
+        .unwrap();
+    for (session, file) in [
+        ("first", "src/alpha_parser.rs"),
+        ("second", "src/bravo_queue.rs"),
+        ("third", "src/charlie_index.rs"),
+    ] {
+        let (handoff, _) =
+            distill_checkout(store, &me, session, file, &project.project_id, None).await;
+        assert!(handoff);
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT memory_id, status FROM memories WHERE kind = 'handoff' ORDER BY created_at",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+    let [first, second, third] = ids[..] else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(
+        links(&db)
+            .await
+            .into_iter()
+            .filter(|(source, ..)| source == third)
+            .collect::<Vec<_>>(),
+        [(
+            third.to_owned(),
+            second.to_owned(),
+            "supersedes".to_owned(),
+            "system".to_owned()
+        )]
+    );
+    let statuses = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT status FROM memories WHERE kind = 'handoff' ORDER BY created_at")
+            .fetch_all(store.pool())
+            .await
+            .unwrap()
+    };
+    let search = async |query: &str| -> Vec<String> {
+        let filter = cairn_core::retrieve::filter::Filter {
+            kind: Some(Kind::Handoff),
+            context: Some(WorkContext {
+                project_id: Some(project.project_id.clone()),
+                repository: Some("github.com/acme/one".into()),
+                branch: Some("feat".into()),
+                worktree: Some("wt-1".into()),
+                ..WorkContext::default()
+            }),
+            ..Default::default()
+        };
+        store
+            .search(&me, query, None, 5, 4_000, &filter)
+            .await
+            .unwrap()
+            .results
+            .into_iter()
+            .map(|card| card.id)
+            .collect()
+    };
+
+    store.forget(&me, third).await.unwrap();
+    assert_eq!(statuses().await, ["superseded", "active", "forgotten"]);
+    assert_eq!(search("bravo_queue").await, [second]);
+    assert_eq!(search("where did we stop").await, [second]);
+
+    store.forget(&me, second).await.unwrap();
+    assert_eq!(statuses().await, ["active", "forgotten", "forgotten"]);
+    assert_eq!(search("alpha_parser").await, [first]);
+    assert_eq!(search("where did we stop").await, [first]);
+    let view = store
+        .memory_views(&me, vec![store.get(&me, first).await.unwrap()])
+        .await
+        .unwrap();
+    assert!(!view[0].can_restore);
+    assert!(store.restore(&me, first).await.is_err());
+    db.finish().await;
+}

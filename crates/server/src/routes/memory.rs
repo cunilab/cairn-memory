@@ -398,7 +398,7 @@ pub async fn list(
                 q: query.q,
                 see_forgotten: account.is_admin && status == Some("forgotten"),
                 include_archived: caller.device_id.is_none(),
-                exclude_chat: caller.device_id.is_some(),
+                agent: caller.device_id.is_some(),
             },
         )
         .await?;
@@ -726,16 +726,6 @@ pub async fn restore(
     Path(id): Path<String>,
 ) -> ApiResult<Value> {
     state.store.restore(&account.person_id, &id).await?;
-    state
-        .store
-        .record_audit(
-            &account.person_id,
-            None,
-            "memory_restored",
-            Some(&id),
-            json!({}),
-        )
-        .await?;
     Ok(Json(json!({"id": id, "status": "active"})))
 }
 

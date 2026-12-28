@@ -1106,7 +1106,7 @@ async fn consolidate_supersedes_in_cohort_and_relates_in_band() {
             .any(|l| l.auto && l.source == beta && l.target == alpha)
     );
     for untouched in [&fact, &theirs, &global] {
-        let m = store.visible_memories(&me).await.unwrap();
+        let m = store.visible_memories(&me, false).await.unwrap();
         assert!(
             m.iter()
                 .filter(|m| &m.id == untouched)
@@ -5853,7 +5853,7 @@ async fn command_recall_finds_a_rule_by_a_cue_in_its_summary_or_punctuated_title
 /// `memory_search` with `kind: "handoff"` and words no handoff has still returns the newest one,
 /// within the access, chat, project and filter rules of every search.
 #[tokio::test]
-async fn a_handoff_search_that_matches_nothing_returns_the_newest_handoff() {
+async fn a_handoff_search_that_matches_nothing_returns_the_last_useful_one() {
     let Some(db) = TestDb::new().await else {
         return;
     };
@@ -5921,7 +5921,7 @@ async fn a_handoff_search_that_matches_nothing_returns_the_newest_handoff() {
     assert_eq!(found[0].id, "newest_handoff");
     assert_eq!(
         found[0].why.as_deref(),
-        Some("newest handoff, not a match for the query")
+        Some("no match for the query: the last useful handoff")
     );
 
     // Another person, another branch, and a search for another kind get nothing.
@@ -5965,12 +5965,50 @@ async fn a_handoff_search_that_matches_nothing_returns_the_newest_handoff() {
     };
     assert!(search(&me, version).await.is_empty());
 
-    // Forgetting the newest handoff does not bring the replaced one back.
-    sqlx::query("UPDATE memories SET status = 'superseded' WHERE memory_id = 'older_handoff'")
+    // A newer handoff with nothing in it is passed over for the last one with content.
+    insert("empty_handoff", Some(&one), None, 0).await;
+    sqlx::query("UPDATE memories SET fields = '{}'::jsonb WHERE memory_id = 'empty_handoff'")
         .execute(store.pool())
         .await
         .unwrap();
-    store.forget(&me, "newest_handoff").await.unwrap();
-    assert!(search(&me, handoffs(checkout)).await.is_empty());
+    let found = search(&me, handoffs(checkout.clone())).await;
+    assert_eq!(found[0].id, "newest_handoff", "{found:?}");
+
+    // Newer handoffs of other worktrees do not use up what is read for this one.
+    sqlx::query(
+        "INSERT INTO memories (memory_id, owner_id, project_id, scope, kind, title, summary,
+             evidence_hash, identity_hash, fields, repo, repo_branch, repo_worktree)
+         SELECT 'elsewhere_' || n, $1, $2, 'personal', 'handoff', 'Handoff: main', 'Task: tidy.',
+             'elsewhere_' || n, 'elsewhere_' || n, '{\"files\":[\"a.rs\"]}'::jsonb,
+             'github.com/acme/one', 'main', 'wt-2'
+           FROM generate_series(1, 55) n",
+    )
+    .bind(&me)
+    .bind(&one)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let found = search(&me, handoffs(checkout.clone())).await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].id, "newest_handoff");
+
+    // A missing branch or worktree is not a wildcard, as at a 0.1.24 session start.
+    for context in [
+        WorkContext {
+            branch: None,
+            ..checkout.clone()
+        },
+        WorkContext {
+            worktree: None,
+            ..checkout.clone()
+        },
+        WorkContext {
+            repository: None,
+            ..checkout.clone()
+        },
+    ] {
+        let found = search(&me, handoffs(context)).await;
+        assert!(found.is_empty(), "{found:?}");
+    }
     db.finish().await;
 }
