@@ -75,6 +75,8 @@ export function Fixes() {
   const [historyTotal, setHistoryTotal] = useState(0);
   const [searches, setSearches] = useState<Search[] | null>(null);
   const [selected, setSelected] = useState<Fix | null>(null);
+  /** Whether the open F14 fix has a suggestion that can be accepted; `undefined` until read. */
+  const [suggestion, setSuggestion] = useState<boolean>();
   const [detector, setDetector] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
@@ -145,13 +147,18 @@ export function Fixes() {
       setBusy(false);
     }
   }
+  const openFix = (fix: Fix) => {
+    setSuggestion(undefined);
+    setSelected(fix);
+  };
+  const reviewed = selected?.detector === "F14" && selected.subject_id !== null;
   const columns: DataColumn<Fix>[] = [
     {
       id: "issue",
       header: "Issue",
       accessorFn: (fix) => issueTitle(fix.detector),
       cell: ({ row }) => (
-        <RowLink onClick={() => setSelected(row.original)}>{issueTitle(row.original.detector)}</RowLink>
+        <RowLink onClick={() => openFix(row.original)}>{issueTitle(row.original.detector)}</RowLink>
       ),
     },
     {
@@ -250,6 +257,9 @@ export function Fixes() {
           </SheetHeader>
           {selected ? (
             <div className="space-y-4 px-4 pb-6 text-sm">
+              {reviewed && suggestion ? (
+                <p role="status" className="font-medium">A suggestion is waiting. Accept or refuse it below before you ask for another.</p>
+              ) : null}
               <p>
                 {selected.owner_email
                   ? `Personal memory of ${selected.owner_email}`
@@ -260,6 +270,7 @@ export function Fixes() {
               {selected.action.memory_id || selected.action.source_id ? (
                 <Button
                   variant="outline"
+                  className="max-sm:min-h-11"
                   onClick={() => {
                     const memory = selected.action.memory_id ?? selected.action.source_id;
                     setSelected(null);
@@ -275,6 +286,8 @@ export function Fixes() {
                   name={selected.subject_id}
                   projectId={selected.project_id}
                   onDecided={() => { setSelected(null); void refresh(); }}
+                  onStale={() => void refresh()}
+                  onWaiting={setSuggestion}
                 />
               ) : null}
               {selected.owner_email && selected.prompt ? <p>Only {selected.owner_email} can run this prompt.</p> : null}
@@ -288,19 +301,20 @@ export function Fixes() {
                   It can remain in evidence or an older version. Rotate the secret now.
                 </p>
               ) : null}
-              <p>Next: {selected.action.type?.replaceAll("_", " ") ?? "Report"}</p>
+              <p>Next: {reviewed && suggestion ? "decide on the suggestion" : (selected.action.type?.replaceAll("_", " ") ?? "Report")}</p>
               <details>
-                <summary className="cursor-pointer font-medium">Diagnostics</summary>
+                <summary className="cursor-pointer font-medium max-sm:py-3">Diagnostics</summary>
                 <p className="mt-2 font-mono text-xs">{selected.detector}</p>
                 <pre className="whitespace-pre-wrap break-words">{JSON.stringify(selected.action, null, 2)}</pre>
                 <pre className="whitespace-pre-wrap break-words">{JSON.stringify(selected.evidence, null, 2)}</pre>
               </details>
-              {selected.prompt ? <p className="whitespace-pre-wrap">{selected.prompt}</p> : null}
+              {selected.prompt && !(reviewed && suggestion) ? <p className="whitespace-pre-wrap">{selected.prompt}</p> : null}
               {selected.error ? <ErrorAlert message={selected.error} /> : null}
               <div className="flex flex-wrap gap-2">
-                {buttonsFor(selected).map((button) => (
+                {buttonsFor(selected, reviewed && suggestion !== false).map((button) => (
                   <Button
                     key={button}
+                    className="max-sm:min-h-11"
                     disabled={busy}
                     onClick={() =>
                       button === "Apply" && selected.detector === "F9" ? setConfirming(true) : void action(button)

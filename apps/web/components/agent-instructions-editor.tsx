@@ -9,21 +9,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
-import { SOURCE_LABEL, byteCounter, changedFields, overLimit, sampleStart, sampleStop } from "@/lib/agent-instructions";
-import { cairn } from "@/lib/cairn";
+import {
+  SHORT_NAME, SOURCE_LABEL, adoptInstructions, byteCounter, changedFields, overLimit, sampleStart, sampleStop,
+  shownVersions, type FieldKey, type InstructionForm,
+} from "@/lib/agent-instructions";
+import { ApiError, cairn } from "@/lib/cairn";
 import type { AgentInstructions } from "@/lib/generated/AgentInstructions";
 import { loginHref, SessionRequiredError } from "@/lib/session";
 
-type Key = keyof Omit<AgentInstructions, "max_bytes">;
-
-/** The name agents use for each text. */
-const NAMES: Record<Key, string> = {
-  session_instruction: "instruction:session",
-  stop_nudge: "instruction:stop",
-  chat_instruction: "instruction:chat",
-};
-
-const COPY: Record<Key, { title: string; help: string; preview: (text: string) => string; where: string }> = {
+const COPY: Record<FieldKey, { title: string; help: string; preview: (text: string) => string; where: string }> = {
   session_instruction: {
     title: "Session instruction",
     help: "The Cairn hook supplies the full instruction with the session brief. Grok receives it with its first tool result.",
@@ -62,22 +56,26 @@ export function AgentInstructionsEditor({
   projectId?: string;
 }) {
   const router = useRouter();
-  const [data, setData] = useState<AgentInstructions | null>(null);
-  const [draft, setDraft] = useState<Record<Key, string>>({
-    session_instruction: "", stop_nudge: "", chat_instruction: "",
-  });
-  const [error, setError] = useState<string | null>(null);
+  const [form, setForm] = useState<InstructionForm | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
-  const adopt = useCallback((next: AgentInstructions) => {
-    setData(next);
-    setDraft({
-      session_instruction: next.session_instruction.own ?? "",
-      stop_nudge: next.stop_nudge.own ?? "",
-      chat_instruction: next.chat_instruction?.own ?? "",
-    });
+  const adopt = useCallback((next: AgentInstructions, saved?: FieldKey[]) => {
+    setForm((current) => adoptInstructions(current, next, saved));
+    setLoadError(null);
   }, []);
+  const reload = () => setAttempt((n) => n + 1);
+  const edit = (key: FieldKey, text: string) =>
+    setForm((current) => current && { ...current, draft: { ...current.draft, [key]: text } });
+  /** Drops the typed text of one box for the saved one. */
+  const takeSaved = (key: FieldKey) =>
+    setForm((current) => current && {
+      ...current,
+      draft: { ...current.draft, [key]: current.data[key]?.own ?? "" },
+      moved: { ...current.moved, [key]: false },
+    });
 
   useEffect(() => {
     let cancelled = false;
@@ -88,39 +86,53 @@ export function AgentInstructionsEditor({
       .catch((cause: unknown) => {
         if (cancelled) return;
         if (cause instanceof SessionRequiredError) router.replace(loginHref());
-        else setError(cause instanceof Error ? cause.message : "Could not load the agent instructions.");
+        else setLoadError(cause instanceof Error ? cause.message : "Could not load the agent instructions.");
       });
     return () => {
       cancelled = true;
     };
   }, [path, attempt, adopt, router]);
 
-  async function save(body: Partial<Record<Key, string>>, done: string) {
+  /** `fromForm` saves what is typed; a reset or bring-back leaves the boxes as they are. */
+  async function save(body: Partial<Record<FieldKey, string>>, done: string, fromForm = false) {
+    if (!form) return;
+    const keys = Object.keys(body) as FieldKey[];
     setBusy(true);
-    setError(null);
+    setSaveError(null);
     try {
-      adopt(await cairn<AgentInstructions>(path, { method: "POST", body: JSON.stringify(body) }));
+      adopt(
+        await cairn<AgentInstructions>(path, {
+          method: "POST",
+          body: JSON.stringify({ ...body, versions: shownVersions(form.data, keys) }),
+        }),
+        fromForm ? keys : [],
+      );
       toast.success(done);
     } catch (cause) {
       if (cause instanceof SessionRequiredError) router.replace(loginHref());
-      else setError(cause instanceof Error ? cause.message : "Could not save.");
+      else if (cause instanceof ApiError && cause.code === "text_changed") {
+        setSaveError("Nothing was saved: a text changed while you were editing. Your text is still here.");
+        reload();
+      } else setSaveError(cause instanceof Error ? cause.message : "Could not save.");
     } finally {
       setBusy(false);
     }
   }
 
-  if (error && !data) return <ErrorAlert message={error} onRetry={() => {
-          setError(null);
-          setAttempt((n) => n + 1);
-        }} />;
-  if (!data) return <LoadingBlock label="Loading agent instructions" rows={3} />;
+  const retry = () => { setLoadError(null); reload(); };
+  if (!form) {
+    return loadError
+      ? <ErrorAlert message={loadError} onRetry={retry} />
+      : <LoadingBlock label="Loading agent instructions" rows={3} />;
+  }
+  const { data, draft, moved } = form;
 
   const changes = changedFields(draft, {
     session_instruction: data.session_instruction.own,
     stop_nudge: data.stop_nudge.own,
     chat_instruction: data.chat_instruction?.own ?? null,
   });
-  const invalid = (Object.keys(draft) as Key[]).some((key) => overLimit(draft[key], data.max_bytes));
+  const invalid = (Object.keys(draft) as FieldKey[]).some((key) => overLimit(draft[key], data.max_bytes));
   const clearLabel = scope === "project" ? "Clear override" : "Reset to default";
 
   return (
@@ -135,7 +147,7 @@ export function AgentInstructionsEditor({
             ? "Only the project's owner or a server admin can change them."
             : "Only a server admin can change them."}
       </p>
-      {(Object.keys(COPY) as Key[]).map((key) => {
+      {(Object.keys(COPY) as FieldKey[]).map((key) => {
         const field = data[key];
         if (!field) return null;
         const copy = COPY[key];
@@ -158,7 +170,7 @@ export function AgentInstructionsEditor({
                 aria-invalid={overLimit(draft[key], data.max_bytes)}
                 aria-describedby={`${id}-count`}
                 rows={4}
-                onChange={(event) => setDraft((current) => ({ ...current, [key]: event.target.value }))}
+                onChange={(event) => edit(key, event.target.value)}
               />
               <p
                 id={`${id}-count`}
@@ -167,6 +179,19 @@ export function AgentInstructionsEditor({
                 {byteCounter(draft[key], data.max_bytes)}
               </p>
             </Field>
+            {moved[key] ? (
+              <div role="note" className="flex flex-col gap-2 rounded-lg border border-destructive/50 p-3 text-sm">
+                <p>Changed while you were editing. Your text is still in the box, and Save replaces the newer one:</p>
+                <pre className="whitespace-pre-wrap rounded-lg bg-muted/40 p-3 [overflow-wrap:anywhere]">
+                  {field.own ?? `No own text. In use now: ${field.inherited}`}
+                </pre>
+                <div>
+                  <Button type="button" variant="outline" size="sm" className="max-sm:min-h-11" disabled={busy} onClick={() => takeSaved(key)}>
+                    Use the newer text
+                  </Button>
+                </div>
+              </div>
+            ) : null}
             <div className="flex flex-col gap-1">
               <p className="text-xs font-medium text-muted-foreground">Preview: {copy.where}</p>
               <pre className="whitespace-pre-wrap rounded-lg border bg-muted/40 p-3 text-sm [overflow-wrap:anywhere]">
@@ -175,28 +200,31 @@ export function AgentInstructionsEditor({
             </div>
             {canEdit && field.own ? (
               <div>
-                <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void save({ [key]: "" }, `${copy.title} reset`)}>
+                <Button type="button" variant="outline" size="sm" className="max-sm:min-h-11" disabled={busy} onClick={() => void save({ [key]: "" }, `${copy.title} reset`)}>
                   {clearLabel}
                 </Button>
               </div>
             ) : null}
             <TextReview
-              name={NAMES[key]}
+              name={`instruction:${SHORT_NAME[key]}`}
               projectId={projectId}
-              revision={field.text}
-              onDecided={() => setAttempt((n) => n + 1)}
+              revision={`${field.version}:${field.text}`}
+              onDecided={reload}
+              onStale={reload}
               onRestore={canEdit ? (text) => void save({ [key]: text }, `${copy.title} brought back`) : undefined}
             />
           </section>
         );
       })}
-      {error ? <ErrorAlert message={error} /> : null}
+      {loadError ? <ErrorAlert message={loadError} onRetry={retry} /> : null}
+      {saveError ? <ErrorAlert message={saveError} /> : null}
       {canEdit ? (
         <div>
           <Button
             type="button"
+            className="max-sm:min-h-11"
             disabled={busy || invalid || Object.keys(changes).length === 0}
-            onClick={() => void save(changes, "Agent instructions saved")}
+            onClick={() => void save(changes, "Agent instructions saved", true)}
           >
             Save
           </Button>

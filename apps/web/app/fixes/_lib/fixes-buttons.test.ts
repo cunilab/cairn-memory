@@ -18,6 +18,15 @@ test("buttons follow fix type and status; Undo is never offered", () => {
   }
 });
 
+test("a waiting suggestion comes before another Copy prompt", () => {
+  assert.deepEqual(buttonsFor({ fix_type: "agent", status: "pending" }, true), ["Mark done", "Ignore"]);
+  assert.deepEqual(buttonsFor({ fix_type: "agent", status: "waiting" }, true), ["Mark done", "Ignore"]);
+  const sheet = readFileSync(new URL("../_components/fixes.tsx", import.meta.url), "utf8");
+  assert.match(sheet, /A suggestion is waiting\./);
+  assert.match(sheet, /buttonsFor\(selected, reviewed && suggestion !== false\)/);
+  assert.match(sheet, /onWaiting=\{setSuggestion\}/);
+});
+
 test("computer guidance names the device and commands", () => {
   const sheet = readFileSync(new URL("../_components/fixes.tsx", import.meta.url), "utf8");
   assert.match(sheet, /Runs on .* the next time someone there runs cairn doctor, cairn init or cairn fixes apply\./);
