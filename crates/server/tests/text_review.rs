@@ -1387,6 +1387,96 @@ async fn a_replacement_and_an_accept_that_meet_leave_one_outcome_each_way() {
 }
 
 #[tokio::test]
+async fn an_accept_and_a_direct_edit_or_rollback_that_meet_let_only_the_first_through() {
+    let Some(w) = world().await else { return };
+    let name = "e2e-release-drill";
+    let created = w
+        .app
+        .post("skills/save", skill(name, "Step one."), &w.alice_device)
+        .await;
+    let id = created["id"].as_str().unwrap().to_owned();
+    for (accept_first, version) in [(true, 1), (false, 2)] {
+        // The open suggestion and the console page are both about this version.
+        let body = format!("Suggested at version {version}.");
+        w.app
+            .post(
+                "skills/save",
+                suggestion(name, &body, "s1", None),
+                &w.bob_device,
+            )
+            .await;
+        let open = w.open_suggestion(name, None, &w.alice).await;
+        let mut hold = w.app.db.store.pool().begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM skills WHERE name = $1 FOR UPDATE")
+            .bind(name)
+            .execute(&mut *hold)
+            .await
+            .unwrap();
+        let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *hold)
+            .await
+            .unwrap();
+        let accept = async {
+            if !accept_first {
+                w.blocked(holder, 1).await;
+            }
+            w.decide(&open, "accept", &w.alice).await
+        };
+        let rollback = async {
+            if accept_first {
+                w.blocked(holder, 1).await;
+            }
+            let body = json!({"version": 1, "change_note": "e2e back", "current_version": version});
+            w.send("POST", &format!("skills/{id}/rollback"), body, &w.alice)
+                .await
+        };
+        let release = async {
+            w.blocked(holder, 2).await;
+            hold.commit().await.unwrap();
+        };
+        let (accepted, rolled, ()) = tokio::join!(accept, rollback, release);
+        let expected = if accept_first { (204, 409) } else { (409, 200) };
+        assert_eq!((accepted.0, rolled.0), expected, "{accepted:?} {rolled:?}");
+        let history = w.app.get(&format!("skills/{name}/history"), &w.alice).await;
+        assert_eq!(
+            history.as_array().unwrap().len() as i64,
+            version + 1,
+            "{history}"
+        );
+    }
+
+    let stop = "instruction:stop@global";
+    for accept_first in [true, false] {
+        let body = format!("Suggested {accept_first}.");
+        w.suggest(stop, &body, None, &w.alice_device).await;
+        let open = w.open_suggestion("instruction:stop", None, &w.admin).await;
+        let shown = w.review("instruction:stop", None, &w.admin).await["version"].clone();
+        let (hold, holder) = w.hold_instructions().await;
+        let accept = async {
+            if !accept_first {
+                w.blocked(holder, 1).await;
+            }
+            w.decide(&open, "accept", &w.admin).await
+        };
+        let edit = async {
+            if accept_first {
+                w.blocked(holder, 1).await;
+            }
+            let body = json!({"stop_nudge": "Typed by hand.", "versions": {"stop": shown}});
+            w.send("POST", "agent-instructions", body, &w.admin).await
+        };
+        let release = async {
+            w.blocked(holder, 2).await;
+            hold.commit().await.unwrap();
+        };
+        let (accepted, edited, ()) = tokio::join!(accept, edit, release);
+        let expected = if accept_first { (204, 409) } else { (409, 200) };
+        assert_eq!((accepted.0, edited.0), expected, "{accepted:?} {edited:?}");
+    }
+    w.app.finish().await;
+}
+
+#[tokio::test]
 async fn instruction_history_is_in_the_order_of_writing() {
     let Some(w) = world().await else { return };
     let (hold, holder) = w.hold_instructions().await;
