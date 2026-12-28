@@ -4293,26 +4293,8 @@ async fn a_note_that_cannot_be_saved_is_skipped_and_counted() {
     };
     let store = &db.store;
     let person = db.person("p").await;
-    // An event id is the note's evidence, and this one is longer than evidence may be.
-    let long_id = "e".repeat(301);
-    let other_id = "f".repeat(301);
-    for (event, session, content) in [
-        (
-            long_id.as_str(),
-            "mixed",
-            "Decision: keep the queue in Postgres\nReason: one database is enough here",
-        ),
-        (
-            "good",
-            "mixed",
-            "Decision: money is stored as integer cents\nReason: totals never drift that way",
-        ),
-        (
-            other_id.as_str(),
-            "only",
-            "Decision: ship the worker behind a flag\nReason: it can be turned off at once",
-        ),
-    ] {
+    let twin = "Decision: keep the queue in Postgres\nReason: one database is enough here";
+    let say = async |event: &str, session: &str, content: &str| {
         store
             .capture(
                 &person,
@@ -4320,7 +4302,29 @@ async fn a_note_that_cannot_be_saved_is_skipped_and_counted() {
             )
             .await
             .unwrap();
+    };
+    say("a", "first", twin).await;
+    store.end_session(&person, "first").await.unwrap();
+    assert_eq!(
+        store.distill_session(&person, "first").await.unwrap().notes,
+        1
+    );
+    // No size limit refuses what distill makes. A stored twin that cannot be read still does.
+    for statement in [
+        "ALTER TABLE memories DROP CONSTRAINT memories_origin_check",
+        "UPDATE memories SET origin = 'unreadable' WHERE kind = 'decision'",
+    ] {
+        sqlx::query(statement).execute(store.pool()).await.unwrap();
     }
+
+    say("b", "mixed", twin).await;
+    say(
+        "c",
+        "mixed",
+        "Decision: money is stored as integer cents\nReason: totals never drift that way",
+    )
+    .await;
+    say("d", "only", twin).await;
     store
         .capture(
             &person,
@@ -4344,11 +4348,12 @@ async fn a_note_that_cannot_be_saved_is_skipped_and_counted() {
         .list_audit(&person, &Default::default())
         .await
         .unwrap();
-    let distilled = events
-        .iter()
-        .find(|event| event.action == "session_distilled")
-        .expect("audit");
-    assert_eq!(distilled.metadata["skipped"], 1);
+    assert!(
+        events
+            .iter()
+            .any(|event| event.action == "session_distilled" && event.metadata["skipped"] == 1),
+        "{events:?}"
+    );
 
     store.end_session(&person, "only").await.unwrap();
     let report = store.distill_session(&person, "only").await.unwrap();
@@ -4366,5 +4371,53 @@ async fn a_note_that_cannot_be_saved_is_skipped_and_counted() {
             .is_some_and(|reasons| reasons.contains(&"all_skipped".to_owned())),
         "{reasons:?}"
     );
+    db.finish().await;
+}
+
+/// The review case: the store accepts the id of a capture, and redaction makes it longer than
+/// evidence may be.
+#[tokio::test]
+async fn an_event_id_too_long_to_store_costs_neither_the_handoff_nor_a_note() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("p").await;
+    let grows = format!("{} token=x", "x".repeat(292));
+    let long = "y".repeat(301);
+    for (event, kind, content) in [
+        (grows.as_str(), "prompt", "todo: verify the queue retry"),
+        (
+            long.as_str(),
+            "assistant",
+            "Decision: keep the queue in Postgres\nReason: one database is enough here",
+        ),
+        (
+            "good",
+            "assistant",
+            "Decision: money is stored as integer cents\nReason: totals never drift that way",
+        ),
+    ] {
+        store
+            .capture(
+                &person,
+                capture(event, "s1", kind, content, None, None, None),
+            )
+            .await
+            .unwrap();
+    }
+    store.end_session(&person, "s1").await.unwrap();
+    let report = store.distill_session(&person, "s1").await.unwrap();
+    assert!(report.handoff, "{report:?}");
+    assert_eq!((report.notes, report.skipped), (2, 0), "{report:?}");
+    // No stored id is a cut one.
+    let evidence: Vec<String> = sqlx::query_scalar(
+        "SELECT item FROM memories, unnest(evidence) AS item WHERE owner_id = $1 ORDER BY item",
+    )
+    .bind(&person)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(evidence, ["good"]);
     db.finish().await;
 }

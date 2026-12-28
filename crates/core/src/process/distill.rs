@@ -3,7 +3,7 @@ mod fit;
 pub use fit::fit_fields;
 
 use super::entities::normalize_command;
-use crate::capture::{CaptureKind, Observation, WorkContext};
+use crate::capture::{CaptureKind, Observation, WorkContext, redact_sensitive_content};
 use crate::id::sha256_hex;
 use crate::memory::validate::validate_quality;
 use crate::memory::validate::{
@@ -132,7 +132,8 @@ pub fn legacy_handoff(observations: &[Observation]) -> Option<SaveInput> {
 }
 
 /// The handoff as it is saved: cut to the size of a save when a long session made it too big.
-/// The summary keeps the real counts, and the compaction card keeps every file.
+/// `handoff` considers the first 20 entries of each list, so only those are reordered and cut here.
+/// The summary counts the files and open items listed before this cut, at most 20 of each.
 fn stored_handoff(
     observations: &[Observation],
     failures: &[Failure<'_>],
@@ -290,14 +291,14 @@ fn gotchas(observations: &[Observation], failures: &[Failure<'_>]) -> Vec<Note> 
         }
         seen.push(&failure.key);
         let mut files = Vec::new();
-        let mut evidence = vec![failure.observation.event_id.clone()];
+        let mut evidence = evidence_of(&failure.observation.event_id);
         for edit in &edits {
             for file in &edit.context.files {
                 push_unique(&mut files, file);
             }
-            push_unique(&mut evidence, &edit.event_id);
+            push_evidence(&mut evidence, &edit.event_id);
         }
-        push_unique(&mut evidence, &observations[pass].event_id);
+        push_evidence(&mut evidence, &observations[pass].event_id);
         let key = &failure.key;
         let names: Vec<&str> = files.iter().take(2).map(|f| basename(f)).collect();
         let error = error_line(failure.observation).filter(|e| e.chars().count() >= 20);
@@ -593,7 +594,7 @@ fn test_fact(observations: &[Observation]) -> Option<Note> {
             reason: "Observed a passing run in a session.".to_owned(),
             detail,
             fields: Some(json!({ "source": "session capture" })),
-            evidence: vec![passed.event_id.clone()],
+            evidence: evidence_of(&passed.event_id),
             supersedes: None,
             contradicts: None,
             scope: None,
@@ -707,7 +708,7 @@ fn handoff(
                 used |= push_unique(&mut open, &line);
             }
             if used {
-                push_unique(&mut evidence, &observation.event_id);
+                push_evidence(&mut evidence, &observation.event_id);
             }
         }
         if let Some(request) = request {
@@ -720,7 +721,7 @@ fn handoff(
         open = agent_open;
     }
     for (line, event) in still_failing(observations, failures) {
-        push_unique(&mut evidence, event);
+        push_evidence(&mut evidence, event);
         push_unique(&mut open, &line);
     }
     let last = observations.last()?;
@@ -732,7 +733,7 @@ fn handoff(
         return None;
     }
     if let Some(event) = agent_event {
-        push_unique(&mut evidence, &event);
+        push_evidence(&mut evidence, &event);
     }
     if next_steps.is_empty()
         && let Some(request) = last_request.filter(|request| Some(request) != task.as_ref())
@@ -1015,7 +1016,7 @@ impl Draft {
             },
             detail,
             fields: Some(Value::Object(self.fields)),
-            evidence: vec![self.event_id],
+            evidence: evidence_of(&self.event_id),
             supersedes: None,
             contradicts: None,
             scope: None,
@@ -1278,6 +1279,24 @@ fn push_unique(list: &mut Vec<String>, value: &str) -> bool {
     }
     list.push(value);
     true
+}
+
+/// Adds an event to a note's evidence. An id that a save cannot hold whole, measured after its
+/// redaction, is left out: a cut id names no event, and a longer one gets the save refused.
+fn push_evidence(evidence: &mut Vec<String>, event_id: &str) {
+    if redact_sensitive_content(event_id.trim()).chars().count() <= LIST_ITEM_MAX
+        && evidence.len() < LIST_MAX_ITEMS
+        && !event_id.is_empty()
+        && !evidence.iter().any(|seen| seen == event_id)
+    {
+        evidence.push(event_id.to_owned());
+    }
+}
+
+fn evidence_of(event_id: &str) -> Vec<String> {
+    let mut evidence = Vec::new();
+    push_evidence(&mut evidence, event_id);
+    evidence
 }
 
 #[cfg(test)]

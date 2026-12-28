@@ -3581,8 +3581,8 @@ fn one_corrupt_journal_holds_only_its_session_until_it_can_be_read() {
         }),
         "the capture is on disk"
     );
-    // The checkpoint is not part of that: a hook writes it only while it has 50 ms to spare for
-    // it, and otherwise leaves it to the session's next hook. So give it next hooks.
+    // The checkpoint is not part of that: a hook has up to 50 ms to write it, less when its own
+    // time is nearly spent, and otherwise leaves it to the session's next hook. So give it more.
     wait_until(|| {
         let published = bad.join("checkpoint").exists();
         if !published {

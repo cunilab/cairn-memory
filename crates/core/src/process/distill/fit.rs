@@ -151,7 +151,8 @@ fn fit_text(text: &str, chars: usize, bytes: usize) -> String {
     loop {
         let cut: String = text.chars().take(keep).collect();
         let out = redact_sensitive_content(&cut);
-        // A character is at most six bytes of JSON, so this never cuts more than needed.
+        // A character is at most six bytes of JSON, so a sixth of the extra bytes is a safe step.
+        // Where redaction rewrites the end of the cut, the result can be shorter than it had to be.
         let over = out
             .chars()
             .count()

@@ -6020,3 +6020,101 @@ async fn a_handoff_search_that_matches_nothing_returns_the_last_useful_one() {
     assert_eq!(found[0].id, "older_handoff", "{found:?}");
     db.finish().await;
 }
+
+/// A stopped job can write the handoff of an old session after a newer one, so the insertion time
+/// no longer says which session was last.
+#[tokio::test]
+async fn a_handoff_written_late_does_not_pass_for_the_last_one() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = &db.store;
+    let person = db.person("p").await;
+    let capture = async |session: &str, event: &str, content: &str, file: Option<&str>| {
+        let kind = if file.is_some() { "edit" } else { "assistant" };
+        let mut context = serde_json::json!({
+            "repository": "local:scratch", "branch": "feat", "worktree": "wt-1",
+        });
+        if let Some(file) = file {
+            context["files"] = serde_json::json!([file]);
+        }
+        let input = serde_json::from_value(serde_json::json!({
+            "event_id": format!("{session}-{event}"), "session_id": session, "kind": kind,
+            "content": content, "context": context,
+        }))
+        .unwrap();
+        store.capture(&person, input).await.unwrap();
+    };
+    let distill = async |session: &str| {
+        let report = store.distill_session(&person, session).await.unwrap();
+        assert!(report.handoff, "{session}: {report:?}");
+    };
+    let handoff_of = async |session: &str| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT memory_id FROM memory_sessions WHERE session_id = $1",
+        )
+        .bind(session)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+    };
+    let filter = Filter {
+        kind: Some(cairn_core::memory::Kind::Handoff),
+        context: Some(WorkContext {
+            repository: Some("local:scratch".into()),
+            branch: Some("feat".into()),
+            worktree: Some("wt-1".into()),
+            ..WorkContext::default()
+        }),
+        ..Filter::default()
+    };
+    let last = async || {
+        let found = store
+            .search(&person, "where did we stop", None, 5, 4_000, &filter)
+            .await
+            .unwrap()
+            .results;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].why.as_deref(),
+            Some("no match for the query: the last useful handoff")
+        );
+        found[0].id.clone()
+    };
+
+    // More old sessions than the search reads, all ended before the newer one.
+    let old: Vec<String> = (0..55).map(|index| format!("old-{index:02}")).collect();
+    for session in &old {
+        let file = format!("src/{session}.rs");
+        capture(session, "edit", "Edit", Some(&file)).await;
+        store.end_session(&person, session).await.unwrap();
+    }
+    capture("newer", "edit", "Edit", Some("src/newer.rs")).await;
+    store.end_session(&person, "newer").await.unwrap();
+    distill("newer").await;
+    for session in &old {
+        distill(session).await;
+    }
+    let newer = handoff_of("newer").await;
+    assert_eq!(last().await, newer);
+
+    // A still newer session with nothing but a next step is passed over.
+    capture("thin", "next", "Next: write the release note", None).await;
+    store.end_session(&person, "thin").await.unwrap();
+    distill("thin").await;
+    assert_eq!(last().await, newer);
+
+    // Without a known session a row counts by when it was written.
+    let unknown = handoff_of("old-54").await;
+    sqlx::query("DELETE FROM memory_sessions WHERE memory_id = $1")
+        .bind(&unknown)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(last().await, unknown);
+
+    // An open session counts by its last capture.
+    capture("old-00", "again", "Edit src/again.rs", Some("src/again.rs")).await;
+    assert_eq!(last().await, handoff_of("old-00").await);
+    db.finish().await;
+}

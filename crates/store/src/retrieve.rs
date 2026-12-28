@@ -870,9 +870,13 @@ impl Store {
     }
 
     /// The card of a handoff search that matched nothing: the last useful handoff of this
-    /// checkout or chat, as 0.1.24 chose the one for a session start. A session start no longer
-    /// lists it, and "where did we stop" shares no word with it. A handoff voted wrong is skipped.
-    /// The checkout and every filter of the search narrow before the newest are read.
+    /// checkout or chat. A session start no longer lists it, and "where did we stop" shares no
+    /// word with it. A handoff voted wrong is skipped. The checkout and every filter of the
+    /// search narrow before the newest are read.
+    ///
+    /// The newest is the one of the latest session, not the latest row: a stopped distill job can
+    /// write an old session's handoff late. A session counts by its end, or by its last capture
+    /// while it is open, and a row without a known session by when it was written.
     async fn newest_handoff(&self, person_id: &str, filter: &Filter) -> Result<Option<Hit>> {
         let Some(context) = filter
             .context
@@ -891,7 +895,14 @@ impl Store {
                      AND m.repo_worktree IS NOT DISTINCT FROM $5
                      AND m.project_id IS NOT DISTINCT FROM $6))
                 AND NOT EXISTS (SELECT 1 FROM usage w WHERE w.memory_id = m.memory_id AND w.wrong > 0){}
-              ORDER BY m.created_at DESC, m.memory_id LIMIT 50",
+              ORDER BY COALESCE((
+                  SELECT COALESCE(s.ended_at, (SELECT max(o.captured_at) FROM observations o
+                             WHERE o.person_id = s.person_id AND o.session_id = s.session_id))
+                    FROM memory_sessions ms
+                    JOIN sessions s ON s.person_id = ms.person_id AND s.session_id = ms.session_id
+                   WHERE ms.memory_id = m.memory_id AND ms.person_id = m.owner_id
+              ), m.created_at) DESC, m.created_at DESC, m.memory_id
+              LIMIT 50",
             searchable(
                 "m",
                 "$1",
@@ -911,7 +922,9 @@ impl Store {
             .iter()
             .map(memory_from_row)
             .collect::<Result<Vec<_>>>()?;
-        Ok(preferred_handoff(&memories).map(|memory| Hit {
+        // The rows are newest session first: take the first with content, else the newest.
+        let useful = memories.iter().find(|memory| !handoff_is_thin(memory));
+        Ok(useful.or(memories.first()).map(|memory| Hit {
             memory: memory.clone(),
             score: 0.0,
             why: "no match for the query: the last useful handoff".to_owned(),

@@ -259,3 +259,54 @@ fn a_fail_then_fix_note_with_a_long_error_fits() {
             .is_some_and(|s| s.starts_with("Edited "))
     );
 }
+
+#[test]
+fn an_event_id_too_long_to_store_is_left_out_of_the_evidence() {
+    // Redaction writes the short value out as a mark, which takes the first id past 300.
+    let grows = format!("{} token=x", "x".repeat(292));
+    let long = "y".repeat(301);
+    let command = |ok: bool, content: &str| ob(CaptureKind::Command, content, Some(ok), None);
+    let mut observations = vec![
+        ob(
+            CaptureKind::Prompt,
+            "todo: verify the queue retry",
+            None,
+            None,
+        ),
+        command(false, "cargo test\nerror: the queue retry never stops"),
+        edit("src/queue.rs"),
+        command(true, "cargo test"),
+        says(
+            "Decision: keep the queue in Postgres\nReason: one database is enough here\n\
+             Next: write the release note",
+        ),
+    ];
+    for bad in [&grows, &long] {
+        for o in &mut observations {
+            o.event_id.clone_from(bad);
+        }
+        let distilled = distill(&observations);
+        assert_eq!(distilled.notes.len(), 3, "typed, fixed failure, test fact");
+        let inputs: Vec<SaveInput> = distilled
+            .notes
+            .into_iter()
+            .map(|note| note.input)
+            .chain(distilled.handoff)
+            .chain(legacy_handoff(&observations))
+            .collect();
+        assert_eq!(inputs.len(), 5);
+        for input in &inputs {
+            // Left out, not cut: a cut id names no event.
+            assert!(saved(input).evidence.is_empty(), "{:?}", input.evidence);
+        }
+    }
+    // An id that fits is stored as it is.
+    for o in &mut observations {
+        o.event_id = "e".repeat(300);
+    }
+    let distilled = distill(&observations);
+    assert_eq!(
+        saved(&distilled.handoff.unwrap()).evidence,
+        ["e".repeat(300)]
+    );
+}
