@@ -42,14 +42,19 @@ async fn versions_are_immutable_and_votes_are_per_person_and_version() {
         Err(StoreError::Conflict(_))
     ));
 
+    // Only the creator, or an admin, publishes over a skill.
+    assert!(matches!(
+        store.save_skill(&bob, draft("Not mine"), false).await,
+        Err(StoreError::Forbidden(_))
+    ));
     let (second, third) = tokio::join!(
-        store.save_skill(&bob, draft("New calibration"), false),
-        store.save_skill(&bob, draft("Revised seeding"), false)
+        store.save_skill(&alice, draft("New calibration"), false),
+        store.save_skill(&alice, draft("Revised seeding"), false)
     );
     let mut versions = [second.unwrap(), third.unwrap()];
     versions.sort_by_key(|skill| skill.card.version);
     assert_eq!([versions[0].card.version, versions[1].card.version], [2, 3]);
-    assert!(versions.iter().all(|skill| skill.author_id == bob));
+    assert!(versions.iter().all(|skill| skill.author_id == alice));
     assert_eq!(
         store
             .get_skill(&bob, id, Some(1), false)

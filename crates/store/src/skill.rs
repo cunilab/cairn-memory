@@ -100,6 +100,10 @@ pub struct SkillDetail {
     pub archived_by: Option<String>,
     pub my_vote: Option<String>,
     pub my_note: Option<String>,
+    /// Set for the console only: whether this account may publish a new version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub can_edit: Option<bool>,
     /// The procedure this skill was created from, when the reader can see that memory.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -260,6 +264,32 @@ pub(crate) async fn lock_skill(
     .ok_or_else(|| StoreError::NotFound("skill".into()))
 }
 
+pub(crate) const CHANGE_REFUSED: &str = "only a server admin or whoever created this skill can change it or decide on its suggestions; your agent can send a suggestion instead";
+
+/// Whether the person may publish a version of this skill: a server admin, or the account that
+/// created it, the author of its first version. A creator who is gone or disabled leaves the
+/// admins.
+pub(crate) async fn may_change(db: &mut PgConnection, person: &str, id: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM accounts a
+          WHERE a.person_id = $2 AND a.status = 'active'
+            AND (a.is_admin OR a.person_id =
+                 (SELECT author_id FROM skill_versions WHERE skill_id = $1 AND version = 1)))",
+    )
+    .bind(id)
+    .bind(person)
+    .fetch_one(db)
+    .await?)
+}
+
+/// Asked in the transaction of the write, after it locked the skill.
+pub(crate) async fn require_change(db: &mut PgConnection, person: &str, id: &str) -> Result<()> {
+    if may_change(db, person, id).await? {
+        return Ok(());
+    }
+    Err(StoreError::Forbidden(CHANGE_REFUSED.into()))
+}
+
 fn active(archived: bool) -> Result<()> {
     if archived {
         return Err(StoreError::Conflict("skill is archived".into()));
@@ -368,6 +398,7 @@ impl Store {
             archived_by: row.try_get("archived_by")?,
             my_vote: row.try_get("vote")?,
             my_note: row.try_get("note")?,
+            can_edit: None,
             source,
         })
     }
@@ -430,6 +461,11 @@ impl Store {
             .collect()
     }
 
+    /// What a console needs to show its buttons; every write asks again for itself.
+    pub async fn may_change_skill(&self, person: &str, id: &str) -> Result<bool> {
+        may_change(&mut *self.pool.acquire().await?, person, id).await
+    }
+
     pub async fn save_skill(
         &self,
         person: &str,
@@ -475,6 +511,7 @@ impl Store {
             None => {
                 let (id, _, version, archived) = lock_skill(&mut tx, &draft.name).await?;
                 active(archived)?;
+                require_change(&mut tx, person, &id).await?;
                 unchanged_since(shown, version)?;
                 (id, version + 1)
             }
@@ -585,6 +622,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let (id, _, latest, archived) = lock_skill(&mut tx, key).await?;
         active(archived)?;
+        require_change(&mut tx, person, &id).await?;
         unchanged_since(shown, latest)?;
         let next = latest + 1;
         let inserted = sqlx::query(

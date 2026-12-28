@@ -146,7 +146,10 @@ function Suggestion({
         </div>
       ) : (
         <p className="text-sm text-muted-foreground">
-          {review.project_id ? "The project's owner or a server admin decides." : instruction ? "A server admin decides." : "Restore the skill to decide."}
+          {review.archived ? "Restore the skill to decide."
+            : review.project_id ? "The project's owner or a server admin decides."
+            : instruction ? "A server admin decides."
+            : "An admin or whoever created this skill decides."}
         </p>
       )}
     </article>

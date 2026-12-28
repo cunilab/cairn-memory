@@ -145,9 +145,12 @@ export function SkillSheet({ id, onClose, onChange }: {
                   {skill.source.project_name ? <span className="text-muted-foreground"> · {skill.source.project_name}</span> : null}
                 </p>
               ) : null}
+              {skill.can_edit ? null : (
+                <p className="text-sm text-muted-foreground">Only an admin or whoever created this skill can change it. Your agent can suggest a change.</p>
+              )}
               <div className="flex flex-wrap gap-2">
-                {!archived && !historical && <Button className="max-sm:min-h-11" onClick={() => { setError(""); setEdit(startEdit(skill)); }} disabled={busy}>Edit</Button>}
-                {!archived && historical && <Button className="max-sm:min-h-11" onClick={() => setRollback(true)} disabled={busy}>Roll back to this version</Button>}
+                {skill.can_edit && !archived && !historical && <Button className="max-sm:min-h-11" onClick={() => { setError(""); setEdit(startEdit(skill)); }} disabled={busy}>Edit</Button>}
+                {skill.can_edit && !archived && historical && <Button className="max-sm:min-h-11" onClick={() => setRollback(true)} disabled={busy}>Roll back to this version</Button>}
                 {account?.is_admin ? (
                   <Button variant="outline" className="max-sm:min-h-11" disabled={busy}
                     onClick={() => void mutate(`${id}/${archived ? "restore" : "archive"}`)}>

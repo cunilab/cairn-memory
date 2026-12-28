@@ -128,12 +128,17 @@ pub async fn web_get(
     Path(key): Path<String>,
     Query(query): Query<Version>,
 ) -> Reply<SkillDetail> {
-    Ok(Json(
+    let mut skill = state
+        .store
+        .get_skill(&account.person_id, &key, query.version, true)
+        .await?;
+    skill.can_edit = Some(
         state
             .store
-            .get_skill(&account.person_id, &key, query.version, true)
+            .may_change_skill(&account.person_id, &skill.card.id)
             .await?,
-    ))
+    );
+    Ok(Json(skill))
 }
 
 pub async fn history(

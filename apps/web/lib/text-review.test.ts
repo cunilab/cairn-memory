@@ -83,6 +83,14 @@ test("the skill sheet sends the version it shows and keeps the form when the tex
   assert.match(sheet, /value=\{note \?\? skill\.my_note \?\? ""\}/);
 });
 
+test("the buttons that publish a skill show only to who may use them", () => {
+  const sheet = read("../app/skills/_components/skill-sheet.tsx");
+  assert.match(sheet, /skill\.can_edit && !archived && !historical/);
+  assert.match(sheet, /skill\.can_edit && !archived && historical/);
+  assert.match(sheet, /Only an admin or whoever created this skill can change it/);
+  assert.match(read("../components/text-review.tsx"), /An admin or whoever created this skill decides/);
+});
+
 test("the controls of the review, the edit forms and a fix are 44 px high on a phone", () => {
   const touch = /max-sm:(min-h-11|py-3)/;
   for (const [path, tags] of [

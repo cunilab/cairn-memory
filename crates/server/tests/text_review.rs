@@ -640,12 +640,12 @@ async fn an_agent_suggests_and_a_person_publishes() {
         "{review}"
     );
 
-    // Never a device token; a skill has no owner, so any signed-in person may decide.
+    // Never a device token. The creator and the admin decide, also when both do at once.
     for action in ["accept", "refuse"] {
         assert_eq!(w.decide(&id, action, &w.alice_device).await.0, 401);
     }
     let (one, two) = tokio::join!(
-        w.decide(&id, "accept", &w.bob),
+        w.decide(&id, "accept", &w.admin),
         w.decide(&id, "accept", &w.alice)
     );
     let mut statuses = [one.0, two.0];
@@ -1473,6 +1473,126 @@ async fn an_accept_and_a_direct_edit_or_rollback_that_meet_let_only_the_first_th
         let expected = if accept_first { (204, 409) } else { (409, 200) };
         assert_eq!((accepted.0, edited.0), expected, "{accepted:?} {edited:?}");
     }
+    w.app.finish().await;
+}
+
+#[tokio::test]
+async fn only_an_admin_and_the_creator_of_a_skill_publish_or_decide_on_it() {
+    let Some(w) = world().await else { return };
+    let name = "e2e-release-drill";
+    let created = w
+        .app
+        .post("skills/save", skill(name, "Step one."), &w.alice_device)
+        .await;
+    let id = created["id"].as_str().unwrap().to_owned();
+    let can = |token: &str| {
+        let (app, token, id) = (&w.app, token.to_owned(), id.clone());
+        async move {
+            let edit = app.get(&format!("skills/{id}"), &token).await["can_edit"] == true;
+            let query = format!("text-review?name={id}");
+            (edit, app.get(&query, &token).await["can_decide"] == true)
+        }
+    };
+    assert_eq!(can(&w.admin).await, (true, true));
+    assert_eq!(can(&w.alice).await, (true, true));
+    assert_eq!(can(&w.bob).await, (false, false));
+    // An agent's read carries nothing about the console's buttons.
+    let read = w
+        .app
+        .post("skills/get", json!({"name_or_id": name}), &w.bob_device)
+        .await;
+    assert!(read.get("can_edit").is_none(), "{read}");
+
+    // Everybody's agent may still suggest and leave a note.
+    w.app
+        .post(
+            "skills/save",
+            suggestion(name, "Bob's words.", "s1", None),
+            &w.bob_device,
+        )
+        .await;
+    w.app
+        .post(
+            "skills/feedback",
+            note(name, "too short", "s1", None),
+            &w.bob_device,
+        )
+        .await;
+    let open = w.open_suggestion(name, None, &w.alice).await;
+
+    let rollback = json!({"version": 1, "change_note": "e2e back"});
+    let writes = [
+        ("skills/save".to_owned(), skill(name, "Bob publishes.")),
+        (format!("skills/{id}/rollback"), rollback.clone()),
+        (format!("suggestions/{open}/accept"), json!({})),
+        (format!("suggestions/{open}/refuse"), json!({})),
+    ];
+    for (path, body) in &writes {
+        let (status, reply) = w.send("POST", path, body.clone(), &w.bob).await;
+        assert_eq!(status, 403, "{path}: {reply}");
+        let error = reply["error"].as_str().unwrap();
+        assert!(
+            error.contains("whoever created this skill") && error.contains("send a suggestion"),
+            "{error}"
+        );
+    }
+
+    // Accepting somebody's suggestion does not make them the creator, and editing by the admin
+    // does not take it from the creator.
+    assert_eq!(w.decide(&open, "accept", &w.alice).await.0, 204);
+    assert_eq!(can(&w.bob).await, (false, false));
+    let (status, reply) = w
+        .send(
+            "POST",
+            &format!("skills/{id}/rollback"),
+            rollback.clone(),
+            &w.bob,
+        )
+        .await;
+    assert_eq!(status, 403, "{reply}");
+    w.app
+        .post("skills/save", skill(name, "The admin edits."), &w.admin)
+        .await;
+    w.app
+        .post(&format!("skills/{id}/rollback"), rollback.clone(), &w.alice)
+        .await;
+    let history = w.app.get(&format!("skills/{name}/history"), &w.alice).await;
+    assert_eq!(history.as_array().unwrap().len(), 4, "{history}");
+
+    // The account is disabled while the creator's accept waits for the skill.
+    w.app
+        .post(
+            "skills/save",
+            suggestion(name, "Later words.", "s2", None),
+            &w.bob_device,
+        )
+        .await;
+    let open = w.open_suggestion(name, None, &w.alice).await;
+    let mut hold = w.app.db.store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM skills WHERE name = $1 FOR UPDATE")
+        .bind(name)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
+    let (accepted, ()) = tokio::join!(w.decide(&open, "accept", &w.alice), async {
+        w.blocked(holder, 1).await;
+        sqlx::query(
+            "UPDATE accounts SET status = 'disabled' WHERE email = 'e2e-alice@example.test'",
+        )
+        .execute(w.app.db.store.pool())
+        .await
+        .unwrap();
+        hold.commit().await.unwrap();
+    });
+    assert_eq!(accepted.0, 403, "{accepted:?}");
+    // With the creator gone only the admins are left.
+    assert_eq!(can(&w.bob).await, (false, false));
+    assert_eq!(w.decide(&open, "accept", &w.bob).await.0, 403);
+    assert_eq!(w.decide(&open, "accept", &w.admin).await.0, 204);
     w.app.finish().await;
 }
 

@@ -4,7 +4,10 @@
 
 use crate::account::audit_tx;
 use crate::instructions::{self, InstructionSource};
-use crate::skill::{insert_version, lock_skill, set_current, single_line};
+use crate::skill::{
+    CHANGE_REFUSED, insert_version, lock_skill, may_change, require_change, set_current,
+    single_line,
+};
 use crate::{Result, Store, StoreError};
 use cairn_core::capture::redact_sensitive_content;
 use cairn_core::id::{new_id, sha256_hex};
@@ -101,6 +104,8 @@ pub struct TextReview {
     pub project_id: Option<String>,
     pub version: i32,
     pub can_decide: bool,
+    /// An archived skill takes no decision from anybody until it is restored.
+    pub archived: bool,
     pub current: TextParts,
     /// Newest first: only the notes this person may read.
     pub notes: Vec<TextNote>,
@@ -551,9 +556,9 @@ async fn may_decide(
     target: &str,
     project_id: Option<&str>,
 ) -> Result<bool> {
-    // A skill has no owner: everyone who may publish it in the console may decide.
+    // Whoever may publish a skill decides on its suggestions.
     if !target.starts_with("instruction:") {
-        return Ok(true);
+        return may_change(conn, person, target).await;
     }
     let Some(id) = project_id else {
         return Ok(is_admin);
@@ -765,6 +770,7 @@ impl Store {
             project_id: target.project_id,
             version: target.version,
             can_decide,
+            archived: target.archived,
             current: target.current,
             notes,
             hidden_notes,
@@ -806,11 +812,15 @@ impl Store {
                 other => other,
             })?;
         if !may {
-            return Err(StoreError::Forbidden(if project.is_some() {
-                PROJECT_DECIDERS.into()
-            } else {
-                "only a server admin can decide on the global agent instructions".into()
-            }));
+            return Err(StoreError::Forbidden(
+                if !target_id.starts_with("instruction:") {
+                    CHANGE_REFUSED.into()
+                } else if project.is_some() {
+                    PROJECT_DECIDERS.into()
+                } else {
+                    "only a server admin can decide on the global agent instructions".into()
+                },
+            ));
         }
         // The text first, then the suggestion: the order in which a new suggestion locks them.
         let field = NAMES.iter().position(|known| *known == target_id);
@@ -828,6 +838,8 @@ impl Store {
             }
             None => {
                 lock_skill(&mut tx, &target_id).await?;
+                // The account may have been disabled while this waited.
+                require_change(&mut tx, person, &target_id).await?;
                 skill_target(&mut tx, &target_id).await?
             }
         };

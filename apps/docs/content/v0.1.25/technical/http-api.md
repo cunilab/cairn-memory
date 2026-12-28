@@ -90,10 +90,10 @@ A server that has these routes says `"rule_cards": true` in `hook-writer/discove
 | --- | --- | --- | --- | --- |
 | `/skills/search` | POST | Device | `query`, `limit?`, `offset?` | Search global skill library |
 | `/skills/get` | POST | Device | `name_or_id`, `version?` | Retrieve full skill revision |
-| `/skills/save` | POST | Device or Web | `name`, `title?`, `description?`, `body`, `change_note`, `version?`, `session_id?`, `context?` | A web session publishes; a `version` it sends must still be current. A device creates a new skill, and for an existing skill or an `instruction:` name stores a suggestion |
+| `/skills/save` | POST | Device or Web | `name`, `title?`, `description?`, `body`, `change_note`, `version?`, `session_id?`, `context?` | A web session publishes; over an existing skill only as a server admin or its creator (403), and a `version` it sends must still be current. A device creates a new skill, and for an existing skill or an `instruction:` name stores a suggestion |
 | `/skills/feedback` | POST | Device or Web | `name_or_id`, `version?`, `vote`, `note?`, `session_id?`, `context?` | Vote on a skill and keep the note, or leave a note on an instruction |
 | `/text-review` | GET | Web | `name`, `project_id?` | Notes, suggestions and, for an instruction, earlier texts that this account may read. A project the account cannot read answers 404 |
-| `/suggestions/{id}/accept` | POST | Web | `reason?` | Publish a suggestion. 409 when it is outdated or already decided |
+| `/suggestions/{id}/accept` | POST | Web | `reason?` | Publish a suggestion. 403 unless the account decides on that text; 409 when it is outdated or already decided |
 | `/suggestions/{id}/refuse` | POST | Web | `reason?` | Refuse a suggestion |
 
 A write of a text that moved answers 409 with code `text_changed` and stores nothing. That covers a save or rollback with an old version, an outdated accept and an instruction suggestion without the current version. A console save names the version it shows: `version` on `/skills/save`, `current_version` on `/skills/{id}/rollback` (whose `version` is the one to bring back), and `versions` (`{"session"?, "stop"?, "chat"?}`) on the agent-instruction writes. `GET` and `POST` of agent instructions give each field its `version`. Without one, the write works as before.

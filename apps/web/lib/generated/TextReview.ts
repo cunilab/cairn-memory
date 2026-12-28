@@ -7,7 +7,11 @@ import type { TextSuggestion } from "./TextSuggestion";
 /**
  * Everything a person needs to decide about one text.
  */
-export type TextReview = { name: string, project_id: string | null, version: number, can_decide: boolean, current: TextParts, 
+export type TextReview = { name: string, project_id: string | null, version: number, can_decide: boolean, 
+/**
+ * An archived skill takes no decision from anybody until it is restored.
+ */
+archived: boolean, current: TextParts, 
 /**
  * Newest first: only the notes this person may read.
  */
