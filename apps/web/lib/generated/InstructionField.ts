@@ -16,4 +16,8 @@ own: string | null,
 /**
  * What applies when `own` is cleared: the global text or the built-in default.
  */
-inherited: string, inherited_source: InstructionSource, };
+inherited: string, inherited_source: InstructionSource, 
+/**
+ * The version of the text at this scope, the same number its review shows.
+ */
+version: number, };

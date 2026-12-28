@@ -1,11 +1,41 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { byteSize, diffText, isLonger, sizeChange, tokenEstimate } from "./text-diff.ts";
+import { byteSize, diffText, isLonger, sizeChange, tokenEstimate, type Part } from "./text-diff.ts";
+
+/** One of the two texts, read back from the parts. */
+const side = (parts: Part[], kind: "removed" | "added") =>
+  parts.filter((part) => part.kind === "same" || part.kind === kind).map((part) => part.text).join("");
+
+test("replaced words are shown old then new and never touch", () => {
+  assert.deepEqual(diffText("Save", "Before"), [
+    { kind: "removed", text: "Save" },
+    { kind: "gap", text: " " },
+    { kind: "added", text: "Before" },
+  ]);
+  // Word by word the two would alternate: "TagBack theup releasefirst."
+  assert.deepEqual(diffText("Tag the release.", "Back up first."), [
+    { kind: "removed", text: "Tag the release." },
+    { kind: "gap", text: " " },
+    { kind: "added", text: "Back up first." },
+  ]);
+  const lines = `${"keep this line\n".repeat(400)}old end`;
+  assert.deepEqual(diffText(lines, lines.replace("old end", "new end")).slice(1).map((part) => part.text), ["old end", "\n", "new end"]);
+  for (const [before, after] of [
+    ["a x b y c", "a b c"],
+    ["one two", "one and a half two"],
+    ["Tag it.\nThen push.", "Back it up.\n\nThen tag."],
+    ["x ", " y"],
+  ]) {
+    const parts = diffText(before, after);
+    assert.equal(side(parts, "removed"), before);
+    assert.equal(side(parts, "added"), after);
+  }
+});
 
 test("a short text is compared word by word and nothing is lost", () => {
   const parts = diffText("Run the drill now.", "Run the backup drill.");
-  assert.equal(parts.filter((part) => part.kind !== "added").map((part) => part.text).join(""), "Run the drill now.");
-  assert.equal(parts.filter((part) => part.kind !== "removed").map((part) => part.text).join(""), "Run the backup drill.");
+  assert.equal(side(parts, "removed"), "Run the drill now.");
+  assert.equal(side(parts, "added"), "Run the backup drill.");
   assert.ok(parts.some((part) => part.kind === "added" && part.text.includes("backup")));
   assert.deepEqual(diffText("same", "same"), [{ kind: "same", text: "same" }]);
   assert.deepEqual(diffText("", "new"), [{ kind: "added", text: "new" }]);

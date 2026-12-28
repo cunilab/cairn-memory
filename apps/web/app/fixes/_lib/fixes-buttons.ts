@@ -21,7 +21,13 @@ export function issueTitle(detector: string): string {
   return ISSUES[detector] ?? detector;
 }
 
-export function buttonsFor(fix: Fix): string[] {
+/** `suggestionWaiting`: a suggested change for the text waits for a person, so nobody writes another. */
+export function buttonsFor(fix: Fix, suggestionWaiting = false): string[] {
+  const buttons = statusButtons(fix);
+  return suggestionWaiting ? buttons.filter((button) => button !== "Copy prompt") : buttons;
+}
+
+function statusButtons(fix: Fix): string[] {
   if (fix.status === "pending") {
     if (fix.fix_type === "agent") return ["Copy prompt", "Mark done", "Ignore"];
     if (fix.fix_type === "report") return ["Ignore"];

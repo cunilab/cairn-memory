@@ -1,4 +1,5 @@
-import type { InstructionSource } from "@/lib/generated/InstructionSource";
+import type { AgentInstructions } from "./generated/AgentInstructions";
+import type { InstructionSource } from "./generated/InstructionSource";
 
 /** The longest text the server stores per field, in bytes (the server checks it too). */
 export const MAX_INSTRUCTION_BYTES = 600;
@@ -32,6 +33,51 @@ export function sampleStart(text: string): string {
 /** What the agent is told at Stop: `{files}` becomes the number of edited files. */
 export function sampleStop(text: string, files: number = 3): string {
   return text.trim().replaceAll("{files}", String(files));
+}
+
+/** The short name of each field: in `versions`, and after `instruction:`. */
+export const SHORT_NAME = { session_instruction: "session", stop_nudge: "stop", chat_instruction: "chat" } as const;
+
+export type FieldKey = keyof typeof SHORT_NAME;
+const FIELD_KEYS = Object.keys(SHORT_NAME) as FieldKey[];
+
+/** The editor: what the page showed, what is in the boxes, and which box another save overtook. */
+export type InstructionForm = {
+  data: AgentInstructions;
+  draft: Record<FieldKey, string>;
+  moved: Partial<Record<FieldKey, boolean>>;
+};
+
+/**
+ * The editor after the texts were read again. Typed text that was not saved stays, and a box whose
+ * saved text has a new version says so. `saved` are the fields this person just saved.
+ */
+export function adoptInstructions(
+  current: InstructionForm | null,
+  data: AgentInstructions,
+  saved: FieldKey[] = [],
+): InstructionForm {
+  const draft = { session_instruction: "", stop_nudge: "", chat_instruction: "" };
+  const moved: InstructionForm["moved"] = {};
+  for (const key of FIELD_KEYS) {
+    const field = data[key];
+    if (!field) continue;
+    const before = current?.data[key];
+    const typed = before && !saved.includes(key) && current.draft[key].trim() !== (before.own ?? "");
+    draft[key] = typed ? current.draft[key] : (field.own ?? "");
+    if (typed && draft[key].trim() !== (field.own ?? "")) {
+      moved[key] = current.moved[key] || field.version !== before.version;
+    }
+  }
+  return { data, draft, moved };
+}
+
+/** The `versions` of a save: the version the page showed of every field it changes. */
+export function shownVersions(data: AgentInstructions, keys: FieldKey[]): Record<string, number> {
+  return Object.fromEntries(keys.flatMap((key) => {
+    const field = data[key];
+    return field ? [[SHORT_NAME[key], field.version]] : [];
+  }));
 }
 
 /** A change to send: only the fields whose text differs from what is saved. Empty clears. */
