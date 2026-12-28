@@ -530,12 +530,14 @@ impl Store {
         new_owner: &str,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let owner: String =
-            sqlx::query_scalar("SELECT owner_id FROM projects WHERE project_id = $1 FOR UPDATE")
-                .bind(project_id)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or_else(|| StoreError::NotFound("project".into()))?;
+        // Serializes transfers while allowing captures to take a foreign-key lock on the project.
+        let owner: String = sqlx::query_scalar(
+            "SELECT owner_id FROM projects WHERE project_id = $1 FOR NO KEY UPDATE",
+        )
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("project".into()))?;
         if owner != actor_id && !actor_is_admin {
             return Err(StoreError::Forbidden(
                 "account does not own the project".into(),
