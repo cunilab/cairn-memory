@@ -203,6 +203,22 @@
     [
       "one-cache",
       "Empty the cache of winter clothes"
+    ],
+    [
+      "cut-client",
+      "OAuthClient"
+    ],
+    [
+      "cut-file",
+      "lib/auth/github_token.rs"
+    ],
+    [
+      "inside-socket",
+      "Open a tcp_serversocket"
+    ],
+    [
+      "inside-rate",
+      "Set reserve_rate for uploads"
     ]
   ],
   "queries": [
@@ -252,6 +268,22 @@
       "also": [
         "http-prose"
       ]
+    },
+    {
+      "query": "oauth_client",
+      "expected": "cut-client",
+      "also": []
+    },
+    {
+      "query": "GitHubToken",
+      "expected": "cut-file",
+      "also": []
+    },
+    {
+      "query": "server",
+      "expected": "member-setting",
+      "apart": ["inside-socket", "inside-rate"],
+      "also": ["http-symbol", "http-prose"]
     },
     {
       "query": "http server",

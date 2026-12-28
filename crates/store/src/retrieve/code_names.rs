@@ -82,6 +82,23 @@ impl CodeQuery {
                 });
             }
         }
+        // A hyphenated word is not a code name, but it may be one cut another way, so it asks
+        // only for the name without its word breaks.
+        if let [word] = words.as_slice() {
+            if word.len() >= 5
+                && word.contains('-')
+                && !word.starts_with('-')
+                && !word.ends_with('-')
+                && word.bytes().any(|b| b.is_ascii_alphabetic())
+                && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return Some(Self {
+                    text: (*word).to_owned(),
+                    exact: false,
+                    expand: false,
+                });
+            }
+        }
         let min_len = if words.len() == 1 { 4 } else { 2 };
         words
             .iter()
@@ -102,21 +119,27 @@ fn query_ctes(text: &str, exact: &str, expand: &str) -> String {
                         WHEN NOT {exact} THEN regexp_split_to_array(lower({text} COLLATE \"C\"), '\\s+')
                         WHEN strpos({text}, '.') <> 0 THEN ARRAY[lower({text} COLLATE \"C\")]
                         ELSE (SELECT parts FROM cairn_code_tokens({text}, '{{}}') LIMIT 1)
-                   END AS parts),
+                   END AS parts,
+                   -- One word without a dot or a path also asks for names cut another way.
+                   CASE WHEN strpos({text}, '.') = 0 AND strpos({text}, '/') = 0
+                             AND strpos({text}, ' ') = 0
+                             AND length(translate({text}, '_-', '')) >= 4
+                        THEN 'flat:' || translate(lower({text} COLLATE \"C\"), '_-', '')
+                   END AS flat),
          pieces AS MATERIALIZED (
             -- A one-letter or empty piece, as in `__init__` or `OAuthClient`, is not indexed.
-            SELECT exact,
+            SELECT exact, flat,
                    ARRAY(SELECT piece FROM unnest(input.parts) AS piece
                           WHERE length(piece) >= 2) AS parts
               FROM input),
          single AS MATERIALIZED (
-            SELECT exact, parts,
+            SELECT exact, flat, parts,
                    ARRAY(SELECT DISTINCT piece COLLATE \"C\"
                            FROM unnest(pieces.parts[1:16]) AS asked(piece)) AS different
               FROM pieces),
          q AS MATERIALIZED (
             -- One piece is looked up alone. More are looked up two by two, each pair on one name.
-            SELECT exact, parts,
+            SELECT exact, flat, parts,
                    CASE WHEN cardinality(different) = 1 THEN ARRAY['part:' || different[1]]
                         ELSE ARRAY(SELECT 'pair:' || one || ' ' || two
                                      FROM unnest(different) AS one, unnest(different) AS two
@@ -126,6 +149,11 @@ fn query_ctes(text: &str, exact: &str, expand: &str) -> String {
                         THEN plainto_tsquery('english', array_to_string(parts, ' '))
                    END AS words FROM single)"
     )
+}
+
+/// The same name cut another way counts like a match by pieces.
+fn flat_match() -> String {
+    format!("(q.flat IS NOT NULL AND {NAMES} @> ARRAY[q.flat])")
 }
 
 fn parts_match() -> String {
@@ -151,6 +179,7 @@ impl ConsoleCodeSql {
             if query.expand { "TRUE" } else { "FALSE" },
         );
         let parts = parts_match();
+        let flat = flat_match();
         let all_words = search_matches("q.words");
         let original = search_matches("websearch_to_tsquery('english', $7)");
         // Each lookup runs once through its own index. One condition with all of them would
@@ -166,7 +195,8 @@ impl ConsoleCodeSql {
                 UNION SELECT memory_id FROM named
                 UNION SELECT m.memory_id FROM memories m, q
                        WHERE numnode(q.words) = 2 * cardinality(q.parts) - 1 AND {all_words}
-                UNION SELECT m.memory_id FROM memories m, q WHERE {parts})"
+                UNION SELECT m.memory_id FROM memories m, q WHERE {parts}
+                UNION SELECT m.memory_id FROM memories m, q WHERE {flat})"
         );
         Some(Self {
             input,
@@ -191,6 +221,7 @@ impl Store {
         let input = query_ctes("$3", "$4", "$5");
         let all_words = search_matches("q.words");
         let parts = parts_match();
+        let flat = flat_match();
         let sql = format!(
             "{input}, exact_hits AS (
                 SELECT m.memory_id, m.created_at, 3::int4 AS tier FROM memories m, q
@@ -200,6 +231,10 @@ impl Store {
                 SELECT m.memory_id, m.created_at, 1::int4 AS tier FROM memories m, q
                  WHERE {parts} AND {scope}{narrowed}
                  LIMIT {LEXICAL_MATCH_CAP}),
+             flat_hits AS (
+                SELECT m.memory_id, m.created_at, 1::int4 AS tier FROM memories m, q
+                 WHERE {flat} AND {scope}{narrowed}
+                 LIMIT {LEXICAL_MATCH_CAP}),
              word_hits AS (
                 SELECT m.memory_id, m.created_at, 2::int4 AS tier FROM memories m, q
                  WHERE numnode(q.words) = 2 * cardinality(q.parts) - 1
@@ -207,7 +242,7 @@ impl Store {
                  LIMIT {WORD_MATCH_CAP})
              SELECT memory_id, max(tier) FROM (
                  SELECT * FROM exact_hits UNION ALL SELECT * FROM parts_hits
-                 UNION ALL SELECT * FROM word_hits
+                 UNION ALL SELECT * FROM word_hits UNION ALL SELECT * FROM flat_hits
              ) AS hits GROUP BY memory_id
              ORDER BY max(tier) DESC, max(created_at) DESC, memory_id LIMIT 64"
         );

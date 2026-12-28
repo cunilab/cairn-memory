@@ -654,6 +654,23 @@ async fn the_code_lookup_keeps_the_access_rules() {
             "{pieces}: {cards:?}"
         );
     }
+    // The same names cut another way follow the same rules.
+    for (cut, id) in [
+        ("forgotten_ledger", "forgot"),
+        ("held_ledger", "held"),
+        ("kept-away-ledger", "kept"),
+        ("private_ledger", "theirs"),
+        ("chat_ledger", "chat"),
+    ] {
+        let cards = found(&db, &me, cut).await;
+        assert!(!cards.iter().any(|card| card == id), "{cut}: {cards:?}");
+    }
+    assert!(found(&db, &me, "own-ledger").await.contains(&"mine".into()));
+    assert!(
+        !found(&db, &other, "team_ledger")
+            .await
+            .contains(&"team".into())
+    );
     assert_eq!(found(&db, &me, "replacedLedger").await, ["new"]);
     assert_eq!(found(&db, &me, "ownLedger").await, ["mine"]);
     assert_eq!(found(&db, &me, "libraryLedger").await, ["library"]);
@@ -801,5 +818,62 @@ async fn long_and_odd_input_is_safe() {
         found(&db, &me, "naïve_parser").await,
         std::slice::from_ref(&saved.id)
     );
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn names_cut_another_way_find_each_other() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (me, ids) = notes(
+        &db,
+        &[
+            "The OAuthClient refreshes sessions",
+            "Build oauth_client from settings",
+            "Read it in lib/auth/github_token.rs",
+            "Ask api.GitHubToken for a new one",
+            "Pick the database with PostgreSQL",
+            "Open a tcp_serversocket",
+            "Set reserve_rate for uploads",
+            "Start server.rs first",
+        ],
+    )
+    .await;
+    for (query, expected) in [
+        ("OAuthClient", &ids[0..2]),
+        ("oauth_client", &ids[0..2]),
+        ("oauth-client", &ids[0..2]),
+        ("GitHubToken", &ids[2..4]),
+        ("github_token", &ids[2..4]),
+        ("postgre_sql", &ids[4..5]),
+        // A plain word gets nothing that only holds it inside a longer word.
+        ("server", &ids[7..8]),
+    ] {
+        let mut cards = found(&db, &me, query).await;
+        cards.sort();
+        let mut expected = expected.to_vec();
+        expected.sort();
+        assert_eq!(cards, expected, "{query}");
+    }
+    let related = ConsoleFilter {
+        project_id: None,
+        scope: None,
+        kind: None,
+        statuses: Vec::new(),
+        trust: None,
+        branch: None,
+        q: Some("oauth_client".into()),
+        mode: ConsoleMatch::Related,
+        pinned: false,
+        used: None,
+        grouped: false,
+        page: 1,
+        page_size: 25,
+        see_forgotten: false,
+        include_archived: false,
+    };
+    let page = db.store.console_memories(&me, &related).await.unwrap();
+    assert_eq!(page.total, 2);
     db.finish().await;
 }

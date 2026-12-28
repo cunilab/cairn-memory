@@ -46,6 +46,14 @@ BEGIN ATOMIC
              )
              SELECT 'pair:' || one.piece || ' ' || two.piece
              FROM pieces AS one JOIN pieces AS two ON one.piece < two.piece)
+            UNION ALL
+            -- A name without its word breaks, so `OAuthClient` and `oauth_client` find each other:
+            -- each dot segment of the last path segment, without `_` and `-`.
+            SELECT 'flat:' || translate(dotted.segment, '_-', '')
+            FROM regexp_split_to_table(
+                regexp_replace(tokens.name, '^.*/', ''), '[.]'
+            ) AS dotted(segment)
+            WHERE length(translate(dotted.segment, '_-', '')) >= 4
         ) AS keys
         -- A query is at most 240 bytes, so a longer key can never be asked for. PostgreSQL
         -- refuses an index key near 2.7 KB, which would fail the save and this migration.
