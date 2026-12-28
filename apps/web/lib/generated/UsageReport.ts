@@ -3,9 +3,14 @@ import type { UsedMemory } from "./UsedMemory";
 
 export type UsageReport = { 
 /**
- * Durable, active memories no agent has fetched.
+ * Durable, active memories you can read that were not used: no agent of anyone opened or
+ * replaced them, and no automatic card of them was used in your sessions.
  */
 never_fetched: number, 
+/**
+ * Those of `never_fetched` that Cairn has shown automatically in your sessions.
+ */
+never_used_shown: number, 
 /**
  * Memories fetched in the last 30 days.
  */

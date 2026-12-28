@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Pin, BrainIcon, FilterIcon, SearchIcon, XIcon } from "lucide-react";
-import { KindBadge, MemoryState } from "@/components/badges";
+import { KindBadge, MemoryState, ScopeBadge } from "@/components/badges";
 import { FilterSelect, type FilterOption } from "@/components/filter-select";
 import { PageNav } from "@/components/page-nav";
 import { RowLink } from "@/components/row-link";
@@ -28,7 +28,10 @@ import type { BranchSummary } from "@/lib/generated/BranchSummary";
 import type { ProjectView } from "@/lib/generated/ProjectView";
 import type { TrustLevel } from "@/lib/generated/TrustLevel";
 import { cn } from "@/lib/utils";
-import { whereLabel } from "../_lib/where-label";
+import { emptyList, keptAfterFailure } from "../_lib/list-state";
+import { groupByScope, SCOPES } from "../_lib/scopes";
+import { usageLabel } from "../_lib/usage-label";
+import { wherePlace } from "../_lib/where-label";
 
 const KINDS = ["decision", "rule", "gotcha", "procedure", "fact", "preference", "note", "handoff", "status"];
 const STATUSES: FilterOption[] = [
@@ -47,6 +50,8 @@ const MATCH_ITEMS = [
 ];
 const TRUST_LABELS = { proven: "Proven", normal: "Normal", new: "New", doubted: "Doubted" } satisfies Record<TrustLevel, string>;
 const TRUST_OPTIONS: FilterOption[] = Object.entries(TRUST_LABELS).map(([value, label]) => ({ value, label }));
+const USE_LABELS: Record<string, string> = { used: "Used", never: "Never used", shown: "Shown, never used" };
+const USE_OPTIONS: FilterOption[] = Object.entries(USE_LABELS).map(([value, label]) => ({ value, label }));
 const PAGE_SIZES = new Set(["25", "50", "100"]);
 
 function MatchExcerpt({ match }: { match: ConsoleMatch }) {
@@ -80,6 +85,8 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
   const status = params.get("status") ?? "";
   const trust = params.get("trust") ?? "";
   const branch = params.get("branch") ?? "";
+  const used = params.get("use") ?? "";
+  const scope = projectId ? "project" : (SCOPES.find((item) => item.value === params.get("scope"))?.value ?? "");
   const q = params.get("q") ?? "";
   const match = params.get("match") === "related" ? "related" : "exact";
   const view = params.get("view") === "pinned" ? "pinned" : "all";
@@ -89,12 +96,17 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
   const { text: search, setText: setSearch } = useQueryText();
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [branches, setBranches] = useState<{ project: string; rows: BranchSummary[] }>({ project: "", rows: [] });
-  const [data, setData] = useState<ConsolePage | null>(null);
+  // The answer on screen, with the query that loaded it.
+  const [shown, setShown] = useState<{ query: string; page: ConsolePage } | null>(null);
+  const data = shown?.page ?? null;
   const [error, setError] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [pinning, setPinning] = useState<string | null>(null);
+
+  // The plain list starts with the newest of every scope. Any filter gives numbered pages.
+  const grouped = view === "all" && !scope && !project && !kind && !status && !trust && !branch && !used && !q.trim();
 
   const serverQuery = useMemo(() => {
     const query = new URLSearchParams({
@@ -104,7 +116,9 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
       match,
     });
     if (project) query.set("projectId", project);
-    if (projectId) query.set("scope", "project");
+    if (scope) query.set("scope", scope);
+    if (used) query.set("use", used);
+    if (grouped) query.set("grouped", "true");
     if (kind) query.set("kind", kind);
     if (status) query.set("status", status);
     if (trust) query.set("trust", trust);
@@ -112,11 +126,11 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
     if (q.trim()) query.set("q", q.trim());
     if (view === "pinned") query.set("pinned", "true");
     return query.toString();
-  }, [project, projectId, kind, status, trust, branch, q, match, view, page, pageSize]);
+  }, [project, scope, kind, status, trust, branch, used, grouped, q, match, view, page, pageSize]);
 
   const requireSignIn = useCallback(() => router.replace(loginHref()), [router]);
   useResetOnHide(() => {
-    setData(null);
+    setShown(null);
     setProjects([]);
     setBranches({ project: "", rows: [] });
   });
@@ -154,7 +168,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
     cairn<ConsolePage>(`console/memories?${serverQuery}`)
       .then((page) => {
         if (cancelled) return;
-        setData(page);
+        setShown({ query: serverQuery, page });
         setError(null);
         setLoadedKey(serverQuery);
       })
@@ -164,6 +178,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
           requireSignIn();
           return;
         }
+        setShown((last) => keptAfterFailure(last, serverQuery));
         setError(`Memories could not be loaded. ${cause instanceof Error ? cause.message : "Check that the server is running, then retry."}`);
         setLoadedKey(serverQuery);
       });
@@ -183,6 +198,8 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
   }, [data, error, loadedKey, serverQuery, page, set]);
 
   const loading = loadedKey !== serverQuery;
+  // What is left of the previous answer while the next one loads.
+  const stale = loading && data ? "opacity-70" : "";
   const rows = data?.items ?? [];
   const quotas = data?.quotas ?? [];
   const activeFilters = [
@@ -191,9 +208,18 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
     status ? { key: "status", label: status } : null,
     trust ? { key: "trust", label: TRUST_LABELS[trust as TrustLevel] ?? trust } : null,
     branch ? { key: "branch", label: branch } : null,
+    used ? { key: "use", label: USE_LABELS[used] ?? used } : null,
   ].filter((chip): chip is { key: string; label: string } => chip !== null);
   const projectOptions = projects.map((item) => ({ value: item.project_id, label: item.archived_at != null ? `${item.name} (archived)` : item.name }));
   const branchOptions = (branches.project === project ? branches.rows : []).map((item) => ({ value: item.branch, label: item.branch }));
+
+  const empty = emptyList({
+    search: q !== "",
+    exact: match === "exact",
+    // On a project page the scope is fixed, not chosen.
+    narrowed: (!projectId && scope !== "") || activeFilters.length > 0,
+    pinned: view === "pinned",
+  });
 
   function resetPage(patch: Record<string, string | null>) {
     set({ ...patch, page: null });
@@ -254,19 +280,27 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
     }
   }
 
+  // Three columns until six fit, then a column is never narrower than its label.
+  // A long project or branch name ends in an ellipsis.
   const controls = (
-    <div className={`grid gap-2 sm:grid-cols-2 ${projectId ? "lg:grid-cols-4" : "lg:grid-cols-5"}`}>
+    <div className={`grid gap-2 sm:grid-cols-2 lg:grid-cols-3 ${projectId ? "xl:grid-cols-[repeat(5,minmax(max-content,1fr))]" : "xl:grid-cols-[repeat(6,minmax(max-content,1fr))]"} [&>label]:grid-cols-[minmax(0,1fr)] [&_[data-slot=select-value]]:block! [&_[data-slot=select-value]]:truncate xl:[&_[data-slot=select-value]]:max-w-36`}>
       {!projectId ? (
         <FilterSelect label="Project" value={project} allLabel="All projects" options={projectOptions} onChange={(value) => resetPage({ project: value, branch: null })} />
       ) : null}
       <FilterSelect label="Kind" value={kind} allLabel="All kinds" options={KIND_OPTIONS} onChange={(value) => resetPage({ kind: value })} />
       <FilterSelect label="Status" value={status} allLabel="All statuses" options={statuses} onChange={(value) => resetPage({ status: value })} />
       <FilterSelect label="Trust" value={trust} allLabel="All trust levels" options={TRUST_OPTIONS} onChange={(value) => resetPage({ trust: value })} />
+      <FilterSelect label="Use" value={used} allLabel="Any use" options={USE_OPTIONS} onChange={(value) => resetPage({ use: value })} />
       <FilterSelect label="Branch" value={branch} allLabel={project ? "All branches" : "Choose a project first"} options={branchOptions} disabled={!project} onChange={(value) => resetPage({ branch: value })} />
     </div>
   );
 
-  const groups = view === "pinned" ? groupPins(rows, quotas) : [{ key: "all", title: "", quota: undefined, rows }];
+  const groups: MemoryGroup[] =
+    view === "pinned"
+      ? groupPins(rows, quotas)
+      : data?.grouped
+        ? groupByScope(rows).map((group) => ({ key: group.value, title: group.label, hint: group.hint, scope: group.value, rows: group.rows }))
+        : [{ key: "all", title: "", rows }];
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -276,6 +310,26 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
           <TabsTrigger value="pinned">Pinned</TabsTrigger>
         </TabsList>
       </Tabs>
+      {!projectId ? (
+        <div role="group" aria-label="Scope" className="flex flex-wrap gap-2">
+          {[{ value: "", label: "All scopes" }, ...SCOPES].map((item) => {
+            const count = data ? (item.value ? data.scopes[item.value as keyof typeof data.scopes] : data.scopes.personal + data.scopes.project + data.scopes.global) : null;
+            return (
+              <Button
+                key={item.label}
+                type="button"
+                variant={scope === item.value ? "secondary" : "outline"}
+                className="max-md:min-h-11"
+                aria-pressed={scope === item.value}
+                onClick={() => resetPage({ scope: item.value || null })}
+              >
+                {item.label}
+                {count === null ? null : <span className={cn("font-normal tabular-nums text-muted-foreground", stale)}>{count.toLocaleString()}</span>}
+              </Button>
+            );
+          })}
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
         <InputGroup className="min-w-0 flex-1 sm:max-w-sm">
           <InputGroupAddon>
@@ -318,7 +372,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
       </div>
       {mobile ? (
         <Sheet open={filtersOpen} onOpenChange={setFiltersOpen}>
-          <SheetContent side="bottom">
+          <SheetContent side="bottom" className="max-h-[85dvh] overflow-y-auto">
             <SheetHeader>
               <SheetTitle>Filters</SheetTitle>
               <SheetDescription>Narrow the memories list.</SheetDescription>
@@ -340,22 +394,20 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
           ))}
         </div>
       ) : null}
-      {error ? <ErrorAlert message={error} onRetry={() => setAttempt((n) => n + 1)} /> : null}
+      {error && !loading ? <ErrorAlert message={error} onRetry={() => setAttempt((n) => n + 1)} /> : null}
       {!projectId || view === "pinned" ? <PinSummaryBar projectId={project || null} /> : null}
       <p className="sr-only" aria-live="polite">
-        {loading ? "Loading memories" : data ? `Showing ${data.page_size === 0 ? 0 : Math.min(data.total, (data.page - 1) * data.page_size + 1)} to ${Math.min(data.page * data.page_size, data.total)} of ${data.total}` : ""}
+        {loading ? "Loading memories" : data?.grouped ? `Showing the newest of each scope, ${rows.length} of ${data.total}` : data ? `Showing ${data.page_size === 0 ? 0 : Math.min(data.total, (data.page - 1) * data.page_size + 1)} to ${Math.min(data.page * data.page_size, data.total)} of ${data.total}` : ""}
       </p>
       {loading && !data ? <LoadingBlock label="Loading memories…" rows={8} /> : null}
       {data && rows.length === 0 ? (
-        <Empty className="border">
+        <Empty className={cn("border", stale)}>
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <BrainIcon />
             </EmptyMedia>
-            <EmptyTitle>{q || activeFilters.length > 0 || view === "pinned" ? "No memories match" : "No memories yet"}</EmptyTitle>
-            <EmptyDescription>
-              {q && match === "exact" ? "No exact phrase. Related search uses the usual word matches." : view === "pinned" ? "Pin a memory from All." : "Agents save memories as they work."}
-            </EmptyDescription>
+            <EmptyTitle>{empty.title}</EmptyTitle>
+            <EmptyDescription>{empty.hint}</EmptyDescription>
           </EmptyHeader>
           {q && match === "exact" ? (
             <EmptyContent>
@@ -366,20 +418,30 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
           ) : null}
         </Empty>
       ) : null}
-      <div aria-busy={loading || undefined} className={cn("flex flex-col gap-4", loading && data ? "opacity-70" : "")}>
+      <div aria-busy={loading || undefined} className={cn("flex flex-col gap-4", stale)}>
         {groups.map((group) => (
           <section key={group.key} className="flex flex-col gap-1">
             {group.title ? (
-              <h2 className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                <span className="font-medium">{group.title}</span>
+              <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                <h2 className="font-medium">
+                  {group.title}
+                  {group.scope && data ? <span className="ml-1.5 font-normal tabular-nums text-muted-foreground">{data.scopes[group.scope].toLocaleString()}</span> : null}
+                </h2>
                 {group.quota ? (
                   <span className="tabular-nums text-muted-foreground">
                     {group.quota.used} / {group.quota.limit}
                     {group.quota.scope === "project" ? " shared" : ""}
                   </span>
                 ) : null}
-              </h2>
+                {group.scope && data && data.scopes[group.scope] > group.rows.length ? (
+                  <Button type="button" variant="outline" size="sm" onClick={() => resetPage({ scope: group.scope ?? null })}>
+                    Show all {data.scopes[group.scope].toLocaleString()}
+                    <span className="sr-only"> {group.title} memories</span>
+                  </Button>
+                ) : null}
+              </div>
             ) : null}
+            {group.hint ? <p className="text-sm text-muted-foreground">{group.hint}</p> : null}
             <ul className="divide-y rounded-lg border bg-card">
               {group.rows.map((memory, index) => {
                 const quota = quotaFor(memory, quotas);
@@ -424,10 +486,12 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
                       {memory.matched ? <MatchExcerpt match={memory.matched} /> : <p className="line-clamp-2 text-sm text-muted-foreground">{memory.summary}</p>}
                       <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                         <KindBadge kind={memory.kind} />
-                        <span>{whereLabel(memory)}</span>
+                        <ScopeBadge scope={memory.scope} />
+                        {wherePlace(memory) ? <span>{wherePlace(memory)}</span> : null}
                         {memory.context.branch ? <span className="font-mono">{memory.context.branch}</span> : null}
                         <MemoryState memory={memory} />
                         <Time value={view === "pinned" ? memory.pinned_at : memory.updated_at} />
+                        <span className="tabular-nums">{usageLabel(memory.usage)}</span>
                       </p>
                       {full && quota ? (
                         <Button
@@ -471,8 +535,9 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
           </section>
         ))}
       </div>
-      {data && data.total > 0 ? (
+      {data && data.total > 0 && !data.grouped ? (
         <PageNav
+          pending={loading}
           page={data.page}
           pageSize={data.page_size}
           total={data.total}
@@ -484,8 +549,10 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
   );
 }
 
+type MemoryGroup = { key: string; title: string; hint?: string; scope?: keyof ConsolePage["scopes"]; quota?: PinQuota; rows: ConsoleMemory[] };
+
 function groupPins(rows: ConsoleMemory[], quotas: PinQuota[]) {
-  const groups: { key: string; title: string; quota?: PinQuota; rows: ConsoleMemory[] }[] = [];
+  const groups: MemoryGroup[] = [];
   for (const memory of rows) {
     const key = memory.scope === "project" ? `project:${memory.project_id}` : memory.scope;
     const title = memory.scope === "project" ? (memory.project_name ?? "Project") : memory.scope === "personal" ? "Personal" : "Global";
