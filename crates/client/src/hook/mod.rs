@@ -422,6 +422,7 @@ fn session(options: &Options) -> Result<(), String> {
                     status: 400 | 404 | 409,
                     message,
                 } => redact_sensitive_content(&message),
+                error if error.account_closed() => crate::ACCOUNT_CLOSED.into(),
                 _ => "Cairn could not complete this chat request.".into(),
             };
             json!({"error": message})
