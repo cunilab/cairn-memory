@@ -12,7 +12,7 @@ The draft for row 6 of the [build plan](../plan.mdx). It ran on throwaway databa
 | Tested on December 28, 2026 | Result |
 | --- | --- |
 | Who can read, save, change, link, remove and blank | **135 of 135 pass** |
-| History, the copy from 0.1, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, errors and commands | **99 of 99 pass** |
+| History, the copy from 0.1, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, errors and commands | **101 of 101 pass** |
 | A filter left out on purpose | Every access check reads without any filter in the query. So only the database protects |
 | Five holes made on purpose | All noticed: no rule on `items` (40 checks fail), words of others in the app (1), no lock on `items` and no mark for outside text (3), errors shown in a group (3), an ended error changed (1) |
 | Database | PostgreSQL 16 with pgvector 0.6. **Cairn uses 17 with 0.8.** For the test, the line in migration 3 that asks for 0.8 only gave a notice. Row 6 runs the checks again on 17 in GitHub's checks |
@@ -82,8 +82,8 @@ CREATE TABLE subjects (                        -- the shelf follows from the sub
   subject text PRIMARY KEY CHECK (subject ~ '^[a-z0-9@][a-z0-9@+._/-]{0,79}$'),
   shelf   text NOT NULL CHECK (shelf IN ('language','package','tool','service','platform','practice',
                                          'project','person','organisation','thing')),
-  public  boolean GENERATED ALWAYS AS       -- the last four are private and never leave their space
-            (shelf IN ('language','package','tool','service','platform','practice')) STORED
+  public  boolean GENERATED ALWAYS AS       -- a practice hides decisions, the last four are private: none leaves its space
+            (shelf IN ('language','package','tool','service','platform')) STORED
 );
 CREATE TABLE project_stack (                   -- what a project uses, read by cairn from its lock files
   project_id text NOT NULL REFERENCES projects,
@@ -756,6 +756,7 @@ BEGIN
     INTO good, bad FROM item_held WHERE code = which;
   SELECT closed INTO shut FROM projects WHERE project_id = i.born_in;
   IF i.general AND i.state = 'current' AND good >= 2 AND bad = 0 AND NOT coalesce(shut, false)
+     AND EXISTS (SELECT 1 FROM subjects WHERE subject = i.about AND public)
      AND NOT EXISTS (SELECT 1 FROM spaces WHERE space_id = i.space_id AND kind = 'library') THEN
     UPDATE items SET space_id = (SELECT space_id FROM spaces WHERE kind = 'library') WHERE code = which;
     INSERT INTO item_log (code, from_state, to_state, reason, person_id)
