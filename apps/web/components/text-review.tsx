@@ -281,7 +281,7 @@ export function TextReview({
                   <span>Version {item.version}</span>
                   {item.changed_at === null ? <span>before the first change</span> : <><Time value={item.changed_at} /><span>{item.changed_by ?? "a removed account"}</span></>}
                 </p>
-                <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text || "No own text (the inherited one applies)."}</p>
+                <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text || "No own text: the inherited text of today applies."}</p>
                 {review.can_decide && onRestore ? (
                   <Button type="button" size="sm" variant="outline" className="max-sm:min-h-11" onClick={() => onRestore(item.text)}>Bring back</Button>
                 ) : null}
