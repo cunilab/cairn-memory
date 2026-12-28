@@ -2200,6 +2200,8 @@ fn closed_account_pauses_recall_and_keeps_unsent_captures() {
         !message.contains("revoked") && !message.contains("cairn setup"),
         "{message}"
     );
+    drop(mcp);
+    let briefs_before_reopening = server.to("brief").len();
     env.edit(
         "closed-session",
         "sample.txt",
@@ -2219,13 +2221,13 @@ fn closed_account_pauses_recall_and_keeps_unsent_captures() {
         1,
         "the queued edit sends even while recall is paused"
     );
-    assert_eq!(server.to("brief").len(), 2);
+    assert_eq!(server.to("brief").len(), briefs_before_reopening);
     let mut expired: Value = serde_json::from_slice(&std::fs::read(&pause).unwrap()).unwrap();
     expired["until"] = json!(0);
     std::fs::write(pause, expired.to_string()).unwrap();
     let resumed = env.prompt("closed-session", "hello after reopening");
     assert!(injected(&resumed).is_some_and(|text| text.starts_with("BRIEF")));
-    assert_eq!(server.to("brief").len(), 3);
+    assert_eq!(server.to("brief").len(), briefs_before_reopening + 1);
 }
 
 #[test]
