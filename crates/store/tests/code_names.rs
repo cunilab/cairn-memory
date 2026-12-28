@@ -797,6 +797,9 @@ async fn long_and_odd_input_is_safe() {
             .await
             .unwrap_or_else(|error| panic!("{query:?}: {error}"));
     }
-    assert_eq!(found(&db, &me, "naïve_parser").await, [saved.id.clone()]);
+    assert_eq!(
+        found(&db, &me, "naïve_parser").await,
+        std::slice::from_ref(&saved.id)
+    );
     db.finish().await;
 }
