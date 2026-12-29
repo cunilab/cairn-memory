@@ -84,7 +84,7 @@ All in the schema `cairn`, 27 tables. As SQL: [tables and access rules](sql.mdx)
 | `item_origin` | `code`, `old_id`, `record`, `links`, `aliases`, `names`, `votes`, `usage`. The complete old record of a copied memory |
 | `subjects` | `subject`, `shelf`, `public` |
 | `project_stack` | `project_id`, `subject`, `version`, `seen_at` |
-| `item_checks` | `code`, `n`, `path`, `has`, `held_commit`, `last_result`, `last_branch`, `last_at` |
+| `item_checks` | `code`, `n`, `path`, `has`, `held_commit`, `was_at`, `last_result`, `last_branch`, `last_at`. `path` changes only through `move_check`, which keeps the old one in `was_at`. [When the code moved](checks.mdx#when-the-code-moved) |
 | `item_names` | `code`, `kind`, `name`. Kinds: file, command, symbol, error, term |
 | `item_vectors` | `code`, `model`, `source_hash`, `vector(384)` |
 | `pairs` | `pair_id`, `older`, `newer`, `points`, `signs`, `state` (`open`, `settled`), `choice`, `settled_by`, `settled_at`. One row for each two codes |

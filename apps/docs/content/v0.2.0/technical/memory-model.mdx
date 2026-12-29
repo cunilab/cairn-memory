@@ -164,6 +164,7 @@ A changed main memory asks for a look at its exceptions, in the same way.
 | A new answer | A new memory. The old one is `replaced` and leads to it |
 | Forget | `retired`. Can be undone |
 | Work | Every earlier state stays, in `work_log` |
+| A check whose line [moved](checks.mdx#when-the-code-moved) | The files it stood in before, in `was_at` |
 | A memory from an older server | The complete old record stays, in `item_origin` |
 | Who changed what, when and why | `item_log` |
 

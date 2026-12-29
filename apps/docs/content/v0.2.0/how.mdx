@@ -7,7 +7,7 @@ description: "One memory is one short answer. It names the mistake it prevents, 
 
 # How it works
 
-<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>The mistake</h3><p className="small quiet">When it speaks</p><div className="bub cmd"><i>curl -F file=@big.mov</i><br />413 too large</div></div><div className="chat"><h3>The answer</h3><p className="small quiet">What it says</p><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</div></div><div className="chat"><h3>The check</h3><p className="small quiet">When it must stop</p><div className="bub cmd">limits.toml still says<br /><em>upload_max = "50MB"</em></div></div></div> <figcaption>Cairn reads that line in your files just before it shows the memory. If the line is gone, the memory stays hidden.</figcaption></figure>
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>The mistake</h3><p className="small quiet">When it speaks</p><div className="bub cmd"><i>curl -F file=@big.mov</i><br />413 too large</div></div><div className="chat"><h3>The answer</h3><p className="small quiet">What it says</p><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</div></div><div className="chat"><h3>The check</h3><p className="small quiet">When it must stop</p><div className="bub cmd">limits.toml still says<br /><em>upload_max = "50MB"</em></div></div></div> <figcaption>Cairn reads that line in your files just before it shows the memory. If the line is gone, the memory stays hidden. If it only moved to another file, the memory follows it.</figcaption></figure>
 
 ## The life of one memory
 
@@ -36,7 +36,8 @@ A memory never changes its state because it is old or rarely used. **No state me
 | What happens | Who takes care of it |
 | --- | --- |
 | Two answers disagree | The agent at work. If it can’t tell, the next agent that meets them |
-| A file changes | The next agent that opens it |
+| A file changes | The next agent that opens it. It sees [which commit](./technical/checks.mdx#who-corrects-it) took the line out |
+| Code moves to another file | Cairn. The check [follows its line](./technical/checks.mdx#when-the-code-moved), and the memory stays |
 | Something you said is no longer true | An agent, when the file that proved it has changed. Else you, by saying so |
 | A memory rested on something that changed | The next agent that needs it. Until then it stays quiet |
 | A lesson is useful elsewhere | Cairn. It counts [where the advice was used and worked](./library.mdx) |
