@@ -22,7 +22,7 @@ export function ErrorAlert({ message, onRetry }: { message: ReactNode; onRetry?:
       <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-destructive">
         <span className="min-w-0 [overflow-wrap:anywhere]">{message}</span>
         {onRetry ? (
-          <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+          <Button type="button" variant="outline" size="sm" className="max-sm:min-h-11" onClick={onRetry}>
             Retry
           </Button>
         ) : null}

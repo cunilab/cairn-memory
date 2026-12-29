@@ -1,4 +1,4 @@
-use crate::auth::Web;
+use crate::auth::{Web, web_token};
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, VERSION};
 use axum::Json;
@@ -67,6 +67,7 @@ pub async fn list(
 pub async fn register(
     State(state): State<AppState>,
     Web(account): Web,
+    headers: HeaderMap,
     Json(body): Json<Register>,
 ) -> ApiResult<DeviceRegistration> {
     if body.person_id.is_some_and(|p| p != account.person_id) {
@@ -74,7 +75,12 @@ pub async fn register(
     }
     let registration = state
         .store
-        .register_device(&account.person_id, body.device_id.as_deref(), &body.name)
+        .register_device(
+            &account.person_id,
+            body.device_id.as_deref(),
+            &body.name,
+            Some(web_token(&headers)?),
+        )
         .await?;
     state
         .store
@@ -119,11 +125,16 @@ pub async fn revoke(
 pub async fn rotate(
     State(state): State<AppState>,
     Web(account): Web,
+    headers: HeaderMap,
     Json(body): Json<Target>,
 ) -> ApiResult<DeviceRegistration> {
     let registration = state
         .store
-        .rotate_device(&account.person_id, &body.device_id)
+        .rotate_device(
+            &account.person_id,
+            &body.device_id,
+            Some(web_token(&headers)?),
+        )
         .await?;
     state
         .store

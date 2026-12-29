@@ -16,4 +16,8 @@ own: string | null,
 /**
  * What applies when `own` is cleared: the global text or the built-in default.
  */
-inherited: string, inherited_source: InstructionSource, };
+inherited: string, inherited_source: InstructionSource, 
+/**
+ * The version of this text at this scope. A save that sends it is refused once it moved.
+ */
+version: number, };

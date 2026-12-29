@@ -1,0 +1,49 @@
+---
+id: CM-20-JOBS
+title: "Jobs in the background"
+status: draft
+description: "Everything the server does when nobody asks: what starts it, what it changes, and what happens when it fails."
+---
+
+# Jobs in the background
+
+Requests stay fast because slow work happens later. A job is a row in the table `jobs`, written in the same transaction as the change that needs it, so none is forgotten.
+
+```mermaid
+flowchart LR
+  accTitle: The life of a job
+  accDescr: A change or a clock puts a job into the table. A worker of the server takes it for a limited time. If it ends, the row is done. If it fails or the server stops, it is taken again after a pause, up to five times. After that it is set aside and shown on the page Activity.
+  C[A change, or the clock] --> Q[(jobs)]
+  Q --> W[A worker takes it]
+  W -->|done| E[Gone]
+  W -->|failed| P[Pause] --> Q
+  W -->|failed 5 times| A[Set aside, shown in Activity]
+```
+
+## All jobs
+
+| Job | Started by | Does | Changes |
+| --- | --- | --- | --- |
+| **Vectors** | A save, or a new search model | Turns the answer and its search words into numbers, 8 memories at a time | `item_vectors` |
+| **Work** | The end of a turn or a session | Fills the open work from the session, if the agent didn't | `works`, `work_log` |
+| **End dates** | Each night | Retires memories whose last day has passed | State `retired`, reason `until` |
+| **Quiet work** | Each night | Work without a change for 7 days leaves the start of sessions | State `quiet` |
+| **Proof** | A report that an advice was used | Notes where it worked or failed. After the second other project the lesson goes into the library | `item_held`, the space of the lesson |
+| **Search words** | A search whose memory was used | Adds the question as a learned search word, at most 5 | `item_asks` |
+| **Secrets** | An update that knows new shapes | Looks once through everything that is stored, and blanks what it finds | Everywhere the characters stand |
+| **Repairs** | Each night | Missing vectors, stopped jobs | [The fixed list](operations.mdx#repairs), table `repairs` |
+| **Old records** | Each hour | Deletes recorded events (7 or 30 days) and the list of what was shown (7 days). Closes sessions without an event for 30 minutes | `observations`, `deliveries`, `sessions` |
+| **Totals** | When a day is over | Adds up numbers for each person and for the server | `person_days`, `help_days` |
+
+**No job deletes or rewrites a memory, or changes one because it is old.** The two that change a state follow a date that the memory itself carries, or a proof.
+
+The nightly [backup](operations.mdx#backups) is no job of the server. It runs apart, so it also works when the server doesn't.
+
+## When a job fails
+
+| Case | What happens |
+| --- | --- |
+| An error | Again after a pause that gets longer each time, up to 5 times |
+| The server stops in the middle | The job was only lent for a limited time. After that another worker takes it |
+| It fails 5 times | It is set aside with its reason. The administrator sees it under Activity. Nothing waits for it: a memory without a vector is still found by names and words |
+| Two workers take the same one | Can't happen. The database hands each row to one of them |

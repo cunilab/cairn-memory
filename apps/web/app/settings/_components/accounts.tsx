@@ -14,6 +14,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -25,6 +26,7 @@ import {
 } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Time } from "@/components/time";
 import { useAccount } from "@/hooks/use-account";
@@ -32,6 +34,10 @@ import { useResetOnHide } from "@/hooks/use-reset-on-hide";
 import { cairn } from "@/lib/cairn";
 import { loginHref, SessionRequiredError } from "@/lib/session";
 import type { Account } from "@/lib/generated/Account";
+import { accessAction, canReceiveProjects, closeRequest, openRequest, statusLabel, withAccount } from "../_lib/account-access";
+
+/** Menu items are at least 44 px high on a phone. */
+const MENU_ITEM = "min-h-11 sm:min-h-8";
 
 function PasswordFields({ label = "Password", prefix }: { label?: string; prefix: string }) {
   return (
@@ -61,6 +67,16 @@ function PasswordFields({ label = "Password", prefix }: { label?: string; prefix
   );
 }
 
+function RoleBadge({ account }: { account: Account }) {
+  return account.is_admin ? <Badge variant="brand">Admin</Badge> : <Badge variant="outline">User</Badge>;
+}
+
+function StatusBadge({ account }: { account: Account }) {
+  return (
+    <Badge variant={account.status === "disabled" ? "destructive" : "success"}>{statusLabel(account)}</Badge>
+  );
+}
+
 export function Accounts() {
   const router = useRouter();
   const account = useAccount();
@@ -69,6 +85,8 @@ export function Accounts() {
   const [creating, setCreating] = useState(false);
   const [transferring, setTransferring] = useState<Account | null>(null);
   const [resetting, setResetting] = useState<Account | null>(null);
+  const [closing, setClosing] = useState<Account | null>(null);
+  const [opening, setOpening] = useState<Account | null>(null);
   const admin = account?.is_admin === true;
 
   useResetOnHide(() => {
@@ -77,6 +95,8 @@ export function Accounts() {
     setCreating(false);
     setResetting(null);
     setTransferring(null);
+    setClosing(null);
+    setOpening(null);
   });
 
   const load = useCallback(async () => {
@@ -112,7 +132,14 @@ export function Accounts() {
                 {row.original.email.slice(0, 1).toUpperCase()}
               </AvatarFallback>
             </Avatar>
-            <span className="text-sm break-all">{row.original.email}</span>
+            <div className="min-w-0">
+              <span className="text-sm break-all">{row.original.email}</span>
+              {/* A phone has no room for the Role and Status columns. */}
+              <div className="mt-1 flex flex-wrap gap-1 sm:hidden">
+                <RoleBadge account={row.original} />
+                <StatusBadge account={row.original} />
+              </div>
+            </div>
           </div>
         ),
       },
@@ -120,12 +147,15 @@ export function Accounts() {
         id: "role",
         header: "Role",
         accessorFn: (row) => (row.is_admin ? "Admin" : "User"),
-        cell: ({ row }) =>
-          row.original.is_admin ? (
-            <Badge variant="brand">Admin</Badge>
-          ) : (
-            <Badge variant="outline">User</Badge>
-          ),
+        cell: ({ row }) => <RoleBadge account={row.original} />,
+        meta: { className: "hidden sm:table-cell" },
+      },
+      {
+        id: "status",
+        header: "Status",
+        accessorFn: statusLabel,
+        cell: ({ row }) => <StatusBadge account={row.original} />,
+        meta: { className: "hidden sm:table-cell" },
       },
       {
         id: "created",
@@ -149,19 +179,42 @@ export function Accounts() {
                     type="button"
                     variant="ghost"
                     size="icon-sm"
+                    className="size-11 sm:size-7"
                     aria-label={`Actions for ${row.original.email}`}
                   />
                 }
               >
                 <MoreHorizontalIcon />
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-44">
-                <DropdownMenuItem onClick={() => setResetting(row.original)}>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuItem className={MENU_ITEM} onClick={() => setResetting(row.original)}>
                   Reset password
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setTransferring(row.original)}>
-                  Transfer project ownership
-                </DropdownMenuItem>
+                {canReceiveProjects(row.original) ? (
+                  <DropdownMenuItem className={MENU_ITEM} onClick={() => setTransferring(row.original)}>
+                    Transfer project ownership
+                  </DropdownMenuItem>
+                ) : null}
+                {accessAction(row.original) === "close" ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      variant="destructive"
+                      className={MENU_ITEM}
+                      onClick={() => setClosing(row.original)}
+                    >
+                      Close account
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+                {accessAction(row.original) === "open" ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem className={MENU_ITEM} onClick={() => setOpening(row.original)}>
+                      Open again
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -200,7 +253,7 @@ export function Accounts() {
               filterPlaceholder="Filter accounts"
               initialSort={[{ id: "created", desc: true }]}
               toolbar={
-                <Button type="button" className="sm:ml-auto" onClick={() => setCreating(true)}>
+                <Button type="button" className="min-h-11 sm:ml-auto sm:min-h-8" onClick={() => setCreating(true)}>
                   <PlusIcon />
                   Register account
                 </Button>
@@ -264,6 +317,7 @@ export function Accounts() {
             Set a new password for{" "}
             <span className="font-medium break-all text-foreground">{resetting?.email}</span>. This
             revokes their web sessions, so they must sign in again with the new password.
+            {resetting?.status === "disabled" ? " The account stays closed until you open it again." : null}
           </>
         }
         submitLabel="Reset password"
@@ -283,6 +337,68 @@ export function Accounts() {
         }}
       >
         <PasswordFields label="New password" prefix="reset" />
+      </FormDialog>
+      <FormDialog
+        open={closing !== null}
+        onOpenChange={(open) => !open && setClosing(null)}
+        title="Close account"
+        description={
+          <>
+            Close <span className="font-medium break-all text-foreground">{closing?.email}</span>? It
+            takes effect at once.
+          </>
+        }
+        submitLabel="Close account"
+        onSubmit={async () => {
+          if (!closing) return;
+          const updated = await cairn<Account>(...closeRequest(closing));
+          setRows((current) => current && withAccount(current, updated));
+          toast.success(`Account closed: ${updated.email}`);
+        }}
+      >
+        <ul className="flex list-disc flex-col gap-2 pl-4 text-sm">
+          <li>Stops now: signing in, the web console and every connected computer and agent.</li>
+          <li>
+            Stays: memories, projects, skills and notes. What this account shared stays readable for
+            others.
+          </li>
+          <li>Captures wait on the computer and are sent after the account is open again.</li>
+          <li>To undo this, choose Open again.</li>
+        </ul>
+      </FormDialog>
+      <FormDialog
+        open={opening !== null}
+        onOpenChange={(open) => !open && setOpening(null)}
+        title="Open again"
+        description={
+          <>
+            <span className="font-medium break-all text-foreground">{opening?.email}</span> can sign in
+            again with the current password. Connected devices work again by themselves. A removed device
+            stays removed.
+          </>
+        }
+        submitLabel="Open again"
+        onSubmit={async (data) => {
+          if (!opening) return;
+          const updated = await cairn<Account>(...openRequest(opening, data));
+          setRows((current) => current && withAccount(current, updated));
+          toast.success(`Account open again: ${updated.email}`);
+        }}
+      >
+        <div>
+          <Label className="flex min-h-11 items-center gap-2 text-sm leading-snug">
+            <input
+              type="checkbox"
+              name="disconnect_devices"
+              className="size-4 shrink-0"
+              aria-describedby="disconnect-devices-hint"
+            />
+            Disconnect all devices of this account
+          </Label>
+          <FieldDescription id="disconnect-devices-hint">
+            Choose this if a device was lost or stolen; each computer must then be connected again.
+          </FieldDescription>
+        </div>
       </FormDialog>
       <FormDialog
         open={transferring !== null}

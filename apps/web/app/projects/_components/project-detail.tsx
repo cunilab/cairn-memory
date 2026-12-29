@@ -361,8 +361,10 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
               empty={<p className="p-6 text-sm text-muted-foreground">No members found.</p>}
             />
             <AgentInstructionsEditor
+              key={projectId}
               path={`${path}/agent-instructions`}
               scope="project"
+              projectId={projectId}
               canEdit={canTransfer}
             />
           </TabsContent>

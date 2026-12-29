@@ -2,16 +2,16 @@
 id: CM-20-PASS
 title: "Pass marks"
 status: draft
-description: "The numbers that 0.2.0 must reach before it is released. Nothing here is a result yet, except the column for today."
+description: "The numbers that 0.2.0 must reach before it is released. Nothing here is a result yet, unless it says measured."
 ---
 
 # Pass marks
 
 ```mermaid
 flowchart LR
-  accTitle: From today to the release
-  accDescr: Today a plain notes file delivers 22 of 22 needed facts and Cairn 0.1.24 delivers 15 with the same words and 9 with other words. Version 0.2.0 must match the notes file in a small project, and must be measured in a big one. If one pass mark is missed, there is no release.
-  A[Today: 15] --> B[Small: 22] --> C[Big: 18] --> R[Release]
+  accTitle: From the tests to the release
+  accDescr: The needed facts must arrive in a small project, 22 of 22, as with a notes file. Then at least 18 must arrive among 500 other memories. If one pass mark is missed, there is no release.
+  B[Small project: 22 of 22] --> C[Among 500 others: 18] --> D[All other marks] --> R[Release]
 ```
 
 **Every mark must be reached.** A mark can only be changed by the owner, in a pull request that says why.
@@ -20,62 +20,120 @@ flowchart LR
 
 34 tasks, 22 of them need a fact. “Arrives” means: without a search.
 
-| Facts that arrive | Notes file | 0.1.24, words only | 0.2.0, small project | 0.2.0, among 500 others |
-| --- | --- | --- | --- | --- |
-| Same words | 22 | 15 | **22** | **18** |
-| Other English words | 22 | 9 | **22** | **15** |
-| Indonesian | 22 | 10 | **22** | **15** |
+| Facts that arrive | A plain notes file, measured | Cairn, small project | Cairn, among 500 others, **without a search model** |
+| --- | --- | --- | --- |
+| Same words | 22 | **22** | **18** |
+| Other English words | 22 | **22** | **15** |
+| Indonesian | 22 | **22** | **15** |
 
-The first two columns were measured for pull request [#64](https://github.com/cunilab/cairn-memory/pull/64), without the search model. 0.1.24 with the model isn't measured on these tasks. The first pull request of the [plan](./plan.mdx) does that.
+The notes file was measured for pull request [#64](https://github.com/cunilab/cairn-memory/pull/64). It delivers everything because it is always read whole, which stops working when it gets long.
+
+**These marks say what reaches the agent, not that it solves more tasks.** That isn’t proven. After the release, [Does Cairn help](./technical/recall.mdx#does-cairn-help) measures a part of it in normal work. It is no pass mark, because it needs weeks.
 
 ## Does a wrong one stay away?
 
-| Mark | Today | 0.2.0 |
+| Mark | Needed |
+| --- | --- |
+| Wrong memories shown, whose check broke | **0** |
+| Wrong memories shown, after someone said so once | **0** |
+| True on `main`, hidden there by a side branch | **0** |
+| A change by `git pull` or an editor, noticed at the next showing | **All** |
+| Shown by itself although its reason has changed | **0** |
+| A main memory shown without its exception | **0** |
+| Something shown after a message where nothing fits | At most **5 of 100** |
+| Text from outside as a rule, a blocked command or a library lesson | **0** |
+
+For comparison: a notes file showed 4 of 4 wrong memories in the same test.
+
+## Does the right lesson travel?
+
+40 lessons of 4 made-up projects: 20 general, 20 decisions, rules and private ones.
+
+| Mark | Needed |
+| --- | --- |
+| Decisions, rules and private ones that reach another project | **0** |
+| Names of projects, people, files or hosts that a reader of the library can see | **0**, also not in proof, checks, names or history |
+| General lessons that come in another project of the same person, at the right error | At least **15 of 20** |
+| Lessons in the library whose advice failed somewhere | **0** |
+| A lesson for another main version, shown by itself | **0** |
+
+## Does it know an error again?
+
+The 50 failures of December 28, and 25 new ones of other programs, written by somebody who hasn't seen the code.
+
+| Mark | The 50 | The 25 new ones |
 | --- | --- | --- |
-| Wrong memories shown, whose check broke | 0.1.24 has no checks. It showed 3 of 4 wrong ones, a notes file 4 of 4 | **0** |
-| Wrong memories shown, after someone said so once | Not measured | **0** |
-| True on `main`, hidden there by a side branch | Not measured | **0** |
-| A change by `git pull` or an editor, noticed at the next showing | Not measured | **All** |
+| The line that says what went wrong | At least **47** | At least **20** |
+| The same error in another folder, with moved lines | At least **47** | At least **20** |
+| Two errors with different fixes under one name | **0** | **0** |
+| One line about an earlier error | At most **45 tokens** | The same |
+| The same search again in one session | At most **30 tokens** | The same |
 
 ## Do the rules fit?
 
-| Mark | 0.2.0 |
+| Mark | Needed |
 | --- | --- |
-| 50 rules of 160 characters | **All 50 whole**, before the agent begins, in Claude Code and Codex |
+| 50 rules of 160 characters, none tied to a command or file | **All 50 whole**, before the agent begins, inside the limits that Claude Code and Codex document |
 | 120 rules | None cut. The line with the count is right |
 | One part of the opening | At most 8,000 bytes, in all cases |
 | A rule whose check broke | Its code is named, always |
 | After a compaction | The same rules again |
+| The same state twice | The same bytes |
 
 ## Are clashes found?
 
-At least 200 labelled pairs, in English and Indonesian, and the 2,000 different facts of the 0.1.16 test.
+At least 200 labelled pairs, in English and Indonesian, and 2,000 different facts.
 
-| Mark | 0.2.0 |
+| Mark | Needed |
 | --- | --- |
 | Real clashes among the three that Cairn asks about | At least **90 of 100** |
 | Saves without a clash that get a question | At most **15 of 100** |
 | Memories merged, hidden or replaced without an answer | **0** |
-| Right answers by a real agent, asked in the save reply | At least **90 of 100** |
+
+How often a real agent answers right isn’t measured: that needs many runs of an agent, and no test uses the owner’s Claude Code usage. A wrong answer can be seen and undone in the app.
 
 ## Is it safe?
 
-| Mark | 0.2.0 |
+| Mark | Needed |
 | --- | --- |
 | Memories shown to someone without access, over all spaces, roles and moments | **0** |
-| The move from 0.1: memories copied or listed as not copied | **All**, by number and by text |
-| The way back: 0.1 memories not changed in 0.2 | **The same, byte for byte** |
-| The way back: memories saved in 0.2 | **All** there |
+| The same, with a filter missing in the server's query. Only the database rules protect | **0** |
+| Private memories in a group, in a clash question, or in an open pair | **0** |
+| A `stop` rule, after the memory was in the list at the start | Stops the command, every time |
+| The move from an older server: every old row rebuilt from the new tables and compared, column by column | **All the same.** Nothing is listed as not copied |
+| Any way to delete or rewrite a memory, for every login, route, command and job | **None** |
+| A blanked secret found in any table | **0** |
+| The way back: old memories that nobody changed | **The same, byte for byte** |
+| The way back: memories saved since | **All** there |
 | An update that is stopped at any step | The old version runs again, with all data |
 | A nightly backup | Restores in the test, 7 nights in a row |
 
 ## Is it fast and easy?
 
-| Mark | 0.2.0 |
+| Mark | Needed |
 | --- | --- |
-| Slowest 5 of 100 hook runs | Under 500 ms, the limit of today's bench |
-| Slowest 5 of 100 recalls on the server | Under 100 ms, the limit of today's bench |
-| New computer to first memory | 3 commands, on macOS, Linux and Windows |
+| Slowest 5 of 100 hook runs | Under 500 ms |
+| Slowest 5 of 100 recalls on the server | Under 100 ms |
+| New computer to first memory | 1 pasted line and 1 account in the app, on macOS, Linux and Windows |
 | Tokens after the start, in one session, without searches | At most 1,500 |
+| 5 memories in Cairn rows | At most 160 tokens, `o200k`. Measured on a draft: 149 |
+| The descriptions of the 5 memory tools | At most 900 tokens, `o200k`. Measured on the draft: 839 |
+| Search with 200,000 memories, 5,000 of them current | At most 3 ms more than with the 5,000 alone |
+| Everything above, with no AI key and no network but your server | **Yes** |
+
+## On each system
+
+| Mark | Needed |
+| --- | --- |
+| Docker install, on Linux x86-64 and arm64, macOS and Windows | Installed from nothing, first memory saved and found |
+| Direct install, on Ubuntu 24.04, Debian 13, Fedora and macOS with Apple silicon | The same, and it runs again after a restart of the computer |
+| Direct install on Windows, with a database elsewhere | The same |
+| Client, on all of these, on an Intel Mac and in WSL 2 | One line and the token. Every agent found there gets a memory |
+| Something is missing: PostgreSQL, pgvector, Node.js, Docker | It says which, and nothing was changed |
+| Changing from Docker to direct, and back | All memories and accounts are there |
+
+## Which marks run in CI
+
+The marks that need no agent and no special computer run with every pull request that touches them: access, history, rules, errors, clashes, travel, tokens and speed. The marks for installing run before a release, because they take long. **None of them runs a paid AI model.**
 
 The owner agreed to start with these targets. They aren't measured and may turn out wrong, so the owner looks at them again after rows 1 to 4: [decision 11](./decisions.mdx#d11).

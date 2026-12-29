@@ -30,7 +30,7 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 ```
 
 - `400`: `validation` (invalid parameters) or `quality` (insufficient title/reason length). A wrong `fields` shape is `validation`, and the `error` text names the kind and the allowed keys. Examples: `fields for decision: alternatives must be a list of texts, like ["first", "second"]. Decision fields: context (text), alternatives (list of texts), consequences (text).` and `fields for fact: "analyst" is not a fact field. Fact fields: source (text). Put anything else in detail.` A global save that fails the Library guard is `validation` with `error` `Library entries must not name projects, repo files or memory ids (<reason>); save it with scope project instead.`
-- `401`: `unauthorized` (device token invalid), `ordered_writer_required` (`observe` or `session/end` for a device or session that sends [ordered events](#ordered-hook-events)) or `session_required` (missing web cookie)
+- `401`: `unauthorized` (device token invalid), `ordered_writer_required` (`observe` or `session/end` for a device or session that sends [ordered events](#ordered-hook-events)), `account_closed` (a device token of a [closed account](security.md#closing-an-account)) or `session_required` (missing or ended web session)
 - `403`: `forbidden` (permission or membership denied)
 - `404`: `not_found` (record does not exist or inaccessible)
 - `409`: `conflict` (state collision or duplicate constraint) or `ordered_session_conflict` (an ordered request that is not the session's current writer)
@@ -46,6 +46,10 @@ Supply credentials in the `Authorization: Bearer <TOKEN>` header.
 | `/auth/login` | POST | Public | `email`, `password` | Create new web session |
 | `/auth/logout` | POST | Web | None | Revoke active session (204) |
 | `/auth/me` | GET | Either | None | Get current account details |
+| `/auth/register` | POST | Admin | `email`, `password` | Create a user account. 409 when the email belongs to a closed account |
+| `/auth/accounts` | GET | Admin | None | List accounts. `status` is `active` or `disabled` (closed) |
+| `/auth/accounts/{person_id}/close` | POST | Admin | None | [Close an account](security.md#closing-an-account) and end its web sessions. Returns the account. Closing twice is no error. 403 for the administrator account, 404 for an unknown one |
+| `/auth/accounts/{person_id}/open` | POST | Admin | `disconnect_devices` (boolean) | Open it again. `true` also removes all its devices, even when the account is already open. Returns the account |
 | `/auth/audit` | GET | Web | `limit?`, `before?`, `kinds?`, `offset?`, `total?`, `q?`, `q_actions?` | Retrieve audit events (admins see all); `total=true` adds an `x-total-count` header |
 | `/devices` | GET | Web | None | List user devices |
 | `/devices/register` | POST | Web | `name`, `device_id?` | Create device and receive bearer token |
@@ -90,8 +94,17 @@ A server that has these routes says `"rule_cards": true` in `hook-writer/discove
 | --- | --- | --- | --- | --- |
 | `/skills/search` | POST | Device | `query`, `limit?`, `offset?` | Search global skill library |
 | `/skills/get` | POST | Device | `name_or_id`, `version?` | Retrieve full skill revision |
-| `/skills/save` | POST | Device | `name`, `title`, `description`, `body`, `change_note` | Publish or update skill revision |
-| `/skills/feedback` | POST | Device | `name_or_id`, `version`, `vote` | Vote on skill revision |
+| `/skills/save` | POST | Device or Web | `name`, `title?`, `description?`, `body`, `change_note`, `version?`, `session_id?`, `context?` | A web session publishes; over an existing skill only as a server admin or its creator (403), and a `version` it sends must still be current. A device creates a new skill, and for an existing skill or an `instruction:` name stores a suggestion |
+| `/skills/feedback` | POST | Device or Web | `name_or_id`, `version?`, `vote`, `note?`, `session_id?`, `context?` | Vote on a skill and keep the note, or leave a note on an instruction |
+| `/text-review` | GET | Web | `name`, `project_id?` | Notes, suggestions and, for an instruction, earlier texts that this account may read. A project the account cannot read answers 404 |
+| `/suggestions/{id}/accept` | POST | Web | `reason?` | Publish a suggestion. 403 unless the account decides on that text; 409 when it is outdated or already decided |
+| `/suggestions/{id}/refuse` | POST | Web | `reason?` | Refuse a suggestion. 403 unless the account decides on that text; 409 when it is already decided |
+
+`/text-review` marks a closed account with `author_closed` on a note or suggestion, and `changed_by_closed` on an instruction revision. A reader who cannot see a suggestion's author gets `author: null` and `author_closed: false`.
+
+A write of a text that moved answers 409 with code `text_changed` and stores nothing. That covers a save or rollback with an old version, an outdated accept, and a suggestion of an agent that sends a `session_id` without the current version. A suggestion of a client that sends neither is stored with `base_known` false, which means unknown; its `base_version` is the version it arrived at, and the audit entry of its decision says `base_known` false too. A console save names the version it shows: `version` on `/skills/save`, `current_version` on `/skills/{id}/rollback` (whose `version` is the one to bring back), and `versions` (`{"session"?, "stop"?, "chat"?}`) on the agent-instruction writes. `GET` and `POST` of agent instructions give each field its `version`. Without one, the write works as before.
+
+`context` is `{"project_id": ...}`, the project of the calling folder. An `instruction:` target from a device needs `session_id`; without it the answer is 400 and says to update Cairn. The [rules](../users/memory/skills.md#notes) say who reads a note and who decides.
 
 ## Projects
 
@@ -102,6 +115,7 @@ A server that has these routes says `"rule_cards": true` in `hook-writer/discove
 | `/projects/{id}` | GET | Web | None | Fetch project details, members and sessions, including `about` and `is_test` |
 | `/projects/{id}/sessions` | GET | Web | `days?`, `limit?`, `include_no_activity?` | List project sessions. Rows include `no_activity`. Set `include_no_activity=false` to omit brief-only sessions. |
 | `/projects/{id}/about` | POST | Web | `about` | Set the one-line about text. A project member's write is stored and the last write wins. The project page shows Edit about to the owner |
+| `/projects/{id}/ownership` | POST | Web | `personId` | The owner or admin transfers the project to an active member. A closed member returns 409; only the administrator is told that the account is closed |
 | `/projects/{id}/archive` | POST | Web | None | Archive project (pauses agent recall). Archiving a test project forgets its handoffs |
 | `/projects/{id}/restore` | POST | Web | None | Restore archived project |
 
@@ -109,6 +123,6 @@ A server that has these routes says `"rule_cards": true` in `hook-writer/discove
 
 | Endpoint | Method | Auth | Parameters | Description |
 | --- | --- | --- | --- | --- |
-| `/admin/fixes` | GET | Admin | `group?`, `status?`, `detector?`, `offset?`, `limit?` | Fix list. `group=history` with `offset` pages the history. `limit` is 1–100 and defaults to 25. The response sets `x-total-count`. F13 is "Review a lesson agents keep re-learning", a copy-prompt card for a memory saved 3 or more times. |
+| `/admin/fixes` | GET | Admin | `group?`, `status?`, `detector?`, `offset?`, `limit?` | Fix list. `group=history` with `offset` pages the history. `limit` is 1–100 and defaults to 25. The response sets `x-total-count`. F13 is "Review a lesson agents keep re-learning", a copy-prompt card for a memory saved 3 or more times. F14 is "Fix a skill or instruction marked wrong", a copy-prompt card with `subject_name`. |
 
 See [Deployment layout](deployment.md) and [Authentication](security.md).

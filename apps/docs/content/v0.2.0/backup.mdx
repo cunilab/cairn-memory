@@ -2,7 +2,7 @@
 id: CM-DRAFT-BACKUP
 title: "Update and back up"
 status: draft
-description: "Backups run by themselves every night. An update is one command on the server."
+description: "Backups run by themselves every night. To update, paste the install line on the server again."
 ---
 
 # Update and back up
@@ -10,22 +10,25 @@ description: "Backups run by themselves every night. An update is one command on
 <ol className="line not-prose"><li><b>Back up</b><span>the database, and test the backup</span></li><li><b>Update</b><span>the server and the app</span></li><li><b>Check</b><span>that it works, or go back</span></li></ol>
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn up --update
+$ curl -fsSL \
+  https://cunilab.github.io/cairn-memory/install.sh | sh
 Backup made and tested
 Server and app: 0.2.0 to 0.2.1
 Works: saved a memory, found it again
 ```
 
-If the new version doesn’t start, Cairn starts the old one again. Your computers keep working with a newer server for all of 0.2. Run `cairn update` on one when it suits you.
+If the new version doesn’t start, Cairn starts the old one again. Your computers keep working with a newer server for all of 0.2. When it suits you, tell an agent there: “update Cairn”.
 
-| Backup | In 0.2.0 |
+The page **Settings, Server** in the app shows the version, says when there is a newer one, and gives you the line. It also has **Download a backup**.
+
+| Backup | How |
 | --- | --- |
 | When | Every night, and before each update |
 | Tested | Each one is restored into an empty second database and counted |
 | Kept | The last 7 nights, on the server, and in your second place if you named one |
 | If it fails | Cairn tries again three times, then tells the administrator |
 
-## By hand, today
+## By hand
 
 Back up first, then the server, then each computer. Run these in the folder with your `compose.yaml`.
 
@@ -52,4 +55,4 @@ $ docker compose exec -T db dropdb -U cairn drill
 
 </details>
 
-The design: [operations](./technical/operations.mdx). From 0.2 back to 0.1: [the way back](./from01.mdx#back).
+The design: [operations](./technical/operations.mdx).

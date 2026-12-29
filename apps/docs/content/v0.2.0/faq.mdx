@@ -1,0 +1,128 @@
+---
+id: CM-20-FAQ
+title: "Questions and answers"
+status: draft
+description: "Short answers to what people ask first."
+---
+
+# Questions and answers
+
+## Before you start
+
+<details open>
+<summary>Do I need an AI key?</summary>
+
+No. Cairn has no AI model that writes, on the server or on your computer. The agent you already use does the thinking. The small search model is optional, runs on your server and needs no key.
+
+</details>
+
+<details>
+<summary>Does it cost anything?</summary>
+
+The program is free, under the Apache 2.0 licence. You run the server yourself. What Cairn tells your agent costs tokens there: about 1,400 at the start of a session with 10 rules and 20 lessons, and at most 1,500 more after it, plus searches.
+
+</details>
+
+<details>
+<summary>Is it better than a notes file in the project?</summary>
+
+For one person with one project and one agent, a notes file is simpler, and just as good at bringing facts. Cairn is for more agents, more computers, more people, or facts that change. [What was measured](./why.mdx#measured)
+
+</details>
+
+<details>
+<summary>Does my agent solve more tasks with it?</summary>
+
+That isn't proven, and Cairn doesn't claim it. In normal work it [measures its own help](./technical/recall.mdx#does-cairn-help) and shows the result in the app.
+
+</details>
+
+<details>
+<summary>Does it run without Docker?</summary>
+
+Yes, with [`--direct`](./start-server.mdx#direct). You then bring PostgreSQL 17 with pgvector, and Node.js. The client never needs Docker.
+
+</details>
+
+## Privacy
+
+<details>
+<summary>Who can read my memories?</summary>
+
+The members of the space a memory is in. Your own space is only yours in the app. Whoever can open the database or a backup can read everything. [Who can read what](./who.mdx)
+
+</details>
+
+<details>
+<summary>Does my code leave the computer?</summary>
+
+It never goes anywhere but to your own server, and there only in small parts: the first 1 KB of the new text in an edit, and names of files. Files that an agent only reads stay on your computer. [The complete list](./technical/capture.mdx)
+
+</details>
+
+<details>
+<summary>Can I delete a memory?</summary>
+
+You can forget it, so no agent uses it. It stays in the history. If it holds a password or private data, you can blank those characters, and nobody can read them again. [Why nothing is deleted](./decisions.mdx#d5)
+
+</details>
+
+## Daily work
+
+<details>
+<summary>Do I have to tell the agent to save?</summary>
+
+No. It saves what a new teammate would get wrong. To be sure about one thing, say “remember that”.
+
+</details>
+
+<details>
+<summary>What if it remembers something wrong?</summary>
+
+Say what is right. The new answer counts from then on. When a file proves the right answer, the next agent that opens the file corrects it without you.
+
+</details>
+
+<details>
+<summary>Two people use the same project. Who wins?</summary>
+
+The later answer. The history shows both names. [All cases](./technical/saving.mdx#who-wins)
+
+</details>
+
+<details>
+<summary>I work offline sometimes.</summary>
+
+Your agent works on without memories. What happened is kept on your computer and sent later, in order.
+
+</details>
+
+<details>
+<summary>Which language do I use?</summary>
+
+Yours. Memories can be in any language. English and Indonesian word forms are understood, other languages are searched as written. The agent adds search words in your language. [Languages](./technical/languages.mdx)
+
+</details>
+
+## The server
+
+<details>
+<summary>How do I update?</summary>
+
+Paste the install line on the server again. It makes a backup first, and goes back by itself if the new version doesn't start. [Update and back up](./backup.mdx)
+
+</details>
+
+<details>
+<summary>Can I move the server?</summary>
+
+Yes: download a backup in the app, and choose “Use a backup” on the first page of the new server. [How](./server.mdx#move)
+
+</details>
+
+<details>
+<summary>How many people and memories can it hold?</summary>
+
+It is made for one person up to a small team on one server. A search in 200,000 memories, 5,000 of them current, took 0.6 ms in a test of the database alone. Larger numbers aren't tested.
+
+</details>

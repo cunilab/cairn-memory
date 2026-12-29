@@ -2,7 +2,7 @@
 id: CM-DRAFT-SAVE
 title: "Save and find"
 status: draft
-description: "Your agent does both by itself. The commands are there if you want them. You never need them."
+description: "Your agent does both by itself. The app is there if you want to look."
 ---
 
 # Save and find
@@ -17,17 +17,13 @@ description: "Your agent does both by itself. The commands are there if you want
 
 To be sure, say it: “Remember that staging runs on port 4100.”
 
-A memory says **when** it applies, **what** to do and **why**, in at most 240 characters. Long steps go in `--more`. If it ends on a known day, such as a code freeze, the agent adds that day.
+A memory says **when** it applies, **what** to do and **why**, in at most 240 characters. Long steps are kept beside it. If it ends on a known day, such as a code freeze, the agent adds that day.
+
+Cairn adds the proof by itself: the command that failed, and the one that worked after it.
 
 </div>
 
-```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn save "Staging runs on port 4100,
-  not 4000. It moved in November." \
-  --topic Staging \
-  --check 'deploy/staging.yml: port: 4100'
-Saved as w8kd in Shop.
-```
+<div className="chat not-prose"><div className="bub"><b>You</b>Remember that staging runs on port 4100.</div><div className="bub cairn"><b>Saved as w8kd in Shop</b>Staging runs on port 4100, not 4000. It moved in November.<br /><span className="quiet">Check: deploy/staging.yml says port: 4100</span></div></div>
 
 </Pair>
 
@@ -39,18 +35,19 @@ Saved as w8kd in Shop.
 
 You get whole memories, best first.
 
-Names of files, commands and errors match in any language. Your own words work in English and Indonesian. More languages come [if a new search model passes its test](./technical/languages.mdx).
+You don’t need the same words. The agent that saves adds up to three things somebody would type, one of them in your language. When a search leads to the right memory, Cairn learns its words too.
+
+No AI key and no search model is needed for that.
 
 </div>
 
-```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn search "staging address"
-w8kd  Staging runs on port 4100, not
-      4000. It moved in November.
-      Shop · checked here just now
-```
+<div className="chat not-prose"><div className="bub"><b>You, in other words</b>di mana server untuk uji coba?</div><div className="bub cairn"><b>w8kd, Shop</b>Staging runs on port 4100, not 4000. It moved in November.<br /><span className="quiet">Found by: server uji coba, staging address</span></div></div>
 
 </Pair>
+
+<Callout>
+**Tested on 24 made-up facts:** asked in other words, the right one was among the first five 23 times with these search words, and 8 times without. In Indonesian 24 and 12. This is a best case, because one writer made both the search words and the questions.
+</Callout>
 
 <Pair>
 
@@ -60,7 +57,7 @@ w8kd  Staging runs on port 4100, not
 
 Say what is right in your own words. The new answer counts, and the wrong one becomes history.
 
-You rate nothing. Cairn can’t see if a memory helped, so it doesn’t claim to.
+You rate nothing, and nothing gets lost: you can always see what counted before.
 
 </div>
 
@@ -73,7 +70,8 @@ You rate nothing. Cairn can’t see if a memory helped, so it doesn’t claim to
 | | Rule | Lesson |
 | --- | --- | --- |
 | Example | “Never deploy on a Friday” | “Staging runs on port 4100” |
-| Who makes one | Only you, with your own words | Any agent, or you |
-| When your agent gets it | At every start | At the start in a small project, else when it fits |
+| Who makes one | Only you, with your own words. When the file behind it changes, an agent carries it on | Any agent, or you |
+| When your agent gets it | At every start. With a command or file, at that moment | At the start in a small project, else when it fits |
+| Can it reach your other projects? | Never by itself | [Yes, by proof](./library.mdx) |
 
 <div className="next not-prose"><Go className="btn go" href="./changes.mdx">When a fact changes</Go><Go className="btn" href="./sees.mdx">What your agent gets</Go></div>

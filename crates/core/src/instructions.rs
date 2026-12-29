@@ -19,6 +19,51 @@ pub const DEFAULT_STOP_NUDGE: &str = "You changed {files} file(s). If you learne
 pub const DEFAULT_CORRECTION_NUDGE: &str =
     "You were corrected (\"{correction}\"): save it as a rule if it holds beyond this task.";
 
+/// The name prefix under which notes and suggestions reach an instruction.
+pub const NAME_PREFIX: &str = "instruction:";
+
+/// The names agents use, in the order of the stored fields.
+pub const NAMES: [&str; 3] = [
+    "instruction:session",
+    "instruction:stop",
+    "instruction:chat",
+];
+
+/// Which scope's text a name points at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope<'a> {
+    /// The text the session received: its project's override when there is one, else global.
+    Session,
+    Global,
+    Project(&'a str),
+}
+
+/// `None` for a skill name. A name that starts like an instruction and names none is an error.
+pub fn parse_name(name: &str) -> Option<Result<(usize, Scope<'_>), String>> {
+    let rest = name.strip_prefix(NAME_PREFIX)?;
+    let (field, scope) = match rest.split_once('@') {
+        Some((field, "global")) => (field, Scope::Global),
+        Some((field, project)) if project.starts_with("proj_") => (field, Scope::Project(project)),
+        Some(_) => return Some(Err(unknown_name())),
+        None => (rest, Scope::Session),
+    };
+    let field = NAMES
+        .iter()
+        .position(|known| known.strip_prefix(NAME_PREFIX) == Some(field));
+    Some(match (field, scope) {
+        (Some(2), Scope::Project(_)) => Err("the chat instruction is global".into()),
+        (Some(field), scope) => Ok((field, scope)),
+        (None, _) => Err(unknown_name()),
+    })
+}
+
+fn unknown_name() -> String {
+    format!(
+        "instructions are named {}, {} or {}",
+        NAMES[0], NAMES[1], NAMES[2]
+    )
+}
+
 /// A stop reminder with `{files}` replaced by the edited-files count.
 pub fn fill_stop_nudge(template: &str, files: usize) -> String {
     template.replace("{files}", &files.to_string())
@@ -95,6 +140,32 @@ mod tests {
             validate_instruction("stop_nudge", "off"),
             Ok("off".to_owned())
         );
+    }
+
+    #[test]
+    fn instruction_names_say_which_text() {
+        assert_eq!(parse_name("e2e-skill"), None);
+        assert_eq!(
+            parse_name("instruction:stop"),
+            Some(Ok((1, Scope::Session)))
+        );
+        assert_eq!(
+            parse_name("instruction:chat@global"),
+            Some(Ok((2, Scope::Global)))
+        );
+        assert_eq!(
+            parse_name("instruction:session@proj_a"),
+            Some(Ok((0, Scope::Project("proj_a"))))
+        );
+        for name in [
+            "instruction:sessions",
+            "instruction:",
+            "instruction:stop@here",
+        ] {
+            let error = parse_name(name).unwrap().unwrap_err();
+            assert!(error.contains("instruction:session"), "{error}");
+        }
+        assert!(parse_name("instruction:chat@proj_a").unwrap().is_err());
     }
 
     #[test]

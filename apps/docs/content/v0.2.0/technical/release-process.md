@@ -27,14 +27,14 @@ Trunk-based development, automated CI gates, GitHub multi-platform release asset
 
 Record failed checks separately from missing optional local checks. For a missing check, record why it could not run. For a check left to CI, record the job name. An optional local Rust test can display its database skip with `-- --show-output`. The Rust tests job requires PostgreSQL and fails if its database setting is missing.
 
-For host checks, record the host version, whether the model was scripted or real, and any checks scheduled after deployment. See [0.1.21 verification evidence](../users/releases/0.1.21.md#local-verification-limits) for the compatibility matrix, replay coverage, and Orca follow-up.
+For host checks, record the host version, whether the model was scripted or real, and any checks scheduled after deployment.
 
 ## Cut a release
 
 Version numbers follow semantic versioning (`vMAJOR.MINOR.PATCH`) defined in the root `Cargo.toml`.
 
 1. **Version bump**: Update `[workspace.package].version` in `Cargo.toml`, sync `apps/web/package.json` and `package-lock.json`, and run `cargo check`.
-2. **Documentation**: If `apps/docs/content/v<version>/` isn't there yet, run `python3 scripts/new_docs_version.py <version>`. In that folder, add `users/releases/<version>.md` and update the [release notes index](../users/releases/index.md).
+2. **Documentation**: If `apps/docs/content/v<version>/` isn't there yet, run `python3 scripts/new_docs_version.py <version>`. In that folder, write what changed for people who update.
 3. **Merge and tag**: Merge the PR into `main` and tag the release commit:
    ```sh
    git switch main && git pull --ff-only
@@ -50,8 +50,8 @@ Version numbers follow semantic versioning (`vMAJOR.MINOR.PATCH`) defined in the
 
 The GitHub Pages workflow builds the documentation site at `https://cunilab.github.io/cairn-memory/` after a stable release tag is pushed, and after a change to the documentation is merged to `main`. One build holds every version in `apps/docs/content/`:
 
-- `/v0-1-23/` holds the docs of that release. A list on top of each page switches between versions.
-- Addresses without a version, such as `/docs/users/`, open the newest release that has the page.
+- Each release has its own address, such as `/v0-2-0/`. A list on top of each page switches between versions.
+- Addresses without a version, such as `/docs/start/`, open the newest release that has the page.
 - The newest stable release tag decides what is the latest. A newer folder is marked as not released yet, or as a draft.
 - `/older/` links to the files of the releases before 0.1.11, which had no documentation site.
 

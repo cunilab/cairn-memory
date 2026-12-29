@@ -112,6 +112,7 @@ fn server_checks(config: Config) -> Vec<Check> {
     });
     checks.push(match client.get("/cairn-memory/auth/me") {
         Ok(_) => check("ok", "device", "token accepted"),
+        Err(error) if error.account_closed() => check("fail", "device", "this account is closed"),
         Err(Error::Status { status: 401, .. }) => check(
             "fail",
             "device",

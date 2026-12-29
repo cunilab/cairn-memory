@@ -4,9 +4,10 @@
 
 use crate::{Client, Error, project, update};
 use cairn_core::retrieve::prompt::PROMPT_QUERY_MAX_BYTES;
-use cairn_core::skill::{BODY_MAX, DESCRIPTION_MAX, MAX_LIMIT, NAME_MAX, NOTE_MAX, TITLE_MAX};
+use cairn_core::skill::{BODY_MAX, MAX_LIMIT, NAME_MAX, NOTE_MAX};
 use serde_json::{Map, Value, json};
 use std::path::Path;
+use std::sync::OnceLock;
 
 pub struct Tool {
     pub name: &'static str,
@@ -137,7 +138,7 @@ pub const TOOLS: [Tool; 5] = [
 pub const SKILL_TOOLS: [Tool; 4] = [
     Tool {
         name: "skill_search",
-        description: "Search the global skill library. Returns cards with name, title, description, relevance score and votes.",
+        description: "Search global skills.",
         cli: "",
         route: "/skills/search",
         schema: || {
@@ -150,7 +151,7 @@ pub const SKILL_TOOLS: [Tool; 4] = [
     },
     Tool {
         name: "skill_get",
-        description: "Read a skill's full text by name or ID. Omit version for the latest version.",
+        description: "Read a skill by name or ID. Default latest.",
         cli: "",
         route: "/skills/get",
         schema: || {
@@ -162,22 +163,23 @@ pub const SKILL_TOOLS: [Tool; 4] = [
     },
     Tool {
         name: "skill_save",
-        description: "Create a global skill or publish a new version with a change note.",
+        description: "A new skill needs a lowercase-hyphen name, title, description. An existing name or instruction:session|stop|chat (body = new text) only makes a suggestion for a person.",
         cli: "",
         route: "/skills/save",
         schema: || {
             json!({"type":"object","properties":{
-            "name":{"type":"string","maxLength":NAME_MAX,"pattern":"^[a-z0-9]+(-[a-z0-9]+)*$"},
-            "title":{"type":"string","maxLength":TITLE_MAX},
-            "description":{"type":"string","maxLength":DESCRIPTION_MAX},
+            "name":{"type":"string","maxLength":NAME_MAX},
+            "title":{"type":"string"},
+            "description":{"type":"string"},
             "body":{"type":"string","maxLength":BODY_MAX},
-            "change_note":{"type":"string","maxLength":NOTE_MAX}
-        },"required":["name","title","description","body","change_note"]})
+            "change_note":{"type":"string"},
+            "version":{"type":"integer","minimum":1}
+        },"required":["name","body","change_note"]})
         },
     },
     Tool {
         name: "skill_feedback",
-        description: "Mark a skill version helpful or wrong, with an optional note. Your latest vote replaces your earlier vote on that version.",
+        description: "Vote on a skill (pass the version you read; a later vote replaces yours) or instruction:session|stop|chat. If the user corrects you or a step fails, vote wrong with a short note. No private or project details.",
         cli: "",
         route: "/skills/feedback",
         schema: || {
@@ -186,7 +188,7 @@ pub const SKILL_TOOLS: [Tool; 4] = [
             "version":{"type":"integer","minimum":1},
             "vote":{"type":"string","enum":["helpful","wrong"]},
             "note":{"type":"string","maxLength":NOTE_MAX}
-        },"required":["name_or_id","version","vote"]})
+        },"required":["name_or_id","vote"]})
         },
     },
 ];
@@ -280,8 +282,44 @@ pub fn call(client: &Client, tool: &Tool, args: Map<String, Value>) -> Result<Va
 pub fn call_held(
     client: &Client,
     tool: &Tool,
+    args: Map<String, Value>,
+    hold: bool,
+) -> Result<Value, Error> {
+    call_in_session(client, tool, args, hold, None)
+}
+
+/// The id a note or suggestion carries when the host names no session: one per process, which is
+/// one per agent session for an MCP server.
+fn process_session() -> &'static str {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| cairn_core::id::new_id("proc"))
+}
+
+/// A note or suggestion says which session and project it comes from. The model supplies neither.
+fn say_where(tool: &Tool, args: &mut Map<String, Value>, session: Option<&str>, dir: &Path) {
+    if !matches!(tool.name, "skill_save" | "skill_feedback") {
+        return;
+    }
+    let session = match session {
+        Some(session) => session,
+        None => process_session(),
+    };
+    args.insert("session_id".to_owned(), json!(session));
+    if let Some(project) = project::toplevel(dir)
+        .or_else(|| project::find_root(dir))
+        .and_then(|top| project::project_id_at(&top))
+    {
+        args.insert("context".to_owned(), json!({"project_id": project}));
+    }
+}
+
+/// Like [`call_held`], for a host that names the session of the call.
+pub fn call_in_session(
+    client: &Client,
+    tool: &Tool,
     mut args: Map<String, Value>,
     hold: bool,
+    session: Option<&str>,
 ) -> Result<Value, Error> {
     if tool.name == "memory_save" {
         strip_hold(&mut args);
@@ -304,6 +342,9 @@ pub fn call_held(
     }
     if tool.cli.is_empty() {
         args.retain(|name, _| schema["properties"].get(name).is_some());
+        if let Ok(cwd) = std::env::current_dir() {
+            say_where(tool, &mut args, session, &cwd);
+        }
     } else if !args.contains_key("context")
         && let Ok(cwd) = std::env::current_dir()
         && let Some(context) = checkout_context(&cwd)
@@ -392,6 +433,116 @@ mod tests {
                 "skill_feedback",
             ]
         );
+    }
+
+    /// In 0.1.24 the `tools/list` answer was 6606 bytes and the `initialize` text 337.
+    #[test]
+    fn agents_read_no_more_than_in_0_1_24() {
+        let total = tools_list().to_string().len() + instructions().len();
+        assert!(total <= 6606 + 337, "{total}");
+    }
+
+    #[test]
+    fn skill_tools_say_when_to_leave_a_note_and_that_a_save_suggests() {
+        let describe = |name| find_by_name(name).unwrap().description;
+        let feedback = describe("skill_feedback");
+        for needed in [
+            "instruction:session|stop|chat",
+            "pass the version you read",
+            "a later vote replaces yours",
+            "corrects you",
+            "step fails",
+            "short note",
+            "No private or project details",
+        ] {
+            assert!(feedback.contains(needed), "{needed}: {feedback}");
+        }
+        let save = describe("skill_save");
+        for needed in [
+            "needs a lowercase-hyphen name, title, description",
+            "existing name",
+            "only makes a suggestion",
+        ] {
+            assert!(save.contains(needed), "{needed}: {save}");
+        }
+        let schema = |name| (find_by_name(name).unwrap().schema)();
+        assert_eq!(
+            schema("skill_feedback")["required"],
+            json!(["name_or_id", "vote"])
+        );
+        // The server checks the name, so an instruction name is not refused by the schema.
+        assert!(schema("skill_save")["properties"]["name"]["pattern"].is_null());
+    }
+
+    #[test]
+    fn a_note_carries_its_session_and_project_never_what_the_model_sent() {
+        let dir = std::env::temp_dir().join(format!("cairn-tools-where-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".cairn")).unwrap();
+        std::fs::write(
+            dir.join(".cairn/project.json"),
+            r#"{"project_id":"proj_x"}"#,
+        )
+        .unwrap();
+        let mut args = Map::new();
+        say_where(
+            find_by_name("skill_feedback").unwrap(),
+            &mut args,
+            Some("s1"),
+            &dir,
+        );
+        assert_eq!(args["session_id"], "s1");
+        assert_eq!(args["context"], json!({"project_id": "proj_x"}));
+        // No host session: one id per process, so two agent sessions count as two.
+        let mut args = Map::new();
+        say_where(find_by_name("skill_save").unwrap(), &mut args, None, &dir);
+        assert_eq!(args["session_id"], process_session());
+        assert!(process_session().starts_with("proc_"));
+        let mut args = Map::new();
+        say_where(
+            find_by_name("skill_get").unwrap(),
+            &mut args,
+            Some("s1"),
+            &dir,
+        );
+        assert!(args.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_skill_call_drops_the_session_the_model_names() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let read = stream.read(&mut chunk).unwrap();
+                request.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&request).into_owned();
+                if read == 0 || (text.contains("\r\n\r\n") && text.ends_with('}')) {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                    );
+                    return text.split_once("\r\n\r\n").unwrap().1.to_owned();
+                }
+            }
+        });
+        let client = Client::new(crate::Config::new(&url, "t").unwrap());
+        let args = json!({"name_or_id":"e2e","vote":"wrong","note":"n","session_id":"forged","context":{"project_id":"proj_forged"}});
+        call_in_session(
+            &client,
+            find_by_name("skill_feedback").unwrap(),
+            args.as_object().unwrap().clone(),
+            false,
+            Some("real"),
+        )
+        .unwrap();
+        let sent: Value = serde_json::from_str(&server.join().unwrap()).unwrap();
+        assert_eq!(sent["session_id"], "real");
+        assert!(!sent.to_string().contains("forged"), "{sent}");
     }
 
     #[test]

@@ -1,0 +1,143 @@
+---
+id: CM-20-START-CLIENT
+title: "Install the client"
+status: draft
+description: "One program that connects the agents on a computer to your server. For macOS, Linux, Windows and WSL."
+---
+
+# Install the client
+
+The client is one file, `cairn`. It needs no Docker, no database and no administrator rights. You install it **on each computer where an agent works**. On the computer with the server, it is there already.
+
+**You need** an account on your server. The administrator makes it in the app: Settings, Accounts.
+
+## 1. Get your line and your token
+
+<Pair>
+
+<div>
+
+Open the app and go to **Settings, Devices**. Give the computer a name. The page shows a token, once, and the line for each system.
+
+A token belongs to one computer. If you lose the computer, you switch off this one token, and the others go on.
+
+</div>
+
+<div className="chat not-prose"><div className="bub"><b>Settings, Devices</b>Name: lee-laptop<br />1. Copy your token: ••••••••••••<br />2. Paste the line on that computer</div></div>
+
+</Pair>
+
+## 2. Paste the line on that computer
+
+`cairn.example.com` stands for your server.
+
+**macOS and Linux**, in a terminal:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ curl -fsSL https://cairn.example.com/install.sh | sh
+Checksum matches
+Paste your token: ••••••••
+Connected: Claude Code, Codex
+Saved a memory, and found it again
+```
+
+**Windows**, in PowerShell:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+> irm https://cairn.example.com/install.ps1 | iex
+```
+
+**WSL**, containers and remote computers: paste the Linux line **there, where the agent runs**. Claude Code inside WSL needs `cairn` inside WSL. If you also use an agent in Windows itself, install it in both.
+
+The line holds no secret. The token is asked for, so it isn't in the history of your shell.
+
+| System | Which file it takes | Where it puts it | Settings |
+| --- | --- | --- | --- |
+| macOS, Apple silicon | `cairn-aarch64-apple-darwin` | `~/.local/bin/cairn` | `~/.config/cairn` |
+| macOS, Intel | `cairn-x86_64-apple-darwin` | The same | The same |
+| Linux, x86-64 | `cairn-x86_64-unknown-linux-musl`. Runs on every distribution | The same | The same |
+| Linux, arm64 | `cairn-aarch64-unknown-linux-musl` | The same | The same |
+| Windows, x86-64 | `cairn-x86_64-pc-windows-msvc.exe` | `%LOCALAPPDATA%\cairn\bin` | `%APPDATA%\cairn` |
+
+If the folder isn't in your `PATH`, the line adds it and says so. Then open a new terminal.
+
+## 3. Restart your agents
+
+An agent loads Cairn only when it starts.
+
+| Agent | After the line | See if it worked |
+| --- | --- | --- |
+| Claude Code | Restart | `/mcp` lists cairn |
+| Codex | Restart, type `/hooks` once and trust Cairn's hooks | `/hooks` shows them as trusted |
+| OpenCode 2 | Restart | `opencode mcp list` |
+| Grok Build | Restart | `grok inspect` |
+| Antigravity CLI | Restart | `agy mcp list` |
+| Hermes Agent | Restart Hermes and its gateway | `hermes memory status` |
+
+Or ask any of them: **“Does Cairn work here?”** It runs `cairn doctor`, which tests every part and repairs [what it can](./technical/operations.mdx#repairs).
+
+## 4. Work in a project
+
+If the repository holds `.cairn/project.json`, you are done. With your first message to an agent there, you are a member and get what the team knows.
+
+If not, tell your agent: “Use Cairn in this project.”
+
+## Without the script [#by-hand]
+
+Some companies don't allow scripts from the internet. Then do the same steps by hand.
+
+<details>
+<summary>macOS and Linux</summary>
+
+```sh title="Works today"
+base=https://github.com/cunilab/cairn-memory/releases/latest/download
+asset=cairn-aarch64-apple-darwin
+curl -fLO "$base/$asset"
+curl -fLO "$base/SHA256SUMS"
+grep "  $asset$" SHA256SUMS | shasum -a 256 -c -
+chmod +x "$asset"
+mkdir -p ~/.local/bin
+mv "$asset" ~/.local/bin/cairn
+cairn setup https://cairn.example.com/agent
+```
+
+On Linux, take `cairn-$(uname -m)-unknown-linux-musl`, and `sha256sum` in place of `shasum -a 256`.
+
+</details>
+
+<details>
+<summary>Windows, in PowerShell</summary>
+
+```powershell title="Works today"
+$base = "https://github.com/cunilab/cairn-memory/releases/latest/download"
+$asset = "cairn-x86_64-pc-windows-msvc.exe"
+Invoke-WebRequest "$base/$asset" -OutFile $asset
+Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
+Select-String -Path SHA256SUMS -Pattern $asset
+(Get-FileHash $asset -Algorithm SHA256).Hash
+$dir = "$env:LOCALAPPDATA\cairn\bin"
+New-Item -ItemType Directory -Force $dir
+Move-Item -Force $asset "$dir\cairn.exe"
+& "$dir\cairn.exe" setup https://cairn.example.com/agent
+```
+
+The two long numbers must be the same, in small or capital letters.
+
+</details>
+
+## For scripts and CI [#ci]
+
+A robot has no person who can paste a token. It gets the token from the secret store of your CI, on standard input:
+
+```console title="Works today"
+$ printf '%s' "$CAIRN_TOKEN" | cairn setup https://cairn.example.com/agent --agent claude
+$ export CAIRN_SESSION_ORIGIN=automation
+```
+
+The second line marks everything as the work of a robot. It never changes your open work, and what it saves waits until another session confirms it.
+
+## Take it off again
+
+Tell your agent: “Take Cairn off this computer.” It disconnects all agents first, so none keeps a hook that is gone. Your memories stay on the server. Then choose **Revoke device** in the app.
+
+<div className="next not-prose"><Go className="btn go" href="./daily.mdx">What you do from then on</Go><Go className="btn" href="./agents.mdx">Your agents</Go><Go className="btn" href="./fix.mdx">It didn’t work</Go></div>

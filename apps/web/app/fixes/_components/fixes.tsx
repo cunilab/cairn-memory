@@ -6,6 +6,7 @@ import { DataTable, type DataColumn } from "@/components/data-table";
 import { FilterSelect } from "@/components/filter-select";
 import { RowLink } from "@/components/row-link";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
+import { TextReview } from "@/components/text-review";
 import { Time } from "@/components/time";
 import { Button } from "@/components/ui/button";
 import {
@@ -30,7 +31,10 @@ type Fix = Parameters<typeof buttonsFor>[0] & {
   detector: string;
   fingerprint: string;
   subject_id: string | null;
+  project_id: string | null;
   project_name: string | null;
+  /** The skill or instruction of an F14 fix. */
+  subject_name?: string;
   device_id: string | null;
   device_name: string | null;
   owner_email: string | null;
@@ -43,8 +47,13 @@ type Search = { query: string | null; email: string; at: number };
 const TABS = ["action", "waiting", "history", "searches", "pending"] as const;
 const NEEDS_ACTION = ["pending", "failed"];
 const WAITING = ["queued", "waiting", "applying"];
-const DETECTORS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13"];
+const DETECTORS = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14"];
 const HISTORY_STATUS = ["applying", "done", "failed", "resolved", "ignored", "expired"];
+
+function affected(fix: Fix): string {
+  if (fix.subject_name) return [fix.subject_name, fix.project_name].filter(Boolean).join(" · ");
+  return fix.project_name ?? fix.device_name ?? fix.subject_id ?? "Server";
+}
 
 function historyPath(detector: string, status: string, page: number, pageSize: number) {
   const params = new URLSearchParams({ group: "history" });
@@ -66,6 +75,8 @@ export function Fixes() {
   const [historyTotal, setHistoryTotal] = useState(0);
   const [searches, setSearches] = useState<Search[] | null>(null);
   const [selected, setSelected] = useState<Fix | null>(null);
+  /** Whether the open F14 fix has a suggestion that can be accepted; `undefined` until read. */
+  const [suggestion, setSuggestion] = useState<boolean>();
   const [detector, setDetector] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
@@ -136,20 +147,36 @@ export function Fixes() {
       setBusy(false);
     }
   }
+  /** The text of the open fix changed under it: read it again, and keep no old prompt meanwhile. */
+  async function reread(id: string) {
+    setSelected((open) => (open?.fix_id === id ? { ...open, prompt: null } : open));
+    void refresh();
+    try {
+      const updated = await cairn<Fix>(`admin/fixes/${encodeURIComponent(id)}`);
+      setSelected((open) => (open?.fix_id === id ? updated : open));
+    } catch {
+      setSelected((open) => (open?.fix_id === id ? null : open));
+    }
+  }
+  const openFix = (fix: Fix) => {
+    setSuggestion(undefined);
+    setSelected(fix);
+  };
+  const reviewed = selected?.detector === "F14" && selected.subject_id !== null;
   const columns: DataColumn<Fix>[] = [
     {
       id: "issue",
       header: "Issue",
       accessorFn: (fix) => issueTitle(fix.detector),
       cell: ({ row }) => (
-        <RowLink onClick={() => setSelected(row.original)}>{issueTitle(row.original.detector)}</RowLink>
+        <RowLink onClick={() => openFix(row.original)}>{issueTitle(row.original.detector)}</RowLink>
       ),
     },
     {
       id: "subject",
       header: "Affected",
-      accessorFn: (fix) => fix.project_name ?? fix.device_name ?? fix.subject_id ?? "Server",
-      cell: ({ row }) => row.original.project_name ?? row.original.device_name ?? row.original.subject_id ?? "Server",
+      accessorFn: affected,
+      cell: ({ row }) => affected(row.original),
     },
     { accessorKey: "status", header: "Status" },
   ];
@@ -241,16 +268,20 @@ export function Fixes() {
           </SheetHeader>
           {selected ? (
             <div className="space-y-4 px-4 pb-6 text-sm">
+              {reviewed && suggestion ? (
+                <p role="status" className="font-medium">A suggestion is waiting. Accept or refuse it below before you ask for another.</p>
+              ) : null}
               <p>
                 {selected.owner_email
                   ? `Personal memory of ${selected.owner_email}`
-                  : selected.project_name ?? selected.device_name ?? selected.subject_id}
+                  : affected(selected)}
               </p>
               {selected.fix_type === "computer" ? <p>Device: {selected.device_name ?? selected.device_id}</p> : null}
               {selected.fix_type === "computer" ? <p>Runs on {selected.device_name ?? selected.device_id} the next time someone there runs cairn doctor, cairn init or cairn fixes apply.</p> : null}
               {selected.action.memory_id || selected.action.source_id ? (
                 <Button
                   variant="outline"
+                  className="max-sm:min-h-11"
                   onClick={() => {
                     const memory = selected.action.memory_id ?? selected.action.source_id;
                     setSelected(null);
@@ -259,6 +290,16 @@ export function Fixes() {
                 >
                   Open memory
                 </Button>
+              ) : null}
+              {selected.detector === "F14" && selected.subject_id ? (
+                <TextReview
+                  key={selected.fix_id}
+                  name={selected.subject_id}
+                  projectId={selected.project_id}
+                  onDecided={() => { setSelected(null); void refresh(); }}
+                  onStale={() => void reread(selected.fix_id)}
+                  onWaiting={setSuggestion}
+                />
               ) : null}
               {selected.owner_email && selected.prompt ? <p>Only {selected.owner_email} can run this prompt.</p> : null}
               {selected.status === "queued" ? <p>Queued for {selected.device_name}</p> : null}
@@ -271,19 +312,20 @@ export function Fixes() {
                   It can remain in evidence or an older version. Rotate the secret now.
                 </p>
               ) : null}
-              <p>Next: {selected.action.type?.replaceAll("_", " ") ?? "Report"}</p>
+              {selected.status !== "resolved" && <p>Next: {reviewed && suggestion ? "decide on the suggestion" : (selected.action.type?.replaceAll("_", " ") ?? "Report")}</p>}
               <details>
-                <summary className="cursor-pointer font-medium">Diagnostics</summary>
+                <summary className="cursor-pointer font-medium max-sm:py-3">Diagnostics</summary>
                 <p className="mt-2 font-mono text-xs">{selected.detector}</p>
                 <pre className="whitespace-pre-wrap break-words">{JSON.stringify(selected.action, null, 2)}</pre>
                 <pre className="whitespace-pre-wrap break-words">{JSON.stringify(selected.evidence, null, 2)}</pre>
               </details>
-              {selected.prompt ? <p className="whitespace-pre-wrap">{selected.prompt}</p> : null}
+              {selected.prompt && !(reviewed && suggestion) ? <p className="whitespace-pre-wrap">{selected.prompt}</p> : null}
               {selected.error ? <ErrorAlert message={selected.error} /> : null}
               <div className="flex flex-wrap gap-2">
-                {buttonsFor(selected).map((button) => (
+                {buttonsFor(selected, reviewed && suggestion !== false).map((button) => (
                   <Button
                     key={button}
+                    className="max-sm:min-h-11"
                     disabled={busy}
                     onClick={() =>
                       button === "Apply" && selected.detector === "F9" ? setConfirming(true) : void action(button)

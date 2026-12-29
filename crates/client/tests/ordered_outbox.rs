@@ -1598,6 +1598,74 @@ fn every_failure_class_keeps_the_capture_names_its_cause_and_sends_it_once() {
     }
 }
 
+/// A closed account is a refusal that can be undone: ordered delivery keeps the capture, says why,
+/// and sends it once after the account is open again.
+#[test]
+fn a_closed_account_keeps_the_capture_and_sends_it_once_after_reopening() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let team = common::team(&server.url, "ordered-closed");
+    let member = &team.member;
+    let accounts = team.owner_web.get("/cairn-memory/auth/accounts").unwrap();
+    let person = accounts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| account["email"] == "member@example.test")
+        .unwrap()["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let change = |action: &str| {
+        team.owner_web
+            .post(
+                &format!("/cairn-memory/auth/accounts/{person}/{action}"),
+                &json!({}),
+            )
+            .unwrap();
+    };
+    let session = "closed-account";
+    drain(member);
+    capture(member, session, "capture before the close");
+    drain(member);
+    assert_eq!(receipts(&server, session), ["captured"]);
+
+    change("close");
+    capture(member, session, "capture while closed");
+    drain(member);
+    assert_eq!(receipts(&server, session), ["captured"], "nothing stored");
+    assert!(
+        server
+            .seen("/hook-events")
+            .iter()
+            .any(|(status, _)| *status == 401),
+        "the ordered route was not refused"
+    );
+    let report = doctor(member);
+    assert!(report.contains("1 retained captures"), "{report}");
+    assert!(
+        report
+            .lines()
+            .any(|line| line.contains("session ") && line.contains("this account is closed")),
+        "{report}"
+    );
+    for advice in ["writer authentication", "token rejected", "with a new one"] {
+        assert!(!report.contains(advice), "{report}");
+    }
+
+    change("open");
+    expire_backoff(member, session);
+    drain(member);
+    drain(member);
+    assert_eq!(receipts(&server, session), ["captured", "captured"]);
+    assert_eq!(
+        stored_in_order(&server, session),
+        ["capture before the close", "capture while closed"]
+    );
+    assert!(!doctor(member).contains("retained captures"));
+}
+
 /// Ported from `a_resumed_session_is_delivered_capture_close_capture`.
 #[test]
 fn a_resumed_session_is_delivered_capture_close_capture() {

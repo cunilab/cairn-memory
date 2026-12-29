@@ -101,7 +101,8 @@ function Body({
 export function FormDialog({ open, onOpenChange, ...body }: FormDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      {/* On a phone every control of the dialog is at least 44 px high. */}
+      <DialogContent className="max-sm:[&_[data-slot=button]]:min-h-11 max-sm:[&_[data-slot=dialog-close]]:size-11 max-sm:[&_[data-slot=dialog-header]]:pr-10">
         <Body {...body} onOpenChange={onOpenChange} />
       </DialogContent>
     </Dialog>

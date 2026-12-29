@@ -23,6 +23,7 @@ pub mod skill;
 pub mod stats;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod text_review;
 pub mod trace;
 pub mod transfer;
 pub mod usage;
@@ -215,6 +216,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../../migrations/0045_prompt_recall.sql"),
     ),
     (
+        "0046_text_review",
+        include_str!("../../../migrations/0046_text_review.sql"),
+    ),
+    (
         "0048_code_names",
         include_str!("../../../migrations/0048_code_names.sql"),
     ),
@@ -228,9 +233,13 @@ const MIGRATION_LOCK: i64 = 0x6361_6972;
 pub enum StoreError {
     Validation(String),
     Conflict(String),
+    /// The text moved since the caller read it (HTTP 409 `text_changed`); nothing was stored.
+    TextChanged(String),
     NotFound(String),
     Forbidden(String),
     DeviceUnauthorized,
+    AccountClosed,
+    SessionRequired,
     OrderedWriterRequired,
     OrderedSessionConflict,
     /// An agent save that is too thin to keep (HTTP 400 `quality`, one line).
@@ -245,9 +254,12 @@ impl std::fmt::Display for StoreError {
         match self {
             Self::Validation(m) => write!(f, "validation error: {m}"),
             Self::Conflict(m) => write!(f, "conflict: {m}"),
+            Self::TextChanged(m) => write!(f, "text changed: {m}"),
             Self::NotFound(m) => write!(f, "not found: {m}"),
             Self::Forbidden(m) => write!(f, "forbidden: {m}"),
             Self::DeviceUnauthorized => f.write_str("device authorization failed"),
+            Self::AccountClosed => f.write_str("this account is closed"),
+            Self::SessionRequired => f.write_str("account session is expired or revoked"),
             Self::OrderedWriterRequired => f.write_str("ordered writer required"),
             Self::OrderedSessionConflict => f.write_str("ordered session writer conflict"),
             Self::Quality(m) => f.write_str(m),

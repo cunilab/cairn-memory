@@ -454,6 +454,34 @@ async fn detect_candidates(
             }
         }
     }
+    if scope.is_none_or(|(detector, _, _, _)| detector == "F14") {
+        for noted in crate::text_review::noted_targets(tx).await? {
+            let target = noted.target;
+            if let Some(data) = fixes::f14(
+                &target.id,
+                target.project_id.as_deref(),
+                target.version,
+                &target.hash,
+                noted.notes,
+                noted.sessions,
+            ) {
+                candidates.push(Candidate {
+                    detector: "F14",
+                    kind: "agent",
+                    subject_kind: if target.id.starts_with("instruction:") {
+                        "instruction"
+                    } else {
+                        "skill"
+                    },
+                    subject_id: Some(target.id),
+                    person_id: None,
+                    project_id: target.project_id,
+                    device_id: None,
+                    data,
+                });
+            }
+        }
+    }
     if scope.is_none_or(|(detector, _, _, _)| detector == "F11")
         && crate::retrieve::ALIASES_IN_SEARCH
     {
@@ -601,6 +629,16 @@ impl Store {
         version: &str,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
+        // F10 writes an instruction. Its writers take the text lock before any fix row, so this
+        // does too.
+        let writes_text: Option<bool> =
+            sqlx::query_scalar("SELECT detector = 'F10' FROM fixes WHERE fix_id=$1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if writes_text == Some(true) {
+            crate::text_review::lock_instructions(&mut tx).await?;
+        }
         let row = sqlx::query("SELECT detector,fingerprint,status,fix_type,action,subject_id,person_id FROM fixes WHERE fix_id=$1 FOR UPDATE")
             .bind(id).fetch_optional(&mut *tx).await?
             .ok_or_else(|| crate::StoreError::NotFound("fix".into()))?;
@@ -661,7 +699,7 @@ impl Store {
             sqlx::query("SAVEPOINT fix_action")
                 .execute(&mut *tx)
                 .await?;
-            let before = match apply_server_action(&mut tx, &action).await {
+            let before = match apply_server_action(&mut tx, &action, admin).await {
                 Ok(before) => before,
                 Err(_) => {
                     sqlx::query("ROLLBACK TO SAVEPOINT fix_action")
@@ -705,6 +743,7 @@ fn action_str<'a>(action: &'a serde_json::Value, key: &str) -> Result<&'a str> {
 async fn apply_server_action(
     tx: &mut Transaction<'_, Postgres>,
     action: &serde_json::Value,
+    admin: &str,
 ) -> Result<serde_json::Value> {
     use serde_json::json;
     match action_str(action, "type")? {
@@ -761,12 +800,13 @@ async fn apply_server_action(
             .bind(id)
             .fetch_one(&mut **tx)
             .await?;
-            sqlx::query(
-                "UPDATE projects SET stop_nudge='off',updated_at=now() WHERE project_id=$1",
-            )
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
+            // The write of a console change: history, and the end of a fix about the old text.
+            let off = [(1, "off".to_owned())];
+            crate::instructions::write(tx, admin, None, Some(id), &off).await?;
+            sqlx::query("UPDATE projects SET updated_at=now() WHERE project_id=$1")
+                .bind(id)
+                .execute(&mut **tx)
+                .await?;
             Ok(json!({"stop_nudge":before}))
         }
         "add_alias" => {
@@ -978,7 +1018,12 @@ impl Store {
     ) -> Result<Vec<serde_json::Value>> {
         let rows = sqlx::query("SELECT f.fix_id,f.detector,f.fingerprint,f.fix_type,f.status,f.subject_id,f.project_id,f.device_id,f.person_id,f.evidence,f.action,f.error,p.name AS project_name,d.name AS device_name,a.email,m.scope,m.owner_id FROM fixes f LEFT JOIN projects p ON p.project_id=f.project_id LEFT JOIN devices d ON d.device_id=f.device_id LEFT JOIN accounts a ON a.person_id=f.person_id LEFT JOIN memories m ON m.memory_id=f.subject_id WHERE ($1::text IS NULL OR f.status=$1) AND ($2::text IS NULL OR f.detector=$2) ORDER BY f.last_seen_at DESC,f.fix_id")
             .bind(status).bind(detector).fetch_all(&self.pool).await?;
-        rows.iter().map(|row| fix_detail_row(admin, row)).collect()
+        let mut fixes = rows
+            .iter()
+            .map(|row| fix_detail_row(admin, row))
+            .collect::<Result<Vec<_>>>()?;
+        self.describe_text_fixes(&mut fixes).await?;
+        Ok(fixes)
     }
 
     /// Active rows only, so the pending tab does not download terminal history.
@@ -993,7 +1038,12 @@ impl Store {
         .bind(detector)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(|row| fix_detail_row(admin, row)).collect()
+        let mut fixes = rows
+            .iter()
+            .map(|row| fix_detail_row(admin, row))
+            .collect::<Result<Vec<_>>>()?;
+        self.describe_text_fixes(&mut fixes).await?;
+        Ok(fixes)
     }
 
     /// One page of terminal fixes, newest first, in `fix_id` order when the time matches.
@@ -1025,6 +1075,7 @@ impl Store {
                 .unwrap_or_default()
                 .to_owned()
         });
+        self.describe_text_fixes(&mut mapped).await?;
         Ok(FixHistory { rows: mapped, next })
     }
 
@@ -1051,10 +1102,11 @@ impl Store {
         .bind(offset)
         .fetch_all(&mut *tx)
         .await?;
-        let mapped = rows
+        let mut mapped = rows
             .iter()
             .map(|row| fix_detail_row(admin, row))
             .collect::<Result<Vec<_>>>()?;
+        self.describe_text_fixes(&mut mapped).await?;
         let total: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM fixes f WHERE f.status NOT IN ('pending','queued','waiting') AND ($1::text IS NULL OR f.detector=$1) AND ($2::text IS NULL OR f.status=$2)",
         )
@@ -1077,7 +1129,10 @@ impl Store {
     pub async fn fix_detail(&self, admin: &str, id: &str) -> Result<serde_json::Value> {
         let row = sqlx::query("SELECT f.fix_id,f.detector,f.fingerprint,f.fix_type,f.status,f.subject_id,f.project_id,f.device_id,f.person_id,f.evidence,f.action,f.error,p.name AS project_name,d.name AS device_name,a.email, m.scope, m.owner_id FROM fixes f LEFT JOIN projects p ON p.project_id=f.project_id LEFT JOIN devices d ON d.device_id=f.device_id LEFT JOIN accounts a ON a.person_id=f.person_id LEFT JOIN memories m ON m.memory_id=f.subject_id WHERE f.fix_id=$1")
             .bind(id).fetch_optional(&self.pool).await?.ok_or_else(|| crate::StoreError::NotFound("fix".into()))?;
-        fix_detail_row(admin, &row)
+        let mut fixes = [fix_detail_row(admin, &row)?];
+        self.describe_text_fixes(&mut fixes).await?;
+        let [fix] = fixes;
+        Ok(fix)
     }
 }
 
@@ -1119,6 +1174,7 @@ fn fix_detail_row(admin: &str, row: &sqlx::postgres::PgRow) -> Result<serde_json
         "field",
         "class",
         "hook_error_class",
+        "notes",
     ] {
         if let Some(value) = evidence.get(key) {
             let allowed = value.is_number()

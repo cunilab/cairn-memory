@@ -310,8 +310,10 @@ fn acknowledge(
     (settled, None)
 }
 
-fn actionable(error: &Error) -> Option<&'static str> {
+pub(super) fn actionable(error: &Error) -> Option<&'static str> {
     match error {
+        // A new token would not help, and this one works again once the account is open.
+        error if error.account_closed() => Some(crate::ACCOUNT_CLOSED),
         Error::Status { status: 401, .. } => Some(
             "the server refused this device token; run `cairn setup <server-url>` with a new one",
         ),

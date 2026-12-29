@@ -59,9 +59,16 @@ async fn login_unknown_email_and_wrong_password_same_code() {
 async fn login_runs_verify_on_every_path() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("admin").await;
-    app.member(&admin, "user").await;
+    let user = app.member(&admin, "user").await;
+    let person = app.get("auth/me", &user).await;
+    let close = format!(
+        "auth/accounts/{}/close",
+        person["person_id"].as_str().unwrap()
+    );
+    app.post(&close, serde_json::Value::Null, &admin).await;
     let mut unknown = Vec::new();
     let mut wrong = Vec::new();
+    let mut closed = Vec::new();
     for i in 0..5 {
         let started = Instant::now();
         let (status, body) = app
@@ -75,7 +82,7 @@ async fn login_runs_verify_on_every_path() {
         unknown.push(started.elapsed().as_secs_f64());
         assert_eq!(status, 401, "unknown email: {body}");
         let started = Instant::now();
-        let (status, body) = app
+        let wrong_answer = app
             .send(
                 "POST",
                 "auth/login",
@@ -84,12 +91,28 @@ async fn login_runs_verify_on_every_path() {
             )
             .await;
         wrong.push(started.elapsed().as_secs_f64());
-        assert_eq!(status, 401, "wrong password: {body}");
+        assert_eq!(wrong_answer.0, 401, "wrong password: {}", wrong_answer.1);
+        let started = Instant::now();
+        let closed_answer = app
+            .send(
+                "POST",
+                "auth/login",
+                json!({"email": "user@example.test", "password": PASSWORD}),
+                None,
+            )
+            .await;
+        closed.push(started.elapsed().as_secs_f64());
+        assert_eq!(closed_answer, wrong_answer);
     }
     let (unknown, wrong) = (median(unknown), median(wrong));
     assert!(
         unknown >= 0.5 * wrong,
         "unknown email answered in {unknown:.4}s, wrong password in {wrong:.4}s"
+    );
+    let closed = median(closed);
+    assert!(
+        (0.5 * wrong..=2.0 * wrong).contains(&closed),
+        "closed account answered in {closed:.4}s, wrong password in {wrong:.4}s"
     );
     app.finish().await;
 }

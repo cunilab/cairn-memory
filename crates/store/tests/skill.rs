@@ -1,6 +1,7 @@
 use cairn_store::StoreError;
 use cairn_store::skill::{SkillDraft, SkillVote};
 use cairn_store::testing::TestDb;
+use cairn_store::text_review::Writer;
 
 fn draft(body: &str) -> SkillDraft {
     SkillDraft {
@@ -9,6 +10,14 @@ fn draft(body: &str) -> SkillDraft {
         description: "Rehearse a database migration".into(),
         body: body.into(),
         change_note: "E2E change".into(),
+    }
+}
+
+/// A person voting in the console.
+fn by(person_id: &str) -> Writer<'_> {
+    Writer {
+        person_id,
+        ..Writer::default()
     }
 }
 
@@ -33,14 +42,19 @@ async fn versions_are_immutable_and_votes_are_per_person_and_version() {
         Err(StoreError::Conflict(_))
     ));
 
+    // Only the creator, or an admin, publishes over a skill.
+    assert!(matches!(
+        store.save_skill(&bob, draft("Not mine"), false).await,
+        Err(StoreError::Forbidden(_))
+    ));
     let (second, third) = tokio::join!(
-        store.save_skill(&bob, draft("New calibration"), false),
-        store.save_skill(&bob, draft("Revised seeding"), false)
+        store.save_skill(&alice, draft("New calibration"), false),
+        store.save_skill(&alice, draft("Revised seeding"), false)
     );
     let mut versions = [second.unwrap(), third.unwrap()];
     versions.sort_by_key(|skill| skill.card.version);
     assert_eq!([versions[0].card.version, versions[1].card.version], [2, 3]);
-    assert!(versions.iter().all(|skill| skill.author_id == bob));
+    assert!(versions.iter().all(|skill| skill.author_id == alice));
     assert_eq!(
         store
             .get_skill(&bob, id, Some(1), false)
@@ -72,15 +86,21 @@ async fn versions_are_immutable_and_votes_are_per_person_and_version() {
     );
 
     store
-        .vote_for_skill(&alice, id, 1, SkillVote::Wrong, None)
+        .vote_for_skill(&by(&alice), id, Some(1), SkillVote::Wrong, None)
         .await
         .unwrap();
     store
-        .vote_for_skill(&bob, id, 1, SkillVote::Helpful, None)
+        .vote_for_skill(&by(&bob), id, Some(1), SkillVote::Helpful, None)
         .await
         .unwrap();
     let vote = store
-        .vote_for_skill(&alice, id, 1, SkillVote::Helpful, Some("token=abc123"))
+        .vote_for_skill(
+            &by(&alice),
+            id,
+            Some(1),
+            SkillVote::Helpful,
+            Some("token=abc123"),
+        )
         .await
         .unwrap();
     assert_eq!((vote.card.votes.helpful, vote.card.votes.wrong), (2, 0));
@@ -97,7 +117,7 @@ async fn versions_are_immutable_and_votes_are_per_person_and_version() {
     );
 
     let rolled_back = store
-        .roll_back_skill(&alice, id, 1, "E2E restore old steps")
+        .roll_back_skill(&alice, id, 1, "E2E restore old steps", None)
         .await
         .unwrap();
     assert_eq!(rolled_back.card.version, 4);
