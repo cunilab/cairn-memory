@@ -56,7 +56,7 @@ const PAGE_SIZES = new Set(["25", "50", "100"]);
 
 function MatchExcerpt({ match }: { match: ConsoleMatch }) {
   return (
-    <p className="line-clamp-2 text-sm text-muted-foreground">
+    <p className="line-clamp-2 wrap-anywhere text-sm text-muted-foreground">
       <span className="font-medium text-foreground">{match.label}</span>{" "}
       {match.segments.map((segment, index) =>
         segment.hit ? (
@@ -423,7 +423,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
           <section key={group.key} className="flex flex-col gap-1">
             {group.title ? (
               <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                <h2 className="font-medium">
+                <h2 className="font-medium wrap-anywhere">
                   {group.title}
                   {group.scope && data ? <span className="ml-1.5 font-normal tabular-nums text-muted-foreground">{data.scopes[group.scope].toLocaleString()}</span> : null}
                 </h2>
@@ -483,8 +483,8 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
                       >
                         {memory.title}
                       </RowLink>
-                      {memory.matched ? <MatchExcerpt match={memory.matched} /> : <p className="line-clamp-2 text-sm text-muted-foreground">{memory.summary}</p>}
-                      <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                      {memory.matched ? <MatchExcerpt match={memory.matched} /> : <p className="line-clamp-2 wrap-anywhere text-sm text-muted-foreground">{memory.summary}</p>}
+                      <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 wrap-anywhere text-xs text-muted-foreground">
                         <KindBadge kind={memory.kind} />
                         <ScopeBadge scope={memory.scope} />
                         {wherePlace(memory) ? <span>{wherePlace(memory)}</span> : null}
