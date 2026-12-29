@@ -48,14 +48,14 @@ Version numbers follow semantic versioning (`vMAJOR.MINOR.PATCH`) defined in the
 
 ## Publish the documentation
 
-The GitHub Pages workflow builds the documentation site at `https://cunilab.github.io/cairn-memory/` after a stable release tag is pushed, and after a change to the documentation is merged to `main`. One build holds every version in `apps/docs/content/`:
+Pushing a stable release tag or merging a documentation change to `main` triggers the GitHub Pages workflow for `https://cunilab.github.io/cairn-memory/`. Each build includes every version in `apps/docs/content/`.
 
 - `/v0-1-23/` holds the docs of that release. A list on top of each page switches between versions.
 - Addresses without a version, such as `/docs/users/`, open the newest release that has the page.
 - The newest stable release tag decides what is the latest. A newer folder is marked as not released yet, or as a draft.
 - `/older/` links to the files of the releases before 0.1.11, which had no documentation site.
 
-So a correction needs no release: merge it to `main`, and it is online a few minutes later. Every run publishes the newest `main`. To repeat a failed one, run the **Publish documentation** workflow by hand.
+When a release tag points to a commit whose docs are already online, GitHub Pages keeps the existing deployment. The tag's workflow run then fails at **Verify the live Pages export**. Merge a small docs change to `main` after the tag to publish the new version as latest.
 
 ## Decisions and why
 
