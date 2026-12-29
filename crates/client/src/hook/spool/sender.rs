@@ -36,6 +36,8 @@ const PROOF_REFUSED: &str = "this device token only sends from another state fol
 
 fn request_error(error: Error) -> &'static str {
     match error {
+        // Nothing to refresh: the same token works again once the account is open.
+        error if error.account_closed() => crate::ACCOUNT_CLOSED,
         Error::Status { status: 401, .. } => "writer authentication needs refresh",
         Error::Status { status: 403, .. } => "session scope denied",
         Error::Status { status: 409, .. } => "ordered session writer conflict",

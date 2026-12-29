@@ -7,4 +7,4 @@ export type TextRevision = { version: number, text: string,
 /**
  * When it was saved, `None` for the text from before the first change.
  */
-changed_at: number | null, changed_by: string | null, };
+changed_at: number | null, changed_by: string | null, changed_by_closed: boolean, };

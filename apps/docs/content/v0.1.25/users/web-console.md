@@ -65,6 +65,10 @@ Skill history says "by you" or "by another person".
 
 A skill's sheet, each instruction editor and an F14 fix show the same panel: the notes, newest first, and the suggested changes. A suggestion shows the text before and after, its change note, the notes behind it, who suggested it and the size in bytes and about how many tokens. **Accept** publishes it. **Refuse** stores nothing but the decision. Both take an optional reason. An outdated suggestion is compared with the current text, and the panel says so. A skill with a suggestion is marked **Suggested change** in the list. The buttons that publish show only to those who may use them; others read who decides. Who that is: [Skills](memory/skills.md#suggested-changes).
 
+## Accounts
+
+Administrators manage accounts under **Settings → Accounts**. The list shows each account as **Active** or **Closed**. The menu of a row holds **Reset password**, **Transfer project ownership**, and **Close account** or **Open again**. A closed account is not offered a project transfer. Closing and opening ask first and say what changes. The administrator account cannot be closed. Registering the email of a closed account says that it exists and is closed. See [Closing an account](../technical/security.md#closing-an-account).
+
 ## Fixes
 
 The **Fixes** panel highlights detected issues. It uses the shared filters, loading, error, and time components.

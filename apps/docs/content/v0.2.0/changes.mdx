@@ -37,7 +37,9 @@ agent: replaces
 | Same | Both say the same thing. | The old one stays. |
 | Both | Each is right in its own case. | Both stay. Cairn doesn’t ask about them again. |
 | Unsure | It can’t tell. | The new one waits. The old one stays. |
-| Nothing | It forgot to answer. | Both are shown together, with a note that they may disagree. The next agent settles it. |
+| Nothing | It forgot to answer. | The newer one is shown whole, the older one only as a code. The next agent settles it. |
+
+A new answer only replaces one that the same people can read. So nobody takes a fact away from the team with a private note. And if someone in the chat may not read the old answer, the agent isn’t asked about it.
 
 ## What you said yourself
 
@@ -45,11 +47,11 @@ agent: replaces
 
 <div>
 
-If you said “never deploy on a Friday”, that is a rule. No agent can replace it. It stays until you say something else, in any conversation.
+If you said “never deploy on a Friday”, that is a rule. It stays until you say something else, in any conversation.
 
-A lesson from you, such as a limit, can be replaced by an agent only when a file proves it: its check broke, and the new one’s holds.
+**One exception, so that it doesn’t wait for you:** the file that proved your words has changed, and the new answer is proven by it. Then an agent carries it on. The memory says so, and you can undo it. A rule that stops a command always needs your words.
 
-If two things you said disagree, **the later one counts**. So old statements don’t pile up, also after the move from 0.1.
+If two things you said disagree, **the later one counts**. So old statements don’t pile up.
 
 </div>
 
@@ -59,16 +61,22 @@ If two things you said disagree, **the later one counts**. So old statements don
 
 An agent can’t invent your words. Cairn looks for them in the conversation. It could still quote them for the wrong thing, so the quote stands beside the memory, and you can undo it.
 
+## When a reason changes
+
+A memory can be right when it is saved, and wrong later because something else changed. So it names what it rests on.
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Saved in May</h3><div className="bub cairn"><b>k7fq</b>The queue is RabbitMQ.</div><div className="bub cairn"><b>h2vu, because k7fq</b>The health check opens port 5672.</div></div><div className="chat"><h3>Changed in June</h3><div className="bub cairn"><b>d3xn, replaces k7fq</b>The queue is Postgres now.</div><div className="bub"><b>h2vu goes quiet</b><span className="quiet">Its reason has changed</span></div></div><div className="chat"><h3>When an agent needs it</h3><div className="bub cairn"><b>Cairn</b>h2vu rested on k7fq, now d3xn. Still right?</div><div className="bub"><b>Agent</b>No. It opens port 5432. <span className="quiet">Saved</span></div></div></div><figcaption>One answer ends it. If the first change is undone, h2vu speaks again by itself.</figcaption></figure>
+
+## When there is an exception
+
+An exception always comes with its main memory, and the main memory never without it.
+
+<div className="chat not-prose" style={{maxWidth: '560px'}}><div className="bub cairn"><b>k7fq</b>Shipping is free from 500,000.<br /><b>except h2vu</b>In Bali it is free from 300,000.</div></div>
+
 ## See what changed
 
-The app shows each change with its reason. Nothing there waits for you.
+Nothing is deleted, so you can look back at any day. The app shows each change with its reason, and nothing there waits for you. You can also ask your agent.
 
-```console title="Planned for 0.2.0. Doesn’t work yet"
-$ cairn get x2fa
-x2fa  Cache search results for 60 seconds.
-      Since today. Your agent changed search.toml
-w4ce  Cache search results for 30 seconds.
-      November until today
-```
+<div className="chat not-prose" style={{maxWidth: '560px'}}><div className="bub cairn"><b>x2fa, since today</b>Cache search results for 60 seconds.<br /><span className="quiet">Your agent changed search.toml</span></div><div className="bub"><b>w4ce, November until today</b>Cache search results for 30 seconds.</div></div>
 
 The design: [saving and clashes](./technical/saving.mdx).

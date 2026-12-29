@@ -12,6 +12,7 @@ use serde::Serialize;
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     Unauthorized,
+    AccountClosed,
     OrderedWriterRequired,
     OrderedSessionConflict,
     Forbidden,
@@ -98,6 +99,12 @@ impl From<StoreError> for ApiError {
             ),
             StoreError::Forbidden(m) => Self::forbidden(m),
             StoreError::DeviceUnauthorized => Self::unauthorized("device authorization failed"),
+            StoreError::AccountClosed => Self::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::AccountClosed,
+                "this account is closed",
+            ),
+            StoreError::SessionRequired => Self::session_required(error.to_string()),
             StoreError::OrderedWriterRequired => Self::new(
                 StatusCode::UNAUTHORIZED,
                 ErrorCode::OrderedWriterRequired,

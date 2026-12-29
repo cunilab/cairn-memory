@@ -1,0 +1,116 @@
+---
+id: CM-20-FEATURES
+title: "Everything it does"
+status: draft
+description: "The complete list for 0.2.0: what each part does, what you or your agent notice, and where it is explained."
+---
+
+# Everything it does
+
+This is the whole of 0.2.0 on one page, sorted by area. **What you notice** says what is different in daily work because of it. Nothing on this page is built yet.
+
+## Memories
+
+| What it does | What you notice | How it works |
+| --- | --- | --- |
+| **One short answer.** A memory has at most 240 characters, and longer text beside it. Text that is too long is refused, never cut | Agents get whole sentences, no snippets they have to open | [Fields](./technical/memory-model.mdx#fields) |
+| **Codes.** Four characters name a memory, and always mean the same words | An agent and you can talk about `k7fq` | [Memory model](./technical/memory-model.mdx) |
+| **Rules and lessons.** Only your words make a rule | The list of rules stays short and yours | [Kinds](./kinds.mdx) |
+| **Your exact words.** Cairn looks for them in the conversation before it accepts a rule | An agent can't invent a rule in your name | [A person said it](./technical/memory-model.mdx#said) |
+| **Checks.** A line in a file proves a memory, tested just before it is shown | Old facts stop by themselves, also after `git pull` | [Checks](./technical/checks.mdx) |
+| **Branches.** A new answer on a side branch counts there until the merge | Nobody gets facts from your half-finished branch | [Branches](./technical/checks.mdx#replace) |
+| **Clashes.** When a new answer may disagree with an old one, Cairn asks the agent at once | You don't find two answers months later | [Saving](./technical/saving.mdx) |
+| **Reasons.** A memory names what it rests on, and goes quiet when that changes | You change the queue, and advice about the old queue stops | [Reasons](./technical/memory-model.mdx#reasons-and-exceptions) |
+| **Exceptions.** They always come together with their main memory | “Free from 500,000”, and Bali isn't forgotten | [Exceptions](./technical/memory-model.mdx#reasons-and-exceptions) |
+| **End dates.** A memory can end on a day | The code freeze ends without anybody cleaning up | [Fields](./technical/memory-model.mdx#fields) |
+| **Origin.** Text from a web page, a mail or another speaker has no power | A mail can't teach your team a false rule | [Origin](./technical/memory-model.mdx#where-it-came-from) |
+| **Proof.** Cairn adds the command that failed and the one that worked | You can see why a memory exists | [Fields](./technical/memory-model.mdx#fields) |
+| **History.** Nothing is deleted or rewritten, and the database refuses to | You can ask what counted in May | [History](./technical/memory-model.mdx#history) |
+
+## Bringing them back
+
+| What it does | What you notice | How it works |
+| --- | --- | --- |
+| **The opening.** Open work, all rules whole, and all lessons if they are few | A new session starts where the last one stopped | [The opening](./technical/recall.mdx#the-opening) |
+| **Five moments.** A message, a file, a mistake, a failure, a search | Help comes when it is needed, and seldom otherwise | [The moments](./technical/recall.mdx#the-moments) |
+| **Warnings.** A memory names the command that leads into the trap | “Use pnpm, not npm”, right after `npm install` | [The moments](./technical/recall.mdx#the-moments) |
+| **Stopping a command.** Only for a rule, and only when you asked for it | The command doesn't run | [The moments](./technical/recall.mdx#the-moments) |
+| **Errors it has seen.** The same error on another day is known, with what ended it | Nobody saved it, and it helps anyway | [Errors](./technical/recall.mdx#errors-it-has-seen) |
+| **Commands that work here.** Learned from sessions where they worked | The agent doesn't try three ways to run the tests | [Commands](./technical/recall.mdx#commands-that-work-here) |
+| **Search words.** The agent writes what somebody would type, also in your language | A question in Indonesian finds an English memory | [Search words](./technical/recall.mdx#search-words) |
+| **Learned search words.** A search that led to a memory that helped is remembered | Search gets better with use | [Search words](./technical/recall.mdx#search-words) |
+| **The same search again** gives one line | Fewer tokens for nothing new | [Asking again](./technical/recall.mdx#asking-the-same-thing-again) |
+| **What counted on a day,** `as_of` | “Why did we do that in May?” | [Interfaces](./technical/interfaces.mdx#memory_search) |
+| **Why it didn't come,** `cairn why` | An answer in place of a guess, for 7 days | [Why](./technical/recall.mdx#why) |
+| **Quieter warnings.** A lesson that was wrong twice stops interrupting | You aren't trained to ignore warnings | [Wrong warnings](./technical/recall.mdx#warnings-that-were-wrong) |
+| **Rules from another session** reach a running one with its next message | You say a rule once, also with two agents open | [The moments](./technical/recall.mdx#from-elsewhere) |
+| **Another project by name.** When you name one, the agent learns where to search | “As in Beta” works | [The moments](./technical/recall.mdx#from-elsewhere) |
+| **Limits.** 1,500 tokens after the start, in the whole session | Cairn doesn't fill the context | [What it may cost](./technical/recall.mdx#what-a-memory-may-cost) |
+| **Cairn rows.** One line for each memory, the count first, `end` last | Five memories take about 150 tokens | [The text](./technical/recall.mdx#the-text-an-agent-gets) |
+| **Does Cairn help?** One in ten lessons after a failure is held back and compared | One honest line in the app, after weeks | [Does it help](./technical/recall.mdx#does-cairn-help) |
+
+## Work
+
+| What it does | What you notice | How it works |
+| --- | --- | --- |
+| **Goal, next step, done, open, dead ends** | Say “continue” on any computer, with any agent | [Work](./technical/memory-model.mdx#work) |
+| **Kept from the session** when the agent forgot | It is there even after a crash | [Work](./technical/memory-model.mdx#work) |
+| **Private, or shared with the project** | You can hand a task to a teammate | [Continue anywhere](./work.mdx) |
+| **Every earlier state is kept** | You can see how it went | [Work](./technical/memory-model.mdx#work) |
+
+## People, projects and teams
+
+| What it does | What you notice | How it works |
+| --- | --- | --- |
+| **Working in a project makes you a member.** No invitation | A teammate clones the repository and has the memories | [Teammates](./team.mdx) |
+| **Five spaces:** you, project, team, chat, library | “Who can read this?” has one answer | [Spaces](./technical/spaces.mdx) |
+| **Teams.** A project can be in one, and whoever works in it is in the team | One rule for all projects of a client | [Teams](./technical/spaces.mdx#teams) |
+| **Remove and add back** a member, **close** an account | It ends at once, and working there doesn't let them back in | [Leaving](./technical/spaces.mdx#leaving) |
+| **Client work.** Nothing leaves a project marked so | You can work for two rivals | [The library](./library.mdx) |
+| **Lessons that travel.** A lesson reaches other projects when its advice worked there | A library that fills without anybody sorting | [The library](./technical/spaces.mdx#the-library) |
+| **Two locks.** The server filters, and the database refuses | One mistake in the code doesn't show your memories | [Spaces](./technical/spaces.mdx) |
+| **Skills.** Long guides with versions | An agent finds the release checklist | [Skills](./skills.mdx) |
+
+## Chats and mail
+
+| What it does | What you notice | How it works |
+| --- | --- | --- |
+| **One contract for any program** that brings an agent into a chat. Cairn connects to no chat app | It works with Hermes and OpenClaw, and with the next one | [Chats](./technical/spaces.mdx#chats) |
+| **It looks at who is in the room** | What you said in private never shows in a group | [Chats and mail](./chats.mdx) |
+| **A chat can belong to a project** | “This chat is about Shop” | [Chats](./technical/spaces.mdx#chats) |
+
+## Server and computers
+
+| What it does | What you notice | How it works |
+| --- | --- | --- |
+| **Install with one line,** in Docker or directly | No file to write by hand | [Server](./start-server.mdx) |
+| **Linux, macOS and Windows** for server and client | One line on each | [Client](./start-client.mdx) |
+| **HTTPS** with your domain | No certificate to renew | [Operations](./technical/operations.mdx) |
+| **The start link** makes the first account | No stranger can be first | [Keys](./technical/security.mdx#keys) |
+| **Backups** each night, restored as a test | You don't find out too late that they are empty | [Backups](./technical/operations.mdx#backups) |
+| **Updates** that go back when they fail | The old version runs again, with all data | [Update](./technical/operations.mdx#update-and-back) |
+| **Repairs** of a fixed list of faults | Fewer visits to the help page | [Repairs](./technical/operations.mdx#repairs) |
+| **An outbox** on each computer | You can work in a train | [What is recorded](./technical/capture.mdx#outbox) |
+| **Secrets** are blanked before they leave, and once more on the server. Old text is searched again after an update | Fewer leaked keys | [Secrets](./technical/security.mdx#secrets) |
+| **Blank a secret** by hand, in the app | The password goes, the memory stays | [Blank](./technical/security.mdx#forget-and-blank) |
+| **No AI key, no cloud** | No bill, and nothing leaves your server | [Languages](./technical/languages.mdx) |
+| **The move from 0.1** with all data, and a way back | | [The move](./from01.mdx) |
+
+## The app
+
+| What it does | What you notice | How it works |
+| --- | --- | --- |
+| **Shows** memories by who can read them, sessions with what the agent was told, a map, changes, repairs | You can look, and you never have to | [The app](./app.mdx) |
+| **Manages** accounts, computers, members, teams, backups | No commands to learn | [The app](./app.mdx#settings) |
+| **Asks nothing of you.** No approvals, no counts, no red dots | | [Rules for the app](./app.mdx#rules-for-the-app) |
+
+## What it changes, and what it doesn't touch
+
+| Cairn changes | Cairn never touches |
+| --- | --- |
+| The settings of each agent you connect: its hooks, its tools, one marked block in its instruction file | Your code, your commits, your branches |
+| One new file in a project, `.cairn/project.json` | What your agent sends to its model, and what the model answers |
+| In Claude Code: its own memory files get no new notes, unless you want both | The output of your commands |
+| In your `PATH`: the folder of `cairn` | Your chat and mail accounts |
+
+What it can't do is on [its own page](./limits.mdx), and the order of building in the [build plan](./plan.mdx).

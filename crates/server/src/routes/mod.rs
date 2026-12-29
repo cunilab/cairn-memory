@@ -41,6 +41,14 @@ pub fn router() -> Router<AppState> {
         .route("/cairn-memory/auth/audit", get(account::audit))
         .route("/cairn-memory/auth/accounts", get(account::accounts))
         .route(
+            "/cairn-memory/auth/accounts/{person_id}/close",
+            post(account::close_account),
+        )
+        .route(
+            "/cairn-memory/auth/accounts/{person_id}/open",
+            post(account::open_account),
+        )
+        .route(
             "/cairn-memory/auth/accounts/{person_id}/password",
             post(account::reset_password),
         )

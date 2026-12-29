@@ -5,7 +5,7 @@ export type TextSuggestion = { id: string,
 /**
  * `open`, `accepted` or `refused`.
  */
-status: string, author: string | null, mine: boolean, created_at: number, 
+status: string, author: string | null, author_closed: boolean, mine: boolean, created_at: number, 
 /**
  * The version it was written from, or, when `base_known` is false, the one it arrived at.
  */

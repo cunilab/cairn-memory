@@ -1540,6 +1540,86 @@ async fn an_accept_and_a_direct_edit_or_rollback_that_meet_let_only_the_first_th
 }
 
 #[tokio::test]
+async fn closed_accounts_keep_their_text_history_and_cannot_change_skills() {
+    let Some(w) = world().await else { return };
+    let name = "e2e-release-drill";
+    let draft = skill(name, "Step one.");
+    w.app
+        .post("skills/save", draft.clone(), &w.alice_device)
+        .await;
+    let suggested = w.current(suggestion(name, "Step two.", "s1", None)).await;
+    let feedback = note(name, "Missing a step", "s1", None);
+    w.app
+        .post("skills/save", suggested.clone(), &w.alice_device)
+        .await;
+    w.app
+        .post("skills/feedback", feedback.clone(), &w.alice_device)
+        .await;
+    let id = w.open_suggestion(name, None, &w.alice).await;
+    let instructions = format!("projects/{}/agent-instructions", w.project);
+    for text in ["Keep the first draft.", "Save the final draft."] {
+        w.app
+            .post(&instructions, json!({"stop_nudge": text}), &w.alice)
+            .await;
+    }
+
+    let person = w.app.get("auth/me", &w.alice).await["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.app
+        .post(
+            &format!("auth/accounts/{person}/close"),
+            Value::Null,
+            &w.admin,
+        )
+        .await;
+
+    for (path, body) in [("skills/save", suggested), ("skills/feedback", feedback)] {
+        let (status, reply) = w.send("POST", path, body, &w.alice_device).await;
+        assert_eq!(status, 401, "{reply}");
+        assert_eq!(reply["code"], "account_closed", "{reply}");
+    }
+    let writes = [
+        ("skills/save".to_owned(), draft.clone()),
+        ("skills/create".to_owned(), draft),
+        (
+            format!("skills/{name}/rollback"),
+            json!({"version": 1, "change_note": "E2E"}),
+        ),
+        (format!("suggestions/{id}/accept"), json!({})),
+        (format!("suggestions/{id}/refuse"), json!({})),
+        (
+            instructions,
+            json!({"stop_nudge": "A closed account cannot save this."}),
+        ),
+    ];
+    for (path, body) in writes {
+        let (status, reply) = w.send("POST", &path, body, &w.alice).await;
+        assert_eq!(status, 401, "{path}: {reply}");
+        assert_eq!(reply["code"], "session_required", "{path}: {reply}");
+    }
+
+    let admin = w.review(name, None, &w.admin).await;
+    for entry in [&admin["notes"][0], &admin["suggestions"][0]] {
+        assert_eq!(entry["author"], "e2e-alice@example.test", "{entry}");
+        assert_eq!(entry["author_closed"], true, "{entry}");
+    }
+    assert_eq!(admin["suggestions"][0]["status"], "open", "{admin}");
+    let other = w.review(name, None, &w.bob).await;
+    assert!(list(&other, "notes").is_empty(), "{other}");
+    assert!(other["suggestions"][0]["author"].is_null(), "{other}");
+    assert_eq!(other["suggestions"][0]["author_closed"], false, "{other}");
+
+    let review = w
+        .review("instruction:stop", Some(&w.project), &w.admin)
+        .await;
+    let revision = &review["history"][0];
+    assert_eq!(revision["changed_by"], "e2e-alice@example.test", "{review}");
+    assert_eq!(revision["changed_by_closed"], true, "{review}");
+}
+
+#[tokio::test]
 async fn only_an_admin_and_the_creator_of_a_skill_publish_or_decide_on_it() {
     let Some(w) = world().await else { return };
     let name = "e2e-release-drill";

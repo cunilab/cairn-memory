@@ -367,13 +367,39 @@ fn a_conflict_is_not_a_hook_failure_but_other_failures_are_recorded_by_class() {
         (status(503), "server"),
         (Error::Request("connection refused".to_owned()), "network"),
     ] {
-        spool.failure(&error);
-        assert_eq!(
-            read::<HealthError>(&spool.health_path()).unwrap().class,
-            class
-        );
+        // `failure` takes its lock without waiting and skips the record when it is held, for
+        // example by a process another test is just starting: repeat for a limited time.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            spool.failure(&error);
+            let recorded = read::<HealthError>(&spool.health_path()).map(|health| health.class);
+            if recorded.as_ref().is_ok_and(|recorded| recorded == class) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{class} was not recorded: {recorded:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
     fs::remove_dir_all(spool.dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn rule_cards_held_by_a_closed_account_advise_no_new_token() {
+    let refused = |message: &str| Error::Status {
+        status: 401,
+        message: message.to_owned(),
+    };
+    assert_eq!(
+        cards::actionable(&refused(crate::ACCOUNT_CLOSED)),
+        Some(crate::ACCOUNT_CLOSED)
+    );
+    assert!(
+        cards::actionable(&refused("device is revoked"))
+            .is_some_and(|advice| advice.contains("cairn setup"))
+    );
 }
 
 #[test]

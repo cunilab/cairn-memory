@@ -179,6 +179,7 @@ struct Change {
     old: String,
     at: i64,
     by: Option<String>,
+    by_closed: bool,
     /// Made at this scope itself, not inherited from a global change.
     own: bool,
 }
@@ -194,6 +195,7 @@ async fn changes(
     let sql = format!(
         "SELECT coalesce(e.metadata ->> 'old', '') AS old,
                 extract(epoch FROM e.created_at)::bigint AS at, a.email,
+                a.status IS NOT DISTINCT FROM 'disabled' AS by_closed,
                 e.subject_id IS NOT DISTINCT FROM $1 AS own
            FROM audit_events e LEFT JOIN accounts a ON a.person_id = e.person_id
           WHERE e.action = '{INSTRUCTIONS_AUDIT}' AND e.metadata ->> 'field' = $2
@@ -206,14 +208,20 @@ async fn changes(
                          ORDER BY x.created_at DESC, x.audit_id DESC LIMIT 1), '') = '')))
           ORDER BY e.created_at, e.audit_id"
     );
-    let rows: Vec<(String, i64, Option<String>, bool)> = sqlx::query_as(&sql)
+    let rows: Vec<(String, i64, Option<String>, bool, bool)> = sqlx::query_as(&sql)
         .bind(project_id)
         .bind(FIELDS[field_index])
         .fetch_all(conn)
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(old, at, by, own)| Change { old, at, by, own })
+        .map(|(old, at, by, by_closed, own)| Change {
+            old,
+            at,
+            by,
+            by_closed,
+            own,
+        })
         .collect())
 }
 
@@ -234,7 +242,7 @@ pub(crate) async fn history(
     project_id: Option<&str>,
 ) -> Result<Vec<TextRevision>> {
     let mut texts = Vec::new();
-    let mut changed: (Option<i64>, Option<String>) = (None, None);
+    let mut changed = (None, None, false);
     for (version, change) in (1..).zip(changes(conn, field_index, project_id).await?) {
         if !change.own {
             continue;
@@ -244,8 +252,9 @@ pub(crate) async fn history(
             text: change.old,
             changed_at: changed.0,
             changed_by: changed.1,
+            changed_by_closed: changed.2,
         });
-        changed = (Some(change.at), change.by);
+        changed = (Some(change.at), change.by, change.by_closed);
     }
     texts.reverse();
     Ok(texts)

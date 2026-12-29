@@ -35,7 +35,7 @@ test("the review shows agent text as text, and says what a person needs to know"
 
 test("notes behind a suggestion are the earlier wrong ones on its version", () => {
   const note = (over: object) => ({
-    version: 2, current: true, vote: "wrong", note: "n", author: null, mine: false, created_at: 100, ...over,
+    version: 2, current: true, vote: "wrong", note: "n", author: null, author_closed: false, mine: false, created_at: 100, ...over,
   });
   const notes = [
     note({ note: "before" }),

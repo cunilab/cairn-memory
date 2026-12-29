@@ -8,4 +8,4 @@ current: boolean, vote: string, note: string,
 /**
  * The account's email, `None` when the account is gone.
  */
-author: string | null, mine: boolean, created_at: number, };
+author: string | null, author_closed: boolean, mine: boolean, created_at: number, };

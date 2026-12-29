@@ -10,22 +10,33 @@ description: "Every memory lives in exactly one space. How Cairn decides who may
 ```mermaid
 flowchart LR
   accTitle: The five spaces
-  accDescr: Your own space holds what only you read. A project space is read by its members. A team space is read by the team and counts in all projects of the team. A chat space is read only in that chat. The library is read by every account on the server.
+  accDescr: Your own space holds what only you read. A project space is read by its members. A team space is read by everyone who is in one of the team’s projects, and counts in all of them. A chat space is read only in that chat or mail thread. The library is read by every account on the server, and lessons get there from projects by proof.
   ME[me: only you]
-  T[team: its members] --> P[project: its members]
-  C[chat: this chat]
-  L[library: every account]
+  P[project: who works in it] --> T[team: who is in one of its projects]
+  P -->|by proof| L[library: every account]
+  C[chat: this chat or mail thread]
 ```
 
 | Space | Who reads and writes | How you get in |
 | --- | --- | --- |
 | `me` | You | Your account |
 | `project` | Its members | The committed `.cairn/project.json` and an account on the server. The first message joins you |
-| `team` | Its members | `cairn invite … --team`, by the administrator |
-| `chat` | Whoever is in the chat, only there | The chat itself |
-| `library` | Everyone reads and adds. The writer or the administrator changes | An account. Shown only by a search |
+| `team` | Everyone in one of its projects | The same: work in one of its projects |
+| `chat` | One chat, mail thread or other place outside a project. Read only there | A harness that works there, such as Hermes or OpenClaw |
+| `library` | Everyone reads. Nobody has to add: it [fills itself](#the-library) | An account |
 
-**Access is tested on every read and every change, in the store, inside the same query.** A memory you may not read answers `not_found`, never “forbidden”, so its existence doesn't leak.
+**There are no invitations.** Working in a project makes you its member. An account alone opens no project, and the project file alone opens nothing: in a public repository everyone can read it. [D15](../decisions.mdx#d15)
+
+**Access is tested twice, on every read and every change.**
+
+| Lock | Where | If the other one has a mistake |
+| --- | --- | --- |
+| 1 | In the server's store, inside the same query | The database still refuses |
+| 2 | In the database itself. The server signs in as `cairn_app`, a login with no power over the rules, and says in each transaction who asks and who will see the answer. With either one missing, nothing can be read | The query still filters |
+
+The rules of the second lock: [tables and access rules](sql.mdx).
+
+A memory you may not read answers `not_found`, never “forbidden”, so its existence doesn't leak.
 
 ## Where a memory goes [#defaults]
 
@@ -33,48 +44,116 @@ flowchart LR
 | --- | --- | --- |
 | A project folder | `project` | Project, its team, your own |
 | Any other folder | `me` | Your own |
-| A chat | `chat` | See [Chats](#chats) |
+| A chat or a mail thread | `chat` | See [Chats, mail and other places](#chats) |
 
-A lesson saved with `space: "me"` in a project folder is shown only in that project. A rule of yours counts everywhere. That is how 0.1 does it too.
+A lesson saved with `space: "me"` in a project folder is shown only in that project. A rule of yours counts everywhere.
 
 ## Teams
 
 | Fact | Value |
 | --- | --- |
-| Make one | The administrator, with the first `cairn invite … --team "Tidewater"` |
-| Give it a project | The project's owner, if in the team: `cairn init "Shop" --team "Tidewater"` |
+| Make one | A project's owner, in the app: the project, Settings, Team, a new name |
+| Give it a project | The project's owner, on the same page. For a team that exists, the owner must be in it |
+| Members | Not stored. Whoever is in one of its projects is in it, and is out with the last one |
 | A project's team | None or one |
+| Who reads its rules | Only who is in one of its projects. An account alone doesn't show them |
+| Rules for everybody | Only global rules copied from an older server. A new rule for several projects goes to their team. They come in every opening, last in line |
 | Team rule against your own | The team's rule comes first in the opening, under “Team rules, these win”. Outside the team's projects yours counts |
 
 ## Moving and sharing
 
-A memory never moves. Sharing makes a copy in the other space, without `proof` and `said`. The copy is a new memory with its own code.
+A memory stays where it was saved. The one move is a lesson that proved itself and goes into [the library](#the-library), with the same code and the same words. An agent can also copy a memory into another space when you ask for it. The copy has its own code and no `proof` and no `said`.
+
+## The library
+
+**A list that agents fill on their own judgement stays empty or fills with noise.** Two projects hardly ever save the same words, and a check of names can't tell a general lesson from a decision: in a test it refused 2 of 20 general lessons and let 8 of 10 project decisions through.
+
+**So a lesson travels by proof.** A project memory is proven by a line in a file. A library memory is proven by the version in the lock file and by its advice working in other projects.
+
+```mermaid
+flowchart LR
+  accTitle: How a lesson gets into the library
+  accDescr: A lesson saved in project A about sqlx 0.8 is checked. If its subject isn't public, or it names something private, or it is a rule, it stays in project A. Otherwise the same person gets it in other projects that use sqlx 0.8. When its advice was used and worked in two of them and never failed, it goes into the library and reaches every project with sqlx 0.8.
+  A[Saved in project A, about sqlx 0.8] --> B{Public subject, no private name, not a rule?}
+  B -->|no| P[Stays in project A]
+  B -->|yes| M[Comes in your other projects with sqlx 0.8]
+  M -->|used and worked in 2 of them| L[Library]
+  M -->|failed once| P
+```
+
+| Step | What happens |
+| --- | --- |
+| 1 | The agent saves with `about` and `general`. The question it answers: “Is this true in a project that never heard of ours?” |
+| 2 | The server checks what can be checked. The subject is public. The text names no project, member, host or path, and doesn't say “we” or “kami”. Else it stays in the project, without a question |
+| 3 | `cairn` reads the names and versions a project uses from its lock files, such as `Cargo.lock`, `package-lock.json`, `go.sum` and `uv.lock`. Nobody is asked |
+| 4 | In another project **of the same person** the lesson can come at its moment. That person could read it before, so nothing leaks |
+| 5 | Its advice is **used** when Cairn can see it: a command failed, the lesson was shown, and the next try holds a command or option that it names. What an agent says about it doesn't count |
+| 6 | Used and worked in two other projects, never failed: everybody gets it. This is logged |
+| 7 | It fits the same main version: 17.2 and 17.7, but not 0.8 and 0.9. For another minor version it is marked “seen with 0.8.1”, because [small updates break things too](https://ar5iv.arxiv.org/html/2301.04563) |
+| 8 | A search shows the rest, marked. So the library ages without a cleanup job |
+
+Good lessons that don't get in aren't lost. They still come in your own other projects.
+
+## Shelves
+
+**The shelf follows from the subject, so no agent has to choose a category.**
+
+| Shelf | Subjects, such as | Reaches |
+| --- | --- | --- |
+| Language | rust, typescript, python | Projects that use it |
+| Package | sqlx, next, tauri | Projects with this main version |
+| Tool | git, docker, pnpm | Projects that use it |
+| Service | postgresql, github-actions, cloudflare | Projects that use it |
+| Platform | macos, windows, claude-code, codex | Computers and agents of that kind |
+| Practice | testing, migrations | Nowhere by itself, because decisions hide here |
+| Private | A project, person, organisation or thing | Never the library. For chats, mail and life outside code |
+
+- **Client work:** the owner marks a project as closed, in the app. Nothing leaves it, not even into the owner's other projects.
+- **Old memories:** `about` is filled from the names they hold. They stay in their project until their advice works elsewhere. What an older server held for everybody is in the library at once.
+- **What readers see:** the lesson, its subject, version and in how many projects it worked. The name of its project, its files and its proof only show to members of that project.
+- **In the app:** one group for each shelf, with nothing to approve.
 
 ## Leaving
 
 | What happens | Access | What they saved |
 | --- | --- | --- |
-| `cairn people remove … --project` | Ends at once. The project file alone doesn't let them back in | Stays in the project |
-| `cairn people remove … --team` | Ends at once, projects stay | Stays in the team |
-| `cairn people close` | Sign-in and all computers stop at once | Shared ones stay. Their own stay closed to everyone |
+| An owner removes them from the project, in the app | Ends at once. Working in the project doesn't let them back in | Stays in the project |
+| That was their last project of a team | The team ends too | Stays in the team |
+| The administrator closes the account, in the app | Sign-in and all computers stop at once | Shared ones stay. Their own stay closed to everyone, for good. Nothing deletes them ([D5](../decisions.mdx#d5)) |
+| The only owner of a project leaves or is closed | The administrator can do what the owner could: remove, add back, choose the team | Stays |
 
-A removed person is listed in `project_removed`, because the project file would let them join again. The owner undoes it with `cairn invite … --project`.
+A removed person is listed in `project_removed`, because the project file would let them in again. Only an owner undoes it, with **Add back** under Members in the app.
 
-## Chats [#chats]
+## Chats, mail and other places [#chats]
+
+**Cairn knows no app, only a place.** Hermes, OpenClaw or another harness talks to Telegram, WhatsApp, Slack or a mailbox. It asks Cairn with this contract, and Cairn never connects to any of them.
+
+| Field | Values | In Hermes | In OpenClaw |
+| --- | --- | --- | --- |
+| `kind` | `chat`, `mail`, `other`. A project folder needs none of this | `platform` | `ctx.channel` |
+| `id` | Hash of the chat or the mail thread | `chat_id` | `ctx.chatId` |
+| `speaker` | Hash of who wrote | `author_id`, for each message | `ctx.senderId` |
+| `owner` | Is the speaker you? | Not in its docs: the add-on compares with your own ID, set once | The same |
+| `audience` | `one`, `many` | Not in its docs: `many` when it can't tell | The same |
 
 ```mermaid
 flowchart TD
-  accTitle: What an agent may use in a chat
-  accDescr: If only the person can see the answer, the agent may use the chat, its project and team, and the person's own memories. In a group whose members are all known and all in the project, it may use the chat and its project. In any other group it may use only the chat.
-  Q{Who sees the answer?}
-  Q -->|only you| A[Chat, project, team, your own]
-  Q -->|a group| K{All known, and all in the project?}
-  K -->|yes| B[Chat and project]
-  K -->|no| C[This chat only]
+  accTitle: What an agent may use in a chat or mail
+  accDescr: If you are the only one who sees the answer, the agent may use this place, your projects, teams, the library and your own memories. In a group, when somebody else speaks, or when the harness can't tell, it may use only what was saved in this place.
+  Q{Who speaks, and who sees the answer?}
+  Q -->|only you| A[This place, your projects, your own, the library]
+  Q -->|a group| C[This place only]
+  Q -->|somebody else| C
+  Q -->|can't tell| C
 ```
 
-- The program that runs the chat sends the list of participants with every request. No list, or an unknown person in it: “this chat only”.
-- A chat is linked to a project by a project owner who is in the chat. The link is tested again with every message.
-- Cairn stores a hash of the chat's ID, not the ID, as in 0.1.
-- When something is left out in a group, the agent isn't told, so it can't mention it.
-- **Needed first:** the Hermes add-on must send the participants. It doesn't today.
+- **Without your own ID in the add-on, everybody counts as somebody else.** That is safe, but your agent then knows only this place. The ID is one line in the settings of the harness.
+- What others write is [from outside](memory-model.mdx#where-it-came-from). It can be remembered for this place, and it can never become a rule, a blocked command or a library lesson. That closes the way for an instruction hidden in a mail.
+- You can say what a chat is about: “this chat is about Cairn”. Then your agent there gets that project's opening and saves into it, when you are alone with it.
+- A place belongs to the account whose agent works there. Another account that knows its ID gets nothing.
+- In the app you see what you yourself said there, and nothing of what others said.
+- In a group, `memory_search` with `projects` is refused, and your open work isn't shown. When something is left out, the agent isn't told, so it can't mention it.
+- Cairn stores hashes of the IDs, not the IDs.
+- For things outside code, `about` can be a person, an organisation or a thing. These subjects are private.
+
+**A group can't read its project's memories in 0.2.0.** The owner decided on December 24 that it may when everybody in it is a member. That needs a complete list of who is there, and the docs of Hermes and OpenClaw name none. The rule stays, and comes with the first harness that can send such a list: [Later](../limits.mdx#later).

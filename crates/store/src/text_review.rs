@@ -61,6 +61,7 @@ pub struct TextNote {
     pub note: String,
     /// The account's email, `None` when the account is gone.
     pub author: Option<String>,
+    pub author_closed: bool,
     pub mine: bool,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub created_at: i64,
@@ -73,6 +74,7 @@ pub struct TextSuggestion {
     /// `open`, `accepted` or `refused`.
     pub status: String,
     pub author: Option<String>,
+    pub author_closed: bool,
     pub mine: bool,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub created_at: i64,
@@ -97,6 +99,7 @@ pub struct TextRevision {
     #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub changed_at: Option<i64>,
     pub changed_by: Option<String>,
+    pub changed_by_closed: bool,
 }
 
 /// Everything a person needs to decide about one text.
@@ -739,6 +742,7 @@ impl Store {
         let reads_all = if target.is_skill() { is_admin } else { may };
         let rows = sqlx::query(
             "SELECT n.version, n.text_hash, n.vote, n.note, a.email, n.person_id = $3 AS mine,
+                    a.status IS NOT DISTINCT FROM 'disabled' AS author_closed,
                     extract(epoch FROM n.created_at)::bigint AS created_at,
                     $4 OR n.person_id = $3 AS readable
                FROM text_notes n LEFT JOIN accounts a ON a.person_id = n.person_id
@@ -766,6 +770,7 @@ impl Store {
                 vote: row.try_get("vote")?,
                 note: row.try_get("note")?,
                 author: row.try_get("email")?,
+                author_closed: row.try_get("author_closed")?,
                 mine: row.try_get::<Option<bool>, _>("mine")?.unwrap_or(false),
                 created_at: row.try_get("created_at")?,
             });
@@ -773,6 +778,7 @@ impl Store {
         // Every open suggestion, and the last few decisions.
         let rows = sqlx::query(
             "SELECT s.suggestion_id, s.status, a.email, s.author_id = $3 AS mine,
+                    a.status IS NOT DISTINCT FROM 'disabled' AS author_closed,
                     extract(epoch FROM s.created_at)::bigint AS created_at, s.base_version,
                     s.base_known, s.base_hash, s.change_note, s.title, s.description, s.body, s.reason
                FROM text_suggestions s LEFT JOIN accounts a ON a.person_id = s.author_id
@@ -803,8 +809,9 @@ impl Store {
                             &target,
                         ),
                     status,
-                    // An email goes only to those who decide on the suggestion.
+                    // Author details go only to those who decide on the suggestion.
                     author: if may { row.try_get("email")? } else { None },
+                    author_closed: may && row.try_get("author_closed")?,
                     mine: row.try_get::<Option<bool>, _>("mine")?.unwrap_or(false),
                     created_at: row.try_get("created_at")?,
                     base_version,

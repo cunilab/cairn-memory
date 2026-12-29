@@ -86,6 +86,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// After a request got no answer, further requests are skipped (captures go straight to the
 /// outbox) for this long, so a dead network costs one timeout instead of one per hook call.
 const DOWN_SECONDS: i64 = 30;
+const CLOSED_PAUSE_SECONDS: i64 = 300;
 /// The first server version that keeps chat memory separate (`context.chat`).
 const CHAT_SCOPE_SERVER: update::Version = (0, 1, 10);
 const NO_PROJECT_HINT: &str =
@@ -421,6 +422,7 @@ fn session(options: &Options) -> Result<(), String> {
                     status: 400 | 404 | 409,
                     message,
                 } => redact_sensitive_content(&message),
+                error if error.account_closed() => crate::ACCOUNT_CLOSED.into(),
                 _ => "Cairn could not complete this chat request.".into(),
             };
             json!({"error": message})
@@ -678,6 +680,7 @@ impl Hook<'_> {
         // and the session never sees it. Ask only when the whole timeout is left.
         if !can_inject
             || self.brief_fetched.get()
+            || self.account_closed()
             || !self.chat_scope_supported()
             || self.server_is_down()
             || !budget::fits(RECALL_TIMEOUT)
@@ -739,7 +742,10 @@ impl Hook<'_> {
         if let Some((lock, route)) = claim {
             return self.confirmed_rules(&client, &body, lock, route);
         }
-        let reply = client.post("/cairn-memory/session/new-rules", &body).ok()?;
+        let reply = client
+            .post("/cairn-memory/session/new-rules", &body)
+            .inspect_err(|error| self.note_closed(error))
+            .ok()?;
         let text = reply["text"].as_str()?;
         (!text.is_empty() && text.len() <= inject::TOPIC_MAX_BYTES).then(|| text.to_owned())
     }
@@ -754,7 +760,10 @@ impl Hook<'_> {
     ) -> Option<String> {
         // Read before the request: the sender removes a record once its card is confirmed.
         let printed = self.spool.as_ref()?.printed_cards(&self.session_id);
-        let reply = match client.post(spool::CARDS, body) {
+        let reply = match client
+            .post(spool::CARDS, body)
+            .inspect_err(|error| self.note_closed(error))
+        {
             Ok(reply) => reply,
             Err(Error::Status {
                 status: 404 | 405, ..
@@ -1130,7 +1139,49 @@ impl Hook<'_> {
                 .is_some_and(|until| (1..=DOWN_SECONDS).contains(&(until - now_seconds())))
     }
 
+    fn closed_file(&self) -> PathBuf {
+        self.config_dir.join("account-closed.json")
+    }
+
+    fn account_closed(&self) -> bool {
+        let Some(pause) = std::fs::read_to_string(self.closed_file())
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        else {
+            return false;
+        };
+        pause["credential"] == sha256_hex(&[&self.config.url, &self.config.token])
+            && pause["until"].as_i64().is_some_and(|until| {
+                (1..=CLOSED_PAUSE_SECONDS).contains(&until.saturating_sub(now_seconds()))
+            })
+    }
+
+    fn note_closed(&self, error: &Error) {
+        if !error.account_closed() {
+            return;
+        }
+        let pause = json!({
+            "credential": sha256_hex(&[&self.config.url, &self.config.token]),
+            "until": now_seconds() + CLOSED_PAUSE_SECONDS,
+        });
+        let _ = write_private(&self.closed_file(), pause.to_string().as_bytes());
+        if let Ok(mut locked) = Locked::try_open(&self.state_dir(), &self.key)
+            && !locked.state.account_closed_warned
+        {
+            locked.state.account_closed_warned = true;
+            if locked.save().is_ok() {
+                eprintln!("cairn hook: this account is closed");
+            }
+        }
+    }
+
     fn post(&self, path: &str, body: &Value) -> Result<Value, Error> {
+        if self.account_closed() {
+            return Err(Error::Status {
+                status: 401,
+                message: crate::ACCOUNT_CLOSED.to_owned(),
+            });
+        }
         if !self.chat_scope_supported() {
             return Err(Error::Request(
                 "server chat scope is unavailable".to_owned(),
@@ -1149,6 +1200,9 @@ impl Hook<'_> {
         let result =
             Client::identified(self.config.clone(), remaining, self.agent, ClientKind::Hook)
                 .post(path, body);
+        if result.as_ref().is_err_and(|error| error.account_closed()) {
+            return result.inspect_err(|error| self.note_closed(error));
+        }
         if let (Some(spool), Err(error)) = (&self.spool, &result) {
             spool.failure(error);
         }
@@ -1228,6 +1282,7 @@ impl Hook<'_> {
     /// A short stderr line for a failed call; a 401 already names the config file.
     fn warn(&self, what: &str, error: &Error) {
         match error {
+            error if error.account_closed() => {}
             Error::Status { status: 401, .. } => eprintln!("cairn hook: {}", self.safe(error)),
             _ => eprintln!("cairn hook: {what} ({})", self.safe(error)),
         }
@@ -1360,6 +1415,7 @@ impl Hook<'_> {
         let probe = self.ordered_request(&mut body);
         let reply = match self.post("/cairn-memory/session/brief", &body) {
             Ok(reply) => reply,
+            Err(error) if error.account_closed() => return BriefFetch::failed(None),
             Err(error) => {
                 self.warn(
                     "Cairn brief unavailable; use memory tools when connected",
@@ -1837,27 +1893,25 @@ impl Hook<'_> {
                 self.agent,
                 ClientKind::Hook,
             );
-            let recall = || {
-                client
-                    .post("/cairn-memory/session/prompt-recall", &body)
-                    .ok()
-            };
+            let recall = || client.post("/cairn-memory/session/prompt-recall", &body);
             let (reply, rules) =
                 if poll_rules && !self.brief_fetched.get() && budget::fits(RECALL_TIMEOUT) {
                     // Only the request runs off-thread. State changes stay on the hook thread.
                     std::thread::scope(|scope| match budget::spawn(scope, recall) {
                         Ok(worker) => {
                             let rules = rules();
-                            (worker.join().ok().flatten(), rules)
+                            (worker.join().ok(), rules)
                         }
                         Err(_) => {
                             let rules = rules();
-                            (recall(), rules)
+                            (Some(recall()), rules)
                         }
                     })
                 } else {
-                    (recall(), rules())
+                    (Some(recall()), rules())
                 };
+            let reply =
+                reply.and_then(|result| result.inspect_err(|error| self.note_closed(error)).ok());
             if let Some(reply) = &reply {
                 self.remember_run(probe.as_deref(), reply);
             }
@@ -1881,6 +1935,7 @@ impl Hook<'_> {
     fn prompt_recall_body(&self, text: &str) -> Option<Value> {
         if !should_recall(text)
             || self.brief_busy.get()
+            || self.account_closed()
             || !self.chat_scope_supported()
             || self.server_is_down()
             || !budget::fits(LATE_CALL_MIN)
@@ -1918,6 +1973,9 @@ impl Hook<'_> {
 
     /// This lookup has a short independent deadline and never queues observations or logs.
     fn command_recall(&self, failed: bool) -> Option<String> {
+        if self.account_closed() {
+            return None;
+        }
         let tool = self.payload.tool()?;
         let raw = tool.shell_command()?;
         let error_tail = if failed {
@@ -1977,6 +2035,7 @@ impl Hook<'_> {
             ClientKind::Hook,
         )
         .post("/cairn-memory/session/command-recall", &body)
+        .inspect_err(|error| self.note_closed(error))
         .ok()?;
         self.remember_run(probe.as_deref(), &reply);
         let text = reply["text"].as_str()?;

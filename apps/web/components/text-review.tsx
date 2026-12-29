@@ -35,7 +35,7 @@ function Notes({ notes }: { notes: TextNote[] }) {
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{note.note}</p>
           <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span>{note.vote === "wrong" ? "Wrong" : "Helpful"} · version {note.version}</span>
-            <span>{note.mine ? "by you" : (note.author ?? "a removed account")}</span>
+            <span>{note.mine ? "by you" : (note.author ?? "a removed account")}{note.author_closed ? " (closed account)" : null}</span>
             <Time value={note.created_at} />
             {note.current ? null : <Badge variant="secondary">older text</Badge>}
           </p>
@@ -100,7 +100,7 @@ function Suggestion({
       <p className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">Suggested change</span>
         <span className="text-muted-foreground">
-          by {item.mine ? "you" : (item.author ?? (review.can_decide ? "a removed account" : "another person"))} · <Time value={item.created_at} />{item.base_known ? ` · written for version ${item.base_version}` : null}
+          by {item.mine ? "you" : (item.author ?? (review.can_decide ? "a removed account" : "another person"))}{item.author_closed ? " (closed account)" : null} · <Time value={item.created_at} />{item.base_known ? ` · written for version ${item.base_version}` : null}
         </span>
         {item.outdated ? <Badge variant="destructive">Outdated</Badge> : null}
       </p>
@@ -287,7 +287,7 @@ export function TextReview({
               <li key={item.version} className="space-y-2 p-3 text-sm">
                 <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <span>Version {item.version}</span>
-                  {item.changed_at === null ? <span>before the first change</span> : <><Time value={item.changed_at} /><span>{item.changed_by ?? "a removed account"}</span></>}
+                  {item.changed_at === null ? <span>before the first change</span> : <><Time value={item.changed_at} /><span>{item.changed_by ?? "a removed account"}{item.changed_by_closed ? " (closed account)" : null}</span></>}
                 </p>
                 <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text || "No own text: the inherited text of today applies."}</p>
                 {review.can_decide && onRestore ? (

@@ -1,0 +1,115 @@
+---
+id: CM-20-MOVE
+title: "The move from 0.1"
+status: draft
+description: "How the memories of an older server are copied, how the way back works, and which old programs go on working."
+---
+
+# The move from 0.1
+
+This page is only for a server that already holds 0.1 memories. For people: [Move from 0.1](../from01.mdx).
+
+## How it goes
+
+**You run one line.** Paste the install line on the server. It backs up, updates, copies your memories and compares the numbers. Computers on 0.1.24 keep working with a 0.2 server: agents there can save lessons, but no rules.
+
+```mermaid
+flowchart LR
+  accTitle: The move from 0.1
+  accDescr: cairn up --update makes a backup, starts the 0.2 server, which adds tables and copies the memories. It looks for pairs that may disagree, makes new vectors, compares the counts, and only then reports success.
+  B[Backup] --> C[Copy] --> P[Pairs] --> V[Vectors] --> N[Count]
+```
+
+The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it from copying twice.
+
+### What becomes what
+
+| 0.1 | 0.2.0 |
+| --- | --- |
+| `rule`, `preference`, and every pinned memory | Rule. Rules and preferences count as said by their owner on their last change, although an agent may have written them. [D6](../decisions.mdx#d6) |
+| `decision`, `gotcha`, `procedure`, `fact`, `note` | Lesson |
+| The newest active `status` of a place | Lesson with the topic `Status`. All older ones: `replaced`, as history |
+| `handoff` | The newest of each place: lesson, and the [work](memory-model.mdx#work) that goes on. All older ones: `replaced`, as history |
+| Scope project, personal, chat, global | Space `project`, `me`, `chat`, `library`. Global rules stay rules for everybody |
+| `applies_here` | `only_project` |
+| `applies_when.commands` | `instead_of` for a gotcha. For others, only names for finding |
+| Status `active` | `current` |
+| `stale_cause` set, or a `wrong` vote | `disputed` |
+| `held` | `waiting` |
+| `superseded` | `replaced`, with its chain |
+| `forgotten` | `retired` |
+| Notes written by the system that nobody ever saw or fetched | `waiting` |
+| Search phrases (`aliases`) | [Search words](recall.mdx#search-words) |
+| Votes, uses, trust, relations, vectors | Votes, uses, trust and relations stay in the copied record and decide nothing. Vectors are made again from the text |
+| **Every column of the old row** | `item_origin`, so the row can be rebuilt |
+
+### Long texts [#text]
+
+0.1 allows 200 characters for a title and 1,000 for a summary. The answer has 240.
+
+| Summary | Answer | `more` |
+| --- | --- | --- |
+| Up to 240 characters | The summary | Title, reason, detail, fields |
+| Longer | The title | Summary, reason, detail, fields |
+
+So no word is lost. `more` may hold 24,000 characters for copied memories, because the largest one that 0.1 allows, with 20 proofs, needs more than 16,000. Five proofs go into `proof`, the rest into `more`. Two people who saved the same sentence keep both, as an open pair.
+
+### Special cases
+
+**An older 0.1 server** first runs its missing migrations, then the same copy. Row 17 also runs the copy on a restored backup of real data, before it touches a server.
+
+### Checks
+
+0.1 has none to copy, so nothing tests a copied memory at first. The 0.1 search for files that are gone from the default branch ends too. A memory gets a check in two ways:
+
+1. An agent opens a file that the memory names. It comes with the line `no check yet`, and the agent answers `right` with a `check`.
+2. A new answer with a check replaces it.
+
+One that names no file may never get a check.
+
+### Memories that disagree
+
+The copied memories are compared with each other by the [same points](saving.mdx#how-it-picks). Found pairs are open, nothing is hidden, and agents settle them when they meet them. Two rules of yours that disagree are among them: the later one wins.
+
+### What was tested
+
+**Tested on made-up data with the worst cases of 0.1:** every old row can be rebuilt from `item_origin`, column by column, and no memory is missing. Not tested on real data yet.
+
+## The way back
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn up --back-to-0.1
+Backup made and tested
+Added to the 0.1 memories: 214 new, 31 corrections
+Server: 0.1.24 is running
+```
+
+| Memories | After the way back |
+| --- | --- |
+| From 0.1, not changed in 0.2 | Exactly as they were |
+| Corrected in 0.2 | The new answer is added. The old one is marked `superseded`, as 0.1 does with a correction |
+| New in 0.2 | Added with their dates and owners. Rule → `rule`, lesson → `fact`, or `gotcha` with `instead_of` |
+| Forgotten in 0.2 | Forgotten in 0.1 too |
+| A blanked secret | Blanked in 0.1 too |
+| Work, teams, pairs, reasons, search words | Stay in the 0.2 tables. 0.1 doesn't show them. Search words of the agent become `aliases` again |
+
+**One thing 0.1 can't keep:** it doesn't know that somebody was removed from a project. Anyone removed in 0.2 could come back by working there with their account. So the command names these people, and you can close their accounts first.
+
+It works because 0.1.24 starts on a database with newer migrations: it runs only the ones it knows. A 0.1 server never sees the 0.2 tables. The one rule of an old table that got wider, the names of agents, only matters when a new computer is added.
+
+This return must pass its test before 0.2.0 is released: [pass marks](../passmarks.mdx).
+
+## Programs from 0.1
+
+The 0.1 routes and tools keep working during all of 0.2 and read and write the 0.2 memories.
+
+| 0.1 call | Becomes |
+| --- | --- |
+| `remember`, `memory_save` | `POST /memories`, always as a lesson, also for `rule` and `preference`: 0.1 can't send a person's words. [D6](../decisions.mdx#d6). Text as in [the copy](#text) |
+| `aliases` | `asks` |
+| `supersedes` | `replaces` |
+| `contradicts` | An open pair |
+| `feedback` with `wrong` / `helpful` | `wrong` / `right`. `wrong` for a person's words: `needs_person` |
+| `forget` | `wrong`, because `forget` needs a person's words. 0.1 programs get the reply of 0.1 and don't see the memory again |
+| `session/brief`, prompt, topic and command recall | The same moments, inside the old size limits |
+| `mem_…` IDs | Found through `old_id` |

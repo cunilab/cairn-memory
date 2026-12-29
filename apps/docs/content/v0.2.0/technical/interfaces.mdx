@@ -10,17 +10,17 @@ description: "The exact tools, commands and routes of 0.2.0, with their limits, 
 ```mermaid
 flowchart LR
   accTitle: Four ways into Cairn
-  accDescr: Agents use five MCP tools. Hooks use the recall routes. People type commands. All three go through the cairn program and a device key. The app uses a browser session. Everything ends at the same server routes.
+  accDescr: Agents use five MCP tools, hooks use the recall routes, and agents and scripts run commands. A harness for chat or mail uses the same tools and routes. All three go through the cairn program and a device key. People use the app with a browser session. Everything ends at the same server routes.
   T[5 tools] --> C[cairn]
   H[Hooks] --> C
   K[Commands] --> C
   C -->|device key| R[/v2 routes/]
-  A[App] -->|browser session| R
+  P[People] --> A[App] -->|browser session| R
 ```
 
 ## Tools
 
-`cairn mcp` gives an agent these five, and the four skill tools of 0.1 (`skill_search`, `skill_get`, `skill_save`, `skill_feedback`).
+`cairn mcp` gives an agent these five, and four for [skills](../skills.mdx): `skill_search`, `skill_get`, `skill_save`, `skill_feedback`.
 
 ### `memory_save`
 
@@ -34,9 +34,14 @@ flowchart LR
 | `check` | List of up to 3 `{"path", "has"}` | None |
 | `proof` | List of up to 5 | None |
 | `replaces` | One code | None |
-| `space` | `project`, `me`, `team`, `chat`, `library` | By place |
+| `asks` | List of up to 3 | None. The description of the tool asks for them |
+| `because` | List of up to 5 codes | None |
+| `except` | One code | None |
+| `about` | One subject | None |
+| `general` | True or false | False |
+| `space` | `project`, `me`, `team`, `chat` | By place |
 
-Reply: `{"code", "state", "same_as"?, "may_clash": [{"code", "answer", "said_by_person", "date"}]}`. Limits and meaning: [Fields](memory-model.mdx#fields). Errors: [Saving](saving.mdx#errors).
+Reply: `{"code", "state", "same_as"?, "kept_here"?, "rests_on"?, "may_clash": [{"code", "answer", "said_by_person", "date"}]}`. `rests_on` holds up to 3 codes that may be its reason. Limits and meaning: [Fields](memory-model.mdx#fields). Errors: [Saving](saving.mdx#errors).
 
 ### `memory_settle`
 
@@ -46,68 +51,66 @@ Reply: `{"code", "state", "same_as"?, "may_clash": [{"code", "answer", "said_by_
 | `choice` | Needed, see below |
 | `other` | The other code. Needed for `replaces`, `same`, `both`, `unsure` when more than one pair is open |
 | `said` | The person's exact words |
-| `check` | With `right`: adds checks to a memory that has none. The words and the code stay |
+| `check`, `except` | With `right`: adds checks to a memory that has none. With `both`: which one is the exception. The words and the code stay |
 
 | About | `choice` | Result |
 | --- | --- | --- |
 | Two memories | `replaces`, `same`, `both`, `unsure` | [The answers](saving.mdx#the-answers) |
-| One memory | `right` | `waiting` or `disputed` becomes `current` |
+| One memory | `right` | `waiting` or `disputed` becomes `current`. For one that is quiet: its reasons are looked at, and it speaks again |
 | | `wrong` | `current` becomes `disputed` |
-| | `forget`, `restore` | Needs `said`, or a person in a terminal |
+| | `forget`, `restore` | Needs `said`, or you in the app |
 
 ### `memory_search`
 
 | Argument | Type | Default |
 | --- | --- | --- |
 | `query` | Text, up to 1,024 bytes | Needed, unless `rules_only` or `topic` is set |
-| `topic` | Text | All |
+| `topic`, `about` | Text | All |
 | `rules_only` | True or false | False |
 | `as_of` | Date: what counted on that day | Today |
-| `projects` | Up to 5 project IDs you are a member of | This project |
+| `projects` | Up to 5 project IDs you are a member of. Refused in a group chat: `others_can_read` | This project |
 | `limit` | 1–20 | 5 |
 
-Reply: whole memories with `code`, `answer`, `space`, `state`, `reason`, `checked`, best first, up to 1,200 tokens, then `more`: how many are left.
+Reply: [Cairn rows](recall.mdx#the-text-an-agent-gets), best first, up to 1,200 tokens. The first line says how many there are in all. Programs get JSON.
 
 ### `memory_get`
 
-`code`, needed. Reply: all fields, the history (what it replaced and what replaced it, with dates and who), open pairs and the last result of its checks. An ID from 0.1 (`mem_…`) works too.
+`code`, needed, and `for`, a question. Reply: all fields, the history (what it replaced and what replaced it, with dates and who), open pairs and the last result of its checks. An ID of an older server (`mem_…`) works too. With `for`, `more` comes as the whole lines that fit the question best, up to 300 tokens, then `12 more lines`.
 
 ### `work_update`
 
-`goal`, `next`, `done`, `open`, `dead_end`, `state`, `shared`, `code`. Without `code` it changes the work of this session, or starts one when `goal` is set. `done`, `open` and `dead_end` add lines.
+`goal`, `next`, `done`, `open`, `dead_end`, `state`, `shared`, `project`, `code`. `project` is for a chat: what it is about. Without `code` it changes the work of this session, or starts one when `goal` is set. `done`, `open` and `dead_end` add lines.
 
 ## Commands
+
+**Commands are for agents, scripts and the install line. People use [the app](../app.mdx).** [D14](../decisions.mdx#d14)
 
 `cairn <command> --help` shows the options. Exit code 0: done. 1: failed, with the reason. 2: wrong use.
 
 | Command | Options | Where it works |
 | --- | --- | --- |
-| `up` | `--email`, `--domain`, `--update`, `--restore <file>`, `--backup-to <folder>`, `--back-to-0.1` | On the server |
-| `backup <file>` | — | On the server |
-| `invite <email>` | `--team <name>`, `--project <name>` | On the server |
-| `people` | `close <email>`, `remove <email> --project\|--team <name>`, `reset <email>` | On the server |
-| `join <address>` | `--name <computer>` | Any computer |
-| `setup` | As in 0.1 | Any computer |
-| `init ["name"]` | `--team <name>`, `--about <text>`, `--yes` | A project folder |
+| `up` | `--direct`, `--database-url <url>`, `--public-url <url>`, `--port-app`, `--port-server`, `--domain`, `--backup-to <folder>`, `--update`, `--new-password`, `--back-to-0.1`. The install line runs it and hands the options on | On the server |
+| `setup [url]` | `--agent <name>` or `--agent --all`, `--yes`, `--remove`, `--keep-native-memory` for Claude Code, `--gateway` for Hermes. The token comes on standard input | Any computer |
+| `init ["name"]` | `--about <text>`, `--yes` | A project folder |
 | `doctor` | `--no-repair` | Any computer |
-| `save "…"` | `--topic`, `--rule`, `--stop`, `--instead-of`, `--check`, `--more`, `--replaces`, `--space`, `--until` | Any computer |
+| `save "…"` | `--topic`, `--rule`, `--stop`, `--said`, `--instead-of`, `--check`, `--more`, `--replaces`, `--asks`, `--because`, `--except`, `--about`, `--general`, `--space`, `--until` | Any computer |
 | `search "…"` | `--topic`, `--rules`, `--as-of`, `--limit` | Any computer |
 | `get <code>` | — | Any computer |
-| `settle <code> <choice> [other]` | `--check` with `right`. `erase` prints a link to the app | Any computer |
+| `settle <code> <choice> [other]` | `--check` with `right`, `--except` with `both`, `--said` | Any computer |
 | `work` | `--share`, `--done` | Any computer |
 | `why <code>` | — | Any computer |
 | `update` | `--check` | Any computer |
 | `import claude-memory` | `--yes` | Any computer |
-| `uninstall` | `--server --delete-memories` | Any computer, or the server |
-| `mcp`, `hook`, `outbox drain` | As in 0.1. Agents start them | Any computer |
+| `uninstall` | `--server`: stops and removes the containers. The database and a last backup stay, see [Taking it away](operations.mdx#taking-it-away) | Any computer, or the server |
+| `mcp`, `hook <event>`, `outbox drain` | — . Agents start the first two | Any computer |
 
-“On the server” means the computer where `cairn up` ran. These commands talk to the server inside its container, so **a device key never gets administrator rights**. Elsewhere, use the app.
+“On the server” means the computer where `cairn up` ran. **A device key never gets administrator rights**, so no command manages people or backups.
 
-`cairn save` in a terminal asks for the topic if it is missing, and counts as a person's words. A JSON record on standard input works as in 0.1.
+**Whatever is typed in a terminal counts as an agent**, because agents type commands too. So `--rule` needs `--said`, as in the tool. No command asks a question. `cairn save -` takes a JSON record with the fields of `memory_save` on standard input.
 
 ## Routes
 
-All under `/cairn-memory/v2`. **Device** is a device key, **App** a browser session, **Admin** the administrator's browser session. Errors are `{"error", "code"}` as in 0.1.
+All under `/cairn-memory/v2`. **Device** is a device key, **App** a browser session, **Admin** the administrator's browser session. An error is `{"error": "what went wrong", "code": "too_long"}`.
 
 | Route | Who | Does |
 | --- | --- | --- |
@@ -115,20 +118,60 @@ All under `/cairn-memory/v2`. **Device** is a device key, **App** a browser sess
 | `GET /memories/{code}` | Device, App | `memory_get` |
 | `POST /memories/search` | Device, App | `memory_search` |
 | `POST /memories/{code}/settle` | Device, App | `memory_settle` |
-| `POST /memories/{code}/erase` | App | [Erase](security.mdx#erase). Body: the code, typed again |
+| `POST /memories/{code}/blank` | App | [Blank a secret](security.mdx#forget-and-blank). Body: the characters to blank |
 | `POST /recall` | Device | Memories for one moment, with checks and a `receipt` |
-| `POST /recall/done` | Device | What was shown, what was held back, results of checks |
+| `POST /recall/done` | Device | What was shown, held back or used, if the next try worked, how an error ended, commands that worked, results of checks |
 | `POST /checks` | Device | Results of checks outside a recall, merged branches |
+| `POST /projects/{id}/stack` | Device | Names and versions from the lock files |
 | `GET /why/{code}` | Device, App | The last 7 days for this person |
 | `POST /work`, `GET /work` | Device, App | `work_update`, the list |
-| `POST /join`, `POST /join/poll` | None | Start to connect a computer, ask if it was approved |
-| `POST /join/approve` | App | Approve a code |
-| `POST /invites`, `DELETE /invites/{id}` | Admin | Make or take back an invitation |
-| `POST /invites/accept` | None | Set a password with the invitation |
-| `GET /people`, `POST /people/{id}/close` | Admin | The list, close an account |
-| `POST /projects/{id}/remove`, `POST /teams/{id}/remove` | App: project owner, or Admin | Take a person out |
+| `POST /start` | The [start link](security.mdx#keys) | Make the first account, load a backup into an empty server, or set a new password |
+| `POST /accounts/{id}/close` | Admin | Close an account |
+| `POST /projects/{id}/remove`, `POST /projects/{id}/add-back` | App: project owner, or Admin | Take a person out, let them in again |
+| `POST /projects/{id}/team` | App: project owner, or Admin | Put the project into a team, or into none |
+| `POST /projects/{id}/closed` | App: project owner, or Admin | Mark it as client work, or lift that |
 | `GET /changes` | App | What happened, newest first, 50 on a page |
 | `GET /server` | Admin | Version, backups, jobs, last repairs |
+| `POST /server/backup`, `GET /server/backups/{name}` | Admin | Make a backup, download one |
+| `GET /overview` | App | Your totals for each day, open work, what Cairn did by itself |
+| `GET /sessions/{id}/shown` | App | What one of your sessions was told or not told, last 7 days |
+| `GET /map` | App | Names, and the memories you can read that depend on them |
+| `GET /teams` | App | Teams you are in |
+| `GET /projects/{id}/errors` | App | Errors of a project that came back, and what ended them |
+| `POST /projects/{id}/errors/{name}/blank` | App: project owner, or Admin | Blank a secret in one. Body: the characters |
+| `GET /repairs` | Admin | For the page Fixes |
+
+The app also serves `/install.sh` and `/install.ps1`, with this server’s address in them. 
+
+### Routes for accounts, computers, projects, events and skills [#kept-routes]
+
+These stand under `/cairn-memory`, without `v2`.
+
+| Group | Routes | Who |
+| --- | --- | --- |
+| Health | `GET /livez`: the process runs. `GET /health`: version, database, search model | Everybody |
+| Sign-in | `/auth/login`, `/auth/logout`, `/auth/me`, `/auth/password` | App |
+| Accounts | `/auth/accounts`, `/auth/register`, `/auth/accounts/{person_id}/password`, `/auth/audit` | Admin. The audit log shows others their own lines |
+| Computers | `/devices`, `/devices/register`, `/devices/rotate`, `/devices/revoke` | App |
+| Texts for agents | `/agent-instructions`, `/projects/{id}/agent-instructions` | App |
+| Projects | `/projects`, `/projects/init`, and under `/projects/{id}`: `/archive`, `/restore`, `/rename`, `/about`, `/ownership`, `/members`, `/branches`, `/sessions` | App. `init`: device. It refuses a person who was removed |
+| Events | `/observe`, `/hook-events`, `/hook-events/ack` and others under `/hook-events`, `/hook-writer/…`: who may write a session, in which order, and receipts. See [the outbox](capture.mdx#outbox) | Device |
+| Sessions | `/session/lookup`, `/session/checkpoint`, `/session/end` | Device |
+| Your own file | `/memories/export`, `/memories/import` | App |
+| Skills | `/skills`, `/skills/search`, `/skills/get`, `/skills/save`, `/skills/create`, `/skills/feedback`, and under `/skills/{key}`: `/history`, `/rollback`, `/archive`, `/restore` | Device for search, get, save and feedback. App for the rest |
+| Jobs | `/admin/jobs` | Admin |
+
+### Codes of errors
+
+| HTTP | Codes | Meaning |
+| --- | --- | --- |
+| 400 | `too_long`, `check_fails`, `check_has_secret`, `said_not_found`, `other_space`, `validation` | The request is wrong. The text says which field |
+| 401 | `unauthorized`, `session_required` | The key is missing, wrong or switched off |
+| 403 | `forbidden`, `needs_person`, `from_outside`, `others_can_read` | Known, and not allowed |
+| 404 | `not_found` | It doesn't exist, or you may not know that it does |
+| 409 | `already_replaced`, `conflict`, `ordered_session_conflict` | Somebody was faster |
+| 500 | `internal` | A mistake in the server. The log has more |
+
 
 ### `POST /recall`
 
@@ -136,37 +179,9 @@ All under `/cairn-memory/v2`. **Device** is a device key, **App** a browser sess
 | --- | --- |
 | `moment` | `opening`, `message`, `mistake`, `file`, `failed` |
 | `part` | 1 or 2, only for `opening` |
-| `text`, `command`, `file`, `error` | What the moment is about, redacted. `text` up to 1,024 bytes, `error` up to 2 KiB |
-| `session_id`, `project_id`, `branch`, `agent`, `chat` | The place |
+| `text`, `command`, `file`, `error` | What the moment is about, redacted. `text` up to 1,024 bytes. `error` is the [picked line](recall.mdx#errors-it-has-seen), up to 200 characters, and its name. The output itself stays on your computer |
+| `session_id`, `project_id`, `branch`, `agent`, `place` | Where it happens |
+
+`place` holds `kind`, `id`, `speaker`, `owner` and `audience`, as in [Chats, mail and other places](spaces.mdx#chats). It is left out in a project folder. The server is updated before the add-on, because an older one refuses fields it doesn't know.
 
 The reply holds up to twice the room of the moment, so that `cairn` can still fill it after a check breaks. `recall/done` with the same `receipt` twice counts once.
-
-## The app
-
-| Page | Shows |
-| --- | --- |
-| Changes | Each change with its reason. Nothing waits for you |
-| Memories | Search, history, the person's quote, forget, erase, share |
-| Projects | Members, team, open work |
-| Skills | As in 0.1 |
-| You | Password, computers, invitations you got, your report |
-| People | Accounts, teams, invitations. Administrator only |
-| Server | Version, backups, repairs. Administrator only |
-
-The Fixes page of 0.1 goes away, because `cairn doctor` and the server repair what they can.
-
-## Programs from 0.1
-
-The 0.1 routes and tools keep working during all of 0.2 and read and write the 0.2 memories.
-
-| 0.1 call | Becomes |
-| --- | --- |
-| `remember`, `memory_save` | `POST /memories`, always as a lesson, also for `rule` and `preference`: 0.1 can't send a person's words. [D6](../decisions.mdx#d6). Text as in [the move](data-model.mdx#move) |
-| `supersedes` | `replaces` |
-| `contradicts` | An open pair |
-| `feedback` with `wrong` / `helpful` | `wrong` / `right`. `wrong` for a person's words: `needs_person` |
-| `forget` | `wrong`, because `forget` needs a person's words. 0.1 programs get the reply of 0.1 and don't see the memory again |
-| `session/brief`, prompt, topic and command recall | The same moments, inside the old size limits |
-| `mem_…` IDs | Found through `old_id` |
-
-The full list of 0.1 routes is in [Server HTTP API of 0.1](http-api.md).

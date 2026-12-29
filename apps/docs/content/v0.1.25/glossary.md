@@ -139,6 +139,10 @@ A reversible action that hides a project from agent recall or an archived skill 
 
 A person's identity on the Cairn server. The first account is the sole administrator, and other people have their own accounts.
 
+### Closed account
+
+An account the administrator has closed. It is refused everywhere until it is opened again, and nothing it owns is deleted. [Closing an account](technical/security.md#closing-an-account)
+
 ### Device token
 
 A revocable bearer credential issued from the web console. The CLI, hooks, and integration authenticate as the token's account and use that account's project memberships. [Device tokens](technical/security.md#device-tokens)

@@ -46,6 +46,7 @@ impl Store {
         person_id: &str,
         device_id: Option<&str>,
         name: &str,
+        web_session: Option<&str>,
     ) -> Result<DeviceRegistration> {
         let name = name.trim();
         if name.is_empty() {
@@ -56,6 +57,29 @@ impl Store {
         let device_id = device_id.map_or_else(|| new_id("dev"), str::to_owned);
         let token = random_token("cairn-device");
         let mut tx = self.pool.begin().await?;
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM accounts WHERE person_id = $1 FOR NO KEY UPDATE",
+        )
+        .bind(person_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if status.as_deref() != Some("active") {
+            return Err(StoreError::SessionRequired);
+        }
+        if let Some(token) = web_session {
+            // Close and reopen can both finish after the route extracted the old session.
+            let valid: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM web_sessions WHERE person_id = $1 AND token_hash = $2
+                 AND revoked_at IS NULL AND expires_at > now())",
+            )
+            .bind(person_id)
+            .bind(hash_token(token))
+            .fetch_one(&mut *tx)
+            .await?;
+            if !valid {
+                return Err(StoreError::SessionRequired);
+            }
+        }
         let existing =
             sqlx::query("SELECT person_id, status FROM devices WHERE device_id = $1 FOR UPDATE")
                 .bind(&device_id)
@@ -99,6 +123,7 @@ impl Store {
         &self,
         person_id: &str,
         device_id: &str,
+        web_session: Option<&str>,
     ) -> Result<DeviceRegistration> {
         let name: Option<String> =
             sqlx::query_scalar("SELECT name FROM devices WHERE device_id = $1 AND person_id = $2 AND status = 'active'")
@@ -107,7 +132,7 @@ impl Store {
                 .fetch_optional(&self.pool)
                 .await?;
         let name = name.ok_or_else(|| StoreError::NotFound("device".into()))?;
-        self.register_device(person_id, Some(device_id), &name)
+        self.register_device(person_id, Some(device_id), &name, web_session)
             .await
     }
 
@@ -147,7 +172,7 @@ impl Store {
                     a.email, a.is_admin, a.status AS account_status,
                     {} AS account_created_at
                FROM devices d JOIN accounts a USING (person_id)
-              WHERE d.token_hash = $1 AND d.status = 'active' AND a.status = 'active'",
+              WHERE d.token_hash = $1 AND d.status = 'active'",
             epoch!("d.created_at"),
             epoch!("d.last_seen_at"),
             epoch!("d.last_hook_at"),
@@ -157,6 +182,9 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(denied)?;
+        if row.try_get::<String, _>("account_status")? == "disabled" {
+            return Err(StoreError::AccountClosed);
+        }
         sqlx::query(&format!(
             "UPDATE devices SET last_seen_at = now()
               WHERE device_id = $1 AND last_seen_at < now() - make_interval(secs => {LAST_SEEN_THROTTLE_SECONDS})"
