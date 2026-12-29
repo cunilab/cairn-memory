@@ -11,7 +11,7 @@ Version history, breaking changes, database migrations, and upgrade instructions
 
 | Version | Key changes | Upgrade check |
 | --- | --- | --- |
-| [0.1.25](0.1.25.md) | Shorter session start, one memory after a message, forgotten memories keep their older versions away, memories grouped by scope, how often each one was shown, used and opened, the never-used number opens its list, notes and suggested changes for skills and instructions that a person accepts or refuses, close and reopen an account, find pieces of code names | Additive migrations 0046 and 0048. Closing accounts needs no migration. Upgrade the server, then the web console, then each device. |
+| [0.1.25](0.1.25.md) | Memory groups and use counts, shorter briefs, search by parts of a code name, review of skills and instructions, account closure and reopening, and saves from long sessions | Back up, then upgrade the server, web console and devices. The server applies additive migrations 0046 and 0048. |
 | [0.1.24](0.1.24.md) | Prompt recall matches task prompts and facts, whole answers, no muting, cards return after compaction, search shows the current version, Indonesian word forms | Migration 0045, additive. Back up, then server, web console, then clients. |
 | [0.1.23](0.1.23.md) | Hooks run on Windows in Claude Code, Codex, Grok Build and Antigravity, `cairn doctor` names Windows hooks that cannot run, dependency updates | No migration. Run `cairn update` on each device. On Windows, trust the changed hooks once in Codex. |
 | [0.1.22](0.1.22.md) | Captured work is saved on the device first and sent in order, rule cards count once printed, `cairn setup` lists your agents, Cairn tokens are hidden | Migrations 0041–0044, additive. Back up, then server, web console, then clients. |

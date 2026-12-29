@@ -24,7 +24,7 @@ The [glossary](../glossary.md#web-console) defines the records and tools you see
 | **Fixes** | Admin queue grouped by who can act next. Open from Overview or the admin section. History uses the same pager. |
 | **Settings** | Your account (devices, profile, data) and administration (accounts, agent instructions). |
 
-Search matches the exact phrase in one field and highlights it. Pinned shows personal and project quotas (3 and 4). Every list uses the same numbered pager, with 25, 50, or 100 rows, except the grouped first view of Memories, which has none. Phones show `2 / 5`. Row links share one look. The list does not append with Load more.
+On Memories, exact phrase search matches one field and highlights the phrase. Pinned shows personal and project quotas (3 and 4). Every list uses the same numbered pager, with 25, 50, or 100 rows, except the grouped first view of Memories, which has none. Phones show `2 / 5`. Row links share one look. The list does not append with Load more.
 
 On Overview, **Tokens delivered** has its own date range. **Memory use · 30 days** stays on the last 30 days. **Durable memories never used** is a separate lifetime count. It opens the list of those memories, and says how many of them were shown to your agents. The list has the same number when no other filter is set.
 
@@ -60,6 +60,8 @@ A memory sheet with no detail says "No detail". The summary stays short. Extra c
 The owner uses **Edit about** on the project page. `about` is one line, at most 240 bytes, and Cairn redacts it. A name that starts with `E2E ` marks a test project. It shows like any other project until you archive it. Archiving a test project says that its handoffs are forgotten.
 
 Skill history says "by you" or "by another person".
+
+The Skills list uses the same [search as agents](memory/skills.md#discover-and-publish-skills). The Archived list searches archived skills.
 
 ## Notes and suggestions
 

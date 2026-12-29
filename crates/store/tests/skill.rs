@@ -1,5 +1,5 @@
 use cairn_store::StoreError;
-use cairn_store::skill::{SkillDraft, SkillVote};
+use cairn_store::skill::{SkillDraft, SkillSearchResults, SkillVote};
 use cairn_store::testing::TestDb;
 use cairn_store::text_review::Writer;
 
@@ -19,6 +19,147 @@ fn by(person_id: &str) -> Writer<'_> {
         person_id,
         ..Writer::default()
     }
+}
+
+fn names(found: &SkillSearchResults) -> Vec<&str> {
+    found
+        .results
+        .iter()
+        .map(|card| card.name.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn skill_search_falls_back_only_for_plain_queries_without_strict_matches() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let person = db.person("e2e-search").await;
+    let store = &db.store;
+    for (name, title, body) in [
+        (
+            "count-demo-stock",
+            "Count the demo stock",
+            "Record the tally.",
+        ),
+        ("inventory-a", "Stock inventory", "Check the ledger."),
+        ("inventory-b", "Stock inventory", "Check the ledger."),
+        ("register", "Stock register", "Review the inventory."),
+        ("stocktake-guide", "Balance the till", "Reconcile the cash."),
+        (
+            "archived",
+            "Count stock demo shop inventory stocktake",
+            "Keep for records.",
+        ),
+    ] {
+        store
+            .save_skill(
+                &person,
+                SkillDraft {
+                    name: name.into(),
+                    title: title.into(),
+                    description: "Follow these steps.".into(),
+                    body: body.into(),
+                    change_note: "E2E first version".into(),
+                },
+                true,
+            )
+            .await
+            .unwrap();
+    }
+    store
+        .set_skill_archive(&person, "archived", true)
+        .await
+        .unwrap();
+
+    let search = |query, limit, offset| store.search_skills(query, limit, offset, false);
+    let query = "count stock demo shop inventory stocktake";
+    assert_eq!(
+        names(&search(query, 10, 0).await.unwrap()),
+        ["count-demo-stock"]
+    );
+    let archived = store.search_skills(query, 10, 0, true).await.unwrap();
+    assert_eq!(names(&archived), ["archived"]);
+    let archived_partial = store
+        .search_skills("stocktake phantom", 10, 0, true)
+        .await
+        .unwrap();
+    assert_eq!(names(&archived_partial), ["archived"]);
+
+    let fallback = "stock inventory phantom";
+    let first = search(fallback, 1, 0).await.unwrap();
+    assert_eq!(names(&first), ["inventory-a"]);
+    assert_eq!((first.total, first.next_offset), (3, Some(1)));
+    let second = search(fallback, 2, 1).await.unwrap();
+    assert_eq!(names(&second), ["inventory-b", "register"]);
+    assert_eq!((second.total, second.next_offset), (3, None));
+    let coverage = search("stock inventory register phantom", 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(names(&coverage), ["register", "inventory-a", "inventory-b"]);
+    let end = search(fallback, 2, 10).await.unwrap();
+    assert!(end.results.is_empty());
+    assert_eq!((end.total, end.next_offset), (3, None));
+    assert_eq!(
+        names(&search("count phantom", 10, 0).await.unwrap()),
+        ["count-demo-stock"]
+    );
+    assert_eq!(
+        names(&search("count phantom the", 10, 0).await.unwrap()),
+        ["count-demo-stock"]
+    );
+    assert_eq!(
+        names(
+            &search("count count counted phantom phantom", 10, 0)
+                .await
+                .unwrap()
+        ),
+        ["count-demo-stock"]
+    );
+    assert_eq!(
+        names(&search("demo-stock phantom", 10, 0).await.unwrap()),
+        ["count-demo-stock"]
+    );
+    assert!(
+        search("count count phantom quartz", 10, 0)
+            .await
+            .unwrap()
+            .results
+            .is_empty()
+    );
+
+    let strict = search("stock inventory", 2, 0).await.unwrap();
+    assert_eq!(names(&strict), ["inventory-a", "inventory-b"]);
+    assert_eq!((strict.total, strict.next_offset), (3, Some(2)));
+    let strict_end = search("stock inventory", 2, 3).await.unwrap();
+    assert!(strict_end.results.is_empty());
+    assert_eq!((strict_end.total, strict_end.next_offset), (3, None));
+    let exact_name = search("INVENTORY-A", 10, 0).await.unwrap();
+    assert_eq!(names(&exact_name), ["inventory-a"]);
+    assert_eq!(exact_name.total, 1);
+    assert_eq!(exact_name.results[0].score, 1.0);
+
+    for query in [
+        "the",
+        "count demo phantom -quartz",
+        "count demo phantom OR quartz",
+        "\"count phantom\"",
+    ] {
+        assert_eq!(search(query, 10, 0).await.unwrap().total, 0, "{query}");
+    }
+    for query in ["\"demo stock\"", "stock -inventory", "count or till"] {
+        let found = search(query, 10, 0).await.unwrap();
+        let mut found = names(&found);
+        found.sort_unstable();
+        let expected = if query == "count or till" {
+            &["count-demo-stock", "stocktake-guide"][..]
+        } else {
+            &["count-demo-stock"][..]
+        };
+        assert_eq!(found, expected, "{query}");
+    }
+    assert_eq!(search("", 10, 0).await.unwrap().total, 5);
+    db.finish().await;
 }
 
 #[tokio::test]

@@ -19,7 +19,7 @@ Frequently asked questions regarding memory visibility, model requirements, upgr
 
 ## Does Cairn need a server LLM?
 
-No. Cairn's background distillation and quality checks are rule-based and run locally. Distillation writes handoffs and candidate notes and keeps the uncut source in `detail`. When configured, an embedded local MiniLM model computes 384-dimensional vectors for semantic search. If disabled, lexical BM25, entity matching, and link graph traversal operate without external LLM dependencies. Rules keep all-caps acronyms of 3 to 12 characters, such as E2E and MCP, as terms that queries look up. See [Hybrid recall](../../technical/retrieval.md#hybrid-recall).
+No. Cairn's background distillation and quality checks are rule-based and run locally. Distillation writes handoffs and candidate notes and keeps source text in `detail` up to the save limit. When configured, an embedded local MiniLM model computes 384-dimensional vectors for semantic search. If disabled, lexical BM25, entity matching, and link graph traversal operate without external LLM dependencies. Rules keep all-caps acronyms of 3 to 12 characters, such as E2E and MCP, as terms that queries look up. See [Hybrid recall](../../technical/retrieval.md#hybrid-recall).
 
 ## What survives upgrades?
 
