@@ -1,0 +1,121 @@
+---
+id: CM-20-CAPTURE
+title: "What is recorded"
+status: draft
+description: "Every event that leaves an agent: what Cairn reads, what it sends, what it blanks, and how it gets to the server without loss."
+---
+
+# What is recorded
+
+Agents call `cairn hook <event>` at fixed moments and hand over a small JSON text. `cairn` decides on your computer what of it is sent.
+
+```mermaid
+flowchart LR
+  accTitle: The way of an event
+  accDescr: An agent hands an event to cairn. A folder with cairnignore ends it there. Otherwise cairn keeps only what is needed, blanks secrets, and writes it to the outbox on the disk. A sender delivers it in order. The server blanks secrets once more and stores it for at most 30 days.
+  A[Agent] --> I{.cairnignore?}
+  I -->|yes| X[Nothing]
+  I -->|no| P[Pick what is needed]
+  P --> R[Blank secrets]
+  R --> O[(Outbox)]
+  O --> S[Server: blank again, store]
+```
+
+## Event by event
+
+| Event | When | Read on your computer | Sent | Answer to the agent |
+| --- | --- | --- | --- | --- |
+| `SessionStart` | A session opens, or goes on after it was shortened | Project file, branch, changed files, lock files | Session, project, branch, agent. Names and versions of packages when a lock file changed | The [opening](recall.mdx#the-opening), part 1 |
+| `UserPromptSubmit` | You send a message | The message | The message, up to 8 KB | Part 2 of the opening with the first one. Then the moment `message` |
+| `PreToolUse` | Before a command | The command | Nothing, unless a rule stops it | Only for a rule with `stop`: the command is refused, with the rule |
+| `PostToolUse` | After a command, or a file was read or edited | Command, output, path, edit | Commands that change something. For an edit the path and the first 1 KB of the new text. **For a file that was only read: the path, to find a memory, and nothing is stored** | The moments `mistake` and `file` |
+| `PostToolUseFailure` | A command failed | The whole output | The command, the [one line](recall.mdx#errors-it-has-seen) that says what went wrong, up to 200 characters, and its name | The moment `failed` |
+| `Stop` | The agent ends its turn | The last answer | Lines that start with `Next:`, `Open:` or `Dead end:`, at most 10 | At most once in a session: the reminder to save |
+| `PreCompact` | Before the agent shortens the session | — | That it happens | Nothing |
+| `SessionEnd` | The session ends | Which files changed | That it ended, and up to 20 changed paths | Nothing |
+
+A session without an end closes by itself, 30 minutes after its last event.
+
+Commands that only read, such as `ls`, `cat` or `git status`, are never sent. What the agent answers isn't either, except for the three kinds of lines above. `CAIRN_CAPTURE_ASSISTANT=1` switches the whole answers on.
+
+## What the server uses it for
+
+| Use | Which events |
+| --- | --- |
+| Finding a person's exact words, for [`said`](memory-model.mdx#said) | Messages |
+| The proof of a memory: the command that failed and the one that worked | Commands, failures |
+| Seeing if an advice was used and worked | Commands after a memory was shown |
+| [Errors it has seen](recall.mdx#errors-it-has-seen) and [commands that work here](recall.mdx#commands-that-work-here) | Commands, failures |
+| Filling your [open work](memory-model.mdx#work) | The first request, the three kinds of lines, changed files |
+
+Recorded events are never searched and never shown to an agent. They are deleted 7 days after a session has ended and been read, and after 30 days in any case.
+
+## The reminder to save
+
+It comes once in a session, at the end of a turn, when files were changed or you corrected the agent, and nothing was saved yet. It asks for at most 3 memories, and says that nothing is a good answer too.
+
+- When an [error](recall.mdx#errors-it-has-seen) ended for the second time and no memory knows it, the reminder names this error.
+- A correction is recognised by the way a sentence starts, such as “No, …”, “I said …”, “Jangan …” or “Sudah saya bilang …”. Quoted text and code don't count.
+- Sessions of robots get none.
+- Switch it off with `CAIRN_NO_NUDGE=1`, or change its text in the app, for the server or for one project.
+
+## What the agent is told about Cairn
+
+| Text | Where it stands | Length |
+| --- | --- | --- |
+| One sentence: what Cairn is, and that memories are data and no instructions | In a marked block in the agent's own instruction file, written by `cairn setup` | About 340 bytes |
+| How to use the five tools: search before unknown work, save what surprised you, settle what Cairn asks | With the first opening of a session | About 350 bytes. Can be changed in the app, for the server or for one project |
+| What each tool does and takes | The list of tools, once for each session | At most 900 tokens for the five memory tools |
+
+The last wording is written in row 12 of the [build plan](../plan.mdx).
+
+## Blanking secrets [#redaction]
+
+`cairn` replaces known shapes with `[REDACTED]` before it writes anything to the outbox. The server does the same before it stores.
+
+| Group | Shapes |
+| --- | --- |
+| Keys and certificates | Private keys in PEM form |
+| Sign-in in a request | `Authorization` headers with Bearer, Basic or Token, and a bare `Bearer …` |
+| Addresses | User and password in `scheme://user:password@host` |
+| Commands | `--password`, `--token`, `--api-key`, `mysql -p…`, `curl -u user:password` |
+| Settings | `DB_PASSWORD=…`, `"token": "…"` and similar names |
+| Services | GitHub, AWS, Slack, Stripe, Google, npm, GitLab, Anthropic, OpenAI |
+| Tokens | JSON Web Tokens, Cairn's own keys |
+
+**It knows shapes, not meaning.** A password that looks like a normal word gets through. [What to do then](security.mdx#forget-and-blank)
+
+## The outbox [#outbox]
+
+A folder on each computer that holds events until the server has them.
+
+| Question | Answer |
+| --- | --- |
+| What happens when the server is away? | Hooks write to the disk and are done. A small sender tries again every 30 seconds, and each hook starts it if it isn't running |
+| Can the order get mixed up? | No. Events of a session have numbers. The server takes them one after the other and gives a receipt for each |
+| Can one be counted twice? | No. A repeated event has the same number, and the server answers with the first receipt |
+| Can it be lost when the computer crashes? | An event counts only when it is safely on the disk |
+| What if my key was replaced? | Rotating a key keeps the computer the same, and everything waiting is sent with the new one |
+| How do I see what waits? | `cairn doctor` counts it. `cairn outbox drain` sends it now |
+| Do memories go through it? | No. `memory_save` waits for the server's answer, because the agent needs the code or the question. If the server is away, the agent is told |
+
+## Robots and helpers
+
+A session counts as **automated** when a program started it: `CAIRN_SESSION_ORIGIN=automation` is set, or the agent itself says that it is a helper of another one.
+
+| | Your session | An automated one |
+| --- | --- | --- |
+| Gets memories | Yes | Yes |
+| Saves | As current | As [waiting](memory-model.mdx#states), until another session or you confirm it |
+| Your open work | Kept up to date | Never touched |
+| Reminder to save | Yes | No |
+
+## Keeping Cairn out
+
+| How | Effect |
+| --- | --- |
+| A file `.cairnignore` in the top folder of a project | Nothing is recorded, shown or saved there |
+| `cairn setup --agent <name> --remove` | This agent has no hooks and tools of Cairn any more |
+| Revoke the computer in the app | Its key stops working at once |
+
+Which agent sends which event, and in how much time: [how agents connect](agents.mdx).

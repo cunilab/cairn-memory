@@ -1,0 +1,70 @@
+---
+id: CM-20-DAILY
+title: "What you do"
+status: draft
+description: "Everything a person ever has to do with Cairn, in full. All else is done by Cairn or by your agent."
+---
+
+# What you do
+
+**In daily work: nothing.** You talk to your agent as before. This page is the complete list of the rest, and nothing on it comes back every week.
+
+| Has to be done | How often |
+| --- | --- |
+| Paste [the line for the server](./start-server.mdx) | Once |
+| Paste [the line for a computer](./start-client.mdx), and its token | Once for each computer |
+| Add an account for a person | Once for each person, by the administrator |
+| Set a new password | When somebody forgot it |
+
+Everything else you **can** do, when it matters to you.
+
+## Say it to your agent
+
+| You want to | Say |
+| --- | --- |
+| Use Cairn in a project | “Use Cairn in this project.” Once, for each project |
+| Save something | “Remember that staging runs on port 4100.” |
+| Make a rule | “Never deploy on a Friday.” |
+| Correct something | What is right. “No, staging is on 4200 since yesterday.” |
+| Forget something | “Forget what you know about the old queue.” |
+| Stop a command before it runs | “Stop this command next time.” |
+| Make a rule for the whole team | “For the whole team: deploy to staging first.” |
+| Know why something didn't come | “Why didn't you know about the retries?” |
+| Know what counted before | “What did we do about caching in May?” |
+| Go on with your work elsewhere | “Continue.” On any computer |
+| Hand your work to a teammate | “Share this with the team.” |
+| Tell what a chat is about | “This chat is about Shop.” |
+| Connect another agent | “Connect Codex to Cairn too.” |
+| See if everything works | “Does Cairn work here?” |
+| Stop using it on a computer | “Take Cairn off this computer.” |
+
+## Do it in the app
+
+| You want to | Where | Who |
+| --- | --- | --- |
+| Look what Cairn knows, and why | Memories | You |
+| See what your agent was told | Sessions | You |
+| Forget or restore a memory yourself | Memories, the memory | You |
+| Remove a leaked password from a memory | Memories, the memory, **Blank a secret**. Change the password first | You, the project's owner or the administrator |
+| Add a computer | Settings, Devices | You |
+| Switch off a lost computer | Settings, Devices, Revoke | You |
+| Take somebody out of a project, or let them in again | Projects, the project, Members | The project's owner |
+| Put a project into a team | Projects, the project, Settings, Team | The project's owner |
+| Keep a client's project closed | Projects, the project, Settings, Client work | The project's owner |
+| Take your own memories with you | Settings, Data | You |
+| Add or close an account | Settings, Accounts | The administrator |
+| See if there is a newer version | Settings, Server | The administrator |
+| Download a backup, or load one | Settings, Server, or the first page of a new server | The administrator |
+
+## Type it, in four cases
+
+| Case | What you type |
+| --- | --- |
+| Start or update the server | [The install line](./start-server.mdx) |
+| Connect a computer | [The line from the app](./start-client.mdx) |
+| The administrator forgot the password | `cairn up --new-password`, on the server |
+| PostgreSQL doesn’t let Cairn make its database. Only with a [direct install](./start-server.mdx#direct) | The line that the installer shows, once |
+
+## Never
+
+You never review a list, approve a memory, vote, sort into folders, clean up old entries, or tidy the library. If a page or a message of Cairn asks you for something like that, it is a mistake in Cairn. [The rules it is built by](./decisions.mdx#rules)

@@ -2,7 +2,7 @@
 id: CM-DRAFT-OPTIONS
 title: "Settings"
 status: draft
-description: "You rarely need these. In 0.2.0, cairn up fills them in."
+description: "You rarely need these. The install line fills them in."
 ---
 
 # Settings
@@ -10,9 +10,9 @@ description: "You rarely need these. In 0.2.0, cairn up fills them in."
 ```mermaid
 flowchart LR
   accTitle: Where settings belong
-  accDescr: cairn up writes the server settings on the server. cairn setup or cairn join writes config.json on each computer. cairn init writes project.json in the project.
+  accDescr: cairn up writes the server settings on the server. cairn setup writes config.json on each computer. cairn init writes project.json in the project.
   U[cairn up] --> S[Server settings]
-  J[cairn join, cairn setup] --> C[config.json on this computer]
+  J[cairn setup] --> C[config.json on this computer]
   I[cairn init] --> P[project.json in the project]
 ```
 
@@ -22,7 +22,7 @@ flowchart LR
 | --- | --- |
 | `CAIRN_DATABASE_URL` | Where the database is. Needed. |
 | `CAIRN_PUBLIC_URL` | The address that agents use. The app shows it in setup commands. In Docker, always set it. |
-| `CAIRN_EMBEDDING_MODEL_DIR` | The folder with the search model. The Docker image has it built in. Without it, search only matches words. |
+| `CAIRN_EMBEDDING_MODEL_DIR` | The folder with the search model. The Docker image has it built in. Empty: search uses names, words and search words, without a model. No AI key is needed either way. |
 | `CAIRN_API_URL` | For the app only: where the server is, inside Docker. |
 | `CAIRN_SCHEMA` | The name of Cairn’s part of the database. Normally `cairn`. |
 
@@ -37,7 +37,6 @@ flowchart LR
 | `CAIRN_NO_UPDATE_CHECK=1` | No daily line about a new release |
 | `.cairnignore` | A file in a project’s top folder. Cairn stays out of it. |
 
-These exist today, in 0.1.24.
 
 ## Files that `cairn up` writes
 
@@ -47,6 +46,8 @@ All are planned, and readable only by you. The folder is `~/.config/cairn`, on W
 | --- | --- |
 | `config.json` | The server’s address and this computer’s key |
 | `server/compose.yaml` | The containers, with exact versions |
-| `server/.env` | The database password and the names above |
-| `server/admin-password` | Your first password. Delete it after you changed the password |
+| `server/.env` | The database passwords, one for each login, and the names above, and until the first account is made, the secret of its link |
 | `server/backups/` | The last 7 nights |
+| `server/first-time.sql` | Only with a direct install, when PostgreSQL doesn’t let you make a database. Run it once, then delete it |
+
+A direct install has no `compose.yaml`. Its services are in the [table of each system](./technical/operations.mdx#direct). All options of the install line: [the list](./technical/operations.mdx#options).

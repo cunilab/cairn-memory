@@ -7,19 +7,27 @@ description: "Every memory lives in exactly one space. The space decides who rea
 
 # Who can read what
 
-<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Saved in a project folder</h3><div className="bub cairn"><b>Shop</b>everyone in the project</div></div><div className="chat"><h3>Saved in any other folder</h3><div className="bub cairn"><b>Only you</b>your own space</div></div><div className="chat"><h3>Saved in a chat</h3><div className="bub cairn"><b>This chat</b>nowhere else</div></div></div><figcaption>To put it somewhere else, say so: “save this for the whole team”, or add <code>--space</code>.</figcaption></figure>
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Saved in a project folder</h3><div className="bub cairn"><b>Shop</b>everyone in the project</div></div><div className="chat"><h3>Saved in any other folder</h3><div className="bub cairn"><b>Only you</b>your own space</div></div><div className="chat"><h3>Saved in a chat</h3><div className="bub cairn"><b>This chat</b>nowhere else</div></div></div><figcaption>To put it somewhere else, say so: “save this for the whole team”.</figcaption></figure>
 
 | Space | Sam, owner of Shop | Lee, member of Shop | Kim, has an account only |
 | --- | --- | --- | --- |
 | Sam’s own<br /><span className="small quiet">“Answer in short sentences”</span> | Reads and changes | No | No |
 | Project Shop<br /><span className="small quiet">“Staging runs on port 4100”</span> | Reads and changes | Reads and changes | No |
-| Team Tidewater<br /><span className="small quiet">“Staging first, then production”</span> | If in the team | If in the team | No |
-| A chat<br /><span className="small quiet">“We meet at 19:00”</span> | Only in this chat | Only in this chat | Only in this chat |
-| Library<br /><span className="small quiet">Skills and facts for everyone</span> | Reads and adds | Reads and adds | Reads and adds |
+| Team Tidewater<br /><span className="small quiet">“Staging first, then production”</span> | Reads and changes | Reads and changes | No |
+| A chat of Sam’s agent<br /><span className="small quiet">“We meet at 19:00”</span> | In this chat | In this chat | In this chat |
+| Library<br /><span className="small quiet">“Run cargo sqlx prepare after …”</span> | Reads | Reads | Reads |
+
+Nobody has to fill the library. [Lessons get there by proof](./library.mdx).
+
+**Sam and Lee are in the team because Shop is one of its projects.** Lee is in Shop because Lee works in it. [How that goes](./team.mdx)
+
+## Two locks
+
+Cairn’s server filters every question. The database has the same rules once more, with a login that can’t go around them. If one has a mistake, the other still holds.
 
 ## Share one
 
-Sharing a private memory makes a copy for the team, without your private proof. Yours stays yours.
+Tell your agent: “save this for the team too”. It makes a copy there, without your words and your proof. Yours stays yours.
 
 ## What the administrator sees
 
