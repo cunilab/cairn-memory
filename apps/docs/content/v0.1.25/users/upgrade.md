@@ -31,11 +31,19 @@ Safely upgrade the Cairn server, console, and client devices across release vers
 
 ## Upgrading to 0.1.25
 
-Back up, then upgrade the server, then the web console, then each device. 0.1.25 runs migration 0046, which adds two tables and four indexes and changes no row. One index is built on the audit log, so the first start can take a moment on a large store. Migration 0048 adds an index for code names. You can read memories while the index builds, but saves wait until it is done. In a test with 10,000 memories of about 2 KB each, saves waited about 7 seconds. A larger store waits longer.
+Back up PostgreSQL. Upgrade the server, then the matching web console, then each device. Wait for the server health check before starting the new console.
 
-An older `cairn` keeps working: its votes and notes are kept, and its save of an existing skill makes a suggestion, shown with an unknown version. Notes and suggestions on instructions, and the new tool texts, need the device update. One rule is stricter: in the console, only a server admin or the account that created a skill can change it now.
+Migration 0046 adds two tables and four indexes. One index is built on the audit log. Migration 0048 adds two functions and a code-name search index. Neither migration rewrites existing rows. The upgrading server waits for both migrations before serving requests. At the database level, reads can continue while PostgreSQL builds the code-name index, and writes to memories wait. The build took about 7 seconds in a test with 10,000 memories of about 2 KB each.
 
-A step back to a 0.1.24 server starts and runs: it ignores the new tables. The rows stay for the next 0.1.25 start. While 0.1.24 runs, an agent's save publishes again, notes are not kept and suggestions cannot be decided. An open F14 fix has no prompt there. Its first nightly pass resolves a pending one; one whose prompt was already copied stays waiting and expires after 14 days. A suggestion written for a text that changed meanwhile is outdated after the return. See [0.1.25](releases/0.1.25.md).
+A 0.1.24 client keeps working with the new server. Its skill votes and notes are recorded, and a save to an existing skill becomes a suggestion with an unknown base version. Update devices for the new tool descriptions and to leave notes and suggestions on instructions. In the new console, skill edits, rollbacks and decisions on suggestions require the skill's creator or a server admin. Account closure uses the existing account status, and older clients are refused too.
+
+### Going back to 0.1.24
+
+Stop the 0.1.25 server and console, then start the 0.1.24 server on the same database and use its matching console. The old server skips the new tables, and their rows are available when you return to 0.1.25. While 0.1.24 runs, agent edits publish skills directly. Skill votes still work, but the server does not add notes to the new review tables or let you decide on their suggestions. A suggestion becomes outdated if its underlying text changes during rollback.
+
+Closed accounts still cannot sign in or use their devices. The 0.1.24 server can return an older version of a forgotten memory when an agent asks for it by ID. The 0.1.25 server hides it again when you return.
+
+The 0.1.24 console has no prompt for an F14 fix. Its nightly pass resolves a pending F14 fix. A fix whose prompt was already copied stays waiting until it expires after 14 days. See [the release notes](releases/0.1.25.md) for the other behavior changes.
 
 ## Upgrading to 0.1.24
 

@@ -47,7 +47,7 @@ A memory kind with no fields. It records the current state of one place: the pro
 
 ### Handoff
 
-A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps the uncut source in detail. The summary leads with the task and the next step, then the open-item count, the last run, a file count and the date, within 240 characters. A delegated Orca worker, whose first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, does not replace it. A Grok child session whose event carries `subagentType` does not replace it either. If Orca changes that text, the session is treated like any other. The mark survives a session end for the same session id. Sweep removes it after seven days. When a handoff replaces one that another session wrote after this session started, it stores a [replaced handoff](#replaced-handoff) and names it in `detail`. The brief does not list handoffs: `memory_search` with `kind: "handoff"` finds them. A session's own checkpoint, an older handoff, and a handoff with the same identity do not. That one stays the one row. A final message can also leave [dead end](#dead-end) lines, `Dead end: what - why`. Those are stored in `dead_ends` and in `detail`. The summary does not include them. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
+A system-generated continuity record from a session. It can carry unfinished work, next steps, and the latest execution result into a later checkout session. Distillation writes the handoff and keeps source text in detail up to the save limit. The summary leads with the task and the next step, then the open-item count, the last run, a file count and the date, within 240 characters. A delegated Orca worker, whose first prompt starts with `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.`, does not replace it. A Grok child session whose event carries `subagentType` does not replace it either. If Orca changes that text, the session is treated like any other. The mark survives a session end for the same session id. Sweep removes it after seven days. When a handoff replaces one that another session wrote after this session started, it stores a [replaced handoff](#replaced-handoff) and names it in `detail`. The brief does not list handoffs: `memory_search` with `kind: "handoff"` finds them. A session's own checkpoint, an older handoff, and a handoff with the same identity do not. That one stays the one row. A final message can also leave [dead end](#dead-end) lines, `Dead end: what - why`. Those are stored in `dead_ends` and in `detail`. The summary does not include them. [Session handoffs](technical/processing.md#session-handoffs-and-distillation)
 
 ### Dead end
 
@@ -307,7 +307,7 @@ A redacted event stored for background processing. Observations have a retention
 
 ### Distill
 
-Process observations into candidate notes and handoffs at a checkpoint or session end. The uncut source stays in detail. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
+Process observations into candidate notes and handoffs at a checkpoint or session end. Source text stays in detail up to the save limit. [Session handoffs and distillation](technical/processing.md#session-handoffs-and-distillation)
 
 ### Checkpoint
 
