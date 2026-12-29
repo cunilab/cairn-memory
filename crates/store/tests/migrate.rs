@@ -61,6 +61,8 @@ async fn migrate_twice_is_a_no_op() {
             "0043_hook_close_evidence",
             "0044_rule_deliveries",
             "0045_prompt_recall",
+            "0046_text_review",
+            "0048_code_names",
         ]
     );
     let tables: i64 = sqlx::query_scalar(
@@ -69,7 +71,7 @@ async fn migrate_twice_is_a_no_op() {
     .fetch_one(db.store.pool())
     .await
     .unwrap();
-    assert_eq!(tables, 33);
+    assert_eq!(tables, 35);
     // Everything lives in the test schema, nothing leaks into public.
     let public: i64 = sqlx::query_scalar("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('memories','accounts','jobs','session_shown','push_usage','skills','skill_versions','session_skill_shown')")
         .fetch_one(db.store.pool())
@@ -1083,6 +1085,8 @@ async fn fixes_migration_additive() {
     versions.push("0043_hook_close_evidence".into());
     versions.push("0044_rule_deliveries".into());
     versions.push("0045_prompt_recall".into());
+    versions.push("0046_text_review".into());
+    versions.push("0048_code_names".into());
 
     versions.sort();
     let after_versions: Vec<String> =
@@ -1823,6 +1827,81 @@ async fn rule_delivery_migration_keeps_0_1_21_data_and_statements_working() {
     assert_eq!(receipts, 0);
     sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(old.pool())
+        .await
+        .unwrap();
+    old.pool().close().await;
+    db.finish().await;
+}
+
+/// A store can already hold a token that is too long for an index key. 0048 must still run.
+#[tokio::test]
+async fn code_name_migration_runs_over_a_stored_long_token() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let schema = format!("{}_before", db.store.schema());
+    let old = Store::connect(db.url(), &schema).await.unwrap();
+    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+        .execute(old.pool())
+        .await
+        .unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let mut files: Vec<_> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .collect();
+    files.sort();
+    for file in files {
+        let version = file.file_stem().unwrap().to_str().unwrap();
+        if file.extension().is_some_and(|ext| ext == "sql") && version < "0048" {
+            sqlx::raw_sql(&std::fs::read_to_string(&file).unwrap())
+                .execute(old.pool())
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO schema_version (version) VALUES ($1)")
+                .bind(version)
+                .execute(old.pool())
+                .await
+                .unwrap();
+        }
+    }
+    sqlx::raw_sql(
+        "INSERT INTO accounts (person_id, email, password_hash)
+         VALUES ('old', 'old@example.test', 'test')",
+    )
+    .execute(old.pool())
+    .await
+    .unwrap();
+    // 4,000 characters of hashes in two cases: one token that does not compress.
+    let token: String = (0..63)
+        .map(|i| {
+            let hex = cairn_core::id::sha256_hex(&[&i.to_string()]);
+            let (low, high) = hex.split_at(32);
+            format!("{low}{}", high.to_ascii_uppercase())
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO memories (memory_id, owner_id, scope, kind, title, summary, detail,
+                               evidence_hash, identity_hash)
+         VALUES ('long', 'old', 'personal', 'note', 'Long token', 'Stored before 0048', $1,
+                 'long', 'long')",
+    )
+    .bind(&token)
+    .execute(old.pool())
+    .await
+    .unwrap();
+
+    old.migrate()
+        .await
+        .expect("0048 runs over the stored token");
+
+    let stored: String = sqlx::query_scalar("SELECT detail FROM memories WHERE memory_id = 'long'")
+        .fetch_one(old.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored, token);
+    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(db.store.pool())
         .await
         .unwrap();
     old.pool().close().await;

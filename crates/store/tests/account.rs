@@ -74,7 +74,7 @@ async fn devices_register_rotate_revoke_and_audit() {
     let other = db.person("other").await;
 
     let first = store
-        .register_device(&me, Some("laptop"), "MacBook")
+        .register_device(&me, Some("laptop"), "MacBook", None)
         .await
         .unwrap();
     let (device, account) = store.authenticate_device(&first.token).await.unwrap();
@@ -89,7 +89,7 @@ async fn devices_register_rotate_revoke_and_audit() {
             .is_err()
     );
 
-    let rotated = store.rotate_device(&me, "laptop").await.unwrap();
+    let rotated = store.rotate_device(&me, "laptop", None).await.unwrap();
     assert_ne!(rotated.token, first.token);
     assert!(
         store.authenticate_device(&first.token).await.is_err(),
@@ -98,7 +98,7 @@ async fn devices_register_rotate_revoke_and_audit() {
     assert!(store.authenticate_device(&rotated.token).await.is_ok());
     assert!(
         store
-            .register_device(&other, Some("laptop"), "x")
+            .register_device(&other, Some("laptop"), "x", None)
             .await
             .is_err(),
         "another person's id"
@@ -108,7 +108,7 @@ async fn devices_register_rotate_revoke_and_audit() {
     assert!(store.authenticate_device(&rotated.token).await.is_err());
     assert!(
         store
-            .register_device(&me, Some("laptop"), "x")
+            .register_device(&me, Some("laptop"), "x", None)
             .await
             .is_err(),
         "revoked ids stay revoked"

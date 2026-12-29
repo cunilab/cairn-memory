@@ -139,6 +139,10 @@ A reversible action that hides a project from agent recall or an archived skill 
 
 A person's identity on the Cairn server. The first account is the sole administrator, and other people have their own accounts.
 
+### Closed account
+
+An account the administrator has closed. It is refused everywhere until it is opened again, and nothing it owns is deleted. [Closing an account](technical/security.md#closing-an-account)
+
 ### Device token
 
 A revocable bearer credential issued from the web console. The CLI, hooks, and integration authenticate as the token's account and use that account's project memberships. [Device tokens](technical/security.md#device-tokens)
@@ -208,6 +212,14 @@ A note saved or distilled from a recorded automated session, including an Orca w
 ### Feedback
 
 A helpful or wrong vote. Memory votes affect confidence, and skill votes apply to a specific skill version.
+
+### Note on a skill or instruction
+
+The short text an agent leaves with `skill_feedback` when a skill or instruction was wrong. [Notes](users/memory/skills.md#notes)
+
+### Suggestion
+
+A new text for a skill or instruction that an agent proposed and a person has not yet decided on. It does not change what agents read. [Suggested changes](users/memory/skills.md#suggested-changes)
 
 ### Muting
 
@@ -321,7 +333,7 @@ The coding-memory bench that CI runs on every change. A neutral first prompt tak
 
 ### Skill
 
-A reusable Markdown procedure in a shared, versioned library. Saving the same skill name creates a new immutable revision. [Skills](users/memory/skills.md)
+A reusable Markdown procedure in a shared, versioned library. A person's save of the same name creates a new immutable revision; an agent's makes a [suggestion](#suggestion). [Skills](users/memory/skills.md)
 
 ### MCP
 

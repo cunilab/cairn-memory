@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { DataTable, type DataColumn } from "@/components/data-table";
 import { PageHeader } from "@/components/page-header";
+import { Badge } from "@/components/ui/badge";
 import { RowLink } from "@/components/row-link";
 import { ErrorAlert, LoadingBlock } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -72,9 +73,12 @@ export function Skills() {
       accessorKey: "title",
       header: "Skill",
       cell: ({ row }) => (
-        <RowLink onClick={() => { setSelected(row.original.id); setParams({ skill: row.original.id }, "push"); }}>
-          {row.original.title}
-        </RowLink>
+        <span className="flex flex-wrap items-center gap-2">
+          <RowLink onClick={() => { setSelected(row.original.id); setParams({ skill: row.original.id }, "push"); }}>
+            {row.original.title}
+          </RowLink>
+          {row.original.open_suggestions ? <Badge>Suggested change</Badge> : null}
+        </span>
       ),
     },
     { accessorKey: "description", header: "Description" },

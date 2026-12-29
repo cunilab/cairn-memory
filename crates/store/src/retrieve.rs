@@ -37,6 +37,9 @@ use sqlx::query::Query;
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 
+pub(crate) mod code_names;
+use code_names::CodeMatch;
+
 /// Fused hits whose neighbours are added to the candidate pool.
 const NEIGHBOUR_SEEDS: usize = 32;
 /// A paraphrase can qualify if both its full-note cosine and its independently embedded title
@@ -391,6 +394,7 @@ impl From<&Filter> for Narrow {
 struct Pool {
     fused: Vec<(String, f32)>,
     entity_hits: HashSet<String>,
+    code: HashMap<String, CodeMatch>,
     /// How many of the lexical, entity and semantic channels listed the id.
     channels: HashMap<String, u8>,
     by_id: HashMap<String, Candidate>,
@@ -742,7 +746,7 @@ impl Store {
         weights: Option<(f32, f32)>,
         confirm: impl AsyncFnOnce(&str, Option<&str>, &[f32]) -> Option<bool>,
     ) -> Result<Cards> {
-        let pool = self
+        let mut pool = self
             .candidate_pool(person_id, query, vector, filter, None, true)
             .await?;
         let mut hits = rank(&pool, filter, cairn_core::id::now_seconds(), query, weights);
@@ -787,9 +791,15 @@ impl Store {
             }
         }
         if filter.recorded_from.is_none() && filter.recorded_to.is_none() {
-            hits = self.current_versions(person_id, hits, filter).await?;
+            hits = self
+                .current_versions(person_id, hits, filter, &mut pool.code)
+                .await?;
         }
         hits = current_project_first(hits, filter);
+        // An exact code name stays on top, also above the current project's cards.
+        if !filter.projects.is_empty() {
+            hits.sort_by_key(|hit| !exact_code(&pool.code, &hit.memory.id));
+        }
         if filter.kind == Some(Kind::Handoff) {
             hits = one_handoff_per_checkout(hits);
             if hits.is_empty() {
@@ -814,6 +824,7 @@ impl Store {
         person_id: &str,
         hits: Vec<Hit>,
         filter: &Filter,
+        code: &mut HashMap<String, CodeMatch>,
     ) -> Result<Vec<Hit>> {
         // A handoff is not replaced by the next one: it is the record of its session.
         let old: Vec<&str> = hits
@@ -861,6 +872,14 @@ impl Store {
                     .get(&hit.memory.id)
                     .and_then(|head| current.get(head))
                 {
+                    if let Some(found) = code.get(&hit.memory.id).copied() {
+                        hit.why = "code matched a previous version".to_owned();
+                        // The current version keeps the place the old one earned.
+                        let kept = code.entry(memory.id.clone()).or_insert(found);
+                        if found == CodeMatch::Exact {
+                            *kept = found;
+                        }
+                    }
                     hit.memory = memory.clone();
                 }
                 hit
@@ -958,7 +977,7 @@ impl Store {
                     rrf: *rrf,
                     relevance: gate::relevance(&input),
                     cosine: c.cosine,
-                    coverage: c.coverage,
+                    coverage: input.coverage,
                     entity_hit: input.entity_hit,
                     kept: gate::keep(&input),
                 })
@@ -1001,16 +1020,26 @@ impl Store {
                 prompt_session.is_some(),
             )
             .await?;
-        let mut lexical = self
-            .lexical_candidates_in(
+        // These independent reads use the same scope and statement snapshots as
+        // the other channels. Neither keeps a checkout while waiting for the other.
+        let (mut lexical, code) = tokio::try_join!(
+            self.lexical_candidates_in(
                 person_id,
                 &projects,
                 query,
                 per_channel,
                 &narrow,
                 expand_lexical,
-            )
-            .await?;
+            ),
+            async {
+                if expand_lexical && !words.indonesian {
+                    self.code_name_candidates(person_id, &projects, &narrow, query)
+                        .await
+                } else {
+                    Ok(Vec::new())
+                }
+            },
+        )?;
         if words.indonesian {
             let stems = self
                 .indonesian_candidates(person_id, &projects, &words.texts[0], per_channel, &narrow)
@@ -1059,6 +1088,18 @@ impl Store {
             .await?;
         let mut fused = fuse(vec![lexical, entity, near, semantic, neighbours]);
         fused.truncate(POOL);
+        // Add code matches after the usual pool and neighbour seeds are fixed.
+        // An extra candidate cannot remove one of those candidates before the gate.
+        if !code.is_empty() {
+            let present: HashSet<&str> = fused.iter().map(|(id, _)| id.as_str()).collect();
+            let extra = code
+                .iter()
+                .filter(|(id, _)| !present.contains(id.as_str()))
+                .map(|(id, _)| (id.clone(), 0.0))
+                .collect::<Vec<_>>();
+            fused.extend(extra);
+        }
+        let code: HashMap<_, _> = code.into_iter().collect();
         let ids: Vec<String> = fused.iter().map(|(id, _)| id.clone()).collect();
         let by_id = self
             .load_candidates_inner(
@@ -1077,6 +1118,7 @@ impl Store {
         Ok(Pool {
             fused,
             entity_hits,
+            code,
             channels,
             by_id,
         })
@@ -2491,11 +2533,23 @@ async fn most_used_of_equals<'a>(
 }
 
 fn gate_input(pool: &Pool, id: &str, c: &Candidate) -> GateInput {
+    let code = pool.code.get(id);
     GateInput {
-        entity_hit: pool.entity_hits.contains(id),
-        coverage: c.coverage,
+        // A whole, bounded name in the text is as specific as a saved entity name.
+        entity_hit: pool.entity_hits.contains(id) || code == Some(&CodeMatch::Exact),
+        // Pieces of one name count like half of the words: enough to pass the gate, and no
+        // reason by themselves to rank above another card.
+        coverage: match code {
+            Some(CodeMatch::Exact | CodeMatch::AllWords) => 1.0,
+            Some(CodeMatch::Parts) => c.coverage.max(gate::COVERAGE_MIN),
+            None => c.coverage,
+        },
         cosine: c.cosine,
     }
+}
+
+fn exact_code(code: &HashMap<String, CodeMatch>, id: &str) -> bool {
+    code.get(id) == Some(&CodeMatch::Exact)
 }
 
 /// The hits that pass the request filter and the gate, best first: score descending, then newest,
@@ -2561,15 +2615,18 @@ fn rank(
                 && gate::keep(&input);
             eligible.then(|| {
                 let memory = c.memory.clone();
+                let code = pool.code.get(id).map(|kind| kind.label());
+                let anchor = anchor_label(&memory, &anchors);
                 let why = cairn_core::retrieve::query::match_reason(
                     pool.channels
                         .get(&memory.id)
-                        .is_some_and(|bits| bits & 1 != 0),
+                        .is_some_and(|bits| bits & 1 != 0)
+                        || code.is_some(),
                     pool.entity_hits.contains(&memory.id),
                     pool.channels
                         .get(&memory.id)
                         .is_some_and(|bits| bits & 4 != 0),
-                    anchor_label(&memory, &anchors).as_deref(),
+                    anchor.as_deref().or(code),
                 );
                 let adjusted = match weights {
                     Some((vote, proof)) => adjust_with(&memory, &ctx, now, vote, proof),
@@ -2584,8 +2641,9 @@ fn rank(
         })
         .collect();
     hits.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
+        exact_code(&pool.code, &b.memory.id)
+            .cmp(&exact_code(&pool.code, &a.memory.id))
+            .then_with(|| b.score.total_cmp(&a.score))
             .then_with(|| exact_hit(b, &anchors).cmp(&exact_hit(a, &anchors)))
             .then_with(|| {
                 let bits = |id: &str| pool.channels.get(id).copied().unwrap_or(0).count_ones();

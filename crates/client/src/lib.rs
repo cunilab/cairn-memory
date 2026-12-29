@@ -29,6 +29,7 @@ const LEGACY_ENVS: [&str; 2] = ["CAIRN_URL", "CAIRN_DEVICE_TOKEN"];
 /// Generous for an export bundle, finite so a hostile server cannot fill memory.
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const ACCOUNT_CLOSED: &str = "this account is closed";
 
 #[derive(Debug)]
 pub enum Error {
@@ -54,6 +55,12 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    pub fn account_closed(&self) -> bool {
+        matches!(self, Self::Status { status: 401, message } if message == ACCOUNT_CLOSED)
+    }
+}
 
 /// Server URL and device token from one selected config file. `Debug` hides the token.
 #[derive(Clone, PartialEq, Eq)]
@@ -467,7 +474,9 @@ impl Client {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         });
-        let message = if status == 401 {
+        let message = if status == 401 && code.as_deref() == Some("account_closed") {
+            ACCOUNT_CLOSED.to_owned()
+        } else if status == 401 {
             // Redact the whole body before the clip. A token that starts inside the
             // 300-character window must not survive as a prefix.
             let source = parsed.unwrap_or(text);

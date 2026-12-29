@@ -2142,6 +2142,144 @@ fn http_401_names_config_keeps_stdout_valid() {
 }
 
 #[test]
+fn closed_account_pauses_recall_and_keeps_unsent_captures() {
+    let closed = Arc::new(AtomicBool::new(true));
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let server = {
+        let closed = closed.clone();
+        let accepted = accepted.clone();
+        fake_with(move |_, request| {
+            if request.path.ends_with("/health") {
+                return default_reply(request);
+            }
+            if closed.load(Ordering::SeqCst) {
+                return (
+                    401,
+                    json!({"code": "account_closed", "error": "this account is closed"})
+                        .to_string(),
+                );
+            }
+            if request.path.ends_with("/observe") && request.body["kind"] == "edit" {
+                accepted.fetch_add(1, Ordering::SeqCst);
+            }
+            default_reply(request)
+        })
+    };
+    let env = Env::new("hook-closed-account", &server.url);
+    let first = env.prompt("closed-session", "hello");
+    assert!(injected(&first).is_none());
+    assert_eq!(stderr(&first).trim(), "cairn hook: this account is closed");
+    assert_eq!(server.to("brief").len(), 1);
+    let second = env.prompt("closed-session", "hello again");
+    assert!(injected(&second).is_none());
+    assert!(second.stderr.is_empty(), "{}", stderr(&second));
+    assert_eq!(server.to("brief").len(), 1);
+
+    let pause = env.config().with_file_name("account-closed.json");
+    std::fs::write(&pause, "broken pause file").unwrap();
+    let retried = env.prompt("closed-session", "hello once more");
+    assert!(retried.stderr.is_empty(), "{}", stderr(&retried));
+    assert_eq!(server.to("brief").len(), 2);
+    let setup = command(&env.home)
+        .args(["setup", "--token", TOKEN])
+        .output()
+        .unwrap();
+    assert!(setup.status.success(), "{setup:?}");
+    assert_eq!(stderr(&setup).trim(), "cairn: this account is closed");
+    let doctor = command(&env.home).arg("doctor").output().unwrap();
+    assert!(!doctor.status.success());
+    let report = String::from_utf8_lossy(&doctor.stdout);
+    assert!(report.contains("this account is closed"), "{report}");
+    assert!(!report.contains("device token rejected"), "{report}");
+    let mut mcp = mcp_for(&env, "claude-code", &[]);
+    let reply = mcp.tool("memory_search", json!({"query": "fixtures"}));
+    assert_eq!(reply["isError"], true);
+    let message = reply["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains("this account is closed"), "{message}");
+    assert!(
+        !message.contains("revoked") && !message.contains("cairn setup"),
+        "{message}"
+    );
+    drop(mcp);
+    let chat = with_stdin(
+        command(&env.home).args(["hook", "ChatSearch", "--agent", "hermes"]),
+        &json!({
+            "session_id": format!("hchat_{}", "a".repeat(32)),
+            "chat_context": {"platform": "matrix", "kind": "group", "chat_id_hash": "a".repeat(64)},
+            "arguments": {"query": "fixtures"},
+        })
+        .to_string(),
+    );
+    let reply: Value = serde_json::from_slice(&chat.stdout).unwrap();
+    assert_eq!(reply["error"], "this account is closed");
+    let briefs_before_reopening = server.to("brief").len();
+    env.edit(
+        "closed-session",
+        "sample.txt",
+        "synthetic edit while the account is closed",
+    );
+    env.drain();
+    assert_eq!(accepted.load(Ordering::SeqCst), 0);
+
+    closed.store(false, Ordering::SeqCst);
+    let limit = Instant::now() + Duration::from_secs(15);
+    while accepted.load(Ordering::SeqCst) == 0 && Instant::now() < limit {
+        env.drain();
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        1,
+        "the queued edit sends even while recall is paused"
+    );
+    assert_eq!(server.to("brief").len(), briefs_before_reopening);
+    let mut expired: Value = serde_json::from_slice(&std::fs::read(&pause).unwrap()).unwrap();
+    expired["until"] = json!(0);
+    std::fs::write(pause, expired.to_string()).unwrap();
+    let resumed = env.prompt("closed-session", "hello after reopening");
+    assert!(injected(&resumed).is_some_and(|text| text.starts_with("BRIEF")));
+    assert_eq!(server.to("brief").len(), briefs_before_reopening + 1);
+}
+
+#[test]
+fn a_closed_account_pause_holds_only_for_the_refused_token_and_server() {
+    let refusing = || {
+        fake_with(|_, request| {
+            if request.path.ends_with("/health") {
+                return default_reply(request);
+            }
+            (
+                401,
+                json!({"code": "account_closed", "error": "this account is closed"}).to_string(),
+            )
+        })
+    };
+    let (first, second) = (refusing(), refusing());
+    let env = Env::new("hook-closed-scope", &first.url);
+    let prompt = |text: &str| env.prompt("scope-session", text);
+    let use_config = |url: &str, token: &str| {
+        Config::new(url, token)
+            .unwrap()
+            .save(&env.config())
+            .unwrap();
+    };
+    prompt("hello");
+    prompt("hello again");
+    assert_eq!(first.to("brief").len(), 1, "paused");
+
+    // The same token on another server is asked.
+    use_config(&second.url, TOKEN);
+    prompt("on another server");
+    prompt("on another server again");
+    assert_eq!(second.to("brief").len(), 1, "asked once, then paused");
+
+    // Another token on that server is asked too.
+    use_config(&second.url, "cdt_anothertoken1234567890");
+    prompt("with another token");
+    assert_eq!(second.to("brief").len(), 2);
+}
+
+#[test]
 fn cairnignore_keeps_only_the_first_prompt_claim() {
     let server = fake();
     let env = Env::new("hook-ignore", &server.url);

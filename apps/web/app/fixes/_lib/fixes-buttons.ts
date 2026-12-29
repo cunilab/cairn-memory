@@ -1,4 +1,4 @@
-type Fix = { fix_type: "server" | "computer" | "agent" | "report"; status: "pending" | "applying" | "queued" | "waiting" | "done" | "failed" | "resolved" | "ignored" | "expired" };
+type Fix = { fix_type: "server" | "computer" | "agent" | "report"; status: "pending" | "applying" | "queued" | "waiting" | "done" | "failed" | "resolved" | "ignored" | "expired"; prompt?: string | null };
 
 const ISSUES: Record<string, string> = {
   F1: "Review a project with no saves",
@@ -14,13 +14,21 @@ const ISSUES: Record<string, string> = {
   F11: "Review a repeated phrase",
   F12: "Review an unused memory",
   F13: "Review a lesson agents keep re-learning",
+  F14: "Fix a skill or instruction marked wrong",
 };
 
 export function issueTitle(detector: string): string {
   return ISSUES[detector] ?? detector;
 }
 
-export function buttonsFor(fix: Fix): string[] {
+/** `suggestionWaiting`: a suggested change for the text waits for a person, so nobody writes another. */
+export function buttonsFor(fix: Fix, suggestionWaiting = false): string[] {
+  const buttons = statusButtons(fix);
+  // A fix whose text moved has no prompt to copy.
+  return suggestionWaiting || fix.prompt === null ? buttons.filter((button) => button !== "Copy prompt") : buttons;
+}
+
+function statusButtons(fix: Fix): string[] {
   if (fix.status === "pending") {
     if (fix.fix_type === "agent") return ["Copy prompt", "Mark done", "Ignore"];
     if (fix.fix_type === "report") return ["Ignore"];

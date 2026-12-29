@@ -13,6 +13,7 @@ use axum::http::{HeaderMap, header::USER_AGENT};
 use cairn_core::account::{
     ADMIN_ONLY_ERROR, Account, ClientInfo, DEVICE_TOKEN_PREFIX, parse_user_agent,
 };
+use cairn_store::StoreError;
 
 /// The text sent with `session_required`; the code, not the text, is what clients switch on.
 const EXPIRED_SESSION: &str = "account session is expired or revoked";
@@ -69,6 +70,7 @@ impl AppState {
                     client,
                 })
             }
+            Err(error @ StoreError::AccountClosed) => Err(error.into()),
             Err(_) if token.starts_with(DEVICE_TOKEN_PREFIX) => {
                 Err(ApiError::unauthorized("device is revoked"))
             }
@@ -91,6 +93,7 @@ impl AppState {
                     device_id: device.device_id,
                 })
             }
+            Err(error @ StoreError::AccountClosed) => Err(error.into()),
             Err(_) if token.starts_with(DEVICE_TOKEN_PREFIX) => {
                 Err(ApiError::unauthorized("device is revoked"))
             }

@@ -132,10 +132,12 @@ impl McpServer {
         tool: &tools::Tool,
         arguments: Map<String, Value>,
         hold: bool,
+        session: Option<&str>,
     ) -> Result<Value, Error> {
         let mut reloaded = false;
         loop {
-            let result = tools::call_held(&self.client, tool, arguments.clone(), hold);
+            let result =
+                tools::call_in_session(&self.client, tool, arguments.clone(), hold, session);
             if reloaded
                 || !matches!(result, Err(Error::Status { status: 401, .. }))
                 || !self.reload_config()
@@ -343,7 +345,9 @@ impl McpServer {
             // Hooks run under the selected configuration, so a save reads it first.
             self.reload_config();
         }
-        let meta = params.get("_meta").filter(|_| name == "memory_save");
+        let meta = params
+            .get("_meta")
+            .filter(|_| matches!(name, "memory_save" | "skill_save" | "skill_feedback"));
         let meta_id = |key| meta.and_then(|meta| meta.get(key)).and_then(Value::as_str);
         if name == "memory_save" {
             // A model can supply arbitrary arguments. Only the host can name the session.
@@ -389,7 +393,10 @@ impl McpServer {
                 Err(error) => return rpc_result(id, present::failure(&error.to_string())),
             }
         };
-        match self.call_with_fresh_config(tool, arguments, hold) {
+        let session = save_session
+            .map(str::to_owned)
+            .or_else(|| self.session_id.clone());
+        match self.call_with_fresh_config(tool, arguments, hold, session.as_deref()) {
             Ok(value) => rpc_result(id, present::success(&value)),
             Err(error) => rpc_result(id, present::failure(&error.to_string())),
         }

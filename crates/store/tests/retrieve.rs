@@ -28,6 +28,54 @@ async fn current_embedding_hash(store: &cairn_store::Store, id: &str) -> String 
 }
 
 #[tokio::test]
+async fn code_name_searches_share_a_single_connection() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let me = db.person("reader").await;
+    let (project, _) = db
+        .store
+        .init_project(&me, "local:code-pool", Some("E2E Code pool"))
+        .await
+        .unwrap();
+    let context = WorkContext {
+        project_id: Some(project.project_id),
+        ..WorkContext::default()
+    };
+    let saved = db
+        .store
+        .save(
+            &me,
+            save_input(serde_json::json!({
+                "kind": "note",
+                "scope": "project",
+                "title": "Use amberReader",
+                "summary": "Read events through the project input adapter."
+            })),
+            &context,
+        )
+        .await
+        .unwrap();
+    let store = db.limited_store(1).await;
+    let filter = Filter {
+        context: Some(context),
+        ..Filter::default()
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let search = || store.search(&me, "amber reader", None, 5, 1200, &filter);
+        let (first, second, third, fourth) = tokio::join!(search(), search(), search(), search());
+        for result in [first, second, third, fourth] {
+            let cards = result.unwrap();
+            assert_eq!(cards.results.first().map(|card| &card.id), Some(&saved.id));
+        }
+    })
+    .await
+    .expect("searches completed through the single connection");
+    store.pool().close().await;
+    db.finish().await;
+}
+
+#[tokio::test]
 async fn embeddings_upsert_by_source_hash() {
     let Some(db) = TestDb::new().await else {
         return;
