@@ -386,7 +386,7 @@ export function MemoryTable({ projectId }: { projectId?: string }) {
       {activeFilters.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2">
           {activeFilters.map((chip) => (
-            <Button key={chip.key} type="button" variant="outline" size="sm" onClick={() => resetPage({ [chip.key]: null, ...(chip.key === "project" ? { branch: null } : {}) })}>
+            <Button key={chip.key} type="button" variant="outline" size="sm" className="h-auto min-h-7 max-w-full wrap-anywhere whitespace-normal" onClick={() => resetPage({ [chip.key]: null, ...(chip.key === "project" ? { branch: null } : {}) })}>
               {chip.label}
               <XIcon />
               <span className="sr-only">Remove {chip.label}</span>
