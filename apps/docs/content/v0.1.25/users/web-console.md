@@ -61,6 +61,8 @@ The owner uses **Edit about** on the project page. `about` is one line, at most 
 
 Skill history says "by you" or "by another person".
 
+The Skills list uses the same [search as agents](memory/skills.md). A plain search with no full match can show skills that match at least half of the distinct search words. The Archived list searches archived skills.
+
 ## Notes and suggestions
 
 A skill's sheet, each instruction editor and an F14 fix show the same panel: the notes, newest first, and the suggested changes. A suggestion shows the text before and after, its change note, the notes behind it, who suggested it and the size in bytes and about how many tokens. **Accept** publishes it. **Refuse** stores nothing but the decision. Both take an optional reason. An outdated suggestion is compared with the current text, and the panel says so. A skill with a suggestion is marked **Suggested change** in the list. The buttons that publish show only to those who may use them; others read who decides. Who that is: [Skills](memory/skills.md#suggested-changes).

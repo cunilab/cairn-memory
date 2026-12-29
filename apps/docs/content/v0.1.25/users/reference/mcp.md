@@ -45,7 +45,7 @@ Upgrade the server before the clients. A 0.1.16 client offers the `status` kind,
 | `memory_save` | `POST /remember` | `kind` (including `status`), `title` (80 characters suggested, 200 maximum), `summary` (240 suggested, 1,000 maximum), `reason`, `detail` (≤8,000 characters), `fields`, `evidence`, `supersedes`, `contradicts`, `scope`, `aliases`, `items` | The description below, exactly |
 | `memory_feedback` | `POST /feedback` | `id` (str), `vote` (`helpful` \| `wrong`) | Vote on memory accuracy to adjust confidence rankings |
 | `memory_forget` | `POST /forget` | `id` (str) | Hide an owned memory from normal retrieval. The row keeps its title and embedding. Versions it replaced stay replaced |
-| `skill_search` | `POST /skills/search` | `query` (str), `limit` (int 1–20), `offset` (int) | Search global shared skill library |
+| `skill_search` | `POST /skills/search` | `query` (str), `limit` (int 1–20), `offset` (int) | [Search the global skill library](../memory/skills.md) by exact name, all words, or at least half of the distinct words on a plain search with no full matches |
 | `skill_get` | `POST /skills/get` | `name_or_id` (str), `version` (optional int) | Fetch Markdown body and metadata for a skill |
 | `skill_save` | `POST /skills/save` | `name`, `body`, `change_note`; `title` and `description` (required for a new skill); `version` (required for an instruction) | Create a skill. An existing name or an instruction name only makes a suggestion |
 | `skill_feedback` | `POST /skills/feedback` | `name_or_id`, `vote` (`helpful` \| `wrong`), `note`, optional `version` | Vote on a skill and keep the note, or leave a note on an instruction |

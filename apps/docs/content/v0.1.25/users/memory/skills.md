@@ -20,7 +20,7 @@ flowchart LR
 
 ## Discover and publish skills
 
-- **Search**: `skill_search` searches the global skill library via PostgreSQL full-text search.
+- **Search**. The agent and console look for the exact skill name or all search words. If a plain search finds neither, it returns skills that match at least half of the distinct search words, with more matches first. Common words such as “the” do not count. Quotes, `-word`, and `or` keep their usual full-text search behavior.
 - **Read**: `skill_get` fetches a specific version or defaults to the latest active revision.
 - **Publish**: `skill_save` with a new name creates the skill at once: a stable lowercase name, title, description, Markdown body and change note.
 - **Change**: `skill_save` from an agent on an existing name only makes a [suggestion](#suggested-changes), also when the agent belongs to an admin or to the skill's creator. A person publishes from the web console.

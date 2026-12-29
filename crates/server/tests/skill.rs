@@ -23,6 +23,40 @@ async fn prompt(app: &App, device: &str, session: &str, text: &str, context: Val
 }
 
 #[tokio::test]
+async fn agent_and_console_find_a_skill_when_the_query_has_extra_words() {
+    let Some(app) = App::new().await else { return };
+    let admin = app.admin("e2e-admin").await;
+    let device = app.device(&admin, "E2E skill device").await;
+    let saved = app
+        .post(
+            "skills/save",
+            draft(
+                "count-demo-stock",
+                "Count the demo stock",
+                "Record the tally",
+            ),
+            &device,
+        )
+        .await;
+    let id = saved["id"].as_str().unwrap();
+    let query = "count stock demo shop inventory stocktake";
+    let agent = app
+        .post("skills/search", json!({ "query": query }), &device)
+        .await;
+    let console = app
+        .get(
+            &format!("skills?query={}", query.replace(' ', "%20")),
+            &admin,
+        )
+        .await;
+    assert_eq!(ids(&agent), [id]);
+    assert_eq!(ids(&console), [id]);
+    assert_eq!(agent["total"], 1);
+    assert!(agent["next_offset"].is_null());
+    app.finish().await;
+}
+
+#[tokio::test]
 async fn skill_archive_is_admin_only_and_preserves_versions_and_actor() {
     let Some(app) = App::new().await else { return };
     let admin = app.admin("e2e-admin").await;
