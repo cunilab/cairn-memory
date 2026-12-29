@@ -43,6 +43,8 @@ flowchart LR
 
 ## Decisions and why
 
+- **Skill search fallback**. The agent and console share a search. If a plain query finds no exact name or full-text match in the selected archive state, it returns skills with at least half of the distinct English search stems. It ranks them by the number of matching stems, then by the usual weighted full-text rank, then by name. The fallback and pagination use the same result set. It uses the existing search vector and requires no migration.
+
 - **Search by pieces of a code name**. Explicit search adds an index for names and their pieces. It searches the same fields and checks the same access rules as other text matches. It keeps pieces, pairs of pieces of one name, and each name without its word breaks, so [queries with different word breaks](retrieval.md#hybrid-recall) can find the same name. A search reads the index and not the text of every candidate. Only an exact code name moves to the top. A match by pieces counts as holding half the words of the query and is ordered by score, so it cannot pass a better card only for being a code match. All matches pass the relevance gate. A key over 245 bytes is left out, because a longer one can never be asked for and a very long one would stop saves. The index is additive and 0.1.24 can still write to the store.
 
   On 10,056 short memories, with 6,667 containing both a code name and a path, the index added 3.2 MB and building it blocked memory writes for 1.4 seconds. On 10,000 memories with 2 to 4 KB of detail, the index is 2.8 MB and saves waited up to 7.3 seconds. PostgreSQL continued to allow reads.

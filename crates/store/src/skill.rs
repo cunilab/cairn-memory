@@ -310,45 +310,69 @@ impl Store {
         }
         let query = redact_sensitive_content(query.trim());
         let limit = limit.clamp(1, LIST_MAX_LIMIT);
+        // Choose the result set before paging so an empty page never triggers the fallback.
+        // A leading dash or standalone OR is syntax. Hyphens inside words are allowed.
         let rows = sqlx::query(&format!(
-            "WITH q AS (SELECT websearch_to_tsquery('english', $1) AS terms)
-             SELECT v.skill_id, s.name, v.title, v.description, v.version, votes.*,
-                    CASE WHEN s.name = lower($1) THEN 1::float4 ELSE ts_rank_cd(({SEARCH_VECTOR}), q.terms, 32) END AS score
+            r#"WITH q AS (SELECT websearch_to_tsquery('english', $1) AS terms),
+             strict AS (
+               SELECT v.skill_id, s.name, v.version, 0::bigint AS matched_words,
+                      CASE WHEN s.name = lower($1) THEN 1::float4
+                           ELSE ts_rank_cd(({SEARCH_VECTOR}), q.terms, 32) END AS score
                FROM skills s JOIN skill_versions v ON (v.skill_id, v.version) = (s.skill_id, s.current_version)
-               CROSS JOIN q {VOTE_COUNTS}
+               CROSS JOIN q
               WHERE (s.archived_at IS NOT NULL) = $4
                 AND ($1 = '' OR s.name = lower($1) OR ({SEARCH_VECTOR}) @@ q.terms)
-              ORDER BY score DESC, s.name LIMIT $2 OFFSET $3"
+             ), fallback_words AS MATERIALIZED (
+               SELECT tsvector_to_array(to_tsvector('english', $1)) AS words
+                WHERE NOT EXISTS (SELECT 1 FROM strict)
+                  AND $1 !~* '["]|(^|[^[:alnum:]_])-|(^|[^[:alnum:]_-])or($|[^[:alnum:]_-])'
+             ), fallback_query AS (
+               SELECT words,
+                      (SELECT string_agg(array_to_tsvector(ARRAY[word])::text, ' | ')::tsquery
+                         FROM unnest(words) AS word) AS any_word
+                 FROM fallback_words WHERE cardinality(words) > 0
+             ), matches AS (
+               SELECT * FROM strict
+               UNION ALL
+               SELECT v.skill_id, s.name, v.version, coverage.matched_words,
+                      ts_rank_cd(({SEARCH_VECTOR}), f.any_word, 32) AS score
+                 FROM fallback_query f
+                 JOIN skills s ON (s.archived_at IS NOT NULL) = $4
+                 JOIN skill_versions v ON (v.skill_id, v.version) = (s.skill_id, s.current_version)
+                 CROSS JOIN LATERAL (
+                   SELECT count(*) AS matched_words
+                     FROM unnest(({SEARCH_VECTOR})) AS term
+                    WHERE term.lexeme = ANY(f.words)
+                 ) coverage
+                WHERE ({SEARCH_VECTOR}) @@ f.any_word
+                  AND coverage.matched_words * 2 >= cardinality(f.words)
+             ), totals AS (SELECT count(*) AS total FROM matches)
+             SELECT totals.total, page.*, v.title, v.description, votes.*
+               FROM totals
+               LEFT JOIN (
+                 SELECT * FROM matches
+                  ORDER BY matched_words DESC, score DESC, name LIMIT $2 OFFSET $3
+               ) page ON true
+               LEFT JOIN skill_versions v ON (v.skill_id, v.version) = (page.skill_id, page.version)
+               {VOTE_COUNTS}
+              ORDER BY page.matched_words DESC, page.score DESC, page.name"#
         ))
         .bind(&query)
-        .bind(i64::from(limit) + 1)
+        .bind(i64::from(limit))
         .bind(i64::from(offset))
         .bind(archived)
         .fetch_all(&self.pool)
         .await?;
-        let total: i64 = sqlx::query_scalar(&format!(
-            "WITH q AS (SELECT websearch_to_tsquery('english', $1) AS terms)
-             SELECT count(*)
-               FROM skills s JOIN skill_versions v ON (v.skill_id, v.version) = (s.skill_id, s.current_version)
-               CROSS JOIN q
-              WHERE (s.archived_at IS NOT NULL) = $2
-                AND ($1 = '' OR s.name = lower($1) OR ({SEARCH_VECTOR}) @@ q.terms)"
-        ))
-        .bind(query)
-        .bind(archived)
-        .fetch_one(&self.pool)
-        .await?;
-        let next_offset = if rows.len() > limit as usize {
-            offset.checked_add(limit)
-        } else {
-            None
-        };
+        let total: i64 = rows[0].try_get("total")?;
+        let next_offset = offset
+            .checked_add(limit)
+            .filter(|&next| i64::from(next) < total);
         Ok(SkillSearchResults {
-            results: rows
-                .iter()
-                .take(limit as usize)
-                .map(card)
-                .collect::<Result<_>>()?,
+            results: if total > i64::from(offset) {
+                rows.iter().map(card).collect::<Result<_>>()?
+            } else {
+                Vec::new()
+            },
             next_offset,
             total,
         })
