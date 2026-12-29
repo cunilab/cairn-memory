@@ -111,6 +111,7 @@ impl CodeQuery {
 }
 
 fn query_ctes(text: &str, exact: &str, expand: &str) -> String {
+    let joined = format!("regexp_replace(lower({text} COLLATE \"C\"), '[[:space:]_-]', '', 'g')");
     format!(
         "WITH input AS MATERIALIZED (
             SELECT CASE WHEN {exact} THEN 'name:' || lower({text} COLLATE \"C\") END AS exact,
@@ -119,11 +120,10 @@ fn query_ctes(text: &str, exact: &str, expand: &str) -> String {
                         WHEN strpos({text}, '.') <> 0 THEN ARRAY[lower({text} COLLATE \"C\")]
                         ELSE (SELECT parts FROM cairn_code_tokens({text}, '{{}}') LIMIT 1)
                    END AS parts,
-                   -- One word without a dot or a path also asks for names cut another way.
+                   -- Join plain query words to find names split at different places.
                    CASE WHEN strpos({text}, '.') = 0 AND strpos({text}, '/') = 0
-                             AND strpos({text}, ' ') = 0
-                             AND length(translate({text}, '_-', '')) >= 4
-                        THEN 'flat:' || translate(lower({text} COLLATE \"C\"), '_-', '')
+                             AND length({joined}) >= 4
+                        THEN 'flat:' || {joined}
                    END AS flat),
          pieces AS MATERIALIZED (
             -- A one-letter or empty piece, as in `__init__` or `OAuthClient`, is not indexed.

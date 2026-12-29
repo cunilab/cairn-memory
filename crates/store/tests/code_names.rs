@@ -840,30 +840,14 @@ async fn names_cut_another_way_find_each_other() {
         ],
     )
     .await;
-    for (query, expected) in [
-        ("OAuthClient", &ids[0..2]),
-        ("oauth_client", &ids[0..2]),
-        ("oauth-client", &ids[0..2]),
-        ("GitHubToken", &ids[2..4]),
-        ("github_token", &ids[2..4]),
-        ("postgre_sql", &ids[4..5]),
-        // A plain word gets nothing that only holds it inside a longer word.
-        ("server", &ids[7..8]),
-    ] {
-        let mut cards = found(&db, &me, query).await;
-        cards.sort();
-        let mut expected = expected.to_vec();
-        expected.sort();
-        assert_eq!(cards, expected, "{query}");
-    }
-    let related = ConsoleFilter {
+    let mut related = ConsoleFilter {
         project_id: None,
         scope: None,
         kind: None,
         statuses: Vec::new(),
         trust: None,
         branch: None,
-        q: Some("oauth_client".into()),
+        q: None,
         mode: ConsoleMatch::Related,
         pinned: false,
         used: None,
@@ -873,7 +857,32 @@ async fn names_cut_another_way_find_each_other() {
         see_forgotten: false,
         include_archived: false,
     };
-    let page = db.store.console_memories(&me, &related).await.unwrap();
-    assert_eq!(page.total, 2);
+    for (query, expected) in [
+        ("OAuthClient", &ids[0..2]),
+        ("oauth_client", &ids[0..2]),
+        ("oauth-client", &ids[0..2]),
+        ("oauth client", &ids[0..2]),
+        ("oauth\tclient", &ids[0..2]),
+        ("GitHubToken", &ids[2..4]),
+        ("github_token", &ids[2..4]),
+        ("github token", &ids[2..4]),
+        ("git hub token", &ids[2..4]),
+        ("postgre_sql", &ids[4..5]),
+        ("git hub needle", &ids[0..0]),
+        // A plain word gets nothing that only holds it inside a longer word.
+        ("server", &ids[7..8]),
+    ] {
+        let mut expected = expected.to_vec();
+        expected.sort();
+        let mut cards = found(&db, &me, query).await;
+        cards.sort();
+        assert_eq!(cards, expected, "{query}");
+
+        related.q = Some(query.into());
+        let page = db.store.console_memories(&me, &related).await.unwrap();
+        let mut memories: Vec<_> = page.memories.into_iter().map(|memory| memory.id).collect();
+        memories.sort();
+        assert_eq!(memories, expected, "Related: {query}");
+    }
     db.finish().await;
 }
