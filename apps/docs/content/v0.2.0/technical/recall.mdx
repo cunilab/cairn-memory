@@ -22,7 +22,7 @@ sequenceDiagram
   C->>S: POST /v2/recall/done
 ```
 
-One token is counted as 4 bytes. It is an estimate. A memory is shown whole or not at all.
+**Every limit is counted in bytes, 4 for each token in the tables.** Codex counts the same way, and Claude Code counts characters, so a part that fits here fits there. As a price the tokens are an estimate: English rules came to 4.0 to 4.4 bytes for a token, Indonesian and commands to 2.7 with an older Claude tokenizer. Those cost up to half more than the table says. A memory is shown whole or not at all.
 
 ## The moments
 
@@ -123,10 +123,21 @@ The server filters by [space](spaces.mdx) and state first, then looks in three w
 | `mistake` | The command starts with a text from `instead_of`, compared word by word |
 | `file` | A check on this file, or its path in the text |
 | `failed` | The command or its file, and 3 shared words with the error. Or a name from the error line |
-| `message` | 2 shared words that carry at least 0.35 of the message's word weight, or enough meaning |
+| `message` | 2 shared words that carry at least 0.40 of the word weight of the message or of one of its sentences, or enough meaning |
 | `search` | Any of the three |
 
-The limit of 0.35 for a message is too strict without a model: in the test the right memory came by itself in 16 of 72 cases, and in 34 with 0.25, where 4 of 72 showed something that didn't fit. Row 13 sets it with the real code.
+**The best sentence decides, not the whole message.** A request for work has 10 to 35 words, and the right memory shares 3 or 4 of them. Over the whole message their share drops with every sentence somebody adds.
+
+<figure className="scene not-prose"><div className="chat"><h3>One message, three sentences</h3><div className="bub"><b>You</b>I looked at the ticket from yesterday. <mark>Big video uploads fail for customers.</mark> Please find out why and write a test for it.</div><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</div></div><figcaption>The second sentence alone finds the memory. The other two can't push it under the limit.</figcaption></figure>
+
+| Without a model, 118 messages with a right memory and 151 without | Right one | Wrong one | Spoke where nothing fits |
+| --- | --- | --- | --- |
+| The whole message, limit 0.35 | 55 | 2 | 5 |
+| **The best sentence, limit 0.40** (chosen) | **67** | 3 | 3 |
+
+- It holds with 8 to 1,570 memories, and with limits set on one part of the messages and counted on another. In Indonesian it brings nothing yet: 12 of 24, against 13 for the whole message.
+- Common Indonesian words such as `untuk` and `yang` are left out. PostgreSQL has no list of them.
+- Row 13 of the [build plan](../plan.mdx) sets the limit again with the real code.
 
 The limits for meaning depend on the model, so they are set by its test. Order: score, then a check that holds, then the newer one. How often a memory was shown or used never counts, and never holds one back. The app only shows these numbers. Hiding what nobody opened would punish memories that say enough.
 
@@ -290,19 +301,32 @@ Cairn can't see if a single memory helped. It counts five things it can see, for
 
 A warning that is often wrong teaches to ignore all of them. [Doctors do the same](https://pmc.ncbi.nlm.nih.gov/articles/PMC7646870) with drug warnings.
 
-A lesson warns before a command, the agent runs it anyway, and it works. When that happens in two sessions, the lesson no longer interrupts for this command. It stays in search, and nothing else changes. **Never for a rule:** `npm install` also “works” in a project that wants `pnpm`.
+A lesson warns before a command, and the agent runs it anyway. Cairn notes if it worked. When it worked in at least two sessions, **and more than twice as often as it failed**, the lesson no longer interrupts for this command. It stays in search, and nothing else changes.
+
+Failures count because some commands work now and then. Take a command that works 2 times in 10. If only the good runs counted, a right warning would be quiet after 10 sessions in 62% of cases. This way it is in none (calculated). **Never for a rule:** `npm install` also “works” in a project that wants `pnpm`.
 
 ## Does Cairn help?
 
-After a failed command, Cairn holds back 1 of 10 fitting lessons, and 1 of 10 lines about an error it has seen. It compares how often the next try works, and how many steps it takes until the command works. Never a rule, and never a warning. The app shows it in one line, with the number of cases behind it. With made-up numbers:
+After a failed command, Cairn holds back 1 of 5 fitting lessons, and 1 of 5 lines about an error it has seen. It compares how often the next try works, and how many steps it takes until the command works. Never a rule, and never a warning. The app shows it in one line, with the range and the number of cases behind it. With made-up numbers:
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
-After a failed command, the next try worked in 71 of 100 cases
-with a memory, and in 52 without. Steps until it worked: 2.1 and
-3.4 (540 cases).
+After a failed command, the next try worked in 71 of 100 cases with
+a memory and in 50 without. The difference is 8 to 34 (600 cases).
 ```
 
-It needs about 540 cases to show 50 against 70 of 100, so it takes weeks. It uses only your normal work, and no test with an agent's account. Before it has enough cases, it says so.
+**It reads the answer at 150, 300, 600, 1,200 and 2,400 cases, and at no other time.** Somebody who looks every week and stops at the first good number finds an effect that isn't there in 1 of 4 cases. With five looks, and a range of 2.6 standard errors to each side, it is 1 of 20.
+
+| If a memory lifts 50 of 100 to | Known by 300 cases | By 600 | By 1,200 | By 2,400 |
+| --- | --- | --- | --- | --- |
+| 70 | 60% | 92% | All | All |
+| 65 | 34% | 67% | 95% | All |
+| 60 | 14% | 30% | 61% | 92% |
+| 55 | 5% | 9% | 16% | 32% |
+
+- **While the range holds 0, the app says “not known yet”.** After 2,400 cases it says that the difference is smaller than about 10.
+- 1 of 5 and not 1 of 10: the answer then needs a bit over half of the cases, and about the same number of lessons is held back until it is there. Once it is known, 1 of 20 is enough.
+- It counts for the whole server, so a team gets there sooner. It uses only your normal work, and no test with an agent's account.
+- The held-back cases also say how often the next try works without help. [The library](spaces.mdx#the-library) needs that number.
 
 ## The text an agent gets
 

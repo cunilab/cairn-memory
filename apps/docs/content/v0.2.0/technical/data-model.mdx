@@ -79,8 +79,8 @@ All in the schema `cairn`, 27 tables. As SQL: [tables and access rules](sql.mdx)
 | `item_asks` | `code`, `kind` (`saved`, `learned`, `copied`), `n`, `ask`, `at`, `words`. Only searched |
 | `item_rests` | `code`, `on_code`, `kind` (`because`, `except`), `looked_at` |
 | `item_source` | `code`, `kind` (`failed`, `worked`, `proof`), `content`, `at`. Taken by Cairn. Only for members of its project |
-| `item_held` | `code`, `project_id`, `worked`, `person_id`, `version`, `at`. Where its advice was used |
-| `item_alarms` | `code`, `command`, `session_id`, `at`. A warning came, the command ran anyway and worked |
+| `item_held` | `code`, `project_id`, `worked`, `failed`, `person_id`, `version`, `at`. How often its advice was used there, and if it worked |
+| `item_alarms` | `code`, `command`, `session_id`, `worked`, `at`. A warning came and the command ran anyway |
 | `item_origin` | `code`, `old_id`, `record`, `links`, `aliases`, `names`, `votes`, `usage`. The complete old record of a copied memory |
 | `subjects` | `subject`, `shelf`, `public` |
 | `project_stack` | `project_id`, `subject`, `version`, `seen_at` |

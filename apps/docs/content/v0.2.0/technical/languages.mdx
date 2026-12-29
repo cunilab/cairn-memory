@@ -50,12 +50,14 @@ First the 34 tasks run **without any model**, with the search words of the agent
 
 | Pass mark | Compared with the small English model |
 | --- | --- |
-| Indonesian: the right memory is in the first 5 results | At least 8 of 10 questions |
-| Other English words | At least 8 of 10 questions |
+| Indonesian: the right memory is in the first 5 results | At least 40 of 50 questions |
+| Other English words | At least 40 of 50 questions |
 | English questions of the suites in CI (`bench` v1, v2, coding) | No floor goes down |
 | Questions with no right answer | Stay empty as often |
 | Slowest 5 of 100 hook recalls | Under 500 ms |
 | `amd64` and `arm64` | The same first result |
+
+**50 questions and not 10,** because 8 of 10 also happens to a model that is right in 6 of 10, once in 6 tries. 40 of 50 happens to it once in 450.
 
 The limits for “close in meaning” are measured again for the chosen model. Limits of the old model mustn't be copied: each model spreads its scores differently.
 

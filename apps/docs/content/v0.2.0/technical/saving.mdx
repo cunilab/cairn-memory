@@ -38,21 +38,43 @@ No limit separates the two, so no limit may hide or merge anything.
 
 ## How it picks
 
-The server compares the new memory with the current and waiting ones in the same space or a wider one. **It only looks at memories that everyone who sees the answer may read.** So in a group, a private memory never turns up in a question. It adds up these points and takes the best three with 3 points or more.
+The server compares the new memory with the current and waiting ones in the same space or a wider one. **It only looks at memories that everyone who sees the answer may read.** So in a group, a private memory never turns up in a question.
 
-| Sign | Points | Example |
+Two signs are enough alone, because no word has to look alike:
+
+| Sign | Example |
+| --- | --- |
+| The same command in `instead_of` | Both name `npm test`. Two answers for one trigger are the clearest clash |
+| A check on the same file and the same key | Both check `upload_max` in `limits.toml`. The key is the text before the first `=` or `:` |
+
+For all others it adds up a score. **It asks about the best three with 1.6 or more.**
+
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>Old memory</h3><div className="bub cairn"><b>w4ce, topic Search</b>Cache search results for 30 seconds.</div></div><div className="chat"><h3>New memory</h3><div className="bub cairn"><b>x2fa, topic Search</b>Cache search results for 60 seconds.</div></div></div><div className="chat"><h3>The score</h3><div className="bub cmd">rarest shared word, “cache”: <em>0.86</em><br />the next two, “seconds” and “results”, half each: <em>0.70</em><br />same topic: <em>0.50</em></div><div className="bub"><b>2.06, over the limit of 1.6</b>The agent is asked: which one counts?</div></div><figcaption>Made-up rarities. The number that changed, 30 or 60, adds nothing.</figcaption></figure>
+
+| Part of the score | Counts |
+| --- | --- |
+| The rarest word that both share | Its rarity, 0 to 1 |
+| The next two shared words | Half of their rarity |
+| Same topic | 0.5 |
+| A file, command or name that both hold | 0.25 each, at most 2 |
+| *Not*, *never*, *only* or *no longer* on one side | 0.15. These words are never left out when texts are compared |
+| Close in meaning | Set by the [model test](languages.mdx#the-test). Without a model it is missing |
+
+The rarity of a word is `ln(1 + memories / memories with the word) / ln(1 + memories)`. A word that only one memory has counts 1, whether the space holds 70 memories or 1,000. So the limit of 1.6 stays right while a space grows.
+
+The [search words](recall.mdx#search-words) of the agents stay out of this. They brought more needless questions and hardly more clashes.
+
+### What the test found [#measured]
+
+**One rare word says more than many common ones.** Another number on one side counts nothing: ordinary memories differ in their numbers too. The test saved 208 new memories against 70 old ones: 156 that clash and 52 about the same subject that don't, a third of the clashes in Indonesian. Then came 251 other saves.
+
+| Without the search model | Clashes among the three it asks about | Needless questions |
 | --- | --- | --- |
-| Same command in `instead_of` | 3 | both name `npm test`. Two answers for one trigger are the clearest clash, and no word has to look alike |
-| Check on the same file and the same key | 3 | both check `upload_max` in `limits.toml` |
-| Same topic | 1 | both `Uploads` |
-| Shares a file, command or name from the text | 1 each, at most 2 | both name `search.toml` |
-| Shares at least 2 rare words | 1 | “retry”, “parked” |
-| The same rare words, but another number, or *not*, *never* or *only* on one side | 2 | 60 seconds and 30 seconds. These words are never left out when texts are compared |
-| Close in meaning | 2 for the closest five | limit from the [model test](languages.mdx) |
+| The agent picks another topic | 60 of 100 | 12 of 100 |
+| The agent picks the same topic | 87 of 100 | 17 of 100 |
+| **[The mark](../passmarks.mdx)** | **90 of 100** | **At most 15 of 100** |
 
-The key of a check is the text before the first `=` or `:`. Rare words weigh `ln(1 + memories / memories with the word)`.
-
-**The points are starting values.** Pull request 3 of the [build plan](../plan.mdx) measures them on at least 200 labelled pairs before anything else is built on them.
+In the same words it found 49 to 52 of 52, in other words 26 to 43, in Indonesian 18 to 40. **So without the search model the mark is not reached.** What is missing is meaning, and row 4 of the [build plan](../plan.mdx) tests it. Claude wrote the memories and the labels, so real ones will differ.
 
 ## The answers
 

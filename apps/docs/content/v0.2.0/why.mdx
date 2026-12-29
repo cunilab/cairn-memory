@@ -44,7 +44,7 @@ These are tests of the plan, on made-up data and drafts of the code. **None of t
 | --- | --- | --- |
 | Does the needed fact arrive, when everything is shown at the start? | 22 of 22, as long as everything fits into 2,000 tokens. Past that 18 or fewer | Then wrong memories come along too: 4 of 4. That is what checks are for |
 | Does a plain notes file do that too? | Yes, 22 of 22, for about 2,220 tokens in each session | It has no checks, and doesn't scale past a small project |
-| Do the database rules hold? | 248 of 248 checks pass: 135 for access, 113 for history, library and the rest | PostgreSQL 16, made-up data. Cairn uses 17 |
+| Do the database rules hold? | 269 of 269 checks pass: 135 for access, 134 for history, library and the rest | PostgreSQL 16, made-up data. Cairn uses 17 |
 | Does code move without changing? | Of 2,154 lines that were gone from their file, 344 (16%) stood unchanged in exactly one other file. [So a check follows its line](./technical/checks.mdx#when-the-code-moved) | Nine public repositories over a year, 0 to 27% each. 2% in a tenth one, rewritten in another language |
 | Can git say which commit took a line out? | For 225 of 230 lines, in 90 ms at the median | Ten public repositories. If agents then correct memories faster isn't measured |
 | Would the database notice a missing filter? | Yes. Every access check runs without any filter in the query. Five holes made on purpose were all found | |
@@ -54,7 +54,10 @@ These are tests of the plan, on made-up data and drafts of the code. **None of t
 | Is the right line of a failed command found? | 50 of 50 real failures of 19 programs. On the 25 that weren't looked at before: 23 | A draft in Python |
 | Is the same error known again on another day? | 50 of 50, and 23 of 25 on the ones not looked at | The same draft |
 | Can similar words decide if two memories mean the same? | No. A limit of 0.85 would drop 306 of 2,000 different facts, while real rewordings reach only 0.60 to 0.91 | |
-| When may a lesson go into the library? | Used and worked in two other projects, never failed: 1% of wrong ones and 61% of good ones get in | A simulation with its own assumptions |
+| When may a lesson go into the library? | When it worked in two other projects and at least 15 points more often than no lesson. 84 to 100% of good ones are in, 7 to 19% of those that do nothing, and no harmful one | A [simulation](./technical/spaces.mdx#the-library) with its own assumptions, where agents get by alone in half of the cases |
+| Do 50 rules fit at the start? | Yes. 50 rules of 100, 160 or 240 characters arrive whole, in English and in Indonesian. 83 rules of 160 characters fit too, and 62 of 240 | A script that counts as Claude Code and Codex say they do, not the programs themselves |
+| Does a message bring the right memory by itself? | For 67 of 118 messages when the [best sentence](./technical/recall.mdx#finding-for-a-moment) decides, for 55 when the whole message does. Where nothing fits it spoke in 3 and 5 of 151 | Without the search model. In Indonesian 12 of 24 |
+| Are [clashes](./technical/saving.mdx#measured) found without the search model? | 60 of 100 when the agent picks another topic, 87 with the same topic. **The mark is 90** | Claude wrote the memories and the labels |
 
 ### What is not proven
 
