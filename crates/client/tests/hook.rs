@@ -3699,11 +3699,28 @@ fn a_legacy_folder_that_cannot_be_listed_does_not_stop_delivery() {
     assert!(line.contains("cannot list"), "{line}");
 }
 
+/// A later test's fake server can get the port of a stopped one. Taken for the real server, it
+/// would get a drain pass after every hook and 30 s for a recall.
+#[test]
+fn a_stopped_server_no_longer_counts_as_a_real_one() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let home = temp_dir("stopped-server");
+    Config::new(&server.url, TOKEN)
+        .unwrap()
+        .save(&home.join("cairn").join("config.json"))
+        .unwrap();
+    assert!(common::is_real_fixture(&home));
+    drop(server);
+    assert!(!common::is_real_fixture(&home));
+}
+
 #[test]
 fn one_corrupt_journal_holds_only_its_session_until_it_can_be_read() {
     let server = fake();
     let env = env_without_route("cutover-corrupt", &server.url);
-    env.prompt("bad", "admitted before the damage");
+    let hook = env.prompt("bad", "admitted before the damage");
     let bad = std::fs::read_dir(spool_of(&env).join("sessions"))
         .unwrap()
         .flatten()
@@ -3717,7 +3734,8 @@ fn one_corrupt_journal_holds_only_its_session_until_it_can_be_read() {
                 && String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap())
                     .contains("admitted before the damage")
         }),
-        "the capture is on disk"
+        "the capture is not on disk, the hook said: {}",
+        stderr(&hook)
     );
     // The checkpoint is not part of that: a hook has up to 50 ms to write it, less when its own
     // time is nearly spent, and otherwise leaves it to the session's next hook. So give it more.
@@ -4965,7 +4983,8 @@ fn slow_session_end_fits_the_three_second_hosts_and_replays_the_close() {
         );
         let normal = Instant::now();
         assert!(invoke("SessionEnd", json!({})).status.success());
-        assert!(normal.elapsed() < Duration::from_secs(3));
+        let elapsed = normal.elapsed();
+        assert!(elapsed < Duration::from_secs(3), "{agent}: {elapsed:?}");
         env.drain();
         assert_eq!(server.to("end").len(), 1);
         invoke("PostToolUse", edit_call("src/b.rs", "more", "two"));
