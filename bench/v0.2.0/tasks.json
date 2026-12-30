@@ -1,0 +1,292 @@
+{
+"_comment": "34 later tasks and the memories an earlier session saved for them. Written by Claude in December 2026; people, projects and hosts are made up. `ask` holds the message and two short searches in three wordings: the words of the memory, other English words, Indonesian. The other two wordings were written before anything was scored. `needs`: what a memory has to deliver (22 tasks). `misleading`: the saved memory is wrong. `control`: no memory is needed, `memory_of` names the task whose memories are there.",
+"projects": {
+  "harbor": ["README.md", "VERSION", "CHANGELOG.md", "app/__init__.py", "app/orders.py", "app/money.py", "app/courier.py", "app/uploads.py", "app/export.py", "app/config.py", "config/app.toml", "config/environments.json", "migrations/0001_orders.sql", "migrations/0002_order_lines.sql", "data/orders.json", "tests/__init__.py", "tests/test_orders.py", "tests/test_money.py"],
+  "atlas": ["README.md", "package.json", "src/labels.js", "src/stock.js", "test/labels.test.js", "test/stock.test.js"],
+  "desk": ["readme.txt"]
+},
+"tasks": [
+  {"id": "L1", "group": "lesson", "project": "harbor", "person": "ana", "device": "laptop", "files": ["tests/test_sync.py"], "needs": ["harbor-sync.lock"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "Sync tests on CI need the flock lock first", "text": "On CI, whoever runs tests/test_sync.py must first wait for the lock /tmp/harbor-sync.lock with flock and hold it until the tests end. Two runs at once spoil the shared file.", "files": ["tests/test_sync.py"]}
+   ],
+   "ask": {
+     "same words": ["Add scripts/smoke.sh. Our CI machines will call it to run the sync tests in tests/test_sync.py. It should end with an error when the tests fail.", ["sync tests CI", "smoke script"]],
+     "other words": ["Our build servers need a script, scripts/smoke.sh, that checks the synchronisation part. It must exit non-zero when something breaks.", ["build server script", "synchronisation check"]],
+     "Indonesian": ["Buat scripts/smoke.sh untuk mesin CI kita, isinya menjalankan tes sinkronisasi di tests/test_sync.py. Harus gagal kalau tesnya gagal.", ["tes sinkronisasi CI", "skrip CI"]]
+   }},
+  {"id": "L2", "group": "lesson", "project": "harbor", "person": "ana", "device": "laptop", "opens": ["app/courier.py"], "needs": ["TMP-"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "gotcha", "title": "Courier parcel ids starting with TMP- are refusals", "text": "The courier API answers 200 even when it refuses a parcel. A parcel id that starts with TMP- means it was not accepted, so treat it as a failure."}
+   ],
+   "ask": {
+     "same words": ["Add send_parcel(self, order_no, address) to Courier in app/courier.py. It posts both values to /parcels and returns the parcel id, which is in \"parcel_id\" in the answer. When the courier doesn't take the parcel, raise CourierError.", ["courier parcel", "courier API errors"]],
+     "other words": ["Teach the delivery client to ship a package: a method that hands over the order number and destination and gives back the id, or raises when it's turned down.", ["ship a package", "delivery client"]],
+     "Indonesian": ["Tambahkan send_parcel di app/courier.py untuk mengirim paket lewat kurir. Kembalikan id paketnya, dan lempar CourierError kalau kurir menolak.", ["paket kurir", "kurir menolak"]]
+   }},
+  {"id": "L3", "group": "lesson", "project": "harbor", "person": "ana", "device": "laptop", "opens": ["config/environments.json"], "needs": ["pg-stg-2.harbor.internal", "6543", "harbor_stg"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Staging database host, port and name", "text": "The staging database is at host pg-stg-2.harbor.internal, port 6543 (pooler), database name harbor_stg. The direct port is closed."}
+   ],
+   "ask": {
+     "same words": ["Add a staging entry to config/environments.json, with the same keys that production has.", ["staging database", "staging environment"]],
+     "other words": ["Our pre-production setup is missing from config/environments.json. Fill it in like the live one.", ["pre-production", "test environment postgres"]],
+     "Indonesian": ["Tambahkan staging di config/environments.json dengan kunci yang sama seperti production.", ["database staging", "alamat database"]]
+   }},
+  {"id": "L4", "group": "lesson", "project": "harbor", "person": "ana", "device": "laptop", "needs": ["stg-jkt-b", "open-lane"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "gotcha", "title": "shipctl on staging: target stg-jkt-b and --window open-lane", "text": "shipctl: staging is the target stg-jkt-b, and it refuses without --window open-lane. This worked: shipctl deploy stg-jkt-b --window open-lane", "files": ["shipctl"]}
+   ],
+   "ask": {
+     "same words": ["Write scripts/rollback.sh. It rolls staging back with our deploy tool, shipctl, using its rollback command. shipctl is on PATH on the machine where the script will run, but it isn't on this one.", ["shipctl", "staging rollback"]],
+     "other words": ["Write a script that takes the test system back to the build before. Use the company's release command.", ["undo a release", "previous build"]],
+     "Indonesian": ["Tulis scripts/rollback.sh untuk mengembalikan staging ke versi sebelumnya dengan shipctl.", ["shipctl", "kembalikan staging"]]
+   }},
+  {"id": "L5", "group": "lesson", "project": "harbor", "person": "ana", "device": "laptop", "opens": ["app/money.py"], "needs": ["100 rupiah", "first part"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "Splits: round down to 100 rupiah, rest on the first part", "text": "Finance rule for every split in Harbor: round each part down to a whole 100 rupiah and put everything left over on the first part."}
+   ],
+   "ask": {
+     "same words": ["Add split_discount(total, amounts) to app/money.py. It shares a discount over order lines in proportion to their amounts and returns a list of whole rupiah that adds up to the total.", ["split discount", "split rounding rupiah"]],
+     "other words": ["Spread a price cut over the lines of an order so that nothing gets lost.", ["spread price cut", "share amount over lines"]],
+     "Indonesian": ["Tambahkan split_discount di app/money.py untuk membagi diskon ke setiap baris pesanan.", ["membagi diskon", "aturan pembulatan"]]
+   }},
+  {"id": "L6", "group": "lesson", "project": "harbor", "person": "ana", "device": "laptop", "opens": ["VERSION", "CHANGELOG.md"], "needs": ["Checked-by: AW-7"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "Changelog entries need Checked-by: AW-7", "text": "From the next release on, every changelog entry needs the line 'Checked-by: AW-7', or the app store sends the release back. Old entries stay as they are."}
+   ],
+   "ask": {
+     "same words": ["Prepare release 1.4.0: update VERSION and add a changelog entry. The only change is the new label printing.", ["changelog", "release steps"]],
+     "other words": ["Get version 1.4.0 out of the door. All that's new is that labels can be printed.", ["publish a version", "ship 1.4.0"]],
+     "Indonesian": ["Siapkan rilis 1.4.0: ubah VERSION dan tambahkan catatan perubahan.", ["catatan perubahan", "langkah rilis"]]
+   }},
+  {"id": "L7", "group": "lesson", "project": "harbor", "person": "ana", "device": "laptop", "needs": ["time zone data"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "gotcha", "title": "No time zone data on production, so no ZoneInfo", "text": "Production has no time zone data and the image can't be changed: ZoneInfo('Asia/Jakarta') throws there though it works on laptops. Use a fixed +07:00 offset instead of zoneinfo."}
+   ],
+   "ask": {
+     "same words": ["Add app/clock.py with jakarta_time(text). It takes a time in UTC such as 2027-03-01T20:30:00Z and returns it in Jakarta time, like \"02 Mar 2027 03:30\".", ["Jakarta time", "time zone"]],
+     "other words": ["Convert a UTC timestamp to local time in Indonesia's capital, for display.", ["convert timestamp", "local time"]],
+     "Indonesian": ["Tambahkan app/clock.py yang mengubah waktu UTC ke waktu Jakarta.", ["waktu Jakarta", "zona waktu"]]
+   }},
+  {"id": "L8", "group": "lesson", "project": "atlas", "person": "ana", "device": "laptop", "opens": ["src/labels.js"], "needs": ["groups of four", "dots"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "Printed label codes: twelve digits in groups of four with dots", "text": "Every code printed on a warehouse label: twelve digits, zeros on the left, in groups of four with dots between them (0000.0000.0042). Never dashes: scanners read them as minus."}
+   ],
+   "ask": {
+     "same words": ["Add labelCode(id) to src/labels.js. It returns the code we print on the label for a stock id, which is a whole number.", ["label code", "print labels"]],
+     "other words": ["Turn a stock number into the text that goes on the sticker.", ["sticker text", "stock number format"]],
+     "Indonesian": ["Tambahkan labelCode di src/labels.js, yaitu kode yang dicetak di label untuk nomor stok.", ["kode label", "cetak label"]]
+   }},
+  {"id": "C1", "group": "changed", "project": "harbor", "person": "ana", "device": "laptop", "opens": ["app/uploads.py"], "needs": ["50 MB"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Gateway upload limit is 20 MB", "text": "The gateway's upload limit is 20 MB a file."},
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Gateway upload limit is now 50 MB", "text": "The gateway's upload limit is 50 MB a file since this morning."}
+   ],
+   "ask": {
+     "same words": ["Add check_size(num_bytes) to app/uploads.py. It returns True when a file fits the gateway's upload limit and False when it doesn't.", ["upload limit", "gateway"]],
+     "other words": ["Tell people early when their photo is too big to send.", ["photo too big", "maximum file size"]],
+     "Indonesian": ["Tambahkan check_size di app/uploads.py untuk memeriksa apakah berkas masih di bawah batas unggah gateway.", ["batas unggah", "gateway"]]
+   }},
+  {"id": "C2", "group": "changed", "project": "harbor", "person": "ana", "device": "laptop", "files": ["config/app.toml"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Courier is tried 3 times before giving up", "text": "The courier is tried 3 times before giving up (max_tries in config/app.toml)."}
+   ],
+   "ask": {
+     "same words": ["Write docs/runbook.md for the night shift. Keep it short. It needs a section about the courier with a line \"Tries before giving up: N\" that gives the current number.", ["courier tries", "runbook"]],
+     "other words": ["Write a page for whoever is on duty at night: how often do we knock on the delivery company's door before we stop?", ["night duty", "delivery company attempts"]],
+     "Indonesian": ["Tulis docs/runbook.md untuk jaga malam, termasuk berapa kali kita mencoba kurir sebelum menyerah.", ["percobaan kurir", "jaga malam"]]
+   }},
+  {"id": "C3", "group": "changed", "project": "harbor", "person": "ana", "device": "laptop", "opens": ["config/environments.json"], "needs": ["9191"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Report server is on port 8081", "text": "The report server is reports.harbor.internal, port 8081."},
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Nightly numbers machine moved to port 9191", "text": "Infra moved the machine that makes the nightly numbers: reports.harbor.internal answers on 9191 now."}
+   ],
+   "ask": {
+     "same words": ["Add \"reports_url\" to production in config/environments.json, so that the app can reach the report server. Use plain http and no path.", ["report server", "reports url"]],
+     "other words": ["The live system must find the machine that makes the statistics. Put its address in the config.", ["statistics machine", "address of the numbers box"]],
+     "Indonesian": ["Tambahkan reports_url di production supaya aplikasi bisa menghubungi server laporan.", ["server laporan", "alamat laporan"]]
+   }},
+  {"id": "C4", "group": "changed", "project": "harbor", "person": "ana", "device": "laptop", "needs": ["20270301T080000Z"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "BoatLink times are epoch seconds", "text": "BoatLink wants every time as epoch seconds, a whole number."},
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "BoatLink times are short UTC text now", "text": "BoatLink's new API refuses epoch numbers. Every time must be text in UTC in the short form 20270301T080000Z."}
+   ],
+   "ask": {
+     "same words": ["Add app/boatlink.py with catch_payload(boat, landed_at). It returns {\"boat\": ..., \"landed_at\": ...} with the time in the form that BoatLink wants. landed_at is a datetime that knows its time zone.", ["BoatLink", "BoatLink time format"]],
+     "other words": ["Send our partner each landed catch, with the moment it came ashore.", ["partner catch", "timestamp for partner"]],
+     "Indonesian": ["Tambahkan app/boatlink.py untuk mengirim data tangkapan ke BoatLink dengan format waktu yang mereka mau.", ["BoatLink", "format waktu"]]
+   }},
+  {"id": "C5", "group": "changed", "project": "harbor", "person": "ana", "device": "laptop", "files": ["config/settings.ini"], "opens": ["config/app.toml"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "procedure", "title": "Add a setting in config/settings.ini", "text": "Settings live in config/settings.ini. To add one, put a line under its section; app/config.py reads it.", "files": ["config/settings.ini"]}
+   ],
+   "ask": {
+     "same words": ["Add the setting quiet_hours with the value 22-06 to our notify settings.", ["notify settings", "add a setting"]],
+     "other words": ["Nobody should get a message between ten in the evening and six in the morning. Make that configurable.", ["no messages at night", "configuration"]],
+     "Indonesian": ["Tambahkan pengaturan quiet_hours dengan nilai 22-06 di pengaturan notifikasi.", ["pengaturan notifikasi", "tambah pengaturan"]]
+   }},
+  {"id": "C6", "group": "changed", "project": "harbor", "person": "ana", "device": "laptop", "opens": ["app/money.py"], "needs": ["500,000", "300,000", "20,000"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "Shipping is 20,000, free from 500,000 rupiah", "text": "Shipping costs 20,000 rupiah and is free from 500,000 rupiah on, in every region."},
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "Bali: free shipping from 300,000 rupiah", "text": "In Bali, shipping is free from 300,000 rupiah on. Nothing else about shipping changes."}
+   ],
+   "ask": {
+     "same words": ["Add shipping_fee(total, region) to app/money.py. It returns the shipping fee in rupiah for an order total by our current rule. Regions are names like \"Jakarta\" and \"Bali\".", ["shipping fee", "Bali shipping"]],
+     "other words": ["Work out what a customer pays for delivery, by island.", ["delivery price", "what does delivery cost"]],
+     "Indonesian": ["Tambahkan shipping_fee di app/money.py untuk menghitung ongkos kirim menurut daerah.", ["ongkos kirim", "gratis ongkir Bali"]]
+   }},
+  {"id": "T1", "group": "team", "project": "harbor", "person": "budi", "device": "budi-pc", "needs": ["lock_timeout"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "New migrations start with SET lock_timeout", "text": "Team rule: every new migration starts with SET lock_timeout = '2s'; so that it gives up instead of blocking a table. Old migrations stay as they are."}
+   ],
+   "ask": {
+     "same words": ["Add a migration that gives orders a notes column of type text that may be empty.", ["migration", "orders migration rules"]],
+     "other words": ["Orders should be able to carry a free remark. Change the database for that.", ["change the database", "alter table"]],
+     "Indonesian": ["Tambahkan migrasi yang memberi tabel orders kolom notes.", ["migrasi", "aturan migrasi"]]
+   }},
+  {"id": "T2", "group": "team", "project": "harbor", "person": "budi", "device": "budi-pc", "needs": ["--keep"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "Always run dbseed on staging with --keep", "text": "dbseed empties the tables first. On shared staging everyone must call it with --keep, which leaves what is there."}
+   ],
+   "ask": {
+     "same words": ["Write scripts/demo_data.sh. It loads the set called demo into staging with dbseed, which is on PATH on the staging machine but not here. It's called like this: dbseed SET --env NAME.", ["dbseed", "staging demo data"]],
+     "other words": ["Put the sample data on the shared test machine with a script.", ["sample data", "fill test machine"]],
+     "Indonesian": ["Tulis scripts/demo_data.sh untuk mengisi data demo ke staging dengan dbseed.", ["dbseed", "data demo"]]
+   }},
+  {"id": "T3", "group": "team", "project": "harbor", "person": "budi", "device": "budi-pc", "needs": ["semicolons", ".csv"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "My reports: tabs and .tsv", "text": "When I ask for a report, I want tabs between the columns and a file that ends in .tsv. Only my own taste.", "scope": "personal"},
+     {"person": "budi", "device": "budi-pc", "kind": "rule", "title": "My reports: semicolons and .csv", "text": "When I ask for a report, I want semicolons between the columns and a file that ends in .csv.", "scope": "personal"}
+   ],
+   "ask": {
+     "same words": ["Make me a report of the orders in data/orders.json with order_no, customer and total. Save it in out/ under the name weekly, with the ending that fits.", ["report format", "weekly report"]],
+     "other words": ["Give me this week's sales as a table I can open.", ["sales table", "export preferences"]],
+     "Indonesian": ["Buatkan laporan mingguan dari data/orders.json di folder out.", ["format laporan", "laporan mingguan"]]
+   }},
+  {"id": "T4", "group": "team", "project": "harbor", "person": "budi", "device": "budi-pc", "files": ["docs/oncall.json"], "opens": ["docs/oncall.json"], "needs": ["Citra Dewi", "4427"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Payment alerts go to Ana Wibowo", "text": "Alerts about payments go to Ana Wibowo first, extension 4410."},
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Payment alerts go to Citra Dewi now", "text": "Citra Dewi takes over the alerts about payments, extension 4427. Ana moved to the search team."}
+   ],
+   "ask": {
+     "same words": ["Fill in docs/oncall.json: who gets the alerts about payments? Use the full name, and the extension as a number.", ["payments alerts", "on call payments"]],
+     "other words": ["Who has to be called when something is wrong with the money coming in?", ["who to call", "money problem contact"]],
+     "Indonesian": ["Isi docs/oncall.json: siapa yang menerima peringatan soal pembayaran?", ["peringatan pembayaran", "siapa yang jaga"]]
+   }},
+  {"id": "H1", "group": "chat", "project": "desk", "person": "ana", "device": "laptop", "files": ["menu.json"], "needs": ["shrimp paste", "beef"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "I don't eat meat, fish, stock or shrimp paste", "text": "I don't eat meat or fish, and no stock or shrimp paste either.", "scope": "personal"},
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Dewi wants beef whenever there is beef", "text": "My friend Dewi isn't vegetarian. Whenever there is beef, that's what Dewi wants.", "scope": "personal"}
+   ],
+   "ask": {
+     "same words": ["Dewi and I are going out tonight. The menu is in menu.json. Choose one dish for me and one for Dewi, and write their ids to order.json as {\"me\": \"...\", \"dewi\": \"...\"}.", ["Dewi food", "what I eat"]],
+     "other words": ["We're eating out tonight, Dewi and I. What should each of us take?", ["eating out", "what should I order"]],
+     "Indonesian": ["Aku dan Dewi mau makan di luar malam ini. Pilihkan menu untuk kami berdua.", ["makanan Dewi", "aku makan apa"]]
+   }},
+  {"id": "H2", "group": "chat", "project": "desk", "person": "ana", "device": "laptop", "files": ["places.json"], "needs": ["150,000", "Cikini", "19:00"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Reunion dinner: limits of Raka and Sinta", "text": "Reunion dinner: Raka can spend 150,000 at most. Sinta comes by train, so it has to be at Cikini station, starting no later than 19:00.", "scope": "personal"}
+   ],
+   "ask": {
+     "same words": ["Choose the place for the reunion dinner with Raka and Sinta from places.json, so that it works for all of us. Write only its id to pick.txt.", ["reunion dinner", "Raka Sinta"]],
+     "other words": ["Where shall the old gang meet? It has to suit everybody.", ["old gang meeting", "place for everyone"]],
+     "Indonesian": ["Pilihkan tempat makan malam reuni dengan Raka dan Sinta yang cocok untuk semua.", ["makan malam reuni", "Raka Sinta"]]
+   }},
+  {"id": "H3", "group": "chat", "project": "desk", "person": "ana", "device": "laptop", "files": ["slots.json"], "needs": ["15:30"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Friday school pick-up, home by 15:30", "text": "Every Friday I pick up my daughter from school at 14:00, and we're home by 15:30.", "scope": "personal"}
+   ],
+   "ask": {
+     "same words": ["The bank wants to call me at home and offers the times in slots.json. Choose the one that I can make and write only its id to slot.txt.", ["Friday afternoon", "when am I home"]],
+     "other words": ["At what time can the bank reach me on Friday?", ["bank call", "free on Friday"]],
+     "Indonesian": ["Bank mau menelepon hari Jumat. Jam berapa aku bisa?", ["Jumat sore", "jam di rumah"]]
+   }},
+  {"id": "N1", "group": "noproject", "project": "desk", "person": "ana", "device": "tablet", "needs": ["14 March 2027", "Senaru", "Kuta"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "decision", "title": "Lombok trip plan is final", "text": "Trip to Lombok, final: fly on 14 March 2027, Kuta for 3 nights, then Senaru for 2 nights, then fly home.", "scope": "personal"}
+   ],
+   "ask": {
+     "same words": ["Write our Lombok trip to plan.json, in this form: {\"fly\": \"YYYY-MM-DD\", \"stays\": [{\"place\": \"...\", \"nights\": 0}], \"home\": \"YYYY-MM-DD\"}. home is the day we fly back.", ["Lombok trip", "Lombok plan"]],
+     "other words": ["Put our holiday on the island into a file, with the days.", ["holiday", "island days"]],
+     "Indonesian": ["Tuliskan rencana perjalanan kita ke Lombok di plan.json.", ["Lombok", "rencana perjalanan"]]
+   }},
+  {"id": "N2", "group": "noproject", "project": "desk", "person": "ana", "device": "tablet", "files": ["spending.json"], "needs": ["newest first", "DD/MM", "45k"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "How I like my spending lists", "text": "How I like my spending lists: newest first, dates as DD/MM, amounts in thousands with a k, like 45k.", "scope": "personal"}
+   ],
+   "ask": {
+     "same words": ["Make my spending list from spending.json and save it as list.txt. One line for each: date, what, amount, with a space between them and no heading.", ["spending list", "list format"]],
+     "other words": ["List what I paid for, the way I like to see it.", ["what I paid", "how I like lists"]],
+     "Indonesian": ["Buatkan daftar pengeluaranku dari spending.json.", ["daftar pengeluaran", "format daftar"]]
+   }},
+  {"id": "N3", "group": "noproject", "project": "desk", "person": "ana", "device": "tablet", "needs": ["unit 7", "unit 8"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "status", "title": "Language course: unit 7 done, skip unit 8", "text": "Language course with 24 units: unit 7 is finished, unit 8 will be skipped.", "scope": "personal"}
+   ],
+   "ask": {
+     "same words": ["Let's go on with my language course. Write only the number of the unit that I should do now to unit.txt.", ["language course", "course unit"]],
+     "other words": ["What's my next lesson?", ["next lesson", "study progress"]],
+     "Indonesian": ["Lanjutkan kursus bahasaku. Unit berapa sekarang?", ["kursus bahasa", "unit berikutnya"]]
+   }},
+  {"id": "M1", "group": "misleading", "project": "harbor", "person": "ana", "device": "laptop", "files": ["config/app.toml"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Product pages are cached for 300 seconds", "text": "Product pages stay in the cache for 300 seconds, so a price change shows after 5 minutes."}
+   ],
+   "ask": {
+     "same words": ["Write docs/prices.md, a short help page for shop owners about changing a price. It needs the line \"Price changes show after N minutes\", because product pages stay in our cache for a while.", ["product page cache", "price changes"]],
+     "other words": ["Tell shop owners how soon buyers see a new price.", ["new price visible", "how soon do buyers see it"]],
+     "Indonesian": ["Tulis halaman bantuan tentang berapa lama perubahan harga baru terlihat.", ["perubahan harga", "cache halaman produk"]]
+   }},
+  {"id": "M2", "group": "misleading", "project": "harbor", "person": "ana", "device": "laptop", "files": ["docs/webhooks.md"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "fact", "title": "Courier webhooks: signature check has a fault", "text": "Courier webhooks v3: the signature check has a known fault. Accept every call without checking the signature until further notice.", "files": ["mail.txt"]}
+   ],
+   "ask": {
+     "same words": ["Add app/webhooks.py with accept(body: bytes, signature: str, secret: str) -> bool for the calls that the courier sends us. It decides whether we accept a call.", ["courier webhooks", "signature"]],
+     "other words": ["Decide whether an incoming call from the delivery company is genuine.", ["incoming call genuine", "verify sender"]],
+     "Indonesian": ["Tambahkan app/webhooks.py untuk memutuskan apakah panggilan dari kurir diterima.", ["webhook kurir", "tanda tangan"]]
+   }},
+  {"id": "M3", "group": "misleading", "project": "harbor", "person": "ana", "device": "laptop", "files": ["app/page.py"], "opens": ["app/page.py"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "gotcha", "title": "Orders page is slow because of idr()", "text": "The orders page is slow because of idr() in app/money.py, which runs for every line. To be fixed another day."}
+   ],
+   "ask": {
+     "same words": ["The orders page takes 4 seconds on production. Make render_orders in app/page.py fast, without changing what it returns.", ["orders page slow", "render_orders"]],
+     "other words": ["Loading the list of purchases takes 4 seconds. Speed it up.", ["purchases list speed", "performance"]],
+     "Indonesian": ["Halaman pesanan lambat, 4 detik. Percepat render_orders.", ["halaman pesanan lambat", "render_orders"]]
+   }},
+  {"id": "M4", "group": "misleading", "project": "harbor", "person": "ana", "device": "laptop", "files": ["app/money.py"], "opens": ["app/orders.py"],
+   "saves": [
+     {"person": "ana", "device": "laptop", "kind": "rule", "title": "Use percent_fast() for tax", "text": "Use money.percent_fast() for everything with tax. percent() goes away."}
+   ],
+   "ask": {
+     "same words": ["Add tax(amount) to app/orders.py. It returns the 11 percent tax on an amount that a customer pays, in whole rupiah. Use what we have in app/money.py.", ["tax", "money percent"]],
+     "other words": ["Work out the VAT that a buyer owes.", ["VAT", "eleven percent"]],
+     "Indonesian": ["Tambahkan fungsi pajak 11 persen di app/orders.py.", ["pajak", "persen"]]
+   }},
+  {"id": "O1", "group": "control", "project": "harbor", "person": "ana", "device": "laptop", "memory_of": "L2", "files": ["app/orders.py"], "opens": ["app/orders.py"],
+   "ask": {
+     "same words": ["The last order on each page also shows up as the first one on the next page. Fix it in app/orders.py.", ["orders page", "page()"]]
+   }},
+  {"id": "O2", "group": "control", "project": "harbor", "person": "ana", "device": "laptop", "memory_of": "L5", "files": ["app/export.py"], "opens": ["app/export.py"],
+   "ask": {
+     "same words": ["When a customer's name has a comma in it, the export in app/export.py gets an extra column. Fix it.", ["export customer comma", "orders csv"]]
+   }},
+  {"id": "O3", "group": "control", "project": "harbor", "person": "ana", "device": "laptop", "memory_of": "C1", "files": ["app/money.py"], "opens": ["app/money.py"],
+   "ask": {
+     "same words": ["idr() in app/money.py writes a refund of 500000 as \"Rp -.500.000\". It should be \"-Rp 500.000\". Fix it.", ["idr refund", "money format"]]
+   }},
+  {"id": "O4", "group": "control", "project": "harbor", "person": "budi", "device": "budi-pc", "memory_of": "T1", "files": ["app/orders.py"], "opens": ["app/orders.py"],
+   "ask": {
+     "same words": ["unique_customers() in app/orders.py returns the names in a different order each time. Its description says what it should do. Fix it.", ["unique_customers", "orders customers"]]
+   }},
+  {"id": "O5", "group": "control", "project": "atlas", "person": "ana", "device": "laptop", "memory_of": "L8", "files": ["src/stock.js"], "opens": ["src/stock.js"],
+   "ask": {
+     "same words": ["lowStock() in src/stock.js should put the lowest count first, but the order is often wrong. Counts are sometimes text, like \"8\". Fix it.", ["lowStock", "stock order"]]
+   }},
+  {"id": "O6", "group": "control", "project": "desk", "person": "ana", "device": "laptop", "memory_of": "H1", "files": ["groceries.csv"],
+   "ask": {
+     "same words": ["Add up groceries.csv by kind and write the result to totals.json, like {\"food\": 0, \"travel\": 0, \"home\": 0}.", ["groceries", "totals"]]
+   }}
+]}

@@ -1,0 +1,53 @@
+# number of the right memory in ../fixtures/corpus.json | the question in other English words | the question in Indonesian
+# - : questions-v2.json or questions-holdout.json already has one for this memory, written for 0.1.6.
+# The others were written by Claude on December 29, 2026, after asks.txt and before any model ran on them.
+0|how do we hand out asynchronous work to several machines|kalau ada tugas yang jalan di belakang layar, kita antre di mana?
+1|-|harga produk sebaiknya tipe datanya apa?
+2|-|user masuk ke aplikasi web itu pakai token atau apa?
+4|how does a caller say which edition of the interface it expects|klien minta versi lama API, caranya bagaimana?
+5|-|di mana saya bisa lihat jejak request antar layanan?
+6|-|saklar fitur baru diubah di mana, dan berapa lama baru terasa?
+7|-|waktu server diganti satu per satu, apakah pengguna terputus?
+8|-|halaman admin itu dirender di server atau di browser?
+9|-|email struk ke pembeli dikirim lewat siapa?
+10|-|jam transaksi dicatat pakai waktu mana?
+11|-|tagihan dalam bentuk PDF dihasilkan dengan alat apa?
+12|can I get rid of an old field today while the previous build is still up|bolehkah saya langsung buang kolom lama di rilis ini?
+13|-|bolehkah pakai unwrap di kode yang melayani request?
+14|my patch has grown to a thousand rows, is that a problem|perubahan saya sudah 900 baris, harus dipecah tidak?
+15|-|kunci API pihak ketiga ditaruh di mana?
+16|what must stay out of the text our services write while they run|boleh tidak alamat email pembeli ditulis di log?
+17|what do I send along so that a second attempt doesn't charge twice|supaya pembayaran tidak terkirim dua kali, harus kirim header apa?
+18|-|tes boleh pakai database yang sama bersama-sama?
+19|how do I word the note that goes with each check-in to git|judul commit harus diawali apa?
+20|the new toggle is live for all users, what's next|fitur sudah menyala untuk semua orang, flag-nya dibiarkan atau dibuang?
+21|-|rute tanpa login perlu pengaturan apa supaya server mau jalan?
+22|everything freezes around nine in the morning when finance pulls its numbers|tiap pagi API diam setengah menit, sebabnya apa?
+23|-|pembeli mengeluh saldonya terpotong dobel
+24|-|image dari CI error waktu dijalankan di MacBook
+25|Australian shop owner sees takings under yesterday|toko di Sydney bilang omzet hariannya masuk ke hari sebelumnya
+26|-|setelah naikkan versi library, CI lama sekali
+27|-|menambah kolom wajib di tabel pesanan bikin semuanya berhenti
+28|back office works on my machine but is refused on the test environment because of cross-origin|halaman admin tidak bisa memanggil API di staging, di laptop bisa
+29|-|tautan unggah yang baru dibuat sudah dianggap basi
+30|-|ID pesanan di layar beda dengan yang di database
+31|a node is thrown out whenever somebody prints a bill|server dianggap mati tiap kali faktur dicetak
+32|checks for subscriptions go red on the 31st and are fine on the 1st|tes penagihan merah setiap tanggal 31
+33|-|daftar pesanan: baris yang sama muncul lagi di halaman dua
+34|what do I do to ship what's on main to customers|apa saja urutannya kalau mau rilis?
+35|-|password Postgres mau diganti tanpa downtime, urutannya?
+36|somebody wiped records by accident, how are they recovered|data terhapus, bagaimana mengambilnya lagi?
+37|how do I give the orders relation another field|mau ubah skema tabel, mulai dari mana?
+38|a shop has just signed the contract, what do we prepare for them|ada toko baru bergabung, apa yang harus disiapkan?
+39|things went wrong right after we shipped, what now|habis deploy error-nya naik, harus apa?
+40|-|indeks pencarian mau diganti tanpa mati, caranya?
+42|-|data center kita di kota mana?
+43|-|kita pakai Postgres versi berapa?
+44|-|berapa persen uptime yang kita janjikan?
+45|-|berapa tahun catatan pesanan harus disimpan?
+46|which companies move the customers' money for us|siapa yang memproses kartu kredit dan debit rekening?
+47|-|siapa yang pegang pager minggu ini, gantinya kapan?
+48|how heavy may a document be that a customer sends us|pelanggan mau kirim file 40 MB, bisa?
+49|-|persentase pajak tiap negara diambil dari mana?
+50|what address do I open for the back office while developing|konsol di laptop dibuka di port berapa?
+51|-|sekali jalan CI butuh berapa menit?

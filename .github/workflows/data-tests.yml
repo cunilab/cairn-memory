@@ -1,0 +1,142 @@
+# The tests on data of the 0.2.0 plan (chapter 19, rows 1 to 4). They run when their own files change, or by hand.
+# A missed mark is a result, not a red check: only the rules (row 2), which pass, fail the job when they stop passing.
+name: Data tests 0.2.0
+
+on:
+  pull_request:
+    paths: [bench/v0.2.0/**, .github/workflows/data-tests.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: data-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tasks:
+    name: Data tests, 34 tasks on ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # 0.1.24 is the version the plan compares with, 0.1.25 the newest release.
+        version: [v0.1.24, v0.1.25]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: cairn
+          POSTGRES_PASSWORD: cairn
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cairn"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CAIRN_TEST_DATABASE_URL: postgres://cairn:cairn@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The released programs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/bin"
+          cd "$RUNNER_TEMP/bin"
+          gh release download "${{ matrix.version }}" --repo "$GITHUB_REPOSITORY" -p cairn-x86_64-unknown-linux-musl -p cairn-server-x86_64-unknown-linux-gnu -p SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+          mv cairn-x86_64-unknown-linux-musl cairn
+          mv cairn-server-x86_64-unknown-linux-gnu cairn-server
+          chmod +x cairn cairn-server
+      - run: python3 scripts/download_embedding_model.py "$RUNNER_TEMP/minilm"
+      - run: python3 bench/v0.2.0/tasks.py --bin "$RUNNER_TEMP/bin" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - run: python3 bench/v0.2.0/tasks.py --bin "$RUNNER_TEMP/bin" --model-dir "$RUNNER_TEMP/minilm" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
+  scores:
+    name: Data tests, rules and clashes
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: cairn
+          POSTGRES_PASSWORD: cairn
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cairn"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CAIRN_TEST_DATABASE_URL: postgres://cairn:cairn@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python3 bench/v0.2.0/rules.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - run: pip install --quiet -r bench/v0.2.0/requirements.txt
+      - run: python3 bench/v0.2.0/model.py all "$RUNNER_TEMP/models"
+      - run: python3 bench/v0.2.0/clashes.py --models "$RUNNER_TEMP/models" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
+  models:
+    name: Data tests, search models on ${{ matrix.computer }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { computer: amd64, os: ubuntu-24.04 }
+          - { computer: arm64, os: ubuntu-24.04-arm }
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: cairn
+          POSTGRES_PASSWORD: cairn
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cairn"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CAIRN_TEST_DATABASE_URL: postgres://cairn:cairn@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r bench/v0.2.0/requirements.txt
+      - run: python3 bench/v0.2.0/model.py all "$RUNNER_TEMP/models"
+      - run: python3 bench/v0.2.0/search.py --models "$RUNNER_TEMP/models" --out "search-${{ matrix.computer }}.json" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: search-${{ matrix.computer }}
+          path: search-*.json
+
+  same-on-both:
+    name: Data tests, same results on amd64 and arm64
+    needs: models
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r bench/v0.2.0/requirements.txt
+      - run: python3 bench/v0.2.0/search.py --compare search-amd64.json search-arm64.json | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

@@ -1,0 +1,72 @@
+# number of the memory in ../fixtures/corpus.json | search words in Indonesian, as an agent would add them when it saves for a person who writes Indonesian
+# Written by Claude on December 29, 2026 from the memories alone, before the questions in questions.txt. The English ones are the first two aliases of corpus.json, written for 0.1.9.
+0|antrean pekerjaan latar belakang pakai apa
+1|cara menyimpan nominal uang di database
+2|login pengguna web dan akses untuk integrasi
+3|struktur repositori API, worker, dan CLI
+4|cara menentukan versi API publik
+5|ke mana data tracing dikirim
+6|tempat menyimpan feature flag
+7|cara deploy tanpa memutus koneksi
+8|konsol admin dibangun dengan apa
+9|layanan untuk mengirim email struk dan reset password
+10|zona waktu untuk menyimpan tanggal dan jam
+11|cara membuat PDF faktur
+12|aturan menghapus atau mengganti nama kolom
+13|penanganan error di request handler
+14|batas ukuran pull request
+15|tempat menyimpan password dan kunci rahasia
+16|data pelanggan apa yang tidak boleh masuk log
+17|mencegah pembayaran dobel saat request diulang
+18|database untuk tes integrasi
+19|format pesan commit
+20|kapan feature flag harus dihapus
+21|batas permintaan untuk endpoint publik
+22|API macet 30 detik saat ramai
+23|pelanggan ditagih dua kali
+24|container tidak jalan di laptop Apple
+25|laporan pendapatan harian Sydney salah tanggal
+26|build CI jadi lama setelah update dependensi
+27|deploy berhenti lama karena migrasi
+28|konsol admin diblokir CORS di staging
+29|link upload langsung kedaluwarsa
+30|nomor pesanan berubah jadi nol di browser
+31|health check gagal waktu membuat PDF
+32|tes billing gagal di akhir bulan
+33|pesanan muncul dua kali di halaman berikutnya
+34|langkah merilis versi baru ke produksi
+35|cara mengganti password database
+36|mengembalikan data dari backup
+37|cara menambah migrasi database
+38|langkah mendaftarkan merchant baru
+39|cara membatalkan deploy yang rusak
+40|membangun ulang indeks pencarian
+41|menyiapkan komputer untuk pengembangan lokal
+42|server produksi ada di negara mana
+43|versi PostgreSQL yang dipakai
+44|target ketersediaan API publik
+45|berapa lama data pesanan dan log audit disimpan
+46|penyedia pembayaran kartu dan debit bank
+47|jadwal jaga on-call
+48|ukuran maksimal lampiran
+49|sumber tarif PPN
+50|port lokal untuk API dan konsol
+51|lama pipeline CI dan mesinnya
+52|sisa pekerjaan endpoint refund
+53|perkembangan pindah pencarian ke trigram
+54|wizard pendaftaran merchant sudah sampai mana
+55|checkout lambat karena pajak
+56|perbaikan pagination daftar pesanan
+57|pemasangan exporter tracing
+58|template faktur pertama
+59|upgrade framework web axum
+60|nominal disimpan dalam sen
+61|request macet karena pool database habis
+62|kunci idempotensi untuk pembayaran
+63|webhook pembayaran diproses dua kali
+64|urutan perubahan skema database
+65|data pribadi di log
+66|tempat acara outing tim
+67|membersihkan mesin kopi kantor
+68|hari libur kantor Berlin
+69|kapan laptop kantor diganti
