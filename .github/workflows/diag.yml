@@ -1,0 +1,67 @@
+# Scratch: why two timing tests of the client fail now and then. Not for main.
+name: Diagnose hook timing
+on:
+  push:
+    branches: [diag/hook-timing]
+permissions:
+  contents: read
+concurrency:
+  group: diag-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  run:
+    name: ${{ matrix.mode }} ${{ matrix.n }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [before, after]
+        n: [1, 2, 3, 4, 5, 6]
+        include:
+          - { mode: forced, n: 1 }
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: cairn
+          POSTGRES_PASSWORD: cairn
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cairn"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CAIRN_TEST_DATABASE_URL: postgres://cairn:cairn@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: diag-hook-timing
+          save-if: false
+      - run: |
+          cargo test -p cairn-client --test hook --locked --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "hook") | .executable' | tail -1 > hook-binary
+          test -s hook-binary
+      - name: every fake server counts as a real one
+        if: matrix.mode == 'forced'
+        run: |
+          cd crates/client
+          for t in one_corrupt_journal_holds slow_session_end_fits slow_prompt_with_outbox a_stopped_server; do
+            for i in 1 2; do DIAG_FORCE=1 "$(cat ../../hook-binary)" $t --nocapture >> /tmp/out.txt 2>&1 || true; done
+          done
+          grep -a "^test \|panicked\|assertion\|COLLISION\|SessionEnd with\|UserPromptSubmit with\|PreInvocation with\|not on disk\|^\[(\|[0-9]s$" /tmp/out.txt | cut -c1-400
+      - name: the whole suite with 3,000 ports instead of 28,000
+        if: matrix.mode != 'forced'
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_port_range="40000 42999"
+          cd crates/client
+          test "${{ matrix.mode }}" = after || export DIAG_NOFIX=1
+          "$(cat ../../hook-binary)" --nocapture > /tmp/out.txt 2>&1 || true
+          echo "COLLISIONS $(grep -ac COLLISION /tmp/out.txt)"
+          grep -a "test result\|FAILED\|COLLISION" /tmp/out.txt | cut -c1-300
+          grep -a -A4 "panicked at" /tmp/out.txt | cut -c1-400 | head -80

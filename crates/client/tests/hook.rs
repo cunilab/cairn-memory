@@ -201,6 +201,7 @@ fn fake_serving(
 ) -> Fake {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    diag_fake(&url);
     let seen: Arc<Mutex<Vec<Req>>> = Arc::default();
     let responder: Responder = Arc::new(responder);
     let log = seen.clone();

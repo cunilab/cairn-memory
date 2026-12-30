@@ -303,7 +303,19 @@ pub fn register_real(url: String) -> String {
 /// Takes a server off the list before it stops: its port is free from then on, and the system can
 /// give it to the fake server of a later test.
 pub fn forget_real(url: &str) {
-    REAL_SERVERS.lock().unwrap().retain(|real| real != url);
+    if std::env::var_os("DIAG_NOFIX").is_none() {
+        REAL_SERVERS.lock().unwrap().retain(|real| real != url);
+    }
+}
+
+pub fn diag_fake(url: &str) {
+    if std::env::var_os("DIAG_FORCE").is_some() {
+        register_real(url.to_owned());
+    }
+    let listed = REAL_SERVERS.lock().unwrap().iter().any(|real| real == url);
+    if listed {
+        eprintln!("COLLISION {url} test={:?}", thread::current().name());
+    }
 }
 
 pub fn is_real_fixture(home: &Path) -> bool {
