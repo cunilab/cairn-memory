@@ -40,7 +40,7 @@ flowchart TD
 | Licence | Apache 2.0 | MIT | Apache 2.0 |
 | Special | — | Needs `query: ` or `passage: ` before the text | — |
 
-File sizes are from the model pages, December 2026. Speed, memory and quality in Cairn are **not measured yet**.
+File sizes are from the model pages, December 2026. How well they find is [measured below](#found). A question takes the 8-bit `multilingual-e5-small` 7 to 9 ms. A whole recall and the memory it needs are **not measured yet**.
 
 Both have 384 numbers, so the column type stays the same. Decided: `multilingual-e5-small`, 8-bit, if it passes the test. Else the small English model stays. The other one only shows how good the result is. If it alone passes, that is a new decision. [D9](../decisions.mdx#d9)
 
@@ -60,6 +60,24 @@ First the 34 tasks run **without any model**, with the search words of the agent
 **50 questions and not 10,** because 8 of 10 also happens to a model that is right in 6 of 10, once in 6 tries. 40 of 50 happens to it once in 450.
 
 The limits for “close in meaning” are measured again for the chosen model. Limits of the old model mustn't be copied: each model spreads its scores differently.
+
+### What the test found [#found]
+
+It ran in GitHub's checks on December 30, with a copy of these search rules, 2,070 memories and 50 questions in each column. The numbers count where the right memory is in the first 5.
+
+| | Indonesian | Other English words | The same first result on `arm64` |
+| --- | --- | --- | --- |
+| Words | 20 | 3 | Yes |
+| **Words and [search words](recall.mdx#search-words), no model** | **33** | **11** | Yes |
+| The same with `all-MiniLM-L6-v2`, the small English model | 29 | 21 | Yes |
+| The same with `multilingual-e5-small`, 8-bit | 41 | 16 | No, 29 of 197 differ |
+| The same with `paraphrase-multilingual-MiniLM-L12-v2`, 8-bit | 37 | 17 | No, 7 of 197 differ |
+| **The mark** | **40** | **40** | **Yes** |
+
+- **Search words do more for Indonesian than the small English model.** Without any model they bring 15 of the 22 facts in every wording, which is their mark.
+- **No candidate passes,** because none finds 40 in other English words. `multilingual-e5-small` also finds less in `bench` v1 and v2. So by these rules the small English model stays.
+- Joining costs hits: a word that matches by chance counts as much as a near meaning. When meaning counts more than words, both candidates find 40 and 41 in Indonesian, and still at most 23 in other English words. That idea came after the first look at the questions, so it needs new ones.
+- Not run: the coding suite, and whole hook recalls with a new model. Claude wrote 71 of the 100 questions.
 
 ## Changing the model
 
