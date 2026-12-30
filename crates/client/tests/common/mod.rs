@@ -248,6 +248,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        forget_real(&self.url);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -297,6 +298,12 @@ pub fn command(config_home: &Path) -> Command {
 pub fn register_real(url: String) -> String {
     REAL_SERVERS.lock().unwrap().push(url.clone());
     url
+}
+
+/// Takes a server off the list before it stops: its port is free from then on, and the system can
+/// give it to the fake server of a later test.
+pub fn forget_real(url: &str) {
+    REAL_SERVERS.lock().unwrap().retain(|real| real != url);
 }
 
 pub fn is_real_fixture(home: &Path) -> bool {
