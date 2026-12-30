@@ -7,12 +7,13 @@ description: "The draft that row 6 of the build plan starts from. It isn't a mig
 
 # Tables and access rules as SQL
 
-The draft for row 6 of the [build plan](../plan.mdx). It ran on throwaway databases, on top of the 45 migrations that exist. **It isn't a migration yet, and no Cairn server has used it.**
+The draft for row 6 of the [build plan](../plan.mdx). It ran on throwaway databases, on top of all 45 migrations of December 28, and again on the 47 of December 29. **It isn't a migration yet, and no Cairn server has used it.**
 
-| Tested on December 28, 2026 | Result |
+| Tested on December 28 and 29, 2026 | Result |
 | --- | --- |
 | Who can read, save, change, link, remove and blank | **135 of 135 pass** |
-| History, the copy from an older server, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, errors and commands | **101 of 101 pass** |
+| History, the copy from an older server, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, checks that follow their code, errors and commands | **113 of 113 pass** |
+| [Following moved code](checks.mdx#when-the-code-moved) and naming a commit, on the computer | **16 of 16 pass**, in real git repositories made for the test. They ran with a model of the client, not with `cairn` itself |
 | A filter left out on purpose | Every access check reads without any filter in the query. So only the database protects |
 | Five holes made on purpose | All noticed: no rule on `items` (40 checks fail), words of others in the app (1), no lock on `items` and no mark for outside text (3), errors shown in a group (3), an ended error changed (1) |
 | Database | PostgreSQL 16 with pgvector 0.6. **Cairn uses 17 with 0.8.** For the test, the line in migration 3 that asks for 0.8 only gave a notice. Row 6 runs the checks again on 17 in GitHub's checks |
@@ -160,6 +161,7 @@ CREATE TABLE item_checks (
   path        text NOT NULL CHECK (path !~ '(^/|^[A-Za-z]:|(^|/)\.\.(/|$))'),
   has         text CHECK (char_length(has) BETWEEN 1 AND 200),  -- empty: the file must exist
   held_commit text,
+  was_at      text[] NOT NULL DEFAULT '{}',                       -- files it stood in before, oldest first
   last_result text CHECK (last_result IN ('holds','broken','unknown')),
   last_branch text,
   last_at     timestamptz,
@@ -575,6 +577,24 @@ BEGIN
   RETURN FOUND;
 END $$;
 
+-- The line of a check moved to another file: the check follows it. The old place stays in was_at, who and when in the log.
+-- Only from the place the caller knows, so two computers that saw the same move change it once
+CREATE FUNCTION move_check(which text, nr int, old_path text, new_path text, at_commit text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+DECLARE st text;
+BEGIN
+  SELECT i.state INTO st FROM items i JOIN spaces s USING (space_id)
+   WHERE i.code = which AND s.kind = 'project' AND i.state IN ('current','waiting','disputed')
+     AND i.space_id IN (SELECT readable_spaces()) AND in_project(ctx('person'), s.project_id) FOR UPDATE OF i;
+  IF NOT FOUND THEN RETURN false; END IF;
+  UPDATE item_checks SET path = new_path, held_commit = at_commit, last_result = 'holds', last_at = now(),
+         was_at = array_remove(was_at, old_path) || old_path
+   WHERE code = which AND n = nr AND path = old_path AND new_path <> old_path AND has IS NOT NULL;
+  IF NOT FOUND THEN RETURN false; END IF;
+  INSERT INTO item_log (code, from_state, to_state, reason, person_id) VALUES (which, st, st, 'code moved', ctx('person'));
+  RETURN true;
+END $$;
+
 -- Take a person out of a project, or let them in again: the owner or the administrator, in the app
 CREATE FUNCTION set_removed(project text, who text, removed boolean) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
@@ -786,7 +806,7 @@ END $$;
 
 DO $$ DECLARE f text; BEGIN                     -- nobody may call anything that isn't named here
   FOR f IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'cairn'::regnamespace
-            AND p.proname IN ('ctx','in_project','readable_spaces','my_chat_words','near','link_chat','set_removed','blank_words',
+            AND p.proname IN ('ctx','in_project','readable_spaces','my_chat_words','near','link_chat','move_check','set_removed','blank_words',
              'blank_secret','shaken','still_right','as_shown','is_quiet','fits','from_elsewhere','used','attach_source') LOOP
     EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f || ' FROM PUBLIC';
     IF f NOT LIKE '%blank_words%' THEN EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f || ' TO cairn_app'; END IF;
