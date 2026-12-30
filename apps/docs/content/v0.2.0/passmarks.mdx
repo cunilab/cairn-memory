@@ -85,13 +85,13 @@ The 50 failures of December 28, and 25 new ones of other programs, written by so
 
 At least 200 labelled pairs, in English and Indonesian. **Each new memory is saved into a full space,** because a question comes for a save, not for a pair: a mistake in 1 of 100 pairs would be a question at nearly every save into 300 memories. Then 2,000 different facts.
 
-| Mark | Needed | Measured on December 29, without the search model |
+| Mark | Needed | Measured on December 29, on pairs that nothing was tuned on |
 | --- | --- | --- |
-| Real clashes among the three that Cairn asks about | At least **90 of 100** | **Not reached:** 60 when the agent picks another topic, 87 with the same |
-| Saves without a clash that get a question | At most **15 of 100** | 12 and 17 |
+| Real clashes among the three that Cairn asks about | At least **90 of 100** | **Missed:** 48 when the agent picks another topic, 61 with the same. With the best search model 52 and 68 |
+| Saves without a clash that get a question | At most **15 of 100** | 7 and 20. With the best search model 8 and 17 |
 | Memories merged, hidden or replaced without an answer | **0** | |
 
-The [test](./technical/saving.mdx#measured) ran as a script on memories that Claude wrote and labelled. Row 4 of the [build plan](./plan.mdx) tests what the search model adds.
+The [test](./technical/saving.mdx#measured) ran in GitHub's checks, on memories that Claude wrote and labelled. Without the limit of the score, the older memory is among the 3 nearest in 77 and 88 of 100. So the limit is the next thing to change.
 
 How often a real agent answers right isn’t measured: that needs many runs of an agent, and no test uses the owner’s Claude Code usage. A wrong answer can be seen and undone in the app.
 

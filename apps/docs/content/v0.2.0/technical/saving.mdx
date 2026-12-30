@@ -64,17 +64,25 @@ The rarity of a word is `ln(1 + memories / memories with the word) / ln(1 + memo
 
 The [search words](recall.mdx#search-words) of the agents stay out of this. They brought more needless questions and hardly more clashes.
 
-### What the test found [#measured]
+### What the tests found [#measured]
 
-**One rare word says more than many common ones.** Another number on one side counts nothing: ordinary memories differ in their numbers too. The test saved 208 new memories against 70 old ones: 156 that clash and 52 about the same subject that don't, a third of the clashes in Indonesian. Then came 251 other saves.
+**One rare word says more than many common ones.** Another number on one side counts nothing: ordinary memories differ in their numbers too. That is why the score looks like this. It was chosen on 208 new memories saved against 70 old ones. 156 of them clash, a third of those in Indonesian. There it found 60 of 100 clashes when the agent picks another topic, and 87 with the same topic.
 
-| Without the search model | Clashes among the three it asks about | Needless questions |
+**Those numbers are too kind,** because the score was chosen on the same pairs. So on December 29 it ran in GitHub's checks on another store with 90 new clashes, written before any search model ran:
+
+| 90 new clashes, found / needless questions, of 100 | The agent picks another topic | The agent picks the same topic |
 | --- | --- | --- |
-| The agent picks another topic | 60 of 100 | 12 of 100 |
-| The agent picks the same topic | 87 of 100 | 17 of 100 |
-| **[The mark](../passmarks.mdx)** | **90 of 100** | **At most 15 of 100** |
+| Words only, limit 1.6 | 48 / 7 | 61 / 20 |
+| With today's search model | 50 / 8 | 61 / 17 |
+| With the best of the two candidates | 52 / 8 | 68 / 17 |
+| Words only, **no limit**: the older memory is among the 3 nearest | **77** | **88** |
+| **[The mark](../passmarks.mdx)** | **90 / at most 15** | **90 / at most 15** |
 
-In the same words it found 49 to 52 of 52, in other words 26 to 43, in Indonesian 18 to 40. **So without the search model the mark is not reached.** What is missing is meaning, and row 4 of the [build plan](../plan.mdx) tests it. Claude wrote the memories and the labels, so real ones will differ.
+**That is far below the mark, with every model.** Clashes in near words are found, those told in other words and in Indonesian mostly not. The line without a limit shows why: the search often finds the older memory, and the limit throws it away.
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Of 100 clashes</h3><div className="bub cairn"><b>61</b>The agent is asked</div></div><div className="chat"><h3>Found, then dropped</h3><div className="bub"><b>27</b>Among the 3 nearest, but under the limit</div></div><div className="chat"><h3>Not found</h3><div className="bub"><b>12</b>Not among the 3 nearest</div></div></div><figcaption>New clashes, the same topic, words only. The middle part is the one a change can win.</figcaption></figure>
+
+**So the limit is the part to change, and this is not decided yet.** The likely way: every save answers with the 3 nearest memories, one line each, and the agent says when one of them clashes. It costs about 100 tokens for each save and asks nothing. The next run measures it with the search models. Until then the score above is the design. Claude wrote the memories and the labels, so real ones will differ.
 
 ## The answers
 
