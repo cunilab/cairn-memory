@@ -40,7 +40,7 @@ check  limits.toml: upload_max = "50MB"
 | Where | Only for memories of a project |
 | Added later | `memory_settle` with `right` and `check`, when the memory has none. It must hold now |
 
-The file's content never leaves the computer. The server gets the result and the commit.
+The file's content never leaves the computer. The server gets the result and the commit, and the name of the new file when the [line moved](#when-the-code-moved).
 
 ## Results
 
@@ -75,12 +75,60 @@ flowchart LR
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 h2vu may be old: limits.toml has no line with
-     upload_max = "20MB"
+     upload_max = "20MB"  (gone since 4f1c9ab)
      It said: Uploads are limited to 20 MB.
      If you know the new answer, save it with replaces h2vu.
 ```
 
 That goes for rules too. Only a rule with `stop` needs your words, and stays in force until then. This note also comes when the memory was shown earlier in the session. Until an agent opens the file, the memory stays hidden here.
+
+**The commit says why.** `4f1c9ab` is the commit that took the line out of the file, so the agent looks there with `git show` and doesn't have to search.
+
+| Rule | Value |
+| --- | --- |
+| How `cairn` finds it | `git log -1 -S "<text>" <held_commit>..HEAD -- <file>` |
+| When | In the background, after the memory was found broken. The agent never waits for it. The result is kept on this computer |
+| Not found yet, not committed, or a short clone | The note comes without it |
+| What the agent sees | Only the commit's number. Never its message, because anybody who can commit could plant one |
+| In a search | A `disputed` memory shows it too |
+
+Measured with lines that disappeared from ten public repositories: git named the commit for 225 of 230, in 90 ms at the median and 2.2 s at most. **Not measured:** if agents then correct memories faster.
+
+## When the code moved [#when-the-code-moved]
+
+Code moves to another file and stays the same. Then the memory is still true, and only the check looks in the wrong place. **So the check follows its line.** Else the memory would stay hidden for good when the old file is gone, because nobody opens that file any more.
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Before</h3><div className="bub cmd">limits.toml<br /><em>upload_max = "50MB"</em></div><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB.</div></div><div className="chat"><h3>Somebody tidies up</h3><div className="bub cmd">$ git mv limits.toml config/</div><p className="small quiet">The line is the same. Only its place is new.</p></div><div className="chat"><h3>After</h3><div className="bub cmd">config/limits.toml<br /><em>upload_max = "50MB"</em></div><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB.</div><p className="small quiet">Still shown. Nobody had to do anything.</p></div></div><figcaption>The memory stays the same. Its check now looks in the new file.</figcaption></figure>
+
+```mermaid
+flowchart TD
+  accTitle: When the line of a check isn't in its file
+  accDescr: Cairn first looks in the files where the line stood before. Then it searches the checkout with git. If exactly one other file has the line, didn't have it before, and has its neighbors too, the check follows it. Otherwise the memory counts as broken, and the note names the commit.
+  G[Line isn't in the file] --> W{In a file it stood in before?}
+  W -->|yes| S[Shown]
+  W -->|no| O{One other file, new there, same neighbors?}
+  O -->|yes| M[The check follows it]
+  O -->|no| B[Broken, with the commit]
+```
+
+| Condition, all must hold | Without it |
+| --- | --- |
+| The check has a text, and `held_commit` is known and in this clone | There would be nothing to compare with |
+| Exactly one other file has the text. New files count, ignored ones don't | A copy could win |
+| That file didn't have it at `held_commit` | It would be a second place, not a move |
+| At least half of the 6 lines around it are there too: 3 before, 3 after | The same words in a README would count |
+
+| What happens | How |
+| --- | --- |
+| When | In the background, as with the commit. Once, the memory stays hidden for the moment in which it broke. From the next one on it is shown |
+| Here | At once, also before a commit. It stays on this computer |
+| For everyone | Under the [same three conditions](#when-it-counts-for-everyone). Then the server changes the path. A memory that was `disputed` because of it is `current` again |
+| The old place | Stays in `was_at`. A checkout that is older than the move finds the line there, so the memory is right in both |
+| Two computers see the same move | The first one changes it, the second changes nothing |
+| The words of the memory | Never change. When they name the old file, the agent sees where it is now: `k7fq … [now config/limits.toml]` |
+| History | Who and when is in `item_log`. The app shows both places |
+
+Measured in nine public repositories over a year: of 2,154 lines that were gone from their file, **344 (16%) had moved unchanged to exactly one other file**, and 332 of these had their neighbors with them. Of those whose file was gone it was 36%. By repository it was 0 to 27%, and 2% in a tenth one that had been rewritten in another language.
 
 ## A new answer on a side branch [#replace]
 
@@ -102,4 +150,5 @@ A branch that is never merged never changes anything for others. A new memory th
 - A memory without a check is never tested.
 - After `git pull` in the middle of a session, an agent still has the text it read before. Cairn tells it when it opens the file, not earlier.
 - A text can stay in a file and mean something else. Choose the line that carries the fact.
-- Outside Git, a result counts only on that computer.
+- Outside Git, a result counts only on that computer. A check there doesn't follow its line, and no commit is named.
+- A line that moved and changed at once isn't followed. A check without a text isn't either. The memory is `disputed`, and a search still finds it.
