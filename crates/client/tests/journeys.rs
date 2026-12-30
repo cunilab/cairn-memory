@@ -138,6 +138,7 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
+        common::forget_real(&self.url);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
