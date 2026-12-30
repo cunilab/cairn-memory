@@ -7,7 +7,7 @@ description: "Everything a person does with Cairn happens here. It informs, and 
 
 # The app
 
-<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Memories</h3><div className="bub cairn"><b>Personal, only you</b>Answer in short sentences.</div><div className="bub cairn"><b>Project Shop, 4 people</b>Staging runs on port 4100.</div></div><div className="chat"><h3>Sessions</h3><div className="bub cmd">$ npm install</div><div className="bub cairn"><b>Told at this mistake</b>Use pnpm, not npm.</div></div><div className="chat"><h3>Fixes</h3><div className="bub"><b>Codex on lee-mac</b>Hooks were missing. Cairn wrote them again. <em>It worked</em></div></div></div><figcaption>What Cairn knows, what your agents were told, and what Cairn repaired by itself. There is nothing to approve.</figcaption></figure>
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Memories</h3><div className="bub cairn"><b>Personal, only you</b>Answer in short sentences.</div><div className="bub cairn"><b>Project Shop, 4 people</b>Staging runs on port 4100.</div></div><div className="chat"><h3>Sessions</h3><div className="bub"><b>Rewrite checkout</b>You, Claude Code, 14:20</div><div className="bub cairn"><b>Told after npm install</b>Use pnpm, not npm.</div></div><div className="chat"><h3>Fixes</h3><div className="bub"><b>Codex on lee-mac</b>Hooks were missing. Cairn wrote them again. <em>It worked</em></div></div></div><figcaption>What Cairn knows, what your agents were told, and what Cairn repaired by itself. There is nothing to approve.</figcaption></figure>
 
 It is made of plain pages with a menu and tables, and no decoration. Each page answers a question.
 
@@ -15,14 +15,18 @@ It is made of plain pages with a menu and tables, and no decoration. Each page a
 
 | Page | What it answers | What is on it |
 | --- | --- | --- |
-| **Overview** | What happened, and does it help? | [Does Cairn help](./sees.mdx#does-it-help), in one line, and how many tokens Cairn added. Your open work. What Cairn did by itself, and news such as “Lee joined Shop” |
-| **Memories** | What does Cairn know, and who can read it? | Grouped: Personal, Project, Team, Chat, Library. Each group says who can read it. The library is sorted by shelf. Open one for its check and the files it stood in before, its proof, your words, what it rests on, its exceptions, search words and history. Forget, restore, blank a secret |
-| **Projects** | Where does each project stand? | Where the work stopped, its team and chats, which commands work here, which errors came back and what ended them, and if it is client work. **Members** shows who works there, with Remove and Add back for the owner |
-| **Sessions** | What was my agent told? | What the agent was told, when, for how many tokens, and what was held back. For the last 7 days |
-| **Skills** | Which guides are there? | Library and archived |
+| **Overview** | What happened, and does it help? | [Does Cairn help](./sees.mdx#does-it-help), in one line, and how many tokens Cairn added. Known mistakes: how often a warning helped, and how often the mistake came back anyway. Your open work. What Cairn did by itself, and news such as “Lee joined Shop” |
+| **Memories** | What does Cairn know, and who can read it? | Grouped: Personal, Project, Team, Chat, Library. Each group says who can read it. The library is sorted by shelf, and project memories stand under their project. 25 on a page. Replaced ones stand only in the history of a memory. One button holds all filters, also for history. Open one for its check and the files it stood in before, its proof, your words, what it rests on, its exceptions, search words and history. Forget, restore, blank a secret |
+| **Projects** | Where does each project stand? | Where the work stopped, how much help the project gets, its team and chats, which packages and tools it uses, which commands work here, which errors came back and what ended them, and if it is client work. Archived ones have their own tab, and [empty and double ones](./technical/spaces.mdx#empty-projects) aren't counted. **Members** shows who works there, with Remove and Add back for the owner |
+| **Sessions** | What was my agent told? | Each one named by its [goal](./technical/memory-model.mdx#goal), else by branch and time. If it was you, a worker or a script. What the agent was told, at which moment, for how many tokens, and what was held back and why. For the last 7 days |
+| **Skills** | Which guides are there, and are they used? | When each was last loaded, how often, and if it is for one project only. Library and archived |
 | **Activity** | Who changed what, and why? | Each change of a memory, with who and why. Jobs and the audit log stay |
-| **Relationships** | What depends on this file? | A map of files, commands and names, with the memories that depend on them. Reasons and exceptions are lines between memories |
+| **Relationships** | What depends on this file? | A map of files, commands and names, with the words of each memory that depends on them. **At most 40 names at once,** those with a broken check and with the most memories first, and a search field for the rest. Pick one to see what depends on it. The same as a list, for a phone. Clashes, replacements, reasons and exceptions are lines between memories |
 | **Fixes** | What did Cairn repair? | A record: what was wrong, what Cairn did, and whether it worked. No buttons |
+
+### A session has a name you know
+
+<figure className="scene not-prose"><div className="chat"><h3>Sessions</h3><div className="bub cairn"><b>Rewrite checkout</b>You · Claude Code · feat/checkout · 14:20 to 16:05 · told 4 times, 610 tokens</div><div className="bub"><b>Cart page</b>Worker, under “Rewrite checkout” · Codex · feat/cart · 14:31</div><div className="bub"><b>main, December 29, 03:00</b>Script · no goal, so branch and time name it</div></div><figcaption>The first message is never the name, because the first message of a worker is a template.</figcaption></figure>
 
 ## Settings
 
@@ -40,6 +44,8 @@ It is made of plain pages with a menu and tables, and no decoration. Each page a
 - **Nothing waits for you.** No approvals, no counts of open items, no red dots for things that agents settle.
 - Overview shows a step for you only when nobody else can take it, such as changing a leaked password.
 - It shows one command only: the line to paste on a computer or on the server.
+- **A page shows its content within 1 second,** with 5,000 memories, and nothing in the menu moves later.
+- The labels of a chart fit, with tens and with millions.
 - Every page works by keyboard, on a phone, light and dark.
 - A member sees no administrator page. Fixes, Accounts and Server are for the administrator.
 - Numbers about use are shown, and never decide which memory an agent gets.
@@ -48,10 +54,11 @@ It is made of plain pages with a menu and tables, and no decoration. Each page a
 
 | Page | Tables | Route |
 | --- | --- | --- |
-| Overview | `help_days`, `person_days`, `works`, `item_log` | `GET /overview` |
+| Overview | `help_days`, `person_days`, `works`, `item_log`, `repairs` | `GET /overview` |
 | Memories | `items`, `item_checks`, `item_asks`, `item_rests`, `pairs`, `spaces` | `POST /memories/search`, `GET /memories/{code}` |
 | Projects | `projects`, `teams`, `works`, `project_removed`, `project_stack`, `project_runs`, `errors`, `error_ends` | [The routes for projects](./technical/interfaces.mdx#kept-routes), `GET /teams`, `GET /projects/{id}/errors` |
-| Sessions | `deliveries` | `GET /sessions/{id}/shown` |
+| Sessions | `deliveries`, `works` | `GET /sessions/{id}/shown`, `GET /work` |
+| Skills | `skills`, `skill_versions`, with `project_id`, `used` and `used_at` | [The routes for skills](./technical/interfaces.mdx#kept-routes) |
 | Activity | `item_log`, jobs, audit | `GET /changes`, `/admin/jobs`, `/auth/audit` |
 | Relationships | `item_names`, `item_checks`, `item_rests`, `pairs` | `GET /map` |
 | Fixes | `repairs` | `GET /repairs` |

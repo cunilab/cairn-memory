@@ -48,6 +48,29 @@ A memory you may not read answers `not_found`, never “forbidden”, so its exi
 
 A lesson saved with `space: "me"` in a project folder is shown only in that project. A rule of yours counts everywhere.
 
+### Into another project [#another-project]
+
+**An agent outside the folder can name the project.** An agent that leads others works in its own folder, where everything goes to `me`. The workers in the project would never see it there.
+
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>An agent in its own folder</h3><div className="bub cmd">memory_save “Staging runs on port 4100.”<br />project: Shop</div><div className="bub cairn"><b>Saved as w8kd in Shop</b>Everyone who works in Shop gets it.</div></div><div className="chat"><h3>The same, without naming it</h3><div className="bub cmd">memory_save “The Shop staging server runs on port 4100.”</div><div className="bub cairn"><b>Saved as w8kd, only for you</b>Is this about Shop? Then save it again with project.</div></div></div><figcaption>Cairn asks the agent, and never moves a memory by itself.</figcaption></figure>
+
+| | |
+| --- | --- |
+| `memory_save` with `project` | Saves into that project. An ID or a name, only of a project you are a member of. Else `not_found` |
+| Refused | In a group, and together with a `check`, because there is no checkout to test it in |
+| When the agent forgets | The answer names exactly one of your projects: the reply asks, as in the picture |
+
+## Empty and double projects [#empty-projects]
+
+| Case | What Cairn does |
+| --- | --- |
+| No memory, and no session for 30 days | Archived by itself. The next session there brings it back |
+| Two with the same owner, name and repository, one of them empty | The empty one leads to the other. Only when nobody gets into a project by that |
+| `cairn init` with a name that you already have | Takes that project, and says so. With another repository it makes a new one, and the app shows the repository beside the name |
+| Lists and totals in the app | Leave out archived, double and test projects |
+
+Nothing is deleted, and a double can be separated again.
+
 ## Teams
 
 | Fact | Value |
@@ -118,7 +141,8 @@ Good lessons that don't get in aren't lost. They still come in your own other pr
 | Private | A project, person, organisation or thing | Never the library. For chats, mail and life outside code |
 
 - **Client work:** the owner marks a project as closed, in the app. Nothing leaves it, not even into the owner's other projects.
-- **Old memories:** `about` is filled from the names they hold. They stay in their project until their advice works elsewhere. What an older server held for everybody is in the library at once.
+- **Finding them there:** `memory_search` takes `projects: ["all"]`: all your projects but client work. When its own project has nothing, the first line says `cairn 0 of 412 here, 3 in your other projects`.
+- **Memories copied from 0.1:** `about` is filled from the names they hold. **A copied lesson never travels itself,** because only a lesson marked `general` is shown elsewhere, and a general one holds no `more` and no `proof`. The agent that uses one in another project saves it again in one or two sentences, with `about` and `general`, and that new one travels. What 0.1 held for everybody is in the library at once.
 - **What readers see:** the lesson, its subject, version and in how many projects it worked. The name of its project, its files and its proof only show to members of that project.
 - **In the app:** one group for each shelf, with nothing to approve.
 

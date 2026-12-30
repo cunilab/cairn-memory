@@ -27,8 +27,10 @@ Computers on 0.1.24 keep working with a 0.2 server. Agents there can save lesson
 | Marked stale, or voted wrong | Disputed: hidden until an agent confirms it |
 | Held notes | Waiting |
 | Replaced, forgotten | Replaced, retired |
-| Handoffs and status notes | The newest: a lesson, and your open work. Older ones: history |
-| Automatic notes that nobody ever saw | Waiting |
+| Status notes | History. An old status must not count as true |
+| Handoffs | History. The newest one of a project is also your open work, if it has a goal and is at most 14 days old |
+| Notes that Cairn wrote by itself, and nobody ever saw | History |
+| Rules that only one agent gets | The same: [only this agent](./technical/memory-model.mdx#for) |
 | Search phrases | Search words |
 | Votes, links and usage counts | Kept in the old record, and decide nothing |
 
@@ -38,7 +40,15 @@ A long summary moves to “more”, and the title becomes the answer.
 
 ## Old memories that disagree
 
-You don’t have to go through them. When an agent meets two that may disagree, it gets the newer one whole and the older one as a code, and settles them. Of two rules you made yourself, the later one counts.
+You don’t have to go through them. Cairn doesn’t compare all of them, because that would call many a clash that is none. Pairs that an agent already marked in 0.1 stay marked. Others come up when an agent saves something near them, and it settles what it sees. Of two rules you made yourself, the later one counts.
+
+## Old facts show their date
+
+Some old facts were true only for a while, and 0.1 doesn’t say which. So each copied lesson comes with its date until an agent has confirmed it:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+k7fq Uploads are limited to 50 MB.  [from 2026-12-09]
+```
 
 ## Old memories have no check
 

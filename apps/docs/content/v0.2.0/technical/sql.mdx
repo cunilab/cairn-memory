@@ -7,27 +7,27 @@ description: "The draft that row 6 of the build plan starts from. It isn't a mig
 
 # Tables and access rules as SQL
 
-The draft for row 6 of the [build plan](../plan.mdx). It ran on throwaway databases, on top of all 45 migrations of December 28, and again on the 47 of December 29. **It isn't a migration yet, and no Cairn server has used it.**
+The draft for row 6 of the [build plan](../plan.mdx). It ran on throwaway databases, on top of all 45 migrations of 0.1.24, and again on the 47 of 0.1.25. **It isn't a migration yet, and no Cairn server has used it.**
 
-| Tested on December 28 and 29, 2026 | Result |
+| Tested on December 28 to 30, 2026 | Result |
 | --- | --- |
-| Who can read, save, change, link, remove and blank | **135 of 135 pass** |
-| History, the copy from an older server, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, does Cairn help, checks that follow their code, errors and commands | **134 of 134 pass** |
+| Who can read, save, change, link, remove and blank, also as a [worker or a script](memory-model.mdx#who-speaks) | **153 of 153 pass** |
+| History, the copy from an older server, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, does Cairn help, checks that follow their code, errors and commands | **152 of 152 pass** |
 | [Following moved code](checks.mdx#when-the-code-moved) and naming a commit, on the computer | **16 of 16 pass**, in real git repositories made for the test. They ran with a model of the client, not with `cairn` itself |
 | A filter left out on purpose | Every access check reads without any filter in the query. So only the database protects |
-| Five holes made on purpose | All noticed: no rule on `items` (40 checks fail), words of others in the app (1), no lock on `items` and no mark for outside text (3), errors shown in a group (3), an ended error changed (1) |
+| Eight holes made on purpose | All noticed: no rule on `items` (40 checks fail), words of others in the app (1), no lock on `items` and no mark for outside text (3), errors shown in a group (3), an ended error changed (1), a worker that signs for the person (1), a worker that changes the person's work (2), old states copied as lessons (4) |
 | Database | PostgreSQL 16 with pgvector 0.6. **Cairn uses 17 with 0.8.** For the test, the line in migration 3 that asks for 0.8 only gave a notice. Row 6 runs the checks again on 17 in GitHub's checks |
 | Data | Made up, with the worst cases that can happen. |
 
 | Not guarded by the database, only by the server | Why |
 | --- | --- |
 | Who may change a person's words | It depends on `said` and on checks. See [Who may change a state](memory-model.mdx#who-may-change-a-state). The database only stops outside text, and rules carried on without a broken check |
-| That the server names the right person and audience | The database trusts what the server says about them |
+| That the server names the right person and audience, and says if it is a worker or a script | The database trusts what the server says about them |
 | That a general lesson names nothing private | It needs the names of your projects and people. The database only keeps proof, files and long text out |
 | Accounts, computers, projects, skills | They hold no memories. The server's own checks guard them |
 | Who may read the page Fixes | It holds no text of a memory |
 
-The [copy from an older server](move.mdx) was tested as SQL too. It doesn't fill `works` from the newest handoffs yet: that is part of row 17.
+The [copy from an older server](move.mdx) was tested as SQL too. It doesn't fill `works` from the newest handoffs: whether one has a usable goal is decided by the code of row 16, so that is part of row 17, in Rust.
 
 ## Tables
 
@@ -43,6 +43,10 @@ CREATE TABLE teams (
 );
 ALTER TABLE projects ADD COLUMN team_id   text REFERENCES teams;
 ALTER TABLE projects ADD COLUMN closed    boolean NOT NULL DEFAULT false;  -- client work: nothing leaves it
+ALTER TABLE projects ADD COLUMN same_as   text REFERENCES projects,         -- an empty double: the server uses the other one
+  ADD CONSTRAINT not_its_own_double CHECK (same_as <> project_id);
+ALTER TABLE skills ADD COLUMN project_id text REFERENCES projects,           -- empty: for every project
+  ADD COLUMN used integer NOT NULL DEFAULT 0, ADD COLUMN used_at timestamptz;
 ALTER TABLE accounts ADD COLUMN closed_at timestamptz;
 -- Any harness may connect, not only six names. Goes into migrations/destructive-allowlist.txt, as in 0017 and 0020
 ALTER TABLE devices DROP CONSTRAINT devices_agent_check,
@@ -110,6 +114,7 @@ CREATE TABLE items (
   said         text CHECK (char_length(said) <= 300),
   said_by      text REFERENCES accounts,
   rule_from    text REFERENCES items,           -- a rule that an agent carried on, because the file changed
+  for_role     text CHECK (for_role ~ '^[a-z0-9][a-z0-9-]{0,39}$'),  -- 'main', 'worker', an agent or a role. Empty: everybody
   heard_from   text NOT NULL DEFAULT 'work' CHECK (heard_from IN ('person','work','outside')),
   other_speaker text,                           -- hash of who spoke, when it wasn't the owner of the account
   about        text REFERENCES subjects,
@@ -118,7 +123,7 @@ CREATE TABLE items (
   born_in      text REFERENCES projects,        -- shown only to members of that project
   state        text NOT NULL CHECK (state IN ('current','waiting','disputed','replaced','retired')),
   state_reason text CHECK (state_reason IN
-                 ('unsure','automated','needs_person','check','wrong','forgotten','until')),
+                 ('unsure','automated','needs_person','check','wrong','forgotten','until','moved')),  -- moved: history of 0.1
   replaced_by   text REFERENCES items,
   replaces_code text REFERENCES items,          -- both only for an answer on a side branch
   on_branch     text,
@@ -139,6 +144,7 @@ CREATE TABLE items (
   CHECK (char_length(answer) BETWEEN 1 AND 240),
   CHECK (char_length(more) <= CASE WHEN old_id IS NULL THEN 8000 ELSE 24000 END),
   CONSTRAINT rule_needs_a_person   CHECK (NOT rule OR said_by IS NOT NULL OR rule_from IS NOT NULL),
+  CONSTRAINT only_rules_have_a_role CHECK (for_role IS NULL OR rule),
   CONSTRAINT general_is_a_lesson   CHECK (NOT general OR (NOT rule AND about IS NOT NULL)),
   CONSTRAINT general_is_bare       CHECK (NOT general OR (more = '' AND proof = '{}' AND said IS NULL)),  -- its proof is in item_source
   CONSTRAINT outside_has_no_power  CHECK (heard_from <> 'outside' OR NOT (rule OR stop OR general)),
@@ -246,12 +252,11 @@ CREATE TABLE item_vectors (
   PRIMARY KEY (code, model)
 );
 
-CREATE TABLE pairs (                           -- two that may disagree
+CREATE TABLE pairs (                           -- two that disagree, or that somebody compared. Nearness alone never makes one
   pair_id    text PRIMARY KEY,
   older      text NOT NULL REFERENCES items,
   newer      text NOT NULL REFERENCES items,
-  points     smallint NOT NULL,
-  signs      text[] NOT NULL,
+  signs      text[] NOT NULL CHECK (cardinality(signs) > 0),   -- 'same command', 'same line', 'said by the agent', …
   state      text NOT NULL DEFAULT 'open' CHECK (state IN ('open','settled')),
   choice     text CHECK (choice IN ('replaces','same','both','unsure')),
   settled_by text REFERENCES accounts,
@@ -279,6 +284,9 @@ CREATE TABLE works (
   person_id  text NOT NULL REFERENCES accounts,
   project_id text REFERENCES projects,
   session_id text,
+  checkout   text NOT NULL CHECK (checkout <> ''),  -- in a repository its branch and checkout, elsewhere the session
+  worker     boolean NOT NULL DEFAULT false,     -- made by an agent that another agent started
+  parent     text REFERENCES works,              -- the work it is a part of, when the harness says so
   goal       text NOT NULL CHECK (char_length(goal) BETWEEN 1 AND 240),
   next       text NOT NULL DEFAULT '' CHECK (char_length(next) <= 240),
   done       text[] NOT NULL DEFAULT '{}' CHECK (cardinality(done) <= 10),
@@ -287,8 +295,10 @@ CREATE TABLE works (
   state      text NOT NULL DEFAULT 'active' CHECK (state IN ('active','quiet','done')),
   shared     boolean NOT NULL DEFAULT false,
   updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (parent <> code),
   CHECK (NOT shared OR project_id IS NOT NULL)
 );
+CREATE INDEX works_checkout ON works (project_id, checkout, updated_at DESC) WHERE state <> 'done';
 CREATE INDEX works_open ON works (person_id, updated_at DESC) WHERE state <> 'done';
 CREATE TABLE work_log (                        -- how it stood before each change
   log_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -397,6 +407,8 @@ GRANT USAGE ON SCHEMA cairn TO cairn_app, cairn_jobs;
 --    cairn.person    who speaks: the account itself, or empty when somebody else speaks
 --    cairn.chat      the space of the chat or mail thread. Empty outside one
 --    cairn.session   the session
+--    cairn.origin    empty for a session of the person, 'worker' for an agent that another agent started,
+--                    'automation' for a script or CI
 -- Without the first two, nothing can be read.
 CREATE FUNCTION ctx(name text) RETURNS text
 LANGUAGE sql STABLE SET search_path = pg_catalog AS
@@ -446,7 +458,9 @@ CREATE POLICY my_words ON items FOR SELECT TO cairn_app
 CREATE POLICY add ON items FOR INSERT TO cairn_app
   WITH CHECK (space_id = ANY (ARRAY(SELECT cairn.readable_spaces()))
               AND saved_by = cairn.ctx('account')
-              AND (said_by IS NULL OR said_by = cairn.ctx('person'))        -- nobody signs for another
+              AND (said_by IS NULL OR (said_by = cairn.ctx('person')        -- nobody signs for another,
+                   AND cairn.ctx('origin') IS NULL))                        -- and what an agent tells its worker isn't the person's word
+              AND (cairn.ctx('origin') IS DISTINCT FROM 'automation' OR state = 'waiting')
               AND (cairn.ctx('person') IS NOT NULL OR other_speaker IS NOT NULL));
 CREATE POLICY change ON items FOR UPDATE TO cairn_app
   USING (space_id = ANY (ARRAY(SELECT cairn.readable_spaces())) AND (
@@ -498,8 +512,10 @@ CREATE POLICY see ON works FOR SELECT TO cairn_app USING (
   OR (shared AND EXISTS (SELECT 1 FROM cairn.spaces s WHERE s.project_id = works.project_id)));
 CREATE POLICY add ON works FOR INSERT TO cairn_app WITH CHECK (
   person_id = cairn.ctx('person')
+  AND cairn.ctx('origin') IS DISTINCT FROM 'automation' AND worker = (cairn.ctx('origin') IS NOT NULL)
   AND (project_id IS NULL OR cairn.in_project(person_id, project_id)));
-CREATE POLICY change ON works FOR UPDATE TO cairn_app USING (person_id = cairn.ctx('person'));
+CREATE POLICY change ON works FOR UPDATE TO cairn_app USING (person_id = cairn.ctx('person')   -- a worker changes only
+  AND (cairn.ctx('origin') IS NULL OR (cairn.ctx('origin') = 'worker' AND worker)));             -- a worker's work
 ALTER TABLE work_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY readable ON work_log FOR SELECT TO cairn_app
   USING (EXISTS (SELECT 1 FROM cairn.works w WHERE w.code = work_log.code));
@@ -528,7 +544,7 @@ DO $$ BEGIN                                                                   --
               AND attnum > 0 AND NOT attisdropped AND attname <> 'born_in'); END $$;
 GRANT INSERT ON items, item_checks, item_names, item_asks, item_rests, item_alarms, subjects, project_stack,
   pairs, works, deliveries, person_days, help_days TO cairn_app;
-GRANT UPDATE (state, state_reason, replaced_by, replaces_code, on_branch, counts_to, heard_from) ON items TO cairn_app;
+GRANT UPDATE (state, state_reason, replaced_by, replaces_code, on_branch, counts_to, heard_from, for_role) ON items TO cairn_app;
 GRANT UPDATE (looked_at) ON item_rests TO cairn_app;
 GRANT UPDATE (version, seen_at) ON project_stack TO cairn_app;
 GRANT UPDATE (shown, shown_ok, held, held_ok, shown_steps, held_steps) ON help_days TO cairn_app;
@@ -560,6 +576,10 @@ BEGIN
         WHERE o.code = NEW.rule_from AND o.rule AND NOT o.stop AND o.space_id = NEW.space_id
           AND c.last_result = 'broken') THEN
     RAISE EXCEPTION 'needs_person'; END IF;
+  IF TG_OP = 'UPDATE' AND NEW.for_role IS DISTINCT FROM OLD.for_role THEN    -- who a rule is for: the person, in their own session or the app
+    IF ctx('origin') IS NOT NULL THEN RAISE EXCEPTION 'needs_person'; END IF;
+    INSERT INTO item_log (code, from_state, to_state, reason, person_id)
+    VALUES (NEW.code, OLD.state, NEW.state, 'for ' || coalesce(NEW.for_role, 'everybody'), ctx('person')); END IF;
   IF TG_OP = 'INSERT' OR NEW.state IS DISTINCT FROM OLD.state THEN
     INSERT INTO item_log (code, from_state, to_state, reason, person_id, device_id)
     VALUES (NEW.code, CASE WHEN TG_OP = 'UPDATE' THEN OLD.state END, NEW.state, NEW.state_reason,

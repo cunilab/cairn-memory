@@ -7,28 +7,28 @@ description: "What the owner chose for 0.2.0, what else was possible, and what e
 
 # Decisions
 
-**Decided by the owner: the first 13 on December 26 as recommended, and 14 and 15 after reading the draft. On December 28 decision 5 was turned around, 6 got an addition, 9 a condition, and 16 came in. On December 29 came 17.** The other options stay here, so you can see why. Two carry a condition: [9](#d9) and [11](#d11).
+**Decided by the owner: the first 13 on December 26 as recommended, and 14 and 15 after reading the draft. On December 28 decision 5 was turned around, 6 got an addition, 9 a condition, and 16 came in. On December 29 came 17, and on December 30 a test settled 9.** The other options stay here, so you can see why. Two carried a condition: [9](#d9) is settled, and for [11](#d11) the second look is due.
 
 ```mermaid
 flowchart LR
   accTitle: When each decision is needed
-  accDescr: Decisions 3, 11 and 12 are needed before the first tests. Decisions 1, 2, 4, 5, 6, 7, 8 and 13 are needed before the core. Decision 9 follows from the search model test and is needed before row 14 of the build plan. Decisions 10 and 14 are needed before row 20, decision 15 before row 28, decision 16 before row 30, and decision 17 before row 44.
+  accDescr: Decisions 3, 11 and 12 are needed before the first tests. Decisions 1, 2, 4, 5, 6, 7, 8 and 13 are needed before the core. Decision 9 followed from the search model test and is needed before row 14 of the build plan. Decisions 10 and 14 are needed before row 20, decision 15 before row 28, decision 16 before row 30, and decision 17 before row 44.
   A[Tests: 3, 11, 12] --> B[Core: 1, 2, 4 to 8, 13] --> C[Then: 9, 10, 14 to 17]
 ```
 
-Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the numbers: limits and pass marks are still starting values.
+Nothing of 0.2.0 is built yet, and only drafts were measured. A decision settles the way, not the numbers: limits and pass marks are still starting values.
 
 | | Question | Chosen | Before [row](./plan.mdx) |
 | --- | --- | --- | --- |
 | [1](#d1) | Does a code always mean the same words? | Yes | 7 |
-| [2](#d2) | May Cairn decide a clash by itself? | No, it only asks | 9 |
+| [2](#d2) | May Cairn decide a clash by itself? | No. It shows the agent the nearest ones | 9 |
 | [3](#d3) | What may the start of a session cost? | Up to 4,000 tokens | 2 |
 | [4](#d4) | When does a broken check hide a memory for everyone? | Only on the default branch | 11 |
 | [5](#d5) | May a memory be deleted? | No, never. Only a leaked secret is blanked | 6 |
 | [6](#d6) | May an agent make a rule? | No, only your words. It may carry one on when its file has changed | 7 |
 | [7](#d7) | Two people say different things. Who wins? | The later one | 9 |
 | [8](#d8) | Where do 0.2 memories live? | In new tables | 6 |
-| [9](#d9) | Which search model? | First none. Then multilingual-e5-small, **if it passes the test** | 14 |
+| [9](#d9) | Which search model? | None is needed. all-MiniLM-L6-v2 comes along, because **no other one passed the test** | 14 |
 | [10](#d10) | An installer for Windows? | Yes | 20 |
 | [11](#d11) | Are the pass marks right? | Yes, **and look again after the four tests** | 1 |
 | [12](#d12) | Where is 0.2.0 built? | On `main`, switched off | 1 |
@@ -49,8 +49,8 @@ Nothing of 0.2.0 is built or measured yet. A decision settles the way, not the n
 
 | Option | Effect |
 | --- | --- |
-| **No, it only asks the agent** (chosen) | No fact is lost. Until an agent settles them, the newer one is shown and names the older one |
-| Yes, when words are very similar | Fewer questions. In a test this would have dropped 306 of 2,000 different facts |
+| **No, the agent decides** (chosen) | No fact is lost. Every save [lists the 3 nearest memories](./technical/saving.mdx#how-it-picks), and the agent says if one clashes. When it says nothing, both stay |
+| Yes, when words are very similar | Less to read. In a test this would have dropped 306 of 2,000 different facts |
 
 ## 3. What may the start of a session cost? [#d3]
 
@@ -117,12 +117,14 @@ An agent without hooks can't make rules then, and neither can an old program: it
 
 ## 9. Which search model? [#d9]
 
-**Two conditions.** Row 4 of the [build plan](./plan.mdx) first measures Cairn with [search words](./technical/recall.mdx#search-words) and without any model. Then a model must pass [the test](./technical/languages.mdx#the-test). If it fails, the small English model all-MiniLM-L6-v2 stays.
+**The rule was:** measure Cairn with [search words](./technical/recall.mdx#search-words) and without any model first. Then a new model must pass [the test](./technical/languages.mdx#the-test). If it fails, the small English model all-MiniLM-L6-v2 stays.
+
+**Both ran on December 30.** Search words alone reach their mark, exactly. No new model passed, so by this rule the small English one stays.
 
 | Option | Effect |
 | --- | --- |
-| **None is needed. multilingual-e5-small, 8-bit, comes along if it passes** (chosen) | The pass marks count without a model. The model finds what nobody thought of. The server image grows by about 45 MB. Speed isn't measured yet |
-| Keep the small English model | The docs promise English and Indonesian words only |
+| **None is needed. multilingual-e5-small, 8-bit, comes along if it passes** (chosen). It didn't | The pass marks count without a model, all but [the one for clashes](./passmarks.mdx#are-clashes-found) |
+| The small English model: **what follows from the test** | The docs promise English and Indonesian words only |
 
 ## 10. An installer for Windows? [#d10]
 
@@ -133,7 +135,7 @@ An agent without hooks can't make rules then, and neither can an old program: it
 
 ## 11. Are the pass marks right? [#d11]
 
-**Condition:** after rows 1 to 4 of the [build plan](./plan.mdx), the owner looks at them again.
+**Condition:** after rows 1 to 4 of the [build plan](./plan.mdx), the owner looks at them again. They ran on December 29 and 30. Two marks need that look: [the open points](#picks).
 
 | Option | Effect |
 | --- | --- |
@@ -217,8 +219,11 @@ None of these needs an answer before work starts. Each can be changed until its 
 | What explains the end of an error | At most 2 commands and 3 files between failure and success | Row 42 |
 | A direct install on a Mac | Starts when you sign in, because it never asks for administrator rights | Row 44 |
 | A client for Intel Macs | Is built from now on. No direct server there | Row 45 |
-| The pass marks | The owner looks again after rows 1 to 4. [D11](#d11) | Then |
-| The search model | First none, then decided by its test. [D9](#d9) | Row 14 |
+| The start of a session | In a small project all lessons come, up to 4,000 tokens in all. Only this way all 22 facts arrived in a test. The other way is work, rules and topics only, and lessons at their moment | Row 12 |
+| The mark for clashes, 90 of 100 | It stays 90, and counts with the search model and the same topic, where it is 91. By words alone it is 88, so this one mark doesn't hold with the model switched off | Row 9 |
+| The mark for search words, 15 of 22 | It stays. It was reached exactly, with nothing to spare | Row 13 |
+| Who is a worker | The harness says it, else a known first sentence, else the same 60 characters in 3 other sessions. [How](./technical/memory-model.mdx#who-speaks) | Row 8 |
+| How old a handoff from 0.1 may be to become work | 14 days | Row 17 |
 
 ## Rules that no pull request may break [#rules]
 

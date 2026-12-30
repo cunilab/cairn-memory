@@ -42,8 +42,8 @@ How the parts work together, in pictures: [Architecture](../architecture.mdx). T
 ```mermaid
 flowchart LR
   accTitle: From saving to showing
-  accDescr: An agent saves a memory. The server looks for older memories it may clash with and asks the agent. Later a moment in another session asks the server for memories. The cairn program checks them against the files of that checkout, shows the ones that hold, and reports what it showed.
-  S[Save] --> Q[Ask] --> R[Find] --> C[Check] --> V[Show]
+  accDescr: An agent saves a memory. The server lists the three nearest older memories, and the agent says if one of them clashes. Later a moment in another session asks the server for memories. The cairn program checks them against the files of that checkout, shows the ones that hold, and reports what it showed.
+  S[Save] --> Q[List the nearest] --> R[Find] --> C[Check] --> V[Show]
 ```
 
 | Step | Page |
@@ -84,8 +84,9 @@ The order of building is in the [build plan](../plan.mdx).
 | People use the app, agents use commands | A person shouldn’t have to learn a command line | Decided, [D14](../decisions.mdx#d14) |
 | No invitations | Working in the project is enough | Decided, [D15](../decisions.mdx#d15) |
 | A code always means the same words | An agent that read `k7fq` an hour ago has the right text | Decided, [D1](../decisions.mdx#d1) |
-| Similar words only pick what to ask about | In a test, similarity alone would have dropped 306 of 2,000 different facts | Decided, [D2](../decisions.mdx#d2) |
+| Each save lists the 3 nearest memories, and the agent decides | In a test, similarity alone would have dropped 306 of 2,000 different facts. A question with a limit missed 39 to 52 of 100 clashes | Decided, [D2](../decisions.mdx#d2) |
 | All rules are shown, in up to two parts | A rule that is missing without a word is worse than 2,000 more tokens | Decided, [D3](../decisions.mdx#d3) |
+| Three kinds of sessions: you, a worker, a script | Only you make rules. What a worker learns counts at once, what a script saves waits | [Pick](../decisions.mdx#picks) |
 | Checks run in the reader's checkout, just before showing | A branch has its own truth | Decided, [D4](../decisions.mdx#d4) |
 | Docker or a direct install | Docker isn't allowed or wanted everywhere | Decided, [D17](../decisions.mdx#d17) |
 | Access is tested in the server and again in the database | One forgotten filter would show everything | Decided on December 24 |

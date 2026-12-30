@@ -127,14 +127,14 @@ The two long numbers must be the same, in small or capital letters.
 
 ## For scripts and CI [#ci]
 
-A robot has no person who can paste a token. It gets the token from the secret store of your CI, on standard input:
+A script has no person who can paste a token. It gets the token from the secret store of your CI, on standard input:
 
 ```console title="Works today"
 $ printf '%s' "$CAIRN_TOKEN" | cairn setup https://cairn.example.com/agent --agent claude
 $ export CAIRN_SESSION_ORIGIN=automation
 ```
 
-The second line marks everything as the work of a robot. It never changes your open work, and what it saves waits until another session confirms it.
+The second line marks everything as the work of a script. It never changes your open work, and what it saves waits until another agent confirms it. For an agent that another agent starts, use [`worker`](./technical/agents.mdx#workers) in place of `automation`.
 
 ## Take it off again
 

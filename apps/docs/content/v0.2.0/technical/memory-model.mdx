@@ -14,7 +14,7 @@ One memory is one short answer. **A code always means the same words.** A new an
 ```mermaid
 stateDiagram-v2
   accTitle: The five states of a memory
-  accDescr: A saved memory is current, or waiting when its writer is unsure, the session is automated, or a person's words would have to give way. Waiting becomes current when an agent or person confirms it. Current becomes disputed when its check breaks for everyone or somebody says it is wrong, and current again when it holds or is confirmed. Current, waiting or disputed becomes replaced when another memory takes its place. Current, waiting or disputed becomes retired when a person forgets it or its end date passes. A person can restore a retired memory. No state means deleted.
+  accDescr: A saved memory is current, or waiting when its writer is unsure, a script or CI saved it, or a person's words would have to give way. Waiting becomes current when an agent or person confirms it. Current becomes disputed when its check breaks for everyone or somebody says it is wrong, and current again when it holds or is confirmed. Current, waiting or disputed becomes replaced when another memory takes its place. Current, waiting or disputed becomes retired when a person forgets it or its end date passes. A person can restore a retired memory. No state means deleted.
   [*] --> current: saved
   [*] --> waiting: unsure
   waiting --> current: confirmed
@@ -45,7 +45,8 @@ stateDiagram-v2
 | `replaced`, for an agent's words | Yes | Yes |
 | `replaced`, for a person's words | With newer words of a person. Or when its check is broken and the new one's holds, but never for a rule with `stop` | Yes |
 | `disputed` through `wrong` | Yes. For a person's words only with `said` | Yes |
-| `current` through `right` | Yes, but not the automated session that saved it | Yes |
+| `current` through `right` | Yes, but not the script or CI run that saved it | Yes |
+| Who a rule is [`for`](#for) | Only with `said`, and never a worker | Yes |
 | `retired` through `forget`, and `restore` | Only with `said` | Yes |
 | Delete, or change the words | Never | Never. [D5](../decisions.mdx#d5) |
 | Blank a secret | Never. A job blanks the shapes it knows | Its writer, the project's owner or the administrator |
@@ -60,20 +61,22 @@ A repeated change that is already true answers 200 and changes nothing.
 | `code` | 4 characters, `a`–`z` and `2`–`7`. Given by the server | — | Its name. Unique on the server and never used twice |
 | `answer` | Text, 1–240 characters | Yes | When it applies, what to do, and why |
 | `more` | Text, up to 8,000 characters. Copied memories: up to 24,000 | No | Long steps. Only `memory_get` shows it |
-| `topic` | Text, 1–40 characters | Yes | One or two words, such as `Uploads`. Compared without upper and lower case |
+| `topic` | Text, 1–40 characters | Yes | One or two words, such as `Uploads`. An existing one when it fits: [The same topic](saving.mdx#the-same-topic) |
 | `rule` | True or false, default false | No | True: must always be followed |
 | `said` | Text, up to 300 characters | For a rule | The person's exact words. See [below](#said) |
+| `for` | `main`, `worker`, an agent such as `codex`, or a role | No | Only for a rule: [who gets it](#for). Empty: everybody |
 | `instead_of` | Up to 3 commands of 128 bytes | No | The mistake: what the agent runs just before it needs this. For a choice, also what you decided against, such as `npm install moment` |
 | `stop` | True or false, default false | No | Blocks the command in `instead_of`. Only for a rule, and only when `said` asks for it. Else Cairn warns and never blocks |
 | `check` | Up to 3 [checks](checks.mdx) | No | What would prove it wrong |
 | `proof` | Up to 5 texts of 300 characters | No | What the writer saw: a command, an error, a link |
-| `until` | Date | No | The day it ends, such as a code freeze. Only when the source names the day |
+| `until` | Date | No | The day it ends, such as a code freeze or a usage limit that resets on January 2. Only when the source names the day |
 | `asks` | Up to 3 texts of 120 characters | No | What somebody would type when they need this. See [Search words](recall.mdx#search-words) |
 | `because` | Up to 5 codes | No | What it rests on. See [Reasons and exceptions](#reasons-and-exceptions) |
 | `except` | One code | No | The memory it is an exception to |
 | `about` | One subject, such as `sqlx` | No | What it is about. Names the [shelf](spaces.mdx#shelves) |
 | `general` | True or false, default false | No | True: also right in a project that never heard of this one. Then `more`, `proof`, `said` and `rule` stay empty, so nothing of your project travels along |
 | `space` | `project`, `me`, `team`, `chat` | No | Default: see [Spaces and access](spaces.mdx#defaults). The library fills itself |
+| `project` | A project you are a member of | No | What it is about, when the agent works in another folder. See [Where a memory goes](spaces.mdx#another-project) |
 
 Text that is too long is refused with its length. Cairn never cuts a memory.
 
@@ -95,6 +98,7 @@ What a person said has more weight than what an agent found out. So Cairn doesn'
 | The agent has no hooks, so no messages are recorded | `said_not_found`. It saves a lesson. For a rule you use the app |
 | After 2 seconds a message still waits | `said_not_sent`. Nothing is saved, and the agent sends the same save again |
 | The words are in the part of a message over 8 KB, which isn't recorded | `said_not_found` |
+| The session is a [worker](#who-speaks) | `said_not_found`. Its messages come from another agent, not from you |
 | You used the app | Your words, without `said` |
 | Somebody typed `cairn save` in a terminal | It counts as an agent. Agents type commands too, so a terminal can't speak for you |
 | The message holds a secret | It is compared after redaction, on both sides |
@@ -109,7 +113,26 @@ What a person said has more weight than what an agent found out. So Cairn doesn'
 | What | Must always be followed | Everything else |
 | Who makes one | Only a person's words, or an agent that carries one on. [D6](../decisions.mdx#d6) | Any agent or person |
 | When it comes | At every start. With a command or file: at its moment | At every start in a small project, else when it fits |
+| Who gets it | Everybody who may read it, or [one role](#for) | Everybody who may read it |
 | Can it reach other projects? | Never by itself | When it is general, by [proof](spaces.mdx#the-library) |
+
+## A rule for one role [#for]
+
+A rule costs tokens in every session. Some rules only make sense for one kind of agent, such as the one that starts and leads others. So a rule can say who it is for:
+
+| `for` | Who gets it |
+| --- | --- |
+| Empty | Everybody who may read it |
+| `main` | Every session that isn't a [worker](#who-speaks) or a script |
+| `worker` | Workers and scripts |
+| An agent, such as `codex` | Only this agent. `cairn` knows the name from its hooks |
+| Any other word, such as `coordinator` | Only sessions whose harness sets `CAIRN_ROLE` to this word |
+
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>The agent you talk to</h3><div className="bub cairn"><b>b6ny</b>Never deploy on a Friday.</div><div className="bub cairn"><b>t4kd, for main</b>Give each worker its own branch.</div></div><div className="chat"><h3>A worker it started</h3><div className="bub cairn"><b>b6ny</b>Never deploy on a Friday.</div><div className="bub"><b>1 rule is for others</b><span className="quiet">memory_search with rules_only</span></div></div></div><figcaption>The worker doesn’t pay for a rule that it can’t follow, and it sees that there is one.</figcaption></figure>
+
+- For all others the opening counts it in one line, `3 rules are for others: memory_search with rules_only`. So no rule is missing without a word.
+- Only your words set or change it, through `said` or in the app. A worker never can, and each change is logged.
+- A `stop` with `for` blocks the command only for this role.
 
 ## Reasons and exceptions
 
@@ -155,6 +178,39 @@ A changed main memory asks for a look at its exceptions, in the same way.
 - A check that holds in a real file makes it work. Words of another speaker stay outside.
 - It isn't hidden. Hiding it would also hide the many true things that agents read on the web.
 
+## You, a worker, or a script [#who-speaks]
+
+**A session isn't always you.** An orchestrator starts agents, writes their first message and gives them work. If Cairn took those messages for yours, a program could make rules in your name, and its work would push yours aside.
+
+| | You | A worker | A script or CI |
+| --- | --- | --- | --- |
+| What it is | You talk to the agent | An agent that another agent started | `CAIRN_SESSION_ORIGIN=automation` |
+| What it saves | Counts at once | **Counts at once.** It works like any agent | Is `waiting` until another agent confirms it |
+| Its messages | Your words. `said` finds them | Words of another agent. `said` finds nothing, so a worker can't make a rule | The same |
+| Its work | Yours | Its own, under yours when the harness names it. It never writes over yours | None |
+
+```mermaid
+flowchart TD
+  accTitle: How cairn tells who is speaking
+  accDescr: First cairn looks if the harness says that this is a script or a worker. If it says nothing, cairn looks if the first message begins with a known sentence of an orchestrator. If not, it looks if the first 60 characters also began at least three other sessions of this account in the last 30 days. If one of these fits, the session is a worker. Else it is you.
+  A{Does the harness say it?} -->|automation| S[A script or CI]
+  A -->|worker| W[A worker]
+  A -->|nothing| B{Known first sentence?}
+  B -->|yes| W
+  B -->|no| C{Same beginning in 3 other sessions?}
+  C -->|yes| W
+  C -->|no| Y[You]
+```
+
+1. **The harness says it:** `CAIRN_SESSION_ORIGIN=worker`, or a field in its event, such as `subagentType` in Grok.
+2. **The first message begins with a known sentence** of an orchestrator. They stand in one file, each with the day it was seen, and the test uses the real text.
+3. **The first 60 characters of the first message** also began at least 3 other sessions of this account in the last 30 days. People don't type that, templates do. So a changed sentence is noticed by itself after three sessions.
+
+- 60 characters and 3 sessions are starting values. If you paste the same long prompt every day, Cairn takes that session for a worker. Its lessons still count, but it can't quote you.
+- **If you type into a worker's window yourself, Cairn can't tell.** Say a rule to the agent you talk to, or write it in the app.
+- The database holds both limits too: a worker can't sign for you, and can't change your work.
+- The names that a harness can set: [Settings](../options.mdx#each-computer).
+
 ## History
 
 **The database refuses to delete a memory or to change its words, for every login, also the owner's.** Triggers do that, so a mistake in the server can't get around it.
@@ -183,5 +239,29 @@ Work is not a memory. It is a goal that changes until it is done.
 | `done`, `open`, `dead_end` | Up to 10 lines of 200 characters each |
 | `state` | `active`, `quiet` (no change for 7 days) or `done` |
 | `shared` | False: only you. True: everyone in the project |
+| `checkout` | Set by `cairn`: the branch and folder in a repository, elsewhere the session |
+| `worker`, `parent` | Set by `cairn`: made by a [worker](#who-speaks), and the work it belongs to |
 
-If an agent never calls `work_update`, Cairn builds the work from the session: the first request, the `Next:`, `Open:` and `Dead end:` lines, and the edited files. Automated sessions never change your work. Each change keeps the state before it.
+**If an agent never calls `work_update`, Cairn builds the work from the session:** the goal, the `Next:`, `Open:` and `Dead end:` lines, and the edited files.
+
+### Where the goal comes from [#goal]
+
+The first of these that exists:
+
+| | Source | Example |
+| --- | --- | --- |
+| 1 | A line of the first message that starts with `Goal:`, `Task:`, `Tujuan:` or `Tugas:` | `Goal: rewrite checkout` |
+| 2 | Your first message, if it has at least 3 words. Not for a worker, because its first message is a template | “Rewrite the checkout page” |
+| 3 | The branch and what was edited | `feat/uploads, 15 files in apps/web` |
+| 4 | Nothing. Then no work is made | A wrong goal at the top of every opening is worse than none |
+
+### Whose work it is
+
+| | |
+| --- | --- |
+| A new goal | Starts new work. **It never writes over an open one** |
+| When it ends | An agent says `done`, or `cairn` sees that the branch is merged or gone |
+| Who gets it | You get yours, on every computer. A worker's work only comes to a session on the same side branch or in the same folder, so the next agent can go on where one stopped |
+| Scripts and CI | Never make or change work |
+
+Each change keeps the state before it.

@@ -16,10 +16,13 @@ This is the whole of 0.2.0 on one page, sorted by area. **What you notice** says
 | **One short answer.** A memory has at most 240 characters, and longer text beside it. Text that is too long is refused, never cut | Agents get whole sentences, no snippets they have to open | [Fields](./technical/memory-model.mdx#fields) |
 | **Codes.** Four characters name a memory, and always mean the same words | An agent and you can talk about `k7fq` | [Memory model](./technical/memory-model.mdx) |
 | **Rules and lessons.** Only your words make a rule | The list of rules stays short and yours | [Kinds](./kinds.mdx) |
+| **A rule for one role.** Only the agent that leads others gets it, or only Codex | Other agents don't pay for rules they can't follow | [For one role](./technical/memory-model.mdx#for) |
+| **You, a worker, a script.** Cairn keeps apart who is speaking | An agent that starts others can't make rules in your name | [Who is speaking](./technical/memory-model.mdx#who-speaks) |
+| **One topic for one thing.** The reply to a save names topics that exist | The list of topics stays short, and clashes are found more often | [The same topic](./technical/saving.mdx#the-same-topic) |
 | **Your exact words.** Cairn looks for them in the conversation before it accepts a rule | An agent can't invent a rule in your name | [A person said it](./technical/memory-model.mdx#said) |
 | **Checks.** A line in a file proves a memory, tested just before it is shown | Old facts stop by themselves, also after `git pull` | [Checks](./technical/checks.mdx) |
 | **Branches.** A new answer on a side branch counts there until the merge | Nobody gets facts from your half-finished branch | [Branches](./technical/checks.mdx#replace) |
-| **Clashes.** When a new answer may disagree with an old one, Cairn asks the agent at once | You don't find two answers months later | [Saving](./technical/saving.mdx) |
+| **Clashes.** Each save lists the three nearest memories, and the agent says if one disagrees. The same command or the same line of a file counts as a clash at once | Two answers are found when the second one is saved, not months later | [Saving](./technical/saving.mdx) |
 | **Reasons.** A memory names what it rests on, and goes quiet when that changes | You change the queue, and advice about the old queue stops | [Reasons](./technical/memory-model.mdx#reasons-and-exceptions) |
 | **Exceptions.** They always come together with their main memory | “Free from 500,000”, and Bali isn't forgotten | [Exceptions](./technical/memory-model.mdx#reasons-and-exceptions) |
 | **End dates.** A memory can end on a day | The code freeze ends without anybody cleaning up | [Fields](./technical/memory-model.mdx#fields) |
@@ -38,12 +41,14 @@ This is the whole of 0.2.0 on one page, sorted by area. **What you notice** says
 | **Errors it has seen.** The same error on another day is known, with what ended it | Nobody saved it, and it helps anyway | [Errors](./technical/recall.mdx#errors-it-has-seen) |
 | **Commands that work here.** Learned from sessions where they worked | The agent doesn't try three ways to run the tests | [Commands](./technical/recall.mdx#commands-that-work-here) |
 | **Search words.** The agent writes what somebody would type, also in your language | A question in Indonesian finds an English memory | [Search words](./technical/recall.mdx#search-words) |
+| **Reminders.** A memory comes when somebody writes about the event it names, or runs its command | “Before the first customer …” isn't forgotten | [Search words](./technical/recall.mdx#search-words) |
 | **Learned search words.** A search that led to a memory that helped is remembered | Search gets better with use | [Search words](./technical/recall.mdx#search-words) |
 | **The same search again** gives one line | Fewer tokens for nothing new | [Asking again](./technical/recall.mdx#asking-the-same-thing-again) |
 | **What counted on a day,** `as_of` | “Why did we do that in May?” | [Interfaces](./technical/interfaces.mdx#memory_search) |
 | **Why it didn't come,** `cairn why` | An answer in place of a guess, for 7 days | [Why](./technical/recall.mdx#why) |
 | **Quieter warnings.** A lesson that was wrong twice stops interrupting | You aren't trained to ignore warnings | [Wrong warnings](./technical/recall.mdx#warnings-that-were-wrong) |
 | **Rules from another session** reach a running one with its next message | You say a rule once, also with two agents open | [The moments](./technical/recall.mdx#from-elsewhere) |
+| **All your projects at once.** An agent can search in every project of yours but client work | “Didn't we solve that somewhere?” has an answer | [Interfaces](./technical/interfaces.mdx#memory_search) |
 | **Another project by name.** When you name one, the agent learns where to search | “As in Beta” works | [The moments](./technical/recall.mdx#from-elsewhere) |
 | **Limits.** 1,500 tokens after the start, in the whole session | Cairn doesn't fill the context | [What it may cost](./technical/recall.mdx#what-a-memory-may-cost) |
 | **Cairn rows.** One line for each memory, the count first, `end` last | Five memories take about 150 tokens | [The text](./technical/recall.mdx#the-text-an-agent-gets) |
@@ -54,8 +59,10 @@ This is the whole of 0.2.0 on one page, sorted by area. **What you notice** says
 | What it does | What you notice | How it works |
 | --- | --- | --- |
 | **Goal, next step, done, open, dead ends** | Say “continue” on any computer, with any agent | [Work](./technical/memory-model.mdx#work) |
-| **Kept from the session** when the agent forgot | It is there even after a crash | [Work](./technical/memory-model.mdx#work) |
+| **Kept from the session** when the agent forgot. Without a goal there is no work | It is there even after a crash, and no greeting stands there as a goal | [Work](./technical/memory-model.mdx#work) |
 | **Private, or shared with the project** | You can hand a task to a teammate | [Continue anywhere](./work.mdx) |
+| **A new goal never writes over an open one** | A small question in between doesn't push your big task aside | [Work](./technical/memory-model.mdx#work) |
+| **A worker has its own work,** under yours | The next agent on that branch goes on where the last one stopped | [Work](./technical/memory-model.mdx#work) |
 | **Every earlier state is kept** | You can see how it went | [Work](./technical/memory-model.mdx#work) |
 
 ## People, projects and teams
@@ -64,12 +71,14 @@ This is the whole of 0.2.0 on one page, sorted by area. **What you notice** says
 | --- | --- | --- |
 | **Working in a project makes you a member.** No invitation | A teammate clones the repository and has the memories | [Teammates](./team.mdx) |
 | **Five spaces:** you, project, team, chat, library | “Who can read this?” has one answer | [Spaces](./technical/spaces.mdx) |
+| **Saving into another project** from outside its folder | An agent that leads others keeps a project's facts in the project | [Where a memory goes](./technical/spaces.mdx#another-project) |
+| **Empty and double projects** are archived or joined by themselves | Lists show the projects you really have | [Projects](./technical/spaces.mdx#empty-projects) |
 | **Teams.** A project can be in one, and whoever works in it is in the team | One rule for all projects of a client | [Teams](./technical/spaces.mdx#teams) |
 | **Remove and add back** a member, **close** an account | It ends at once, and working there doesn't let them back in | [Leaving](./technical/spaces.mdx#leaving) |
 | **Client work.** Nothing leaves a project marked so | You can work for two rivals | [The library](./library.mdx) |
 | **Lessons that travel.** A lesson reaches other projects when its advice worked there | A library that fills without anybody sorting | [The library](./technical/spaces.mdx#the-library) |
 | **Two locks.** The server filters, and the database refuses | One mistake in the code doesn't show your memories | [Spaces](./technical/spaces.mdx) |
-| **Skills.** Long guides with versions | An agent finds the release checklist | [Skills](./skills.mdx) |
+| **Skills.** Long guides with versions, for everyone or for one project | An agent finds the release checklist | [Skills](./skills.mdx) |
 
 ## Chats and mail
 
@@ -100,7 +109,7 @@ This is the whole of 0.2.0 on one page, sorted by area. **What you notice** says
 
 | What it does | What you notice | How it works |
 | --- | --- | --- |
-| **Shows** memories by who can read them, sessions with what the agent was told, a map, changes, repairs | You can look, and you never have to | [The app](./app.mdx) |
+| **Shows** memories by who can read them, sessions by their goal with what the agent was told, a map, changes, repairs | You can look, and you never have to | [The app](./app.mdx) |
 | **Manages** accounts, computers, members, teams, backups | No commands to learn | [The app](./app.mdx#settings) |
 | **Asks nothing of you.** No approvals, no counts, no red dots | | [Rules for the app](./app.mdx#rules-for-the-app) |
 

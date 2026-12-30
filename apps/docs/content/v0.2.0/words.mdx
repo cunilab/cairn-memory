@@ -13,11 +13,12 @@ description: "Few words, always the same ones, from A to Z."
 | --- | --- | --- |
 | **Check** | A line in a file that proves it | [Page](./technical/checks.mdx) |
 | **Checkout** | The files of a project on one computer, on one branch | [Page](./technical/checks.mdx) |
-| **Clash** | Two memories that may disagree. An agent settles it | [Page](./changes.mdx) |
+| **Clash** | Two memories that disagree. An agent settles it | [Page](./changes.mdx) |
 | **Client** | The program `cairn` on each computer. It connects the agents | [Page](./architecture.mdx) |
 | **Code** | Four characters that name a memory. It always means the same words | [Page](./technical/memory-model.mdx) |
 | **Device key, token** | The secret of one computer. It lets agents there read and write your memories | [Page](./technical/security.mdx#keys) |
 | **Exception** | Always comes with its main memory | [Page](./changes.mdx) |
+| **`for`** | The agent or role that a rule is for | [Page](./technical/memory-model.mdx#for) |
 | **From outside** | Text from a web page, a mail or another speaker. It has no power | [Page](./kinds.mdx#origin) |
 | **Harness** | A program such as Hermes or OpenClaw that brings an agent into chats and mail | [Page](./chats.mdx) |
 | **History** | All that was once known. It is never deleted | [Page](./technical/memory-model.mdx#history) |
@@ -28,11 +29,14 @@ description: "Few words, always the same ones, from A to Z."
 | **Memory** | One short answer to one thing | [Page](./kinds.mdx) |
 | **Mistake** | The command an agent runs just before it needs this memory | [Page](./sees.mdx) |
 | **Moment** | An event at which Cairn may speak | [Page](./session.mdx) |
+| **Nearest** | The three memories most like a new one, in the reply to a save. No claim that they clash | [Page](./technical/saving.mdx) |
+| **Open pair** | Two memories with a sign of a clash that no agent has settled yet | [Page](./technical/saving.mdx#when-nobody-answers) |
 | **Opening** | What the agent gets when a session starts | [Page](./technical/recall.mdx#the-opening) |
 | **Outbox** | Events on a computer that the server doesn’t have yet | [Page](./technical/capture.mdx#outbox) |
 | **Proof** | What the writer saw: the command that failed and the one that worked | [Page](./technical/memory-model.mdx#fields) |
 | **Reason** | The memory it rests on | [Page](./changes.mdx) |
 | **Rule** | Must always be followed. Only a person makes one | [Page](./kinds.mdx) |
+| **Script** | A program or CI that runs an agent. What it saves waits | [Page](./technical/memory-model.mdx#who-speaks) |
 | **Search word** | What somebody types when they need it. Only searched, never shown | [Page](./technical/recall.mdx#search-words) |
 | **Server** | Keeps all memories and serves the app. One for you or your team | [Page](./architecture.mdx) |
 | **Shelf** | Language, package, tool, service, platform, practice | [Page](./library.mdx) |
@@ -43,3 +47,4 @@ description: "Few words, always the same ones, from A to Z."
 | **Tool** | Something an agent can call when it wants, such as `memory_save` | [Page](./tools.mdx) |
 | **Topic** | One or two words for the list at the start | [Page](./kinds.mdx#about) |
 | **Work** | A goal with its next step | [Page](./work.mdx) |
+| **Worker** | An agent that another agent started. What it learns counts, its messages aren’t your words | [Page](./technical/memory-model.mdx#who-speaks) |

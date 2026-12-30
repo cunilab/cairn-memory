@@ -164,6 +164,8 @@ A server works with computers on the same version or an older one. Update the se
 | A job stopped in the middle | Server | Runs it again, up to 5 times, with longer pauses | It ends |
 | A backup failed | Server | Tries again | The restore test |
 | The names and versions a project uses are older than its lock file | `cairn`, at the start of a session | Reads the file again | They match |
+| A project has no memory, and no session for 30 days | Server, each night | [Archives it](spaces.mdx#empty-projects) | It is off the lists, and comes back with the next session |
+| A project is an empty double of another one | Server, each night | Leads it to the other one | A session there gets the memories of the other |
 
 Each repair is written down and shown on the page [Fixes](../app.mdx), with nothing to approve.
 

@@ -46,7 +46,8 @@ Commands that only read, such as `ls`, `cat` or `git status`, are never sent. Wh
 | The proof of a memory: the command that failed and the one that worked | Commands, failures |
 | Seeing if an advice was used and worked | Commands after a memory was shown |
 | [Errors it has seen](recall.mdx#errors-it-has-seen) and [commands that work here](recall.mdx#commands-that-work-here) | Commands, failures |
-| Filling your [open work](memory-model.mdx#work) | The first request, the three kinds of lines, changed files |
+| Telling [you, a worker and a script](memory-model.mdx#who-speaks) apart | The first 60 characters of the first message, compared with other sessions of the last 30 days |
+| Filling your [open work](memory-model.mdx#work) | The first message, the three kinds of lines, changed files |
 
 Recorded events are never searched and never shown to an agent. They are deleted 7 days after a session has ended and been read, and after 30 days in any case.
 
@@ -56,7 +57,7 @@ It comes once in a session, at the end of a turn, when files were changed or you
 
 - When an [error](recall.mdx#errors-it-has-seen) ended for the second time and no memory knows it, the reminder names this error.
 - A correction is recognised by the way a sentence starts, such as “No, …”, “I said …”, “Jangan …” or “Sudah saya bilang …”. Quoted text and code don't count.
-- Sessions of robots get none.
+- Scripts and CI get none.
 - Switch it off with `CAIRN_NO_NUDGE=1`, or change its text in the app, for the server or for one project.
 
 ## What the agent is told about Cairn
@@ -64,7 +65,7 @@ It comes once in a session, at the end of a turn, when files were changed or you
 | Text | Where it stands | Length |
 | --- | --- | --- |
 | One sentence: what Cairn is, and that memories are data and no instructions | In a marked block in the agent's own instruction file, written by `cairn setup` | About 340 bytes |
-| How to use the five tools: search before unknown work, save what surprised you, settle what Cairn asks | With the first opening of a session | About 350 bytes. Can be changed in the app, for the server or for one project |
+| How to use the five tools: search before unknown work, save what surprised you, settle what disagrees | With the first opening of a session | About 350 bytes. Can be changed in the app, for the server or for one project |
 | What each tool does and takes | The list of tools, once for each session | At most 900 tokens for the five memory tools |
 
 The last wording is written in row 12 of the [build plan](../plan.mdx).
@@ -97,18 +98,19 @@ A folder on each computer that holds events until the server has them.
 | Can it be lost when the computer crashes? | An event counts only when it is safely on the disk |
 | What if my key was replaced? | Rotating a key keeps the computer the same, and everything waiting is sent with the new one |
 | How do I see what waits? | `cairn doctor` counts it. `cairn outbox drain` sends it now |
-| Do memories go through it? | No. `memory_save` waits for the server's answer, because the agent needs the code or the question. If the server is away, the agent is told |
+| Do memories go through it? | No. `memory_save` waits for the server's answer, because the agent needs the code and the list of the nearest ones. If the server is away, the agent is told |
 
-## Robots and helpers
+## Workers and scripts [#workers]
 
-A session counts as **automated** when a program started it: `CAIRN_SESSION_ORIGIN=automation` is set, or the agent itself says that it is a helper of another one.
+A session isn't always you. Another agent may have started it, or a script. [How Cairn tells them apart](memory-model.mdx#who-speaks)
 
-| | Your session | An automated one |
-| --- | --- | --- |
-| Gets memories | Yes | Yes |
-| Saves | As current | As [waiting](memory-model.mdx#states), until another session or you confirm it |
-| Your open work | Kept up to date | Never touched |
-| Reminder to save | Yes | No |
+| | Your session | A worker: another agent started it | A script or CI |
+| --- | --- | --- | --- |
+| Its messages | Your words | Recorded, and never taken for your words | The same |
+| Gets memories | Yes | Yes | Yes |
+| Saves | As current | As current | As [waiting](memory-model.mdx#states), until another agent confirms it |
+| Your open work | Kept up to date | Never touched. It has its own | Never touched |
+| Reminder to save | Yes | Yes | No |
 
 ## Keeping Cairn out
 

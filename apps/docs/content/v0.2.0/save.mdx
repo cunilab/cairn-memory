@@ -19,7 +19,7 @@ To be sure, say it: “Remember that staging runs on port 4100.”
 
 A memory says **when** it applies, **what** to do and **why**, in at most 240 characters. Long steps are kept beside it. If it ends on a known day, such as a code freeze, the agent adds that day.
 
-Cairn adds the proof by itself: the command that failed, and the one that worked after it.
+Cairn adds the proof by itself: the command that failed, and the one that worked after it. The reply shows the agent the three nearest memories, so it notices [when one disagrees](./changes.mdx).
 
 </div>
 
@@ -71,6 +71,7 @@ You rate nothing, and nothing gets lost: you can always see what counted before.
 | --- | --- | --- |
 | Example | “Never deploy on a Friday” | “Staging runs on port 4100” |
 | Who makes one | Only you, with your own words. When the file behind it changes, an agent carries it on | Any agent, or you |
+| Who gets it | Every agent, or [only one kind](./technical/memory-model.mdx#for) | Every agent |
 | When your agent gets it | At every start. With a command or file, at that moment | At the start in a small project, else when it fits |
 | Can it reach your other projects? | Never by itself | [Yes, by proof](./library.mdx) |
 

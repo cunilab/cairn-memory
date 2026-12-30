@@ -37,8 +37,11 @@ If you know the words from books about AI memory: rules and skills are *procedur
 | Steps, up to a page | Lesson. The answer names the first step, the rest goes into `more` | “To renew the certificate, start with …” |
 | Steps, longer than a page, for many projects | Skill | A release checklist |
 | Something that ends on a day | Lesson or rule with an end date | “Code freeze until January 4” |
+| A reminder for later | Lesson whose [search words](./technical/recall.mdx#search-words) name the event | “Before the first customer: switch on the rate limit.” Comes when somebody writes about a first customer |
+| A rule for one kind of agent | Rule with `for` | “Give each worker its own branch”, for `main` |
 | A case where another memory doesn't count | Exception, tied to that memory | “In Bali shipping is free from 300,000” |
 | Where you stopped | Work | “Next: payment page” |
+| What was finished | Work with the state done | “Released 2.4” |
 | What you tried and what failed | A dead end in your work | “Mocking the clock: the ORM ignores it” |
 | Something a new teammate can read in the code | Nothing | “The tests are in `tests/`” |
 | A password | Nothing. Cairn blanks it | |
@@ -65,6 +68,7 @@ flowchart LR
 | --- | --- | --- |
 | Rule | Comes at every start, whole. Never leaves its project by itself | A person's exact words |
 | Rule with `stop` | Also blocks the command it names | A person who asked for that |
+| Rule with `for` | Comes only to one kind of agent, such as the one that leads others, or only Codex. [All values](./technical/memory-model.mdx#for) | A person's exact words |
 | Lesson | Comes when it fits | The agent |
 
 ### 2. Who may read it? [#space]
@@ -74,7 +78,7 @@ A memory lives in exactly one **space**.
 | Space | Who reads it | Example | A memory goes here when |
 | --- | --- | --- | --- |
 | `me` | Only you | “Answer in short sentences” | You work outside a project, or say “for me” |
-| `project` | Everyone who works in the project | “Staging runs on port 4100” | You work in the project. This is the usual one |
+| `project` | Everyone who works in the project | “Staging runs on port 4100” | You work in the project. This is the usual one. Or an agent elsewhere [names the project](./technical/spaces.mdx#another-project) |
 | `team` | Everyone in one of the team's projects | “Staging first, then production” | You say “for the whole team” |
 | `chat` | One chat or mail thread | “We meet at 19:00” | It was said there |
 | `library` | Everyone on your server | “Run cargo sqlx prepare after …” | Its advice worked in two other projects |
@@ -85,7 +89,7 @@ A memory lives in exactly one **space**.
 
 | Label | What it is | Example | Used for |
 | --- | --- | --- | --- |
-| **Topic** | One or two words. The agent picks them | `Uploads` | The list of topics at the start. Two memories with one topic may clash |
+| **Topic** | One or two words. The agent picks them | `Uploads` | The list of topics at the start. With the same topic, an older memory that clashes is [found more often](./technical/saving.mdx#the-same-topic), so agents take one that exists |
 | **Subject** | The thing in the world it is about, with its version | `sqlx 0.8` | Which other projects may get it |
 | **Shelf** | Follows from the subject. Nobody picks it | Package | Order in the library |
 | **Names** | Files, commands, functions and errors in the text. Cairn finds them | `limits.toml` | Finding it at the right moment |
@@ -110,6 +114,8 @@ Cairn sets this from the way a text came in, and never from what the text says.
 | --- | --- | --- |
 | Person | Words you typed, or the app | Everything |
 | Work | What an agent found out in the project | Everything but make a rule |
+| Worker | What an agent found out that another agent started. [Who is speaking](./technical/memory-model.mdx#who-speaks) | The same as work. The messages it gets aren't your words |
+| Script | What a run in CI found out | The same, but it waits until another agent confirms it |
 | Outside | A web page, a mail, somebody else in a chat | Be shown, marked “from outside”. Never be a rule, block a command, replace your words or reach the library |
 
 ### 5. Does it count now? [#state]
@@ -117,7 +123,7 @@ Cairn sets this from the way a text came in, and never from what the text says.
 | State | Meaning | Comes by itself? |
 | --- | --- | --- |
 | Current | It counts | Yes |
-| Waiting | The writer wasn't sure, or it would push a person's words aside | No |
+| Waiting | The writer wasn't sure, a script saved it, or it would push a person's words aside | No |
 | Disputed | Its check broke, or somebody said it is wrong | No |
 | Replaced | A newer answer took its place | No, you get the newer one |
 | Retired | Forgotten, or its end date passed | No |
@@ -133,7 +139,7 @@ No state means deleted, and none is reached by getting old. [How a state changes
 | Replaces | An older memory | The old one becomes history and leads here |
 | Reason, `because` | The memory it rests on | It goes quiet when that one changes |
 | Exception, `except` | The memory it is an exception to | The two always come together |
-| Clash | A memory that may say something else | An agent is asked which one counts |
+| Clash | A memory that names the same command or the same line of a file, or that an agent couldn't decide | The newer one comes whole, the older one as a code, until an agent settles it |
 | End date, `until` | A day | It retires by itself |
 
 ## One memory with all its labels

@@ -10,19 +10,19 @@ description: "Your agent calls these by itself, through MCP. You need this page 
 ```mermaid
 flowchart LR
   accTitle: The five tools
-  accDescr: memory_save keeps an answer. If it may clash with an older one, memory_settle says which one counts. memory_search and memory_get read. work_update keeps the goal and the next step.
-  SA[memory_save] -->|may clash| SE[memory_settle]
+  accDescr: memory_save keeps an answer and lists the three nearest older ones. If one of them clashes, memory_settle says which one counts. memory_search and memory_get read. work_update keeps the goal and the next step.
+  SA[memory_save] -->|a near one clashes| SE[memory_settle]
   FI[memory_search] -->|one in full| GE[memory_get]
   WO[work_update]
 ```
 
 | Tool | Job | What it takes |
 | --- | --- | --- |
-| `memory_save` | Saves one thing a new agent would get wrong | `answer`, `topic`, `more`, `rule`, `said`, `instead_of`, `stop`, `check`, `proof`, `replaces`, `asks`, `because`, `except`, `about`, `general`, `space`, `until` |
-| `memory_settle` | Says which of two counts, or that one is right or wrong | `code`, `choice`, `other`, `said`, `check`, `except` |
+| `memory_save` | Saves one thing a new agent would get wrong | `answer`, `topic`, `more`, `rule`, `said`, `instead_of`, `stop`, `check`, `proof`, `replaces`, `asks`, `because`, `except`, `about`, `general`, `space`, `project`, `for`, `until` |
+| `memory_settle` | Says which of two counts, or that one is right or wrong | `code`, `choice`, `other`, `said`, `check`, `except`, `for` |
 | `memory_search` | Finds whole memories | `query`, `topic`, `about`, `rules_only`, `as_of`, `projects`, `limit` |
 | `memory_get` | Reads one with its proof and history | `code`, `for` |
-| `work_update` | Keeps the goal and the next step | `goal`, `next`, `done`, `open`, `dead_end`, `state`, `shared`, `project`, `code` |
+| `work_update` | Keeps the goal and the next step, and what was finished | `goal`, `next`, `done`, `open`, `dead_end`, `state`, `shared`, `project`, `code` |
 
 ## Example
 
@@ -38,10 +38,25 @@ memory_save
     "kenapa test macet"]
 }
 reply
-Saved as p2xd.
+Saved as p2xd. The nearest:
+w3dn The test database runs on port
+  5433.  [Testing, 2026-11-20]
+If one says something else about the
+same thing: memory_settle p2xd
+replaces w3dn, or same, both, unsure.
+Else you are done.
 ```
 
-Only `answer` and `topic` are needed.
+Only `answer` and `topic` are needed. The other fields are for one case each:
+
+| The agent wants to | It adds |
+| --- | --- |
+| Save something about a project while it works in another folder | `project` |
+| Save a rule that only one kind of agent needs | `for`, with `rule` and `said` |
+| Remind of something at an event, such as the first customer | `asks` with the words somebody will use then |
+| Look into all of your projects | `memory_search` with `projects: ["all"]` |
+
+The descriptions of these five tools take 898 tokens in each session, counted on the draft with `o200k`.
 
 ## What an agent reads
 

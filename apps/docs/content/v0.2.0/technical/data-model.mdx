@@ -53,7 +53,8 @@ All in the schema `cairn`, 27 tables. As SQL: [tables and access rules](sql.mdx)
 | `space_id` | text | |
 | `only_project` | text, may be empty | A lesson in `me` that is shown only in this project |
 | `rule`, `stop` | boolean, default false | |
-| `answer`, `topic`, `more` | text | Limits as in [Fields](memory-model.mdx#fields). Copied memories get their topic from the command, service or module they name |
+| `answer`, `topic`, `more` | text | Limits as in [Fields](memory-model.mdx#fields). Copied memories get their topic from the service, command or module they name, else from the first folder of a file, else `Other` |
+| `for_role` | text, may be empty | Only for a rule: [who gets it](memory-model.mdx#for). The field `for`, which SQL doesn't allow as a name |
 | `instead_of`, `proof` | text list | |
 | `said`, `said_by` | text, may be empty | The words, and the person |
 | `rule_from` | text, may be empty | The rule that an agent carried on, because its file changed |
@@ -63,7 +64,7 @@ All in the schema `cairn`, 27 tables. As SQL: [tables and access rules](sql.mdx)
 | `general` | boolean, default false | Also right elsewhere |
 | `born_in` | text, may be empty | Its project. Requests have no right to read it, so nobody sees where a library memory comes from |
 | `state` | text | `current`, `waiting`, `disputed`, `replaced`, `retired` |
-| `state_reason` | text, may be empty | `unsure`, `automated`, `needs_person`, `check`, `wrong`, `forgotten`, `until` |
+| `state_reason` | text, may be empty | `unsure`, `automated`, `needs_person`, `check`, `wrong`, `forgotten`, `until`, `moved` ([history of 0.1](move.mdx)) |
 | `replaced_by` | text, may be empty | A code |
 | `replaces_code`, `on_branch` | text, may be empty | For a new answer that counts on a side branch only |
 | `until` | date, may be empty | |
@@ -87,8 +88,8 @@ All in the schema `cairn`, 27 tables. As SQL: [tables and access rules](sql.mdx)
 | `item_checks` | `code`, `n`, `path`, `has`, `held_commit`, `was_at`, `last_result`, `last_branch`, `last_at`. `path` changes only through `move_check`, which keeps the old one in `was_at`. [When the code moved](checks.mdx#when-the-code-moved) |
 | `item_names` | `code`, `kind`, `name`. Kinds: file, command, symbol, error, term |
 | `item_vectors` | `code`, `model`, `source_hash`, `vector(384)` |
-| `pairs` | `pair_id`, `older`, `newer`, `points`, `signs`, `state` (`open`, `settled`), `choice`, `settled_by`, `settled_at`. One row for each two codes |
-| `works` | The fields of [Work](memory-model.mdx#work), `person_id`, `project_id`, `session_id`, `updated_at` |
+| `pairs` | `pair_id`, `older`, `newer`, `signs` (never empty: nearness alone makes no pair), `state` (`open`, `settled`), `choice`, `settled_by`, `settled_at`. One row for each two codes |
+| `works` | The fields of [Work](memory-model.mdx#work), with `checkout`, `worker` and `parent`, and `person_id`, `project_id`, `session_id`, `updated_at` |
 | `work_log` | `log_id`, `code`, `was`, `at`. How a piece of work stood before each change |
 | `deliveries` | `receipt`, `person_id`, `session_id`, `code`, `moment`, `shown`, `reason`, `command` (for a warning), `at`. Kept 7 days |
 | `teams` | `team_id`, `name`. Its members are the members of its projects |
@@ -102,7 +103,7 @@ All in the schema `cairn`, 27 tables. As SQL: [tables and access rules](sql.mdx)
 | `repairs` | `repair_id`, `fault`, `place`, `did`, `worked`, `at`. For the page Fixes. Holds no text of a memory |
 | `item_log` | `code`, `from_state`, `to_state`, `reason`, `person_id`, `device_id`, `at`. Never deleted, holds no text |
 
-New columns beside them: `projects.team_id`, `projects.closed`, `accounts.closed_at`. `devices.agent` accepts any name of small letters, digits and hyphens, so every harness can connect.
+New columns beside them: `projects.team_id`, `projects.closed`, `projects.same_as` (an [empty double](spaces.mdx#empty-projects) leads to the other one), `accounts.closed_at`, `skills.project_id`, `skills.used`, `skills.used_at`. `devices.agent` accepts any name of small letters, digits and hyphens, so every harness can connect.
 
 Closing an account sets `closed_at` **and** the status that the sign-in reads.
 
@@ -116,12 +117,12 @@ Closing an account sets `closed_at` **and** the status that the sign-in reads.
 | `audit_events` | Sign-ins, new and closed accounts, new and revoked computers | For good |
 | `projects` | Name, one line about it, owner, team, client work or not, archived or not | For good |
 | `project_members` | Who works in a project | Until they are removed |
-| `sessions` | One session of an agent: when, where, which agent, automated or not | For good |
+| `sessions` | One session of an agent: when, where, which agent, and if it was [you, a worker or a script](memory-model.mdx#who-speaks) | For good |
 | `observations` | [Recorded events](capture.mdx) | 7 days after the session, 30 at most |
 | `hook_streams`, `hook_receipts`, `hook_brief_stages` | The order of events from each computer, and what has arrived | As long as a computer may send again |
 | `jobs` | [Work for the background](jobs.mdx) | Until it is done |
 | `schema_version`, `server_state` | Which migrations ran, what the server remembers about itself | For good |
-| `skills`, `skill_versions`, `skill_votes`, `session_skill_shown` | [Skills](../skills.mdx), each version, who said it helped, what was shown | For good |
+| `skills`, `skill_versions`, `skill_votes`, `session_skill_shown` | [Skills](../skills.mdx), each version, who said it helped, what was shown, when each was last loaded and how often | For good |
 
 ## Tables of an older server [#old]
 

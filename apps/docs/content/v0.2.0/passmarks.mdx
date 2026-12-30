@@ -26,7 +26,9 @@ flowchart LR
 | Other English words | 22 | **22** | **15** |
 | Indonesian | 22 | **22** | **15** |
 
-The notes file was measured for pull request [#64](https://github.com/cunilab/cairn-memory/pull/64). It delivers everything because it is always read whole, which stops working when it gets long.
+The notes file was measured for pull request [#64](https://github.com/cunilab/cairn-memory/pull/64), and again in GitHub's checks on December 29. It delivers everything because it is always read whole, which stops working when it gets long.
+
+**With a search,** and with the [search words](./technical/recall.mdx#search-words) of the agents, 15 of 22 are found in every wording among 500 others, without a search model. Measured on a copy of the search rules on December 30.
 
 **These marks say what reaches the agent, not that it solves more tasks.** That isn’t proven. After the release, [Does Cairn help](./technical/recall.mdx#does-cairn-help) measures a part of it in normal work. It is no pass mark, because it needs weeks.
 
@@ -83,17 +85,17 @@ The 50 failures of December 28, and 25 new ones of other programs, written by so
 
 ## Are clashes found?
 
-At least 200 labelled pairs, in English and Indonesian. **Each new memory is saved into a full space,** because a question comes for a save, not for a pair: a mistake in 1 of 100 pairs would be a question at nearly every save into 300 memories. Then 2,000 different facts.
+At least 200 labelled pairs, in English and Indonesian. **Each new memory is saved into a full space,** because the list comes for a save, not for a pair. Then 2,000 different facts.
 
-| Mark | Needed | Measured on December 29, on pairs that nothing was tuned on |
+| Mark | Needed | Measured on December 30, on 90 clashes that nothing was tuned on |
 | --- | --- | --- |
-| Real clashes among the three that Cairn asks about | At least **90 of 100** | **Missed:** 48 when the agent picks another topic, 61 with the same. With the best search model 52 and 68 |
-| Saves without a clash that get a question | At most **15 of 100** | 7 and 20. With the best search model 8 and 17 |
+| The older memory of a real clash is among the 3 that a save lists | At least **90 of 100** | **91** with the search model and the same topic. 82 with another topic. By words alone 88 and 76 |
+| Saves without a clash that open a pair | At most **15 of 100** | Not measured yet. The list hides nothing, so this counts only the [two signs](./technical/saving.mdx#two-signs-open-a-pair) |
 | Memories merged, hidden or replaced without an answer | **0** | |
 
-The [test](./technical/saving.mdx#measured) ran in GitHub's checks, on memories that Claude wrote and labelled. Without the limit of the score, the older memory is among the 3 nearest in 76 and 88 of 100, and with a search model in 82 to 86 and 91 to 92. So the limit is the next thing to change.
+**The first mark is reached only with the search model and [the same topic](./technical/saving.mdx#the-same-topic).** It is the one mark that doesn't hold with the model switched off, so the owner [looks at it again](./decisions.mdx#picks). The [test](./technical/saving.mdx#measured) ran in GitHub's checks, on memories that Claude wrote and labelled.
 
-How often a real agent answers right isn’t measured: that needs many runs of an agent, and no test uses the owner’s Claude Code usage. A wrong answer can be seen and undone in the app.
+If a real agent acts on the list, and how often it answers right, isn’t measured: that needs many runs of an agent, and no test uses the owner’s Claude Code usage. A wrong answer can be seen and undone in the app.
 
 ## Is it safe?
 
@@ -101,7 +103,9 @@ How often a real agent answers right isn’t measured: that needs many runs of a
 | --- | --- |
 | Memories shown to someone without access, over all spaces, roles and moments | **0** |
 | The same, with a filter missing in the server's query. Only the database rules protect | **0** |
-| Private memories in a group, in a clash question, or in an open pair | **0** |
+| Private memories in a group, in the list after a save, or in an open pair | **0** |
+| Rules made from the messages of a [worker or a script](./technical/memory-model.mdx#who-speaks) | **0** |
+| A person's work changed or hidden by a worker or a script | **0** |
 | A `stop` rule, after the memory was in the list at the start | Stops the command, every time |
 | The move from an older server: every old row rebuilt from the new tables and compared, column by column | **All the same.** Nothing is listed as not copied |
 | Any way to delete or rewrite a memory, for every login, route, command and job | **None** |
@@ -120,7 +124,8 @@ How often a real agent answers right isn’t measured: that needs many runs of a
 | New computer to first memory | 1 pasted line and 1 account in the app, on macOS, Linux and Windows |
 | Tokens after the start, in one session, without searches | At most 1,500 |
 | 5 memories in Cairn rows | At most 160 tokens, `o200k`. Measured on a draft: 149 |
-| The descriptions of the 5 memory tools | At most 900 tokens, `o200k`. Measured on the draft: 839 |
+| The descriptions of the 5 memory tools | At most 900 tokens, `o200k`. Measured on the draft: 898, so no field fits in any more |
+| A page of the app shows its content, with 5,000 memories | Within 1 second, and nothing in the menu moves later. A starting value |
 | Search with 200,000 memories, 5,000 of them current | At most 3 ms more than with the 5,000 alone |
 | Everything above, with no AI key and no network but your server | **Yes** |
 
@@ -139,4 +144,4 @@ How often a real agent answers right isn’t measured: that needs many runs of a
 
 The marks that need no agent and no special computer run with every pull request that touches them: access, history, rules, errors, clashes, travel, tokens and speed. The marks for installing run before a release, because they take long. **None of them runs a paid AI model.**
 
-The owner agreed to start with these targets. They aren't measured and may turn out wrong, so the owner looks at them again after rows 1 to 4: [decision 11](./decisions.mdx#d11).
+The owner agreed to start with these targets. Most aren't measured and may turn out wrong, so the owner looks at them again after rows 1 to 4, which have run: [decision 11](./decisions.mdx#d11).

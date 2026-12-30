@@ -93,18 +93,19 @@ A rule of usual length takes about 45 tokens (estimate: 160 characters, its code
 
 ### Order
 
-1. Open work: at most 2 goals and 150 tokens. This project first, then the newest.
-2. Rules: team, then project, then your own, then rules for everybody on the server. In each group the newest first.
+1. Open work: at most 2 goals and 150 tokens. Yours first, in this project, then the newest. On the side branch or in the folder where a [worker](memory-model.mdx#who-speaks) stopped, its work comes too.
+2. Rules: team, then project, then your own, then rules for everybody on the server. In each group the newest first. Only those [for this session](memory-model.mdx#for).
 3. Lessons: the newest first.
-4. Topics: at most 100 tokens, the largest first, then `and 12 more`.
+4. Topics: at most 100 tokens, the largest first, then `and 12 more`. `Other` is never named: it says nothing.
 5. One line for what is known elsewhere about the things this project uses: `elsewhere: sqlx 3, next 5, docker 2`.
 
 ### Rules that are left out [#paused]
 
-No rule is missing without a word. The opening ends with one line for rules that didn't fit, and one for rules that are `disputed` or whose check is broken here. It names up to 10 codes, then counts. `cairn doctor` and the app show the same:
+No rule is missing without a word. The opening ends with one line for rules that didn't fit, one for rules that are [for others](memory-model.mdx#for), and one for rules that are `disputed` or whose check is broken here. It names up to 10 codes, then counts. `cairn doctor` and the app show the same:
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 7 more rules didn’t fit: memory_search with rules_only
+3 rules are for others: memory_search with rules_only
 2 rules are in doubt: n8pj, b6ny. memory_get says why
 ```
 
@@ -161,7 +162,10 @@ This is a best case: the search words and the questions come from the same write
 
 - They cost about 32 tokens at a save and nothing later, because they are only searched and never shown.
 - **Learned ones:** an agent searches, opens a memory, and its advice is used. Then the search becomes one of its search words, at most 5. That also covers the words your team really uses.
-- They count as much as the answer itself.
+- They count as much as the answer itself when an agent searches. Between memories that [may clash](saving.mdx#how-it-picks) they don't count.
+- **A reminder for an event** works through them too. You say “remind me before the first customer”, the agent saves it with `asks: ["first customer"]`, and it comes with the first message that holds these words. For a command, such as a release, `instead_of` does it. Cairn knows words and commands, not events: when nobody writes the words, the reminder doesn't come.
+
+Among 500 other memories and without a search model, they bring 15 of 22 needed facts in each wording. Without them it is 15 with the same words, 10 with other words and 10 in Indonesian. [The test](languages.mdx#the-test)
 
 ## Time
 
@@ -229,6 +233,8 @@ end
 
 - **A fact, no advice.** It says what lay between, not what the fix is. More than 2 commands or 3 files between explain nothing, so such a session is only counted.
 - **The best moment to save.** When an error ends for the second time and no memory knows it, the agent gets the reminder to save, with this error in it. That replaces one of the reminders at the end of a turn.
+- **Several commands in one line**, such as `cargo fmt && cargo test`, give the agent one result. Cairn names the error from the command that the picked line belongs to. When it can't tell, the error is only counted and gets no ending.
+- **No such line, no error.** `grep` without a hit ends like a failure, and nothing is wrong.
 - The output never leaves your computer. The server gets the one line, redacted and at most 200 characters. An agent never gets a stored line back, because text in an output can come from outside.
 - Only members of the project get it, never a group, and it never goes to another project. A lesson does that.
 - Nothing is deleted. The owner of the project can blank a secret in it, in the app.
@@ -240,7 +246,7 @@ end
 | The same error in another folder, with moved lines, is known again | **50** |
 | Another error gets another name, of 48 | **45**. The other 3 are the same trouble with another word in the command: no lock file, no Docker, no database |
 
-This is a draft in Python, not Cairn's code. It was made with half of the failures. On the other half it had 23 of 25 lines right, knew 23 of 25 errors again and kept 21 of 24 apart. After that it was corrected, so **50 is not a fair number for new programs.**
+This is a draft in Python, not Cairn's code. It was made with half of the failures. On the other half it had 23 of 25 lines right, knew 23 of 25 errors again and kept 21 of 24 apart. After that it was corrected, so **50 is not a fair number for new programs.** Only one of the 50 holds several commands. It takes 0.3 ms for one output.
 
 ## Commands that work here
 
@@ -345,7 +351,7 @@ end
 | The count comes first, `end` comes last | Hosts cut long text. The agent sees at once that something is missing |
 | When there are more, the first line says how to ask for less | An agent narrows its question more often when a hint is there |
 | One memory, one line. A line break inside becomes a space. Exceptions stand under it, two spaces in | Nothing can pretend to be the next memory |
-| Only what isn't normal is written, in brackets | `current`, `project` and a check that holds cost nothing |
+| Only what isn't normal is written, in brackets | `current`, `project` and a check that holds cost nothing. A memory [copied from 0.1](move.mdx) that no agent has confirmed shows its date: `[from 2026-12-09]` |
 | `end` alone on a line inside a memory is written as `[end]` | So a memory can't end the list early |
 | No parser and no library | Only agents read it. Programs get JSON |
 

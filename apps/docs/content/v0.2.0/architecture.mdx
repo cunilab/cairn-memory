@@ -55,7 +55,8 @@ One Rust program. It answers requests at port 3111 and runs jobs in the backgrou
 | --- | --- |
 | Routes | HTTP and JSON under `/cairn-memory/v2` |
 | Access | Finds out who asks and who will see the answer, and passes both to the database |
-| Saving | Tests limits, looks for a person's exact words, finds memories that may clash |
+| Who speaks | Keeps apart [you, a worker and a script](./technical/memory-model.mdx#who-speaks), so no program speaks in your name |
+| Saving | Tests limits, looks for a person's exact words, finds the three nearest memories |
 | Recall | Finds, orders and packs memories for one moment |
 | Jobs | Vectors, open work, end dates, the library, secrets, repairs, cleaning up. [All jobs](./technical/jobs.mdx) |
 
@@ -69,7 +70,7 @@ A web page for people, served at port 3000. It shows what Cairn knows and did, a
 
 ### The search model
 
-A small model that turns a sentence into 384 numbers, so that sentences with a similar meaning can be found. It runs inside the server. It writes no text and calls nobody. **Cairn works without it.** [Languages](./technical/languages.mdx)
+A small model that turns a sentence into 384 numbers, so that sentences with a similar meaning can be found. It runs inside the server. It writes no text and calls nobody. **Cairn works without it.** It is all-MiniLM-L6-v2, because [no other one passed the test](./technical/languages.mdx#the-test).
 
 ## What it is made of
 
@@ -78,7 +79,7 @@ A small model that turns a sentence into 384 numbers, so that sentences with a s
 | Client and server | Rust. `axum` for HTTP, `sqlx` for the database | One file for each system, starts in milliseconds. A hook has to be done before the agent waits |
 | Database | PostgreSQL 17, pgvector 0.8.0 or newer | Rules for access inside the database, search by words and by meaning in one place, and backups that everybody knows |
 | App | Next.js and React | |
-| Search model | ONNX, run by `fastembed` inside the server | No Python, no graphics card |
+| Search model | all-MiniLM-L6-v2 as ONNX, run by `fastembed` inside the server | No Python, no graphics card |
 | Between agent and `cairn` | Hooks of each agent, and MCP | Nothing stands between the agent and its model |
 | Between `cairn` and server | HTTPS with JSON, one key for each computer | |
 | Server in containers | Docker Compose, Caddy for HTTPS | [One of two ways](./start-server.mdx) to run it |
@@ -91,7 +92,7 @@ A small model that turns a sentence into 384 numbers, so that sentences with a s
 ```mermaid
 sequenceDiagram
   accTitle: Saving a memory
-  accDescr: The agent calls memory_save. The cairn program tests the limits, removes secrets, looks for the check in the files, and marks where the text came from. It sends the memory. The server tests the person's words if there are any, stores the memory in one transaction, looks for up to three older memories that may clash, and answers with the new code and the question. The agent answers with memory_settle. A job makes the vector afterwards.
+  accDescr: The agent calls memory_save. The cairn program tests the limits, removes secrets, looks for the check in the files, and marks where the text came from. It sends the memory. The server tests the person's words if there are any, stores the memory in one transaction, looks for the three nearest older memories, and answers with the new code and the list. If one of them says something else, the agent settles it with memory_settle. A job makes the vector afterwards.
   participant A as Agent
   participant C as cairn
   participant S as Server
@@ -100,8 +101,8 @@ sequenceDiagram
   C->>C: limits, secrets, check, origin
   C->>S: POST /v2/memories
   S->>D: store it
-  S->>D: look for older ones that may clash
-  S-->>A: Saved as k7fq. May clash with h2vu
+  S->>D: find the 3 nearest
+  S-->>A: Saved as k7fq. The nearest: h2vu, …
   A->>S: memory_settle: replaces
   S->>D: h2vu is replaced by k7fq
   S-)D: later: make the vector
