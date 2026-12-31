@@ -12,7 +12,7 @@ The draft for row 6 of the [build plan](../plan.mdx). It ran on throwaway databa
 | Tested on December 28 and 29, 2026 | Result |
 | --- | --- |
 | Who can read, save, change, link, remove and blank | **135 of 135 pass** |
-| History, the copy from an older server, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, checks that follow their code, errors and commands | **113 of 113 pass** |
+| History, the copy from an older server, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, does Cairn help, checks that follow their code, errors and commands | **134 of 134 pass** |
 | [Following moved code](checks.mdx#when-the-code-moved) and naming a commit, on the computer | **16 of 16 pass**, in real git repositories made for the test. They ran with a model of the client, not with `cairn` itself |
 | A filter left out on purpose | Every access check reads without any filter in the query. So only the database protects |
 | Five holes made on purpose | All noticed: no rule on `items` (40 checks fail), words of others in the app (1), no lock on `items` and no mark for outside text (3), errors shown in a group (3), an ended error changed (1) |
@@ -207,20 +207,22 @@ CREATE TABLE item_source (                     -- the failed command and the one
   PRIMARY KEY (code, kind)
 );
 
-CREATE TABLE item_held (                       -- where its advice was used, and if that worked
+CREATE TABLE item_held (                       -- where its advice was used, and how often that worked
   code       text NOT NULL REFERENCES items,
   project_id text NOT NULL REFERENCES projects,
-  worked     boolean NOT NULL,
+  worked     integer NOT NULL DEFAULT 0,
+  failed     integer NOT NULL DEFAULT 0,
   person_id  text NOT NULL REFERENCES accounts,
   version    text,
   at         timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (code, project_id)
 );
 
-CREATE TABLE item_alarms (                     -- a warning came, the command ran anyway and worked
+CREATE TABLE item_alarms (                     -- a warning came and the command ran anyway
   code       text NOT NULL REFERENCES items,
   command    text NOT NULL,
   session_id text NOT NULL,
+  worked     boolean NOT NULL,                   -- the first run after the warning
   at         timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (code, command, session_id)
 );
@@ -519,7 +521,7 @@ ALTER TABLE memories ENABLE ROW LEVEL SECURITY;   -- frozen: no rule for cairn_a
 GRANT SELECT ON spaces, item_checks, item_names, item_vectors, item_asks, item_rests, item_source, item_alarms,
   item_origin, item_log, subjects, project_stack, pairs, works, work_log,
   deliveries, person_days, help_days, repairs, teams, project_removed TO cairn_app;
-GRANT SELECT (code, worked, version, at) ON item_held TO cairn_app;           -- the count, not the project
+GRANT SELECT (code, worked, failed, version, at) ON item_held TO cairn_app;           -- the count, not the project
 DO $$ BEGIN                                                                   -- all of a memory but where it was born
   EXECUTE (SELECT 'GRANT SELECT (' || string_agg(quote_ident(attname), ', ') || ') ON cairn.items TO cairn_app'
              FROM pg_attribute WHERE attrelid = 'cairn.items'::regclass
@@ -713,9 +715,12 @@ CREATE FUNCTION as_shown(which text) RETURNS text LANGUAGE sql STABLE AS $$
      WHERE r.on_code = i.code AND r.kind = 'except' AND e.state = 'current'), '')
     FROM cairn.items i WHERE i.code = which $$;
 
--- A lesson that warned before a command which then worked, in two sessions, stops interrupting for it. Never a rule
+-- A lesson stops interrupting for a command that ran anyway and worked in two sessions, and more than twice as often as it
+-- failed. So a right warning stays for a command that only works now and then. Never a rule
 CREATE FUNCTION is_quiet(which text, cmd text) RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT NOT i.rule AND (SELECT count(*) FROM cairn.item_alarms a WHERE a.code = which AND a.command = cmd) >= 2
+  SELECT NOT i.rule AND (SELECT count(*) FILTER (WHERE a.worked) >= 2
+                            AND count(*) FILTER (WHERE a.worked) > 2 * count(*) FILTER (WHERE NOT a.worked)
+                           FROM cairn.item_alarms a WHERE a.code = which AND a.command = cmd)
     FROM cairn.items i WHERE i.code = which $$;
 
 CREATE FUNCTION outside_stays_outside() RETURNS trigger
@@ -746,42 +751,83 @@ CREATE FUNCTION fits(a text, b text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $
     CASE WHEN split_part(a,'.',1) = '0' THEN split_part(a,'.',2) = split_part(b,'.',2) AND split_part(b,'.',1) = '0'
          ELSE split_part(a,'.',1) = split_part(b,'.',1) END $$;
 
+-- Does Cairn help? After a failed command 1 of 5 lessons is held back. The answer is read at 150, 300, 600, 1,200 and
+-- 2,400 cases and at no other time, because looking every day finds an effect that isn't there. The range is the difference
+-- of the two rates, 2.6 standard errors to each side: over all five looks about 1 false answer in 20
+CREATE FUNCTION does_it_help()
+RETURNS TABLE (cases bigint, with_lesson numeric, without_lesson numeric, low numeric, high numeric, known boolean, hold_one_in integer)
+LANGUAGE sql STABLE AS $$
+  WITH d AS (SELECT day, sum(shown) OVER w AS s, sum(shown_ok) OVER w AS sk, sum(held) OVER w AS h, sum(held_ok) OVER w AS hk
+               FROM cairn.help_days WINDOW w AS (ORDER BY day)),
+  look AS (SELECT DISTINCT ON (l.at) l.at, d.* FROM unnest(ARRAY[150,300,600,1200,2400]) l(at) JOIN d ON d.s + d.h >= l.at
+            WHERE d.s > 0 AND d.h > 0 ORDER BY l.at, d.day),
+  r AS (SELECT at, s, h, sk::numeric / s AS a, hk::numeric / h AS b,
+               2.6 * sqrt((sk + 1.0) * (s - sk + 1) / (s + 2.0) ^ 2 / s + (hk + 1.0) * (h - hk + 1) / (h + 2.0) ^ 2 / h) AS e FROM look)
+  SELECT s + h, round(a, 2), round(b, 2), round(a - b - e, 2), round(a - b + e, 2), abs(a - b) > e,
+         CASE WHEN bool_or(abs(a - b) > e) OVER () THEN 20 ELSE 5 END
+    FROM r ORDER BY at DESC LIMIT 1 $$;
+
+-- How often the next try works without a lesson: the cases that were held back. It starts at half, with the weight of 30 cases
+CREATE FUNCTION without_lesson() RETURNS numeric LANGUAGE sql STABLE AS $$
+  SELECT (coalesce(sum(held_ok), 0) + 15.0) / (coalesce(sum(held), 0) + 30) FROM cairn.help_days $$;
+
+-- How often the advice of a lesson worked. A use at home proves nothing about other projects, a failure counts everywhere.
+-- One is added to both sides, so two that worked are 3 of 4 and not 100%
+CREATE FUNCTION lesson_rate(which text) RETURNS numeric
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+  SELECT (coalesce(sum(h.worked) FILTER (WHERE h.project_id IS DISTINCT FROM i.born_in), 0) + 1.0)
+       / (coalesce(sum(h.worked) FILTER (WHERE h.project_id IS DISTINCT FROM i.born_in), 0) + coalesce(sum(h.failed), 0) + 2)
+    FROM items i LEFT JOIN item_held h USING (code) WHERE i.code = which AND i.space_id IN (SELECT readable_spaces()) GROUP BY i.code $$;
+CREATE FUNCTION fails_elsewhere(which text) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT EXISTS (SELECT 1 FROM cairn.item_held WHERE code = which AND failed > 0)
+     AND cairn.lesson_rate(which) < cairn.without_lesson() + 0.10 $$;
+
 -- What may come into this project from elsewhere: the library, and other projects of the same person.
 -- Runs with the reader's own rights, so the rules above still apply to every row
 CREATE FUNCTION from_elsewhere(here text)
 RETURNS TABLE (code text, answer text, about text, held bigint, in_library boolean) LANGUAGE sql STABLE AS $$
   SELECT i.code, i.answer, i.about,
-         (SELECT count(*) FROM cairn.item_held h WHERE h.code = i.code AND h.worked), s.kind = 'library'
+         (SELECT count(*) FROM cairn.item_held h WHERE h.code = i.code AND h.worked > 0), s.kind = 'library'
     FROM cairn.items i JOIN cairn.spaces s USING (space_id)
     JOIN cairn.project_stack k ON k.subject = i.about AND k.project_id = here
     JOIN cairn.subjects j ON j.subject = i.about AND j.public
    WHERE i.state = 'current' AND i.general AND cairn.fits(i.about_version, k.version)
+     AND NOT (s.kind = 'library' AND cairn.fails_elsewhere(i.code))
      AND (s.kind = 'library' OR (s.kind = 'project' AND s.project_id <> here
           AND NOT EXISTS (SELECT 1 FROM cairn.projects p WHERE p.project_id = s.project_id AND p.closed)))
    ORDER BY 4 DESC, i.counts_from DESC $$;
 
 -- cairn reports a use only when it can see one: a command failed, this memory was shown, and the next try holds
 -- a command or option that it names. The agent's own word doesn't count, because agents overrate themselves.
--- Two projects besides its own, and never a use that failed: then everybody gets it, same code, same words
+-- In: it worked in two projects besides its own, and at least 15 points more often than without a lesson. Then everybody
+-- gets it, same code, same words. Out: less than 10 points more often. Then it goes home, and can come back by new proof
 CREATE FUNCTION used(which text, here text, ok boolean) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
-DECLARE i items; good int; bad int; shut boolean;
+DECLARE i items; places int; shut boolean; inside boolean; home text;
 BEGIN
   SELECT * INTO i FROM items WHERE code = which AND space_id IN (SELECT readable_spaces()) FOR UPDATE;
   IF NOT FOUND OR NOT in_project(ctx('person'), here) THEN RETURN 'not_found'; END IF;
-  INSERT INTO item_held (code, project_id, worked, person_id, version)
-    SELECT which, here, ok, ctx('person'), (SELECT version FROM project_stack WHERE project_id = here AND subject = i.about)
-    ON CONFLICT (code, project_id) DO UPDATE SET worked = item_held.worked AND excluded.worked;
-  SELECT count(*) FILTER (WHERE worked AND project_id IS DISTINCT FROM i.born_in), count(*) FILTER (WHERE NOT worked)
-    INTO good, bad FROM item_held WHERE code = which;
+  INSERT INTO item_held (code, project_id, worked, failed, person_id, version)
+    SELECT which, here, ok::int, (NOT ok)::int, ctx('person'), (SELECT version FROM project_stack WHERE project_id = here AND subject = i.about)
+    ON CONFLICT (code, project_id) DO UPDATE SET worked = item_held.worked + excluded.worked,
+       failed = item_held.failed + excluded.failed, version = excluded.version, at = now();
+  SELECT count(*) INTO places FROM item_held WHERE code = which AND worked > 0 AND project_id IS DISTINCT FROM i.born_in;
   SELECT closed INTO shut FROM projects WHERE project_id = i.born_in;
-  IF i.general AND i.state = 'current' AND good >= 2 AND bad = 0 AND NOT coalesce(shut, false)
-     AND EXISTS (SELECT 1 FROM subjects WHERE subject = i.about AND public)
-     AND NOT EXISTS (SELECT 1 FROM spaces WHERE space_id = i.space_id AND kind = 'library') THEN
+  inside := EXISTS (SELECT 1 FROM spaces WHERE space_id = i.space_id AND kind = 'library');
+  IF NOT inside AND i.general AND i.state = 'current' AND places >= 2 AND NOT coalesce(shut, false)
+     AND lesson_rate(which) >= without_lesson() + 0.15
+     AND EXISTS (SELECT 1 FROM subjects WHERE subject = i.about AND public) THEN
     UPDATE items SET space_id = (SELECT space_id FROM spaces WHERE kind = 'library') WHERE code = which;
     INSERT INTO item_log (code, from_state, to_state, reason, person_id)
       VALUES (which, i.state, i.state, 'into the library', ctx('person'));
     RETURN 'library';
+  ELSIF inside AND fails_elsewhere(which) THEN
+    SELECT space_id INTO home FROM spaces WHERE kind = 'project' AND project_id = i.born_in;
+    IF home IS NULL THEN RETURN 'silent'; END IF;             -- a global one of 0.1 has no home: a search still finds it
+    UPDATE items SET space_id = home WHERE code = which;
+    INSERT INTO item_log (code, from_state, to_state, reason, person_id)
+      VALUES (which, i.state, i.state, 'out of the library', ctx('person'));
+    RETURN 'home';
   END IF;
   RETURN 'noted';
 END $$;
@@ -807,7 +853,7 @@ END $$;
 DO $$ DECLARE f text; BEGIN                     -- nobody may call anything that isn't named here
   FOR f IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'cairn'::regnamespace
             AND p.proname IN ('ctx','in_project','readable_spaces','my_chat_words','near','link_chat','move_check','set_removed','blank_words',
-             'blank_secret','shaken','still_right','as_shown','is_quiet','fits','from_elsewhere','used','attach_source') LOOP
+             'blank_secret','shaken','still_right','as_shown','is_quiet','fits','does_it_help','without_lesson','lesson_rate','fails_elsewhere','from_elsewhere','used','attach_source') LOOP
     EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f || ' FROM PUBLIC';
     IF f NOT LIKE '%blank_words%' THEN EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f || ' TO cairn_app'; END IF;
   END LOOP;

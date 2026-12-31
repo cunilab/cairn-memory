@@ -72,13 +72,13 @@ A memory stays where it was saved. The one move is a lesson that proved itself a
 
 ```mermaid
 flowchart LR
-  accTitle: How a lesson gets into the library
-  accDescr: A lesson saved in project A about sqlx 0.8 is checked. If its subject isn't public, or it names something private, or it is a rule, it stays in project A. Otherwise the same person gets it in other projects that use sqlx 0.8. When its advice was used and worked in two of them and never failed, it goes into the library and reaches every project with sqlx 0.8.
+  accTitle: How a lesson gets into the library, and out
+  accDescr: A lesson saved in project A about sqlx 0.8 is checked. If its subject isn't public, or it names something private, or it is a rule, it stays in project A. Otherwise the same person gets it in other projects that use sqlx 0.8. When its advice worked in two of them, and clearly more often than the next try works without a lesson, it goes into the library and reaches every project with sqlx 0.8. When it stops working there, it goes back to project A.
   A[Saved in project A, about sqlx 0.8] --> B{Public subject, no private name, not a rule?}
   B -->|no| P[Stays in project A]
   B -->|yes| M[Comes in your other projects with sqlx 0.8]
-  M -->|used and worked in 2 of them| L[Library]
-  M -->|failed once| P
+  M -->|worked in 2 of them, and 15 points more often than without a lesson| L[Library]
+  L -->|less than 10 points more often| P
 ```
 
 | Step | What happens |
@@ -88,9 +88,18 @@ flowchart LR
 | 3 | `cairn` reads the names and versions a project uses from its lock files, such as `Cargo.lock`, `package-lock.json`, `go.sum` and `uv.lock`. Nobody is asked |
 | 4 | In another project **of the same person** the lesson can come at its moment. That person could read it before, so nothing leaks |
 | 5 | Its advice is **used** when Cairn can see it: a command failed, the lesson was shown, and the next try holds a command or option that it names. What an agent says about it doesn't count |
-| 6 | Used and worked in two other projects, never failed: everybody gets it. This is logged |
+| 6 | **In:** it worked in two other projects, and at least 15 points more often than the next try works without a lesson. Then everybody gets it. **Out:** less than 10 points more often. Then it goes home to its project. Both are logged, nothing is deleted, and new proof brings it back |
 | 7 | It fits the same main version: 17.2 and 17.7, but not 0.8 and 0.9. For another minor version it is marked “seen with 0.8.1”, because [small updates break things too](https://ar5iv.arxiv.org/html/2301.04563) |
 | 8 | A search shows the rest, marked. So the library ages without a cleanup job |
+
+**How often it worked** is `(worked + 1) / (worked + failed + 2)`, so two that worked are 75 of 100 and not 100. A use in its own project proves nothing about others, and a failure counts everywhere. **How often the next try works without a lesson** comes from the cases that [Does Cairn help](recall.mdx#does-cairn-help) holds back. It starts at 50 of 100, with the weight of 30 cases.
+
+| Simulated, after 5, 10 and 30 uses | A good lesson is in | One that does nothing | A harmful one |
+| --- | --- | --- | --- |
+| Agents get by alone in half of the cases | 84, 95, 100% | 19, 17, 7% | None |
+| In 70 of 100 | 44, 30, 50% | 17, 6, 3% | None |
+
+Assumed: a good lesson works in 85 of 100 cases, a harmful one in 15. **This is a simulation, not a measurement with agents.** Where agents mostly get by alone, fewer good ones get in, and there they also help least. A lesson for everybody that was [copied from an older server](move.mdx) has no home project. When it fails it only stops coming by itself, and a search still finds it.
 
 Good lessons that don't get in aren't lost. They still come in your own other projects.
 

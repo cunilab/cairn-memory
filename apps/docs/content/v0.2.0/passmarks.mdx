@@ -55,7 +55,7 @@ For comparison: a notes file showed 4 of 4 wrong memories in the same test.
 | Decisions, rules and private ones that reach another project | **0** |
 | Names of projects, people, files or hosts that a reader of the library can see | **0**, also not in proof, checks, names or history |
 | General lessons that come in another project of the same person, at the right error | At least **15 of 20** |
-| Lessons in the library whose advice failed somewhere | **0** |
+| Lessons in the library that work less than 10 points more often than no lesson | **0** |
 | A lesson for another main version, shown by itself | **0** |
 
 ## Does it know an error again?
@@ -83,13 +83,15 @@ The 50 failures of December 28, and 25 new ones of other programs, written by so
 
 ## Are clashes found?
 
-At least 200 labelled pairs, in English and Indonesian, and 2,000 different facts.
+At least 200 labelled pairs, in English and Indonesian. **Each new memory is saved into a full space,** because a question comes for a save, not for a pair: a mistake in 1 of 100 pairs would be a question at nearly every save into 300 memories. Then 2,000 different facts.
 
-| Mark | Needed |
-| --- | --- |
-| Real clashes among the three that Cairn asks about | At least **90 of 100** |
-| Saves without a clash that get a question | At most **15 of 100** |
-| Memories merged, hidden or replaced without an answer | **0** |
+| Mark | Needed | Measured on December 29, on pairs that nothing was tuned on |
+| --- | --- | --- |
+| Real clashes among the three that Cairn asks about | At least **90 of 100** | **Missed:** 48 when the agent picks another topic, 61 with the same. With the best search model 52 and 68 |
+| Saves without a clash that get a question | At most **15 of 100** | 7 and 20. With the best search model 8 and 17 |
+| Memories merged, hidden or replaced without an answer | **0** | |
+
+The [test](./technical/saving.mdx#measured) ran in GitHub's checks, on memories that Claude wrote and labelled. Without the limit of the score, the older memory is among the 3 nearest in 76 and 88 of 100, and with a search model in 82 to 86 and 91 to 92. So the limit is the next thing to change.
 
 How often a real agent answers right isn’t measured: that needs many runs of an agent, and no test uses the owner’s Claude Code usage. A wrong answer can be seen and undone in the app.
 

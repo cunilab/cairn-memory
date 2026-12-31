@@ -17,10 +17,15 @@ You sort nothing and share nothing. **Its advice must have worked elsewhere**, a
 <li className="wide"><div><h3>Saved in Shop</h3><p>The agent marks it as general and says what it is about. The server checks that it names no project, person, host or path. If it does, it stays in Shop.</p></div><div className="chat"><div className="bub cairn"><b>m3tz, about sqlx 0.8</b>Run cargo sqlx prepare after every query change.</div></div></li>
 <li className="wide"><div><h3>It comes to your other projects</h3><p>Beta uses sqlx 0.8 too. Cairn sees that in the lock file. You could read the lesson before, so nothing leaks.</p></div><div className="chat"><div className="bub cmd">$ cargo test<br /><i>query data is out of date</i></div><div className="bub cairn"><b>m3tz, elsewhere, sqlx 0.8</b>Run cargo sqlx prepare after every query change.</div></div></li>
 <li className="wide"><div><h3>Its advice is used, and works</h3><p>What an agent says about a lesson doesn’t count. The next try has to hold the command, and it has to work.</p></div><div className="chat"><div className="bub cmd">$ cargo sqlx prepare<br />$ cargo test<br /><em>42 passed</em></div></div></li>
-<li className="wide"><div><h3>Two other projects later: the library</h3><p>It worked in two projects besides its own, and never failed. Now everyone on your server gets it, when their project uses sqlx 0.8.</p></div><div className="chat"><div className="bub cairn"><b>m3tz, library, worked in 3</b>Run cargo sqlx prepare after every query change.</div></div></li>
+<li className="wide"><div><h3>Two other projects later: the library</h3><p>It worked in two projects besides its own, and clearly more often than the next try works without a lesson. Now everyone on your server gets it, when their project uses sqlx 0.8.</p></div><div className="chat"><div className="bub cairn"><b>m3tz, library, worked in 3</b>Run cargo sqlx prepare after every query change.</div></div></li>
+<li className="wide"><div><h3>One day it stops working: home again</h3><p>sqlx changed, and the advice fails more and more often. When it helps hardly more than no lesson at all, it leaves the library and goes back to Shop. Nothing is deleted, and new proof brings it back.</p></div><div className="chat"><div className="bub cmd">$ cargo sqlx prepare<br /><i>error: no such command</i></div><div className="bub"><b>m3tz, back in Shop</b>Out of the library: works no better than without it</div></div></li>
 </StepThrough>
 
-A lesson that failed somewhere doesn’t go on. A lesson that never proves itself isn’t lost: you still get it in your own projects.
+## When it goes in, and when it goes home [#in-and-out]
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Without a lesson</h3><div className="bub cmd">The next try works in<br /><em>50 of 100</em> cases</div><p className="small quiet">Cairn knows this from the lessons it holds back on purpose.</p></div><div className="chat"><h3>Goes in</h3><div className="bub cairn"><b>65 or more</b>At least 15 points better, in two other projects</div><p className="small quiet">Now everyone on the server gets it.</p></div><div className="chat"><h3>Goes home</h3><div className="bub"><b>Under 60</b>Less than 10 points better</div><p className="small quiet">Back to its project. A failure counts wherever it happens.</p></div></div><figcaption>One failure doesn’t throw a good lesson out, and one lucky try doesn’t get a bad one in. Between the two limits it stays where it is.</figcaption></figure>
+
+A lesson that never proves itself isn’t lost: you still get it in your own projects. How the numbers are counted: [the library](./technical/spaces.mdx#the-library).
 
 ## The shelves
 
@@ -43,7 +48,7 @@ They see the lesson, its subject and version, and in how many projects it worked
 **Work for a client?** The owner marks the project in the app: Projects, the project, Settings, **Client work**. Then nothing leaves it, not even into your own other projects.
 
 <Callout>
-**The library starts almost empty.** It grows with your work, and only when you have more than two projects. The number two is a starting value: in a simulation, 1 of 100 wrong lessons and 61 of 100 good ones got that far. The rest is in [decision 16](./decisions.mdx#d16).
+**The library starts almost empty.** It grows with your work, and only when you have more than two projects. The limits are starting values. In a simulation where agents get by alone in half of the cases, 84 to 100 of 100 good lessons are in, 7 to 19 of 100 that do nothing, and no harmful one. With real agents nothing is measured. The rest is in [decision 16](./decisions.mdx#d16).
 </Callout>
 
 The design: [the library](./technical/spaces.mdx#the-library).
