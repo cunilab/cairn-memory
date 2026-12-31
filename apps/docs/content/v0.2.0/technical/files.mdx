@@ -118,11 +118,13 @@ The space of the memory decides, as for its words. One case is different:
 
 Bringing a private file into a shared project takes your words: [Copies](origins.mdx#copies).
 
+**A lesson that travels carries no file.** One marked [`general`](memory-model.mdx#fields) reaches your other projects and maybe [the library](spaces.mdx#the-library), and a file would go with it to everybody. So the database refuses a file on a general lesson, and refuses to make a lesson with a file general (`general_has_no_file`). When an agent tries both, the lesson stays in its project, and the reply says `kept_here`.
+
 ### What the database guards, and what the server does
 
 | Guarded by | What |
 | --- | --- |
-| The database | A file is given out only to somebody who may read its memory, only once its bytes have arrived, and never after it was blanked. Its hash, number and name can't be changed. A copy of something private needs a quote |
+| The database | A file is given out only to somebody who may read its memory, only once its bytes have arrived, and never after it was blanked. Its hash, number and name can't be changed. A copy of something private needs a quote. A lesson that travels has no file |
 | The server | That the hash is right. That the same file isn't saved again under a new memory in a project to get around the quote |
 | The client | If a file is in the repository, or was named by you in this session. Nobody else can see that |
 
@@ -156,6 +158,6 @@ For a file that holds a secret or private data. In the app only, by [the same pe
 | --- | --- |
 | Do agents save the right files? | Not measured. It needs many runs of an agent |
 | Is a picture that somebody pastes into a chat a file at all? Some programs give the agent only what it sees | [Row 47](../plan.mdx#f-chats-and-mail) |
-| How long a harness keeps an attachment. OpenClaw [keeps it unless it is told to clean up](https://docs.openclaw.ai/nodes/images), the page of Hermes doesn't say | `cairn` copies it at once, so it doesn't matter |
+| How long Hermes keeps an attachment. Its docs don't say. OpenClaw [keeps it by default](https://docs.openclaw.ai/nodes/images), or for 1 to 168 hours when its owner sets that | `cairn` copies it at once, so it doesn't matter |
 
 [Row 46](../plan.mdx#d-run-a-server) builds this page. Its marks: [Do files and origins hold?](../passmarks.mdx#do-files-and-origins-hold)

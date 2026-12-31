@@ -87,5 +87,5 @@ It finds shapes, not meaning. A password that looks like a normal word is not fo
 | A lesson from a web page or a mail is false | It is marked as from outside and has [no power](memory-model.mdx#where-it-came-from). It can still mislead an agent that believes it |
 | A picture or a PDF holds a secret | A person blanks the file. Cairn can't look into it. It refuses files that hold keys by their name, and text with a known shape |
 | An instruction is hidden in a file | Cairn never opens a file. When an agent does, the text is [from outside](memory-model.mdx#where-it-came-from) and gets no power in Cairn. What the agent does with it is up to its host |
-| A lost computer | Revoke it in the app. Files that an agent saved or opened there lie on its disk for up to 30 days, as every file you work with. Encrypt the disk |
+| A computer is lost or stolen | It holds copies of the files that an agent saved or opened there. Revoking it in the app stops new ones, and doesn't remove those. Encrypt the disk. A file that it hadn't sent yet exists only there |
 | A lesson is marked as general and isn't | It names nothing private, and needs two projects where it worked. A wrong one can still get through |

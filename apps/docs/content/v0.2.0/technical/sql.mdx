@@ -9,11 +9,11 @@ description: "The draft that rows 6, 46 and 47 of the build plan start from. It 
 
 The draft for rows 6, 46 and 47 of the [build plan](../plan.mdx). It ran on throwaway databases, on top of all 45 migrations of 0.1.24, and again on the 47 of 0.1.25. **It isn't a migration yet, and no Cairn server has used it.**
 
-| Tested on December 28 to 30, 2026 | Result |
+| Tested on December 28 to 31, 2026 | Result |
 | --- | --- |
 | Who can read, save, change, link, remove and blank, also as a [worker or a script](memory-model.mdx#who-speaks) | **153 of 153 pass** |
 | History, the copy from an older server, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, does Cairn help, checks that follow their code, errors and commands | **152 of 152 pass** |
-| [Files](files.mdx), [origins and copies](origins.mdx) | **83 of 83 pass** |
+| [Files](files.mdx), [origins and copies](origins.mdx) | **90 of 90 pass** |
 | [Following moved code](checks.mdx#when-the-code-moved) and naming a commit, on the computer | **16 of 16 pass**, in real git repositories made for the test. They ran with a model of the client, not with `cairn` itself |
 | A filter left out on purpose | Every access check reads without any filter in the query. So only the database protects |
 | Fourteen holes made on purpose | All noticed: no rule on `items` (40 checks fail), words of others in the app (1), no lock on `items` and no mark for outside text (3), errors shown in a group (3), an ended error changed (1), a worker that signs for the person (1), a worker that changes the person's work (2), old states copied as lessons (4). For files and origins six more: a file that hasn't arrived is given out (5), private things shared without words (7), the sender shown to colleagues (2), no rule on `item_files` (15), files from the mailbox of somebody else (8), no lock on a file (8) |
@@ -740,6 +740,19 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE TRIGGER keep_file BEFORE UPDATE ON item_files FOR EACH ROW EXECUTE FUNCTION keep_file();
+-- A lesson that travels is bare: no file goes with it, whichever of the two comes first. The locked row keeps both apart
+CREATE FUNCTION general_has_no_file() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+DECLARE travels boolean;
+BEGIN
+  IF TG_TABLE_NAME = 'item_files' THEN SELECT general INTO travels FROM items WHERE code = NEW.code FOR UPDATE;
+  ELSE travels := EXISTS (SELECT 1 FROM item_files WHERE code = NEW.code); END IF;
+  IF travels THEN RAISE EXCEPTION 'general_has_no_file: %', NEW.code; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER bare BEFORE INSERT ON item_files FOR EACH ROW EXECUTE FUNCTION general_has_no_file();
+CREATE TRIGGER bare BEFORE UPDATE OF general ON items FOR EACH ROW WHEN (NEW.general AND NOT OLD.general)
+  EXECUTE FUNCTION general_has_no_file();
 
 CREATE FUNCTION log_work() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
 BEGIN INSERT INTO work_log (code, was) VALUES (OLD.code, to_jsonb(OLD)); RETURN NEW; END $$;

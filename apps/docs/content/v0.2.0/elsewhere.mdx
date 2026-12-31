@@ -43,7 +43,7 @@ flowchart TD
 
 <figure className="scene not-prose"><div className="duo"><div className="chat"><h3>One is left</h3><div className="bub"><b>You</b>Use the price list from Budi here.</div><div className="bub"><b>Agent</b>I use prices.xlsx from Budi's mail of December 30.</div></div><div className="chat"><h3>Two are left</h3><div className="bub"><b>You</b>Use the price list here.</div><div className="bub"><b>Agent</b>There are two: prices.xlsx from Budi's mail of December 30, and prices.xlsx from the group Suppliers of November 12. Which one?</div><div className="bub"><b>You</b>The one from Budi.</div></div></div><figcaption>The question comes in the conversation you are in. Nothing waits in the app, and there is no list to go through.</figcaption></figure>
 
-Your answer is kept, so nobody asks you again in this project. A [worker](./technical/memory-model.mdx#who-speaks) asks the agent that started it. A script takes none of them.
+Your answer is kept, so nobody asks you again in this project. A [worker](./technical/memory-model.mdx#who-speaks) asks the agent that started it. A script takes none of them, and its output names both.
 
 **Whether agents really ask when they should isn't measured.** That needs many runs of an agent.
 
@@ -61,7 +61,7 @@ Your answer is kept, so nobody asks you again in this project. A [worker](./tech
 | --- | --- | --- |
 | The same file arrives a second time | It isn't sent again. The reply names the memory that has it | |
 | The same document, saved again by another program | For Cairn that is another file. The agent sees both with their origins | The agent has to notice that they are the same |
-| A newer version comes | Where you used the old one, it is said once | A version in another space isn't linked. Both stay, with their days |
+| A newer version comes | Where you used the old one, it is said once: at your next start there, or when an agent opens the old one | A version in another space isn't linked. Both stay, with their days |
 | A rule or decision of another project turns up in a search | It carries that project's name, and isn't followed here | An agent can still misread it |
 | The words don't fit the picture | They are corrected like any memory. The file is the proof | Somebody has to open it |
 | A project gets a new name | Older memories show the new one | |

@@ -42,7 +42,8 @@ end
 - **Never from the agent's words.** An agent could repeat what a mail claims about its own sender.
 - When a part is missing, it is left out. The kind and the day always stay: `[a chat, 2026-12-30]`.
 - About 12 tokens for each memory from elsewhere (estimate), and nothing for all others.
-- A lesson from [the library](spaces.mdx#the-library) shows its subject and version and not its project, because its readers may not know that project: `[elsewhere, sqlx 0.8, worked in 3]`.
+- **A lesson from another project of yours** also shows the version it is about: `[Beta, Sari, 2026-11-02, sqlx 0.8]`.
+- One from [the library](spaces.mdx#the-library) shows neither project nor person, because you may not be a member there: `[elsewhere, sqlx 0.8, worked in 3]`.
 
 **Not looked up yet:** which names Hermes and OpenClaw really hand over. [Row 47](../plan.mdx#f-chats-and-mail) looks at both before it builds anything.
 
@@ -86,11 +87,12 @@ When others are there, or somebody else wrote it, it stays in that place. The on
 - Without a quote the agent gets [`needs_person`](saving.mdx#errors) and tells you in the chat. **A worker or a script can't do it at all,** with or without a quote.
 - **This is the one thing about files and places that an agent doesn't decide.** It can't be undone: what a colleague has read stays read.
 - A copy of something [from outside](memory-model.mdx#where-it-came-from) stays from outside, so a copy gives a mail no power.
+- A copy with a file can't be `general`: [a lesson that travels carries no file](files.mdx#access).
 - It has no `proof` and no old quote. For colleagues it is yours, with its date.
 
 ## A newer version [#newer]
 
-Each time an agent opens a file for a project, Cairn notes it: this person used this file here. When a newer memory replaces that one, this person is told there, once:
+Each time an agent opens a file for a project, Cairn notes it: this person used this file here. When a newer memory replaces that one, this person is told there, once. The line comes with the next opening in that project, or earlier, when an agent opens the old file:
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 Invoice.pdf has a newer version: t3kd
@@ -112,7 +114,7 @@ The agent goes down this list and stops when one is left:
 | Two, and the wrong one would change the result | Asks you, in the same conversation, one question with both origins |
 | Two, and it makes no difference | Takes the first |
 
-Your answer is kept as a use of that file in this project, so point 2 decides the next time. A worker asks the agent that started it. A script takes none.
+Your answer is kept as a use of that file in this project, so point 2 decides the next time. A worker asks the agent that started it. A script takes none, and its output says `two files fit` with both codes.
 
 Cairn can't ask you anything itself: it gives the agent both, with their origins, and the rule. **If the agent then takes the right one or asks isn't measured.**
 
