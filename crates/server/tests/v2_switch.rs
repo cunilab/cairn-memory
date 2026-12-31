@@ -131,7 +131,10 @@ async fn the_switch_only_adds_and_0_1_works_after_it_is_off_again() {
     let (url, schema) = (app.db.url(), app.db.store.schema());
     let admin = app.admin("ann").await;
     let device = app.device(&admin, "laptop").await;
-    let note = |title: &str| json!({"kind": "fact", "title": title, "summary": format!("{title}, measured today.")});
+    let note = |title: &str| {
+        json!({"kind": "fact", "scope": "personal", "title": title,
+               "summary": format!("{title}, measured today."), "reason": "the test needs a reason"})
+    };
     let older = app
         .save(&device, note("Uploads stop at fifty megabytes"))
         .await;
