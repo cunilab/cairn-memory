@@ -260,7 +260,7 @@ CREATE TABLE pairs (                           -- two that disagree, or that som
   pair_id    text PRIMARY KEY,
   older      text NOT NULL REFERENCES items,
   newer      text NOT NULL REFERENCES items,
-  signs      text[] NOT NULL CHECK (cardinality(signs) > 0),   -- 'same command', 'same line', 'said by the agent', …
+  signs      text[] NOT NULL ,   -- 'same command', 'same line', 'said by the agent', …
   state      text NOT NULL DEFAULT 'open' CHECK (state IN ('open','settled')),
   choice     text CHECK (choice IN ('replaces','same','both','unsure')),
   settled_by text REFERENCES accounts,

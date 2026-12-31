@@ -10,7 +10,7 @@ END $$;
 
 DO $$ DECLARE t text; BEGIN
   -- Rows stay. Some of their columns may change
-  FOREACH t IN ARRAY ARRAY['items','item_checks','item_rests','item_held','item_files','files','pairs','works',
+  FOREACH t IN ARRAY ARRAY['items','item_checks','item_rests','item_held','item_files','files','works',
                            'error_ends','project_runs'] LOOP
     EXECUTE format('CREATE TRIGGER keep_rows BEFORE TRUNCATE OR DELETE ON %I
                     FOR EACH STATEMENT EXECUTE FUNCTION keep_history()', t);
@@ -26,9 +26,9 @@ END $$;
 -- A code always means the same words, from the same person. A new answer is a new memory
 CREATE TRIGGER keep_words BEFORE UPDATE ON items FOR EACH ROW
   WHEN ((NEW.code, NEW.old_id, NEW.answer, NEW.topic, NEW.more, NEW.instead_of, NEW.proof, NEW.said, NEW.said_by,
-         NEW.rule, NEW.stop, NEW.rule_from, NEW.saved_by, NEW.born_in, NEW.created_at) IS DISTINCT FROM
+         NEW.stop, NEW.rule_from, NEW.saved_by, NEW.born_in, NEW.created_at) IS DISTINCT FROM
         (OLD.code, OLD.old_id, OLD.answer, OLD.topic, OLD.more, OLD.instead_of, OLD.proof, OLD.said, OLD.said_by,
-         OLD.rule, OLD.stop, OLD.rule_from, OLD.saved_by, OLD.born_in, OLD.created_at))
+         OLD.stop, OLD.rule_from, OLD.saved_by, OLD.born_in, OLD.created_at))
   EXECUTE FUNCTION keep_history();
 
 -- A new version of a file is a new memory. A blanked one stays blank
@@ -44,7 +44,7 @@ CREATE TRIGGER keep_end BEFORE UPDATE ON error_ends FOR EACH ROW
 -- Work changes until it is done, so how it stood before each change goes into work_log
 CREATE FUNCTION log_work() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  EXECUTE format('INSERT INTO %I.work_log (code, was) VALUES ($1, $2)', TG_TABLE_SCHEMA) USING OLD.code, to_jsonb(OLD);
+  INSERT INTO work_log (code, was) VALUES (OLD.code, to_jsonb(OLD));
   RETURN NEW;
 END $$;
 CREATE TRIGGER log_work BEFORE UPDATE ON works FOR EACH ROW
