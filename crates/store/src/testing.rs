@@ -25,6 +25,7 @@ impl TestDb {
         let store = Store::open(&url, &schema)
             .await
             .expect("connect and migrate test schema");
+        store.migrate_v2().await.expect("add the 0.2.0 tables");
         Some(Self { store, url })
     }
 
