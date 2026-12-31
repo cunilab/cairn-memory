@@ -1,0 +1,38 @@
+name: tmp
+on:
+  push:
+    branches: ['tmp/v2-access-tests']
+permissions:
+  contents: read
+jobs:
+  v2:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env: {POSTGRES_USER: cairn, POSTGRES_PASSWORD: cairn}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U cairn" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CAIRN_TEST_DATABASE_URL: postgres://cairn:cairn@127.0.0.1:5432/postgres
+      CAIRN_TEST_REQUIRE_DB: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all -- --check
+        if: always()
+      - run: cargo test --locked -p cairn-store --test v2_access --test v2_history -- --nocapture
+      - run: cargo test --locked -p cairn-server --test v2_switch
+        if: always()
+      - run: cargo clippy --locked -p cairn-store --all-targets --all-features -- -D warnings
+        if: always()
+      - name: speed on 17
+        if: always()
+        run: |
+          export PGPASSWORD=cairn PGOPTIONS='-c client_min_messages=warning'
+          P="psql -h 127.0.0.1 -U cairn -v ON_ERROR_STOP=1 -qAt"
+          $P -d postgres -c 'create database p1'
+          $P -d p1 -c 'create schema cairn; create extension vector schema public' -c 'alter database p1 set search_path=cairn,public'
+          for f in migrations/0*.sql migrations/v2/*.sql; do $P -d p1 -1 -f $f >/dev/null; done
+          $P -d p1 -f tmp/perf-data.sql; $P -d p1 -f tmp/perf.sql | paste -sd' ' | sed 's/ -- /\n-- /g'
