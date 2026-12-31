@@ -78,6 +78,36 @@ impl TestDb {
     }
 }
 
+/// Every column, limit, index, trigger and function of the schema, one line each and without the
+/// schema's name, so that two schemas can be compared.
+pub async fn catalog(store: &Store) -> Vec<String> {
+    sqlx::query_scalar(
+        "WITH here AS (SELECT oid, nspname || '.' AS prefix FROM pg_namespace WHERE nspname = current_schema())
+         SELECT replace(line, prefix, '') FROM here, LATERAL (
+           SELECT format('column %s.%s %s, not null: %s, default: %s', c.relname, a.attname,
+                         format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid))
+             FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+             LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+            WHERE c.relnamespace = here.oid AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+           UNION ALL
+           SELECT format('limit %s.%s %s', c.relname, l.conname, pg_get_constraintdef(l.oid))
+             FROM pg_constraint l JOIN pg_class c ON c.oid = l.conrelid WHERE c.relnamespace = here.oid
+           UNION ALL
+           SELECT pg_get_indexdef(i.indexrelid)
+             FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid WHERE c.relnamespace = here.oid
+           UNION ALL
+           SELECT pg_get_triggerdef(t.oid)
+             FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+            WHERE c.relnamespace = here.oid AND NOT t.tgisinternal
+           UNION ALL
+           SELECT pg_get_functiondef(f.oid) FROM pg_proc f WHERE f.pronamespace = here.oid
+         ) AS part (line) ORDER BY 1",
+    )
+    .fetch_all(store.pool())
+    .await
+    .expect("read the catalog")
+}
+
 /// A `SaveInput` from JSON, for tests.
 pub fn save_input(value: serde_json::Value) -> cairn_core::memory::SaveInput {
     serde_json::from_value(value).expect("valid save input")

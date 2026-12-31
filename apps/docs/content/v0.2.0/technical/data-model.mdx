@@ -29,11 +29,13 @@ flowchart LR
   PR --> RU[project_runs]
 ```
 
+**Built so far:** the 31 tables for memories, their new columns in older tables, and [the lock on history](memory-model.mdx#history). They lie in `migrations/v2/`, a server makes them only with `CAIRN_V2=1`, and nothing reads or writes them yet. The [logins](#logins-of-the-database) and access rules come next.
+
 There are three groups: 31 tables for [memories and what belongs to them](#new-tables), 18 for [accounts, projects, events, jobs and skills](#shared), and the ones of an older server, which are [only read once](#old).
 
 ## Tables for memories [#new-tables]
 
-All in the schema `cairn`, 31 tables. As SQL: [tables and access rules](sql.mdx). Times are `timestamptz`.
+All in the schema `cairn`, 31 tables. As SQL: [`0001_tables.sql`](../../../../../migrations/v2/0001_tables.sql). Times are `timestamptz`.
 
 ### `spaces`
 
@@ -109,7 +111,7 @@ All in the schema `cairn`, 31 tables. As SQL: [tables and access rules](sql.mdx)
 | `repairs` | `repair_id`, `fault`, `place`, `did`, `worked`, `at`. For the page Fixes. Holds no text of a memory |
 | `item_log` | `code`, `from_state`, `to_state`, `reason`, `person_id`, `device_id`, `at`. Never deleted, holds no text |
 
-New columns beside them: `projects.team_id`, `projects.closed`, `projects.same_as` (an [empty double](spaces.mdx#empty-projects) leads to the other one), `accounts.closed_at`, `skills.project_id`, `skills.used`, `skills.used_at`. `devices.agent` accepts any name of small letters, digits and hyphens, so every harness can connect.
+New columns beside them: `projects.team_id`, `projects.closed`, `projects.same_as` (an [empty double](spaces.mdx#empty-projects) leads to the other one), `accounts.closed_at`, `skills.project_id`, `skills.used`, `skills.used_at`. With row 35 of the [build plan](../plan.mdx), `devices.agent` accepts any name of small letters, digits and hyphens, so every harness can connect. Until then it takes six names.
 
 Closing an account sets `closed_at` **and** the status that the sign-in reads.
 
@@ -148,6 +150,8 @@ flowchart LR
 
 ## Logins of the database
 
+Not built yet.
+
 | Login | Used for | May |
 | --- | --- | --- |
 | The owner | Migrations and backups only | Everything, but the triggers for [history](memory-model.mdx#history) stop it too |
@@ -156,4 +160,12 @@ flowchart LR
 
 `cairn up` makes the two logins and their passwords. With your own database, the first start makes them, or writes a short file that you run once if it may not. At its start, the server tests that its login can't go around the rules, and stops if it can.
 
-The files start at the next free number in `migrations/`. `scripts/check_migrations.py` refuses `DROP`, `TRUNCATE` and deleted columns. One line needs an entry in its list of exceptions: the wider rule for agent names, as migrations 17 and 20 had it.
+## Migrations of 0.2.0 [#migrations]
+
+| | |
+| --- | --- |
+| Where | A folder and a list of their own: `migrations/v2/`. The server runs every file of the list for 0.1 at each start, so a file of 0.2.0 there would reach every server with the next release |
+| When | At the start of a server with `CAIRN_V2=1`, after the ones of 0.1. Each file runs once, and `schema_version` notes it as `v2/…` |
+| Switched off again | The new tables stay and nothing uses them. The server works as before |
+| Until the release | These files may still change. A database that has run them isn't changed afterwards, so use `CAIRN_V2=1` only on one that you can throw away |
+| Checked | `scripts/check_migrations.py` reads this folder too. It refuses `DROP`, `DELETE FROM`, `TRUNCATE` and deleted columns. One line will need an entry in its list of exceptions: the wider rule for agent names, with row 35, as migrations 17 and 20 had it |

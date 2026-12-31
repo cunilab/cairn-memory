@@ -225,6 +225,19 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 
+/// `migrations/v2/NNNN_*.sql`: the tables of 0.2.0. Only `migrate_v2` applies them, after all of
+/// the above. Until the 0.2.0 release these files may still change.
+const MIGRATIONS_V2: &[(&str, &str)] = &[
+    (
+        "v2/0001_tables",
+        include_str!("../../../migrations/v2/0001_tables.sql"),
+    ),
+    (
+        "v2/0002_history",
+        include_str!("../../../migrations/v2/0002_history.sql"),
+    ),
+];
+
 /// Held for the whole of every migration step, so parallel starts and tests do not race on
 /// `CREATE EXTENSION`.
 const MIGRATION_LOCK: i64 = 0x6361_6972;
@@ -368,8 +381,18 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        self.apply(MIGRATIONS).await
+    }
 
-        for (version, sql) in MIGRATIONS {
+    /// Adds the tables of 0.2.0 to a migrated schema. Running it twice changes nothing, and no code
+    /// of 0.1 reads or writes them.
+    pub async fn migrate_v2(&self) -> Result<()> {
+        self.apply(MIGRATIONS_V2).await
+    }
+
+    /// Applies each one that `schema_version` doesn't name yet.
+    async fn apply(&self, migrations: &[(&str, &str)]) -> Result<()> {
+        for (version, sql) in migrations {
             let mut tx = self.pool.begin().await?;
             sqlx::query("SELECT pg_advisory_xact_lock($1)")
                 .bind(MIGRATION_LOCK)

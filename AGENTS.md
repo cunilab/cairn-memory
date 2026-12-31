@@ -18,7 +18,7 @@ Read `README.md` and `docs/README.md` before substantive product or architecture
 - First decide which version a docs change is for. Read that version's folder in `apps/docs/content/`, then change only that folder.
 - Every folder is complete by itself. Never link to, import from or fall back to another version's folder. Copies are fine.
 - To correct a released version, change its folder. To document unreleased work, use the next version's folder. If there is none, run `python3 scripts/new_docs_version.py <version>`.
-- `apps/docs/content/v0.2.0/` is a draft for code that isn't built. Never describe it as working.
+- `apps/docs/content/v0.2.0/` is a draft. Its code is built in small steps on `main` and reached only with `CAIRN_V2=1`. Say that a part is built only when it is, and never describe the rest as working.
 
 ## Project facts
 
