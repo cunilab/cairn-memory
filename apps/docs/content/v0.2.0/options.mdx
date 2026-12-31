@@ -52,6 +52,7 @@ All are planned, and readable only by you. The folder is `~/.config/cairn`, on W
 | `server/compose.yaml` | The containers, with exact versions |
 | `server/.env` | The database passwords, one for each login, and the names above, and until the first account is made, the secret of its link |
 | `server/backups/` | The last 7 nights |
+| `server/files/` | The [files](./files.mdx) that agents keep, each named by the hash of its content |
 | `server/first-time.sql` | Only with a direct install, when PostgreSQL doesn’t let you make a database. Run it once, then delete it |
 
 A direct install has no `compose.yaml`. Its services are in the [table of each system](./technical/operations.mdx#direct). All options of the install line: [the list](./technical/operations.mdx#options).

@@ -7,14 +7,14 @@ description: "Every memory lives in exactly one space. The space decides who rea
 
 # Who can read what
 
-<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Saved in a project folder</h3><div className="bub cairn"><b>Shop</b>everyone in the project</div></div><div className="chat"><h3>Saved in any other folder</h3><div className="bub cairn"><b>Only you</b>your own space</div></div><div className="chat"><h3>Saved in a chat</h3><div className="bub cairn"><b>This chat</b>nowhere else</div></div></div><figcaption>To put it somewhere else, say so: “save this for the whole team”.</figcaption></figure>
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Saved in a project folder</h3><div className="bub cairn"><b>Shop</b>everyone in the project</div></div><div className="chat"><h3>Saved in any other folder</h3><div className="bub cairn"><b>Only you</b>your own space</div></div><div className="chat"><h3>Saved in a chat</h3><div className="bub cairn"><b>Only you</b>when you are alone with your agent</div><div className="bub cairn"><b>This chat</b>when others are there</div></div></div><figcaption>To put it somewhere else, say so: “save this for the whole team”.</figcaption></figure>
 
 | Space | Sam, owner of Shop | Lee, member of Shop | Kim, has an account only |
 | --- | --- | --- | --- |
 | Sam’s own<br /><span className="small quiet">“Answer in short sentences”</span> | Reads and changes | No | No |
 | Project Shop<br /><span className="small quiet">“Staging runs on port 4100”</span> | Reads and changes | Reads and changes | No |
 | Team Tidewater<br /><span className="small quiet">“Staging first, then production”</span> | Reads and changes | Reads and changes | No |
-| A chat of Sam’s agent<br /><span className="small quiet">“We meet at 19:00”</span> | In this chat | In this chat | In this chat |
+| A group chat of Sam’s agent<br /><span className="small quiet">“We meet at 19:00”</span> | In this chat | In this chat | In this chat |
 | Library<br /><span className="small quiet">“Run cargo sqlx prepare after …”</span> | Reads | Reads | Reads |
 
 Nobody has to fill the library. [Lessons get there by proof](./library.mdx).
@@ -25,13 +25,30 @@ Nobody has to fill the library. [Lessons get there by proof](./library.mdx).
 
 An agent that leads others often sits in its own folder, where everything would go to you alone. It can name the project: “save this for Shop”. Then everyone in Shop has it. It works only for a project you are a member of, and not from a group. [The rules](./technical/spaces.mdx#another-project)
 
+## Files
+
+A [file](./files.mdx) belongs to its memory, so whoever may read the memory may open the file. There is one addition: a file that somebody sent into your group or mailbox can be opened there, **and by you from everywhere**, when you are alone with an agent.
+
+## Where it came from
+
+| | The project, or the chat | Who said or sent it | The day |
+| --- | --- | --- | --- |
+| You | Yes | Yes | Yes |
+| A colleague, for something you brought from a chat or mail into the project | No | No. It says that it comes from you | Yes |
+| A colleague, for something from another project | Only if they work there too | It says that it comes from you | Yes |
+| A group chat | No | No | No |
+
+[From another place](./elsewhere.mdx)
+
 ## Two locks
 
 Cairn’s server filters every question. The database has the same rules once more, with a login that can’t go around them. If one has a mistake, the other still holds.
 
 ## Share one
 
-Tell your agent: “save this for the team too”. It makes a copy there, without your words and your proof. Yours stays yours.
+Tell your agent: “save this for the team too”. It makes a copy there, without your proof, and with its files. Yours stays yours.
+
+**An agent never does that by itself.** What is private reaches a project or a team only when you say so, because it can’t be taken back. A worker or a script can’t do it at all.
 
 ## What the administrator sees
 

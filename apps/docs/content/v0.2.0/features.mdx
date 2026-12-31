@@ -27,6 +27,9 @@ This is the whole of 0.2.0 on one page, sorted by area. **What you notice** says
 | **Exceptions.** They always come together with their main memory | “Free from 500,000”, and Bali isn't forgotten | [Exceptions](./technical/memory-model.mdx#reasons-and-exceptions) |
 | **End dates.** A memory can end on a day | The code freeze ends without anybody cleaning up | [Fields](./technical/memory-model.mdx#fields) |
 | **Origin.** Text from a web page, a mail or another speaker has no power | A mail can't teach your team a false rule | [Origin](./technical/memory-model.mdx#where-it-came-from) |
+| **Files.** Up to 20 on a memory, of any kind and size. Each content is stored once | A scan from a mail opens in your project, on another computer | [Files](./files.mdx) |
+| **The agent decides what to keep.** What a result rests on and git doesn't have | You don't have to say “save this file” | [Which files](./files.mdx#you-dont-have-to-ask) |
+| **A newer version** of a file you used is said once, in each project where you used the old one | You don't work on with last month's price list, and nothing is swapped without a word | [A newer version](./technical/origins.mdx#newer) |
 | **Proof.** Cairn adds the command that failed and the one that worked | You can see why a memory exists | [Fields](./technical/memory-model.mdx#fields) |
 | **History.** Nothing is deleted or rewritten, and the database refuses to | You can ask what counted in May | [History](./technical/memory-model.mdx#history) |
 
@@ -49,6 +52,9 @@ This is the whole of 0.2.0 on one page, sorted by area. **What you notice** says
 | **Quieter warnings.** A lesson that was wrong twice stops interrupting | You aren't trained to ignore warnings | [Wrong warnings](./technical/recall.mdx#warnings-that-were-wrong) |
 | **Rules from another session** reach a running one with its next message | You say a rule once, also with two agents open | [The moments](./technical/recall.mdx#from-elsewhere) |
 | **All your projects at once.** An agent can search in every project of yours but client work | “Didn't we solve that somewhere?” has an answer | [Interfaces](./technical/interfaces.mdx#memory_search) |
+| **Place, person and day** of everything that comes from another project, chat or mail | Two files called Invoice.pdf can be told apart | [From another place](./elsewhere.mdx) |
+| **What your other places know.** A search that finds little here says how much they have | You don't say it twice | [Your other places](./technical/origins.mdx#search) |
+| **Use it here.** A copy of a memory from elsewhere, with its files. From private to shared only with your words | “Use Budi's invoice in this project” works | [Copies](./technical/origins.mdx#copies) |
 | **Another project by name.** When you name one, the agent learns where to search | “As in Beta” works | [The moments](./technical/recall.mdx#from-elsewhere) |
 | **Limits.** 1,500 tokens after the start, in the whole session | Cairn doesn't fill the context | [What it may cost](./technical/recall.mdx#what-a-memory-may-cost) |
 | **Cairn rows.** One line for each memory, the count first, `end` last | Five memories take about 150 tokens | [The text](./technical/recall.mdx#the-text-an-agent-gets) |
@@ -86,6 +92,8 @@ This is the whole of 0.2.0 on one page, sorted by area. **What you notice** says
 | --- | --- | --- |
 | **One contract for any program** that brings an agent into a chat. Cairn connects to no chat app | It works with Hermes and OpenClaw, and with the next one | [Chats](./technical/spaces.mdx#chats) |
 | **It looks at who is in the room** | What you said in private never shows in a group | [Chats and mail](./chats.mdx) |
+| **What you say there alone with your agent** goes into your own space | Tell it on your phone, and find it in every project | [Said once](./elsewhere.mdx#said-once-found-everywhere) |
+| **Attachments** that somebody sent you can be opened from everywhere, by you | No forwarding to yourself | [Files](./files.mdx) |
 | **A chat can belong to a project** | “This chat is about Shop” | [Chats](./technical/spaces.mdx#chats) |
 
 ## Server and computers
@@ -97,11 +105,14 @@ This is the whole of 0.2.0 on one page, sorted by area. **What you notice** says
 | **HTTPS** with your domain | No certificate to renew | [Operations](./technical/operations.mdx) |
 | **The start link** makes the first account | No stranger can be first | [Keys](./technical/security.mdx#keys) |
 | **Backups** each night, restored as a test | You don't find out too late that they are empty | [Backups](./technical/operations.mdx#backups) |
+| **A folder for files** outside the database. The second place gets each new one once, and all are read again within a month | A damaged file is noticed and repaired | [Backup of files](./technical/files.mdx#backup) |
+| **Room for memories first.** With little free disk the server takes no new files, and they wait | A big video can't stop your memories | [A full disk](./technical/files.mdx#full) |
 | **Updates** that go back when they fail | The old version runs again, with all data | [Update](./technical/operations.mdx#update-and-back) |
 | **Repairs** of a fixed list of faults | Fewer visits to the help page | [Repairs](./technical/operations.mdx#repairs) |
 | **An outbox** on each computer | You can work in a train | [What is recorded](./technical/capture.mdx#outbox) |
 | **Secrets** are blanked before they leave, and once more on the server. Old text is searched again after an update | Fewer leaked keys | [Secrets](./technical/security.mdx#secrets) |
-| **Blank a secret** by hand, in the app | The password goes, the memory stays | [Blank](./technical/security.mdx#forget-and-blank) |
+| **Files with keys** are refused, by name and by content | No `.env` lands on the server | [What is refused](./technical/files.mdx#what-is-refused) |
+| **Blank a secret** by hand, in the app, or a whole file | The password goes, the memory stays | [Blank](./technical/security.mdx#forget-and-blank) |
 | **No AI key, no cloud** | No bill, and nothing leaves your server | [Languages](./technical/languages.mdx) |
 | **The move from 0.1** with all data, and a way back | | [The move](./from01.mdx) |
 

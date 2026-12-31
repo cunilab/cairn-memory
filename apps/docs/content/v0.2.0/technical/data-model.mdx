@@ -10,7 +10,7 @@ description: "Every table of the database: what it holds, who may read it, and h
 ```mermaid
 flowchart LR
   accTitle: The new tables of 0.2
-  accDescr: A space holds many items. An item has checks, names, search words, reasons, a source, its old record if it was copied, and one vector. Pairs connect two items that may disagree. A delivery notes one item shown or held back in one session. An item can be about one subject, and a project uses many subjects. A project also has errors with how they ended, and commands that work.
+  accDescr: A space holds many items. An item has checks, names, search words, reasons, a source, its old record if it was copied, and one vector. It can have files, whose contents are stored once, and an origin. Pairs connect two items that may disagree. A delivery notes one item shown or held back in one session. An item can be about one subject, and a project uses many subjects. A project also has errors with how they ended, and commands that work.
   TE --> SP[spaces]
   SP --> I[items]
   I --> C[item_checks]
@@ -18,6 +18,8 @@ flowchart LR
   I --> R[item_rests]
   I --> O[item_source, item_held, item_origin]
   I --> V[item_vectors]
+  I --> F[item_files, item_from, file_uses]
+  F --> FI[files]
   I --> B[subjects]
   ST[project_stack] --> B
   I --> P[pairs]
@@ -27,11 +29,11 @@ flowchart LR
   PR --> RU[project_runs]
 ```
 
-There are three groups: 27 tables for [memories and what belongs to them](#new-tables), 18 for [accounts, projects, events, jobs and skills](#shared), and the ones of an older server, which are [only read once](#old).
+There are three groups: 31 tables for [memories and what belongs to them](#new-tables), 18 for [accounts, projects, events, jobs and skills](#shared), and the ones of an older server, which are [only read once](#old).
 
 ## Tables for memories [#new-tables]
 
-All in the schema `cairn`, 27 tables. As SQL: [tables and access rules](sql.mdx). Times are `timestamptz`.
+All in the schema `cairn`, 31 tables. As SQL: [tables and access rules](sql.mdx). Times are `timestamptz`.
 
 ### `spaces`
 
@@ -88,6 +90,10 @@ All in the schema `cairn`, 27 tables. As SQL: [tables and access rules](sql.mdx)
 | `item_checks` | `code`, `n`, `path`, `has`, `held_commit`, `was_at`, `last_result`, `last_branch`, `last_at`. `path` changes only through `move_check`, which keeps the old one in `was_at`. [When the code moved](checks.mdx#when-the-code-moved) |
 | `item_names` | `code`, `kind`, `name`. Kinds: file, command, symbol, error, term |
 | `item_vectors` | `code`, `model`, `source_hash`, `vector(384)` |
+| `files` | `hash` (SHA-256), `size`, `kind`, `on_disk`, `at`. One row for each content. The bytes lie in the folder [`server/files`](files.mdx#store) |
+| `item_files` | `code`, `n`, `hash`, `name`, `repo_path`, `repo_commit`, `proven_at`, `blanked_at`. `proven_at` is empty until the writer has sent the bytes, or could read them already. Until then nobody gets them |
+| `item_from` | `code`, `kind` (`project`, `chat`, `mail`, `web`, `other`), `project_id`, `place`, `person`, `sent_at`, `copy_of`, `said`. [The origin](origins.mdx). Only for the one whose agent was there, and for members of `project_id` |
+| `file_uses` | `code`, `project_id`, `person_id`, `at`, `told_of`. Who used a file where, and which [newer one](origins.mdx#newer) they were told about |
 | `pairs` | `pair_id`, `older`, `newer`, `signs` (never empty: nearness alone makes no pair), `state` (`open`, `settled`), `choice`, `settled_by`, `settled_at`. One row for each two codes |
 | `works` | The fields of [Work](memory-model.mdx#work), with `checkout`, `worker` and `parent`, and `person_id`, `project_id`, `session_id`, `updated_at` |
 | `work_log` | `log_id`, `code`, `was`, `at`. How a piece of work stood before each change |
@@ -133,8 +139,8 @@ Closing an account sets `closed_at` **and** the status that the sign-in reads.
 ```mermaid
 flowchart LR
   accTitle: What is kept how long
-  accDescr: Memories, their history, work, errors, accounts and skills are kept for good. Recorded events are kept for at most 30 days. What was shown is kept for 7 days, and then only numbers for each day. Backups are kept for 7 nights.
-  G[For good: memories, history, work, errors] 
+  accDescr: Memories, their history, files, work, errors, accounts and skills are kept for good. Recorded events are kept for at most 30 days. What was shown is kept for 7 days, and then only numbers for each day. Backups are kept for 7 nights.
+  G[For good: memories, history, files, work, errors] 
   M[30 days at most: recorded events]
   W[7 days: what was shown]
   B[7 nights: backups]

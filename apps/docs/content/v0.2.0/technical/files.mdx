@@ -1,0 +1,157 @@
+---
+id: CM-20-FILES-DESIGN
+title: "Files"
+status: draft
+description: "How a file is saved, sent, stored once, opened on any computer, backed up and blanked, with every limit."
+---
+
+# Files
+
+A path outside a repository opens on one computer only. So Cairn keeps the file itself. Paths inside a repository are stored from its top folder, with `/` on every system, and need no copy. For people: [Files](../files.mdx).
+
+```mermaid
+flowchart LR
+  accTitle: A file, from a chat to a project on another computer
+  accDescr: An agent in a chat, a mail or a project saves a memory with a file. The cairn program copies the file at once and sends it in parts to the server, where each content lies once, under its hash. Later an agent on any computer finds the memory by its words or the file's name. The cairn program brings the file to that computer, tests the hash and gives the agent a path that works there.
+  A[Agent in a chat, mail or project] -->|memory and file| C[cairn, a copy at once]
+  C -->|in parts| S[(Server: each content once)]
+  S -->|on request| D[cairn on any computer]
+  D -->|a path that works there| B[Agent in a project]
+```
+
+**A file has no row of its own that somebody could search.** It hangs on a memory, and has everything a memory has: a space, a history, a date, and somebody who saved it.
+
+## Limits
+
+| | Value |
+| --- | --- |
+| Files on one memory | Up to 20, of any kind |
+| Size | No limit. The disk of the server is the limit |
+| Name | 1 to 200 characters, without `/`, `\` and control characters |
+| One part while sending | 8 MB. Smaller when a proxy refuses that |
+| Free disk that the server keeps | 10%, and at least 5 GB. A starting value |
+| Memory that the server may use for one file | 200 MB, also for a file of 5 GB. A [pass mark](../passmarks.mdx#do-files-and-origins-hold) |
+
+## Saving one [#saving]
+
+The agent calls `memory_save` with `files`, a list of paths on this computer. `answer` says what is in them.
+
+```mermaid
+sequenceDiagram
+  accTitle: Saving a file
+  accDescr: The agent calls memory_save with a path. The cairn program refuses files that hold keys. It computes the hash, copies the file into its outbox and sends the memory. The server stores the memory and answers for each file with have or send. With have, nothing is sent. With send, cairn sends the parts. The server computes the hash itself, and only when it is right can the file be opened.
+  participant A as Agent
+  participant C as cairn
+  participant S as Server
+  A->>C: memory_save, files
+  C->>C: refuse keys, compute the hash, copy
+  C->>S: memory, names, sizes, hashes
+  S-->>C: code, and have or send for each file
+  C-->>A: Saved as p4hd. Invoice.pdf: on its way
+  C-)S: part 1, part 2, …
+  S->>S: compute the hash again
+```
+
+1. `cairn` computes the SHA-256 and copies the file into its [outbox](capture.mdx#outbox), because a chat program may delete its attachment. The memory counts as soon as the server has it, without waiting for the file.
+2. The server answers for each file. `have`: the bytes are there, and this person could read them already. Then nothing is sent. `send`: `cairn` sends them.
+3. After a break it goes on where it stopped.
+4. **The server computes the hash itself.** Size and kind are what it measured, not what somebody said. Only when the hash is right can the file be opened. Until then the memory shows `[file still on sam-laptop]`.
+
+**A hash opens nothing.** Somebody who only knows the hash of a file gets `send`, the same answer as for a file that nobody has. Otherwise a hash from a public list would open a private file.
+
+### What an agent is told to save [#which]
+
+The description of `memory_save` says it in one sentence, because every word there is paid for in each session: “Unasked, add files the work rests on that git lacks.” The full rule is on the page for people: [You don't have to ask](../files.mdx#you-dont-have-to-ask). How often agents follow it isn't measured.
+
+### What is refused
+
+| The file | How `cairn` knows | Result |
+| --- | --- | --- |
+| Holds keys, by its name | `.env`, `id_rsa`, `*.pem`, the folders of browsers and password managers | `holds_secret` |
+| Is text, with a secret in it | The [known shapes](capture.mdx#redaction) | `holds_secret` |
+| Lies in a folder with `.cairnignore` | The file | Refused, as everything there |
+
+This happens before anything leaves the computer. **Cairn never changes a file**, so it doesn't blank a secret inside one. It refuses the file.
+
+## Where the bytes are [#store]
+
+| Part | Where | Why |
+| --- | --- | --- |
+| Bytes | The folder `server/files`, each under its SHA-256 | In PostgreSQL one field ends at [1 GB](https://www.postgresql.org/docs/current/limits.html), and each of the 7 nightly backups would hold every file again |
+| Name, size, kind, hash, who may open it | [`files` and `item_files`](data-model.mdx#others) | The same access rules as for memories |
+
+**Each content is stored once,** however many memories use it. Two people who save the same file have two memories, each with its own rights, and one file on the disk. Saving it tells neither of them about the other.
+
+A file never changes. A new version is a new memory with `replaces`, and the old one stays as history with its file.
+
+## Opening one [#opening]
+
+`memory_get` with `open` brings all files of a memory to this computer, tests the hash of each, and answers with their paths.
+
+- Without `open` the reply holds only names, kinds and sizes. A picture costs tokens only when an agent opens it.
+- A name that this system doesn't allow, such as `a:b.pdf` on Windows, is changed in this copy only.
+- **Cairn never opens or runs a file,** and the copy can't be executed.
+- The copy goes 30 days after its last use, but only when the server has the file.
+- When the file is missing or damaged on the server, it is [taken from the second place](#backup), else from a computer that still has it.
+
+An app asks for a file by its memory and its number, never by its hash. [The four routes](interfaces.mdx#routes)
+
+## Who may open it [#access]
+
+The space of the memory decides, as for its words. One case is different:
+
+| The memory is in | Who opens the file |
+| --- | --- |
+| Any other space | Who may read that [space](spaces.mdx) |
+| `chat`, a group or a mail thread of your agent | Whoever is in that place, there. **And you from everywhere, when you are alone with an agent.** Only memories with a file. Bare words of others stay in their place |
+
+| The agent saves a file | It goes to |
+| --- | --- |
+| From a chat or mail, while you are alone with it | `me` |
+| That somebody else sent into your group or mailbox | That place, marked [from outside](memory-model.mdx#where-it-came-from) |
+| From the repository, or one that you named in this session | `project` |
+| From anywhere else on your computer | `me`, shown only in this project |
+
+Bringing a private file into a shared project takes your words: [Copies](origins.mdx#copies).
+
+### What the database guards, and what the server does
+
+| Guarded by | What |
+| --- | --- |
+| The database | A file is given out only to somebody who may read its memory, only once its bytes have arrived, and never after it was blanked. Its hash, number and name can't be changed. A copy of something private needs a quote |
+| The server | That the hash is right. That the same file isn't saved again under a new memory in a project to get around the quote |
+| The client | If a file is in the repository, or was named by you in this session. Nobody else can see that |
+
+## When the disk is nearly full [#full]
+
+Below the limit the server takes no new parts, so that the database can go on. Memories are saved as always. The files wait in the outbox of each computer and go out by themselves when there is room. The administrator sees one line. Cairn never deletes a file to make room.
+
+## Backup [#backup]
+
+| | |
+| --- | --- |
+| Nightly backup | Holds the database, and so the names and hashes. **Not the files**: they never change, so 7 copies would help nobody |
+| Second place, `--backup-to` | Gets each new file once |
+| Test | Every night the new files and a thirtieth of the old ones are read and compared with their hash. So each file is read once a month |
+| Without a second place | **Each file exists once** and is lost with the disk. Only computers that opened one in the last 30 days may still have it |
+| Moving a server | The backup you download holds the database. Copy the folder `server/files` too, or name the second place on the new server |
+
+## Blank a file [#blank]
+
+For a file that holds a secret or private data. In the app only, by [the same people](security.mdx#forget-and-blank) who may blank characters.
+
+- The whole file goes, with every copy that was made from it, and from every other memory where the same person saved it.
+- Its memory, name, hash and dates stay, and the log says who did it.
+- When somebody else saved the same file by themselves, their memory keeps it, and so the bytes stay on the disk.
+- The second place loses it with the next backup.
+- Out of reach: what an agent has already read, or brought to a computer.
+
+## Not known yet
+
+| Open | Looked at in |
+| --- | --- |
+| Do agents save the right files? | Not measured. It needs many runs of an agent |
+| Is a picture that somebody pastes into a chat a file at all? Some programs give the agent only what it sees | [Row 47](../plan.mdx#f-chats-and-mail) |
+| How long a harness keeps an attachment. OpenClaw [keeps it unless it is told to clean up](https://docs.openclaw.ai/nodes/images), the page of Hermes doesn't say | `cairn` copies it at once, so it doesn't matter |
+
+[Row 46](../plan.mdx#d-run-a-server) builds this page. Its marks: [Do files and origins hold?](../passmarks.mdx#do-files-and-origins-hold)

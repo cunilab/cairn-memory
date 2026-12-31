@@ -28,6 +28,17 @@ The page **Settings, Server** in the app shows the version, says when there is a
 | Kept | The last 7 nights, on the server, and in your second place if you named one |
 | If it fails | Cairn tries again three times, then tells the administrator |
 
+## Files [#files]
+
+[Files](./files.mdx) that agents keep aren't in the nightly backup, because they never change. They lie in the folder `server/files`.
+
+| | |
+| --- | --- |
+| With a second place | It gets each new file once. Name one in the install line: `--backup-to /mnt/backup` |
+| Without one | **Each file exists once.** If the disk dies, the files are gone |
+| Tested | Every night the new ones and a thirtieth of the old ones are read again. A damaged file is taken from the second place, else from a computer that still has it |
+| **Download a backup** | Holds the database, not the files. For a move, take the folder `server/files` along |
+
 ## By hand
 
 Back up first, then the server, then each computer. Run these in the folder with your `compose.yaml`.
@@ -39,7 +50,7 @@ $ docker compose pull && docker compose up -d
 $ cairn update && cairn doctor
 ```
 
-The backup holds everyone’s memories. Keep it as private as the server.
+The backup holds everyone’s memories. Keep it as private as the server. From 0.2.0 on, copy the folder `server/files` too.
 
 <details>
 <summary>Try a restore by hand</summary>

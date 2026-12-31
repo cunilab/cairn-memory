@@ -41,6 +41,8 @@ flowchart LR
 | Before storing | The server does it again |
 | After an update that knows new shapes | A job goes once over all stored text: `items` and what hangs on them, the records of an older server, observations, works. A find becomes `[REDACTED]`, and the owner gets one line in the next opening and in the app |
 
+**Files aren't blanked, but refused.** One that holds keys by its name, or a known shape in its text, [isn't sent at all](files.mdx#what-is-refused).
+
 It finds shapes, not meaning. A password that looks like a normal word is not found: [blank it](#forget-and-blank) in the app. Backups made earlier still hold it. Only you can change the secret itself.
 
 ## Forget and blank
@@ -50,9 +52,10 @@ It finds shapes, not meaning. A password that looks like a normal word is not fo
 | For | Something you don't want used any more | A leaked password, or private data of a person who asks for that |
 | Who | You, or an agent with your exact words | The writer, the project's owner or the administrator, in the app. An agent can't. A job does it for the shapes Cairn knows |
 | Words | Stay | Only the marked characters become `[REDACTED]`, in every place: the memory, its search words, names, checks and source, the record of an older server, and the recorded message |
+| A file | Stays, like its memory | [Goes as a whole](files.mdx#blank), with every copy made from it and wherever you saved it yourself. Its name, hash and dates stay. What somebody else saved as well stays theirs |
 | What is left | Everything, as history | Everything else: the memory, its code, dates and history. The log says who blanked something, not what |
 | Undo | `restore` | None |
-| Out of reach | — | Backups, and what an agent has already read |
+| Out of reach | — | Backups of the database, and what an agent has already read or brought to a computer. A file also goes from the second place, with the next backup |
 
 **Nothing deletes a memory.** No command, no page, no route and no job, and the database refuses it. [D5](../decisions.mdx#d5)
 
@@ -62,6 +65,8 @@ It finds shapes, not meaning. A password that looks like a normal word is not fo
 | --- | --- |
 | Observations: messages up to 8 KB, commands that change something, errors, the start of an edit | 30 days. 7 days after a session has ended and been read |
 | Memories, work, their history and `item_log` | For good |
+| [Files](files.mdx) | For good. The copy on a computer goes 30 days after its last use, when the server has it |
+| Names of chats and senders, for [the origin](origins.mdx#who) | For good. Readable only by the one whose agent was there |
 | Errors: one line, the command, and what ended it | For good, for members of the project |
 | The output of a command | Never sent |
 | The rare words of outside text | On your computer, until the session ends |
@@ -80,4 +85,7 @@ It finds shapes, not meaning. A password that looks like a normal word is not fo
 | A program on your computer that runs as you | It can read the device key. It can't blank, manage people or download a backup with it |
 | An agent that quotes your words for something you didn't mean, such as “yes, do it” | `said` proves the words, [not the meaning](memory-model.mdx#said). The quote is shown beside the memory, and the change is logged and can be undone |
 | A lesson from a web page or a mail is false | It is marked as from outside and has [no power](memory-model.mdx#where-it-came-from). It can still mislead an agent that believes it |
+| A picture or a PDF holds a secret | A person blanks the file. Cairn can't look into it. It refuses files that hold keys by their name, and text with a known shape |
+| An instruction is hidden in a file | Cairn never opens a file. When an agent does, the text is [from outside](memory-model.mdx#where-it-came-from) and gets no power in Cairn. What the agent does with it is up to its host |
+| A lost computer | Revoke it in the app. Files that an agent saved or opened there lie on its disk for up to 30 days, as every file you work with. Encrypt the disk |
 | A lesson is marked as general and isn't | It names nothing private, and needs two projects where it worked. A wrong one can still get through |

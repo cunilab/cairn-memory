@@ -54,6 +54,7 @@ Sam works in the project Shop. The agent is Claude Code.
 | **Failure** | The whole output, on your computer | 2 memories and 1 line, 300 tokens | The command, and the one line that says what went wrong | The line and what ended it: for good |
 | **Works again** | What ran in between | Nothing | The commands and file names in between | For good |
 | **Save** | The check, and where the text came from | The code and the 3 nearest memories, about 115 tokens | The memory | For good |
+| **Save with a file** | The name of the file, and its text if it is text | The same, and if each file is here or on its way | The file, whole, in parts. Not one that [holds keys](./files.mdx#what-is-never-sent) | For good |
 | **Search** | The question | 5 memories, 1,200 tokens | The question | Learned words, if the memory helped |
 | **Turn ends** | The last lines of the answer | At most one reminder to save | Lines that start with `Next:`, `Open:` or `Dead end:` | In your open work |
 | **Shortened** | — | The opening once more | That it happened | — |
@@ -66,10 +67,11 @@ After the opening, messages, files, mistakes and failures share **1,500 tokens**
 | When | What Cairn does by itself |
 | --- | --- |
 | At once | Fills your open work from the session, if the agent didn't and [a goal can be found](./technical/memory-model.mdx#goal) |
+| Soon after a save | Sends the [files](./files.mdx) of the memory, and goes on after a break |
 | Soon after a save | Makes the vector for each new memory, if there is a search model |
 | After 30 minutes without an event | Closes a session that never said goodbye |
 | After 7 days | Deletes the recorded events of a session that ended. Forgets what was shown. Work nobody touched goes quiet |
-| At night | Looks for missing vectors, stopped jobs and [empty projects](./technical/spaces.mdx#empty-projects), and makes a backup |
+| At night | Looks for missing vectors, stopped jobs and [empty projects](./technical/spaces.mdx#empty-projects), tests files, and makes a backup |
 
 ## When something is missing
 
@@ -79,6 +81,7 @@ After the opening, messages, files, mistakes and failures share **1,500 tokens**
 | The agent has no hooks | It can still search and save. The other moments don't reach it |
 | A folder with `.cairnignore` | Nothing is recorded, nothing is shown |
 | A folder without a project | Memories go into your own space |
+| A chat or mail | Alone with you: into your own space. With others: into that chat. [Chats and mail](./chats.mdx#kept) |
 | Another agent started this one | It gets memories like any agent, and what it saves counts at once. Its messages aren't your words, and its work never pushes yours aside. [Workers](./technical/memory-model.mdx#who-speaks) |
 | A script or CI runs the agent | Events are recorded. It makes no work, and what it saves waits until another agent confirms it |
 | A rule is for another kind of agent | One line counts it. The rule itself [doesn't come](./technical/memory-model.mdx#for) |

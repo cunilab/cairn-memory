@@ -7,7 +7,7 @@ description: "What Cairn keeps, how it is sorted, who sorts it, and which kind f
 
 # Kinds of memory
 
-**There are only two kinds of memory: a rule and a lesson.** A rule must always be followed. A lesson is everything else worth knowing. Beside them Cairn keeps four other things that aren't memories, because they change or because nobody has to write them.
+**There are only two kinds of memory: a rule and a lesson.** A rule must always be followed. A lesson is everything else worth knowing. Beside them Cairn keeps four other things that aren't memories, because they change or because nobody has to write them. A [file](./files.mdx) is no kind of its own: it hangs on a memory.
 
 <figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Rule</h3><div className="bub cairn"><b>b6ny</b>Never deploy on a Friday.</div><p className="small quiet">You said it. It comes at every start.</p></div><div className="chat"><h3>Lesson</h3><div className="bub cairn"><b>p2xd</b>Run make db-up before npm test. Without the database the tests hang.</div><p className="small quiet">An agent found it out. It comes when it fits.</p></div><div className="chat"><h3>Work</h3><div className="bub cairn"><b>Rewrite checkout</b>Next: payment page.</div><p className="small quiet">A goal. It changes until it is done.</p></div><div className="chat"><h3>Known error</h3><div className="bub cairn"><b>query data is out of date</b>Worked again after cargo sqlx prepare.</div><p className="small quiet">Cairn noticed it. Nobody saved it.</p></div><div className="chat"><h3>Command that works</h3><div className="bub cairn"><b>test</b><code>cargo test -q</code></div><p className="small quiet">Learned from sessions where it worked.</p></div><div className="chat"><h3>Skill</h3><div className="bub cairn"><b>release-checklist</b>Version 4, in Markdown.</div><p className="small quiet">A long guide with many steps.</p></div></div><figcaption>Everything that Cairn keeps, with one example of each.</figcaption></figure>
 
@@ -34,6 +34,7 @@ If you know the words from books about AI memory: rules and skills are *procedur
 | A trap | Lesson with the command that leads into it | “Run make db-up before npm test” |
 | A fact that isn't in the code | Lesson | “Staging runs on port 4100” |
 | A fact that a file proves | Lesson with a check | “Uploads are limited to 50 MB”, check: `limits.toml` |
+| A scan, a contract, a photo, a file somebody sent you | Lesson with the file. The answer says what is in it | “Contract with Tidewater, 14 pages. Notice period on page 9.” [Files](./files.mdx) |
 | Steps, up to a page | Lesson. The answer names the first step, the rest goes into `more` | “To renew the certificate, start with …” |
 | Steps, longer than a page, for many projects | Skill | A release checklist |
 | Something that ends on a day | Lesson or rule with an end date | “Code freeze until January 4” |
@@ -77,10 +78,10 @@ A memory lives in exactly one **space**.
 
 | Space | Who reads it | Example | A memory goes here when |
 | --- | --- | --- | --- |
-| `me` | Only you | “Answer in short sentences” | You work outside a project, or say “for me” |
+| `me` | Only you | “Answer in short sentences” | You work outside a project, say “for me”, or say it alone with your agent in a chat |
 | `project` | Everyone who works in the project | “Staging runs on port 4100” | You work in the project. This is the usual one. Or an agent elsewhere [names the project](./technical/spaces.mdx#another-project) |
 | `team` | Everyone in one of the team's projects | “Staging first, then production” | You say “for the whole team” |
-| `chat` | One chat or mail thread | “We meet at 19:00” | It was said there |
+| `chat` | One chat or mail thread | “We meet at 19:00” | It was said there with others, or by somebody else. And a rule that you said there |
 | `library` | Everyone on your server | “Run cargo sqlx prepare after …” | Its advice worked in two other projects |
 
 [Who can read what](./who.mdx)
@@ -118,6 +119,8 @@ Cairn sets this from the way a text came in, and never from what the text says.
 | Script | What a run in CI found out | The same, but it waits until another agent confirms it |
 | Outside | A web page, a mail, somebody else in a chat | Be shown, marked “from outside”. Never be a rule, block a command, replace your words or reach the library |
 
+**From which place?** The table above says how much power a text has. When a memory comes from another project, chat or mail, Cairn also shows [place, person and day](./elsewhere.mdx): `[mail “Invoice December”, Budi, 2026-12-30]`.
+
 ### 5. Does it count now? [#state]
 
 | State | Meaning | Comes by itself? |
@@ -141,6 +144,8 @@ No state means deleted, and none is reached by getting old. [How a state changes
 | Exception, `except` | The memory it is an exception to | The two always come together |
 | Clash | A memory that names the same command or the same line of a file, or that an agent couldn't decide | The newer one comes whole, the older one as a code, until an agent settles it |
 | End date, `until` | A day | It retires by itself |
+| Files, `files` | Up to 20 files | Any agent that may read the memory can open them, on any computer |
+| Source, `copy_of` | The memory it was copied from | It keeps the weight of its source: from outside stays from outside |
 
 ## One memory with all its labels
 
@@ -151,7 +156,7 @@ No state means deleted, and none is reached by getting old. [How a state changes
 | | Does |
 | --- | --- |
 | **You** | Nothing. You can move nothing into a wrong place, because there is no place to move it to |
-| **The agent** | Writes the sentence and the topic. Says if it is general, and what it is about |
-| **Cairn** | Space, shelf, names, origin, state, proof, version |
+| **The agent** | Writes the sentence and the topic. Picks the files worth keeping. Says if it is general, and what it is about |
+| **Cairn** | Space, shelf, names, origin with place, person and day, state, proof, version |
 
 All fields with their limits: [memory model](./technical/memory-model.mdx#fields).

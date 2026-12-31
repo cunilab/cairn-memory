@@ -180,14 +180,17 @@ So two old statements of yours that disagree don't stay forever. The next agent 
 | `too_long` | 400 | A field is over its limit. Names the field, length and limit | Shorten it, or use `more` |
 | `check_fails` | 400 | The check doesn't hold in this checkout | Correct the check |
 | `check_has_secret` | 400 | Redaction would change the check | Choose another line |
+| `holds_secret` | 400 | A [file](files.mdx#saving) that holds keys, by its name or a known shape in its text | Leave it out |
 | `said_not_found` | 400 | The words aren't in this session's messages | Save it as a lesson |
 | `said_not_sent` | From `cairn` | A message of this session is still on its way | Send the same save again |
-| `needs_person` | 403 | `wrong`, `forget` or `restore` on something that needs a person's words. Or a rule carried on without a changed file | Nothing. The person's words stay in force, and nobody is asked. With proof, save the new answer with a `check` |
+| `needs_person` | 403 | `wrong`, `forget` or `restore` on something that needs a person's words. A rule carried on without a changed file. Or something private for a shared project, [without your words](origins.mdx#copies) | Nothing. The person's words stay in force, and nobody is asked. With proof, save the new answer with a `check` |
 | `from_outside` | 403 | Text from outside as a rule, with `stop`, as general, or in place of a person's words | Save it as a plain lesson |
 | `not_found` | 404 | The code doesn't exist, or you may not read it | |
 | `other_space` | 400 | `replaces` between two spaces, or `same` towards a narrower one | Save it as its own answer, or choose `both` |
 | `already_replaced` | 409 | Another agent was faster. Holds the current code | Compare with the current one |
 
 Saving and settling run in one transaction and lock both rows. A repeated request with the same content returns the first result.
+
+**The same words or the same file, but in another place of yours,** are no error and no clash. The memory is saved, and the reply names the other one in `elsewhere`. [Your other places](origins.mdx#search)
 
 A lesson marked `general` that names a project, a person, a host or a path isn't refused. It is saved in the project as usual, and the reply says `kept_here` and why.

@@ -60,6 +60,23 @@ For comparison: a notes file showed 4 of 4 wrong memories in the same test.
 | Lessons in the library that work less than 10 points more often than no lesson | **0** |
 | A lesson for another main version, shown by itself | **0** |
 
+## Do files and origins hold?
+
+| Mark | Needed |
+| --- | --- |
+| A file saved on Linux, macOS or Windows and opened on the two others, also with names that one of them doesn't allow | **All, with the same SHA-256** |
+| The same file saved in a chat, a mail and two projects | Stored **once**, sent **once** |
+| A file of 5 GB, broken off three times | Arrives, goes on where it stopped, and the server uses at most 200 MB of memory |
+| A full disk | Every memory is saved, no file is lost, and all go out by themselves later |
+| Files, names of chats or senders shown to somebody who may not see them, over all spaces, roles and moments | **0** |
+| Somebody who knows only the hash of a file | Gets the same answer as for a new file |
+| A private file in a shared project without the person's words | **0** |
+| A memory from another place shown without its origin | **0** |
+| Two files that fit the same name | Both come, each with its origin |
+| Told of a newer version | Once for each person and project |
+
+If an agent then takes the right one or asks, no test without an agent can say. If agents keep the right files, neither. [What Cairn can't do](./limits.mdx)
+
 ## Does it know an error again?
 
 The 50 failures of December 28, and 25 new ones of other programs, written by somebody who hasn't seen the code.
@@ -124,7 +141,7 @@ If a real agent acts on the list, and how often it answers right, isn’t measur
 | New computer to first memory | 1 pasted line and 1 account in the app, on macOS, Linux and Windows |
 | Tokens after the start, in one session, without searches | At most 1,500 |
 | 5 memories in Cairn rows | At most 160 tokens, `o200k`. Measured on a draft: 149 |
-| The descriptions of the 5 memory tools | At most 900 tokens, `o200k`. Measured on the draft: 898, so no field fits in any more |
+| The descriptions of the 5 memory tools | At most 900 tokens, `o200k`. Measured on the draft: 900, so no field fits in any more. Files fitted in only because the limits of some lists and texts left the description. The server still names them in `too_long` |
 | A page of the app shows its content, with 5,000 memories | Within 1 second, and nothing in the menu moves later. A starting value |
 | Search with 200,000 memories, 5,000 of them current | At most 3 ms more than with the 5,000 alone |
 | Everything above, with no AI key and no network but your server | **Yes** |
@@ -142,6 +159,6 @@ If a real agent acts on the list, and how often it answers right, isn’t measur
 
 ## Which marks run in CI
 
-The marks that need no agent and no special computer run with every pull request that touches them: access, history, rules, errors, clashes, travel, tokens and speed. The marks for installing run before a release, because they take long. **None of them runs a paid AI model.**
+The marks that need no agent and no special computer run with every pull request that touches them: access, history, files, rules, errors, clashes, travel, tokens and speed. The marks for installing run before a release, because they take long. **None of them runs a paid AI model.**
 
 The owner agreed to start with these targets. Most aren't measured and may turn out wrong, so the owner looks at them again after rows 1 to 4, which have run: [decision 11](./decisions.mdx#d11).

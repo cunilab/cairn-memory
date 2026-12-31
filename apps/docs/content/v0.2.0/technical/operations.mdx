@@ -147,8 +147,9 @@ A server works with computers on the same version or an older one. Update the se
 | How | `pg_dump --format=custom` in the `backup` container |
 | Test | Restores into an empty database `cairn_drill`, compares the number of memories, accounts and migrations, then removes it |
 | Kept | The last 7 nights, in `server/backups`, readable only by you |
+| Files | They never change, so they are in no dump. The second place gets each new one once. Every night the new ones and a thirtieth of the old ones are read again and compared with their hash. **Without a second place each file exists once,** and is lost with the disk. [Files](files.mdx#backup) |
 | Second place | `--backup-to <folder>` behind the install line: another disk or a network folder. Copied after each good test |
-| By hand | Settings, Server: make one now, download one. A new server can start from it |
+| By hand | Settings, Server: make one now, download one. A new server can start from it. The download holds the database. Files come from the folder `server/files` or the second place, else from the computers that still have them |
 | If it fails | Tries again after 1 hour, 3 times. Then the administrator sees one line in the app and in the next opening |
 
 ## Repairs [#repairs]
@@ -163,20 +164,21 @@ A server works with computers on the same version or an older one. Update the se
 | A memory has no vector, or one of an old model | Server, each night | Makes it again | The vector is there |
 | A job stopped in the middle | Server | Runs it again, up to 5 times, with longer pauses | It ends |
 | A backup failed | Server | Tries again | The restore test |
+| A [file](files.mdx) is missing or damaged | Server, each night, and when it is opened | Takes it from the second place, else from a computer that still has it | Its hash is right |
 | The names and versions a project uses are older than its lock file | `cairn`, at the start of a session | Reads the file again | They match |
 | A project has no memory, and no session for 30 days | Server, each night | [Archives it](spaces.mdx#empty-projects) | It is off the lists, and comes back with the next session |
 | A project is an empty double of another one | Server, each night | Leads it to the other one | A session there gets the memories of the other |
 
 Each repair is written down and shown on the page [Fixes](../app.mdx), with nothing to approve.
 
-These need you: a computer that was switched off, a full disk, a wrong address, an agent that must be restarted.
+These need you: a computer that was switched off, a full disk (the server then [takes no new files](files.mdx#full), and goes on with memories), a wrong address, an agent that must be restarted.
 
 ## Taking it away
 
 | Way | Removes | Keeps |
 | --- | --- | --- |
 | `cairn uninstall` | The entries in all agents first, then `cairn`, its settings and state | Your memories on the server |
-| `cairn uninstall --server` | The containers, after one last backup with its test | The database, all backups and the settings. The install line starts it again with everything |
+| `cairn uninstall --server` | The containers, after one last backup with its test | The database, all files, all backups and the settings. The install line starts it again with everything |
 
 **Cairn has no way to delete the database.** It says where the folder is, and that is where it stops. So no agent and no wrong click can delete a memory.
 
@@ -185,6 +187,6 @@ These need you: a computer that was switched off, a full disk, a wrong address, 
 | Need | Value |
 | --- | --- |
 | Database | PostgreSQL 17 with pgvector 0.8.0 or newer |
-| `/agent/` | To the server, port 3111, with `/agent` cut off |
+| `/agent/` | To the server, port 3111, with `/agent` cut off. Files come in parts of 8 MB. If the proxy refuses that size, `cairn` sends smaller ones |
 | Everything else | To the app, port 3000 |
 | Settings | [All names](../options.mdx) |

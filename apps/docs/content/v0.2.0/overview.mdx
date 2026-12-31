@@ -12,13 +12,14 @@ description: "The whole plan in three pictures. Start here, then follow a link."
 ```mermaid
 flowchart TD
   accTitle: The whole of Cairn 0.2.0
-  accDescr: On each computer, coding agents talk to the cairn program through hooks and tools. cairn compares memories with the files of the project and talks to your own server. The server keeps every memory in one database and finds the right ones. People open the app in a browser to see what happened. Nothing goes to any other service.
+  accDescr: On each computer, coding agents talk to the cairn program through hooks and tools. cairn compares memories with the files of the project and talks to your own server. The server keeps every memory in one database and every file in a folder, and finds the right ones. People open the app in a browser to see what happened. Nothing goes to any other service.
   subgraph PC[Each computer]
     AG[Agents] --> CA[cairn]
-    FI[Files] --> CA
+    FI[Your project's files] --> CA
   end
   subgraph SV[Your server]
     SE[Server] --> DB[(Memories)]
+    SE --> FO[Files that agents keep]
     SE --- AP[App]
   end
   CA --> SE
@@ -46,6 +47,8 @@ flowchart TD
 | History | No memory can be deleted. Only the characters of a leaked secret are blanked | [What leaves your computer](./privacy.mdx) |
 | Lessons that travel | A lesson reaches other projects when its advice worked there. Rules and decisions stay home | [Lessons that travel](./library.mdx) |
 | You, workers, scripts | Only you make rules. An agent that another agent started learns for everyone, and never speaks in your name | [Who is speaking](./technical/memory-model.mdx#who-speaks) |
+| Files | An agent keeps the file itself, of any size, and any agent of yours opens it on any computer | [Files](./files.mdx) |
+| Where it came from | Something from another project, chat or mail shows its place, person and day. When two fit, the agent asks you | [From another place](./elsewhere.mdx) |
 | Spaces | You, a project, a team, a chat, everyone. Each memory is in one | [Who can read what](./who.mdx) |
 | Work | Your goal and next step follow you | [Continue anywhere](./work.mdx) |
 | Your server | One pasted line starts it and updates it, in Docker or directly on the system. Backups run every night. No AI key, and no AI model that writes | [A server for your team](./start-server.mdx) |

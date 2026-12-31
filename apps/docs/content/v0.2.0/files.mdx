@@ -1,0 +1,90 @@
+---
+id: CM-20-FILES
+title: "Files"
+status: draft
+description: "A scan, a contract, a photo: your agent keeps the file itself, of any size, and any agent of yours can open it on any computer."
+---
+
+# Files
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>In a mail, on your Mac</h3><div className="bub"><b>Budi</b>Here is the December invoice.<br />Invoice.pdf</div><div className="bub cairn"><b>Kept as p4hd</b>Invoice for the hosting, 12 pages. Total and due date are on page 1.</div></div><div className="chat"><h3>On your server</h3><div className="bub cairn"><b>Invoice.pdf, 2 MB</b>Stored once</div><p className="small quiet">However many memories, chats and projects use it.</p></div><div className="chat"><h3>In a project, on Windows</h3><div className="bub"><b>You</b>Enter the invoice from Budi.</div><div className="bub cmd">opens Invoice.pdf</div><p className="small quiet">A real file on this computer, under a path that works here.</p></div></div><figcaption>A path such as /Users/sam/Desktop/scan.png opens on one computer only. So Cairn keeps the file, and not its path.</figcaption></figure>
+
+**A file never stands alone. It hangs on a memory,** and the memory says in words what is in it. Cairn has no model that looks at pictures, so these words, and the name of the file, are how an agent finds it.
+
+## You don't have to ask
+
+Your agent decides which files are worth keeping. It asks itself:
+
+| It keeps | It doesn't keep |
+| --- | --- |
+| What a decision or a result rests on, when the repository doesn't have it | What is in git: there the path is enough. Unless you want to use it outside this project |
+| What nobody can make or fetch again: an attachment, a scan, a photo | What a command makes again: builds, packages, logs, caches |
+| What you gave a name, or said you need later | A picture that shows only what the words already say |
+
+**When in doubt, it keeps the file.** One too many costs disk. One that is missing costs you a search. To be sure about one, say so: “keep this contract”.
+
+<Callout>
+**How often agents choose well isn't measured.** And a picture that you paste into a chat may not exist as a file at all: some programs give the agent only what it sees. Then there is nothing to keep. [What isn't known yet](./limits.mdx)
+</Callout>
+
+## From a mail into a project
+
+<StepThrough label="One file, from a mail to a project on another computer">
+<li className="wide"><div><h3>1. A file arrives</h3><p>Hermes, OpenClaw or another harness reads your mailbox and puts the attachment on the disk. The agent saves one memory and names the file. Cairn makes a copy at once, because a mail program may clean up its folder.</p></div><div className="chat"><div className="bub"><b>Mail from Budi, “Invoice December”</b>Invoice.pdf</div><div className="bub cairn"><b>p4hd</b>Invoice for the hosting, 12 pages. Total and due date are on page 1.</div></div></li>
+<li className="wide"><div><h3>2. It goes to your server, in parts</h3><p>The memory counts at once. The file follows. When the line breaks or you close the laptop, it goes on later where it stopped.</p></div><div className="chat"><div className="bub cmd">Invoice.pdf, 2 MB<br /><em>on its way</em></div><div className="bub"><b>Other agents see</b>file still on sam-laptop</div></div></li>
+<li className="wide"><div><h3>3. You need it in a project, on another computer</h3><p>You say it as you would to a colleague. The agent finds the memory by its words or by the name of the file, and sees who sent it.</p></div><div className="chat"><div className="bub"><b>You, in Shop, on Windows</b>Use the invoice from Budi here.</div><div className="bub cairn"><b>p4hd, from another place</b>mail “Invoice December”, Budi, December 30</div></div></li>
+<li className="wide"><div><h3>4. The agent opens it</h3><p>Cairn brings the file to this computer and tests that not one byte is different. The agent gets a path that works here.</p></div><div className="chat"><div className="bub cmd">memory_get p4hd, open<br /><em>Invoice.pdf is here</em></div></div></li>
+<li className="wide"><div><h3>5. Your team has it too</h3><p>With your words “use it here”, Shop got its own memory with this file. The bytes are still stored once. Lee sees that it comes from you, and not who sent it to you.</p></div><div className="chat"><div className="bub"><b>Lee, in Shop</b>Where is the hosting invoice?</div><div className="bub cairn"><b>v6kr, saved by Sam, December 30</b>Invoice for the hosting, 12 pages. Invoice.pdf, 2 MB</div></div></li>
+</StepThrough>
+
+## How big, how many, how long
+
+| Question | Answer |
+| --- | --- |
+| How big may a file be? | **No limit.** The disk of your server is the limit |
+| How many on one memory? | Up to 20, of any kind |
+| How often is it stored? | Once. The same file in a mail, a chat and two projects takes its room one time |
+| How long? | For good, like its memory. The copy on a computer goes 30 days after its last use |
+| Can it change? | No. A new version is a new memory, and the old one becomes history |
+| Does Cairn open or run it? | Never |
+
+## Who can open it
+
+| Where the file comes from | Where it goes | Who can open it |
+| --- | --- | --- |
+| A chat or mail, while you are alone with your agent | Your own space | You, in every project |
+| Somebody else sent it into your group or your mailbox | That chat or mail thread | The people of that chat, there. You, when you are alone with an agent, from everywhere |
+| The repository, or you named it in this session | The project | Everyone in the project |
+| Any other file of your computer | Your own space, for this project | You |
+
+**From private to shared, Cairn wants your words.** “Use the invoice in this project” is enough. Without them, the agent tells you in the chat that it needs them. Everything else the agent decides by itself. This it doesn't, because it can't be undone: what a colleague has read stays read.
+
+Nothing leaves a project that is marked as [client work](./library.mdx): no memory, no copy and no file.
+
+## What is never sent
+
+| A file | Such as |
+| --- | --- |
+| That holds keys, by its name | `.env`, `id_rsa`, `*.pem`, the folders of a browser or a password manager |
+| Of text, with a known shape of a secret in it | A settings file with a password |
+| In a folder with `.cairnignore` | Everything there |
+
+The agent is told that the file was refused, and why.
+
+**Cairn can't see a secret inside a picture or a PDF.** If one got in, change the password first. Then open the memory in the app and choose **Blank this file**. The file goes from your server, with every copy that was made from it, and with the next backup from the second place too. Its name and dates stay. What an agent has already read or brought to a computer is out of reach. [Forget and blank](./privacy.mdx#nothing-is-deleted)
+
+## A new version
+
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>Budi sends a corrected invoice</h3><div className="bub cairn"><b>t3kd, current</b>Invoice for the hosting, corrected: 11 pages.<br />Invoice.pdf</div><div className="bub"><b>p4hd, history</b>Invoice for the hosting, 12 pages.</div></div><div className="chat"><h3>In Shop, where you used the old one</h3><div className="bub cairn"><b>Said once</b>Invoice.pdf has a newer version: t3kd</div><p className="small quiet">Your agent can take the new one. Nothing is swapped without a word.</p></div></div><figcaption>The old file stays, so you can always see what a result was based on.</figcaption></figure>
+
+This works when the agent says that the new memory replaces the old one. Two files that only look alike both stay, each with [where it came from](./elsewhere.mdx).
+
+## When the disk of the server is nearly full
+
+Below 10% or 5 GB of free disk, the server takes no more files, so that the memories still have room. The files wait on your computers and go out by themselves when there is room again. The administrator sees one line. **Cairn never deletes a file to make room.**
+
+<Callout>
+**Name a second place for backups if you keep files.** Files aren't in the nightly backup, because they never change. Without a second place, each one exists once and is lost with the disk of the server. [Update and back up](./backup.mdx#files)
+</Callout>
+
+<div className="next not-prose"><Go className="btn go" href="./elsewhere.mdx">From another place</Go><Go className="btn" href="./chats.mdx">Chats and mail</Go><Go className="btn" href="./technical/files.mdx">How files are kept, exactly</Go></div>

@@ -2,7 +2,7 @@
 id: CM-20-PLAN
 title: "Build plan"
 status: draft
-description: "The order of building 0.2.0: small tests first, then 33 small pull requests. Each one names its page and its pass mark."
+description: "The order of building 0.2.0: small tests first, then 43 small pull requests. Each one names its page and its pass mark."
 ---
 
 # Build plan
@@ -15,14 +15,14 @@ flowchart TD
   G -->|no| D[Change the design and these pages] --> T
   G -->|yes| C[B. The core, 5 to 16, 39 to 43]
   C --> M[C. The move and the way back, 17 to 19]
-  C --> R[D. Run a server, 20 to 27]
+  C --> R[D. Run a server, 20 to 27, 44 to 46]
   R --> P[E. People, library and the app, 28 to 34, 38]
-  P --> H[F. Chats and mail, 35 and 36]
+  P --> H[F. Chats and mail, 35, 36, 47]
   M --> X[G. Release test, 37]
   H --> X
 ```
 
-Rows 38 to 43 came on December 28, and 44 and 45 on December 29. Their numbers say nothing about the order, their groups do.
+Rows 38 to 43 came on December 28, 44 and 45 on December 29, and 46 and 47 on December 30. Their numbers say nothing about the order, their groups do.
 
 ## Rules for every pull request
 
@@ -52,7 +52,7 @@ The riskiest parts first. No product code, only scripts in `bench/` and pure fun
 | | Builds | Must match | Needs | Pass mark | Status |
 | --- | --- | --- | --- | --- | --- |
 | 5 | One settings folder on Windows, also in Git Bash | [Operations](./technical/operations.mdx#where-the-settings-are) | — | Set up in PowerShell, `cairn doctor` is fine in Git Bash | Not started |
-| 6 | New tables, `spaces`, two limited logins, access rules in the database and inside each query, the lock on [history](./technical/memory-model.mdx#history) | [Data model](./technical/data-model.mdx), [Spaces](./technical/spaces.mdx) | 1 to 4, [D5](./decisions.mdx#d5), [D8](./decisions.mdx#d8), [D13](./decisions.mdx#d13) | The 305 checks of [the SQL](./technical/sql.mdx) on PostgreSQL 17. 0 memories shown without access, also with a filter left out on purpose. No login can delete or rewrite | Not started |
+| 6 | New tables, `spaces`, two limited logins, access rules in the database and inside each query, the lock on [history](./technical/memory-model.mdx#history) | [Data model](./technical/data-model.mdx), [Spaces](./technical/spaces.mdx) | 1 to 4, [D5](./decisions.mdx#d5), [D8](./decisions.mdx#d8), [D13](./decisions.mdx#d13) | The 388 checks of [the SQL](./technical/sql.mdx) on PostgreSQL 17. 0 memories shown without access, also with a filter left out on purpose. No login can delete or rewrite | Not started |
 | 7 | Save, get and the five states, `project` and `for`. `cairn save`, `get`, `settle` | [Memory model](./technical/memory-model.mdx), [Save and find](./save.mdx), [Where a memory goes](./technical/spaces.mdx#another-project) | 6, [D1](./decisions.mdx#d1), [D6](./decisions.mdx#d6) | Each line of “Who may change a state” has a test. From another folder an agent saves into a project of its person, and into no other | Not started |
 | 8 | Who speaks: you, a worker or a script. `said`: a person's exact words, with waiting messages sent first. A terminal counts as an agent | [You, a worker, or a script](./technical/memory-model.mdx#who-speaks), [A person said it](./technical/memory-model.mdx#said) | 7 | The real first text of an orchestrator is recognized, and a changed one from the fourth session on. What a worker learns is `current`. 0 rules from its messages. Invented words are refused. A true quote right after the message is found, also when the outbox is full. Each case of the table has a test | Not started |
 | 9 | Clashes: the 3 nearest in each reply, answers, open pairs from the two signs, [the same topic](./technical/saving.mdx#the-same-topic) | [Saving](./technical/saving.mdx), [When a fact changes](./changes.mdx) | 3, 8, [D2](./decisions.mdx#d2), [D7](./decisions.mdx#d7) | 0 hidden without an answer. Each line of “Who wins” has a test. No private memory in the list when others see it. The numbers of test 3 come out again | Not started |
@@ -90,6 +90,7 @@ The riskiest parts first. No product code, only scripts in `bench/` and pure fun
 | 26 | Repairs by `cairn doctor` and the server, also for [empty and double projects](./technical/spaces.mdx#empty-projects) | [Something's wrong](./fix.mdx), [Repairs](./technical/operations.mdx#repairs) | 21 | Each fault in the list is repaired, and taken back when the test fails | Not started |
 | 44 | **`--direct`**: finds PostgreSQL, pgvector and Node.js, makes the database, runs server, app and backup as services of the system. `--database-url`, `--public-url`, `--port-app`, `--port-server` | [Direct install](./start-server.mdx#direct), [Operations](./technical/operations.mdx#direct) | 21, 23, 24, [D17](./decisions.mdx#d17) | The marks for “On each system”. If one of the three is missing, nothing was changed. Update, going back and backups pass the same tests as in Docker | Not started |
 | 45 | Client for Intel Macs, and a CI run that installs on each system | [Which systems](./start.mdx#which-systems) | 20, 44 | Each “Yes” in the table is installed once in CI, with a first memory. What CI can't run is tried by hand and noted | Not started |
+| 46 | [Files](./files.mdx): save, send in parts, open on any computer, blank, the folder, its backup and repair, a full disk | [Files, exactly](./technical/files.mdx), [Backups](./technical/operations.mdx#backups), [Forget and blank](./technical/security.mdx#forget-and-blank) | 7, 23 | The marks for [“Do files and origins hold?”](./passmarks.mdx#do-files-and-origins-hold) but the last three. Runs on Linux, macOS and Windows | Not started |
 | 27 | `cairn uninstall`, also for the server | [Your agents](./agents.mdx), [Operations](./technical/operations.mdx#taking-it-away) | 21 | The settings of all agents are as before. The database is still there, and the install line starts it again | Not started |
 
 ## E. People and the app
@@ -111,6 +112,7 @@ The riskiest parts first. No product code, only scripts in `bench/` and pure fun
 | --- | --- | --- | --- | --- | --- |
 | 35 | The contract for places, and the Hermes add-on as its first user | [Chats and mail](./chats.mdx), [Chats, mail and other places](./technical/spaces.mdx#chats) | 18, 40 | Somebody else, a group, or a missing field: this place only. Without your own ID in the settings, nobody is you | Not started |
 | 36 | The OpenClaw add-on, mail threads as places, “this chat is about …” | [Chats and mail](./chats.mdx), [Chats, mail and other places](./technical/spaces.mdx#chats) | 30, 35 | 0 private memories in a group or in an answer to somebody else, in all cases of the table | Not started |
+| 47 | [From another place](./elsewhere.mdx): origins, `copy_of`, the line for other places, newer versions. Looks up which names Hermes and OpenClaw give, and if a picture pasted into each agent exists as a file | [Origins and copies](./technical/origins.mdx), [Chats, mail and other places](./technical/spaces.mdx#chats) | 15, 35, 46 | The last three marks for [“Do files and origins hold?”](./passmarks.mdx#do-files-and-origins-hold). A private chat adds nothing to an opening | Not started |
 
 ## G. Release
 
@@ -139,6 +141,7 @@ The riskiest parts first. No product code, only scripts in `bench/` and pure fun
 | Row 39 | 17, 40 |
 | Row 13 and 15 | 41, 42, 43 |
 | Row 21 | 22, 23, 26, 27 |
+| Row 23 | 46 |
 | Row 24 | 44, then 45 |
 
 **The first useful result** comes after row 13: memories with checks and warnings work on `main` with `CAIRN_V2=1`, and can be scored on the 34 tasks.

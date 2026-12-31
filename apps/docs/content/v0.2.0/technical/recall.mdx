@@ -95,7 +95,7 @@ A rule of usual length takes about 45 tokens (estimate: 160 characters, its code
 
 1. Open work: at most 2 goals and 150 tokens. Yours first, in this project, then the newest. On the side branch or in the folder where a [worker](memory-model.mdx#who-speaks) stopped, its work comes too.
 2. Rules: team, then project, then your own, then rules for everybody on the server. In each group the newest first. Only those [for this session](memory-model.mdx#for).
-3. Lessons: the newest first.
+3. Lessons: the newest first. Your own from [another place](origins.mdx) aren't among them: they wait for their moment or a search.
 4. Topics: at most 100 tokens, the largest first, then `and 12 more`. `Other` is never named: it says nothing.
 5. One line for what is known elsewhere about the things this project uses: `elsewhere: sqlx 3, next 5, docker 2`.
 
@@ -270,6 +270,7 @@ Cheap searches invite more searches, and each one is a step that costs.
 | Five memories, the first time | The memories | 209 |
 | The same again: at least 6 of 10 words the same, and nothing new saved | `cairn same as before: k7fq x2fa m3tz q5hd b6ny` | 24 |
 | Something nobody saved | `cairn 0 of 412. Nobody saved this, so read the code` | 19 |
+| Something that is known elsewhere, and fewer than 3 here | One more line, such as `4 more in your other places: Beta 3, mail 1`. [How](origins.mdx#search) | Not counted |
 
 After a compaction the memories come whole again.
 
@@ -351,7 +352,7 @@ end
 | The count comes first, `end` comes last | Hosts cut long text. The agent sees at once that something is missing |
 | When there are more, the first line says how to ask for less | An agent narrows its question more often when a hint is there |
 | One memory, one line. A line break inside becomes a space. Exceptions stand under it, two spaces in | Nothing can pretend to be the next memory |
-| Only what isn't normal is written, in brackets | `current`, `project` and a check that holds cost nothing. A memory [copied from 0.1](move.mdx) that no agent has confirmed shows its date: `[from 2026-12-09]` |
+| Only what isn't normal is written, in brackets | `current`, `project` and a check that holds cost nothing. A memory [copied from 0.1](move.mdx) that no agent has confirmed shows its date: `[from 2026-12-09]`. One from another project, chat or mail shows [place, person and day](origins.mdx), and a file its name and size |
 | `end` alone on a line inside a memory is written as `[end]` | So a memory can't end the list early |
 | No parser and no library | Only agents read it. Programs get JSON |
 

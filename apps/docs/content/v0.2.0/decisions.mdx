@@ -7,7 +7,7 @@ description: "What the owner chose for 0.2.0, what else was possible, and what e
 
 # Decisions
 
-**Decided by the owner: the first 13 on December 26 as recommended, and 14 and 15 after reading the draft. On December 28 decision 5 was turned around, 6 got an addition, 9 a condition, and 16 came in. On December 29 came 17, and on December 30 a test settled 9.** The other options stay here, so you can see why. Two carried a condition: [9](#d9) is settled, and for [11](#d11) the second look is due.
+**Decided by the owner: the first 13 on December 26 as recommended, and 14 and 15 after reading the draft. On December 28 decision 5 was turned around, 6 got an addition, 9 a condition, and 16 came in. On December 29 came 17. On December 30 a test settled 9, and the owner settled how [files and origins](#files) work.** The other options stay here, so you can see why. Two carried a condition: [9](#d9) is settled, and for [11](#d11) the second look is due.
 
 ```mermaid
 flowchart LR
@@ -207,6 +207,26 @@ Picks behind it, not chosen by the owner: a client for Intel Macs is built from 
 
 How to install both ways: [Install the server](./start-server.mdx).
 
+## Files and memories from other places [#files]
+
+**New on December 30.** The owner noticed that a path is different on each system, and answered the first draft in a few sentences. They changed it in four points.
+
+| Question | Chosen | The first draft, or another way |
+| --- | --- | --- |
+| Who decides which files are kept? | **The agent.** Nobody has to say “save this” | Only when you say so. Then what you forgot to say is missing |
+| How large may a file be? | **No limit** | 25 MB, inside the database |
+| Something is known in another project, chat or mail already | **It is found from everywhere,** and not saved a second time | It stays where it was said, and you say it again |
+| How is a mix-up avoided? | **Each one says its project or chat, its person and its day.** When the agent isn't sure, it asks the person | A note that says only “from outside” |
+
+| Pick behind it | Why |
+| --- | --- |
+| Something private reaches a shared project only with the person's words | The one thing here that the agent doesn't decide. What a colleague has read can't be taken back |
+| A question comes in the conversation, once, and never in the app | Cairn gives people no lists to work through |
+| Files lie in a folder and not in the database | One field there ends at 1 GB, and 7 nightly backups would hold each file 7 times |
+| A rule said in a private chat stays in that chat | It would come at every start of every project |
+
+How it works: [Files](./files.mdx) and [From another place](./elsewhere.mdx). Exactly: [Files](./technical/files.mdx) and [Origins and copies](./technical/origins.mdx).
+
 ## Smaller picks [#picks]
 
 None of these needs an answer before work starts. Each can be changed until its row is built.
@@ -224,6 +244,9 @@ None of these needs an answer before work starts. Each can be changed until its 
 | The mark for search words, 15 of 22 | It stays. It was reached exactly, with nothing to spare | Row 13 |
 | Who is a worker | The harness says it, else a known first sentence, else the same 60 characters in 3 other sessions. [How](./technical/memory-model.mdx#who-speaks) | Row 8 |
 | How old a handoff from 0.1 may be to become work | 14 days | Row 17 |
+| When the server takes no new files | Under 10% or 5 GB of free disk | Row 46 |
+| What an agent does when it isn't sure about a file | It keeps it | Row 46 |
+| When a search names your other places | Fewer than 3 found here | Row 47 |
 
 ## Rules that no pull request may break [#rules]
 

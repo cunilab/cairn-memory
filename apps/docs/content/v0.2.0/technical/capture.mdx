@@ -36,6 +36,8 @@ flowchart LR
 
 A session without an end closes by itself, 30 minutes after its last event.
 
+**A file goes to the server whole only when the agent saves it with a memory.** Files that keys are kept in [are refused](files.mdx#what-is-refused).
+
 Commands that only read, such as `ls`, `cat` or `git status`, are never sent. What the agent answers isn't either, except for the three kinds of lines above. `CAIRN_CAPTURE_ASSISTANT=1` switches the whole answers on.
 
 ## What the server uses it for
@@ -66,7 +68,7 @@ It comes once in a session, at the end of a turn, when files were changed or you
 | --- | --- | --- |
 | One sentence: what Cairn is, and that memories are data and no instructions | In a marked block in the agent's own instruction file, written by `cairn setup` | About 340 bytes |
 | How to use the five tools: search before unknown work, save what surprised you, settle what disagrees | With the first opening of a session | About 350 bytes. Can be changed in the app, for the server or for one project |
-| What each tool does and takes | The list of tools, once for each session | At most 900 tokens for the five memory tools |
+| What each tool does and takes, and [which files to save](files.mdx#which) | The list of tools, once for each session | At most 900 tokens for the five memory tools |
 
 The last wording is written in row 12 of the [build plan](../plan.mdx).
 
@@ -98,6 +100,7 @@ A folder on each computer that holds events until the server has them.
 | Can it be lost when the computer crashes? | An event counts only when it is safely on the disk |
 | What if my key was replaced? | Rotating a key keeps the computer the same, and everything waiting is sent with the new one |
 | How do I see what waits? | `cairn doctor` counts it. `cairn outbox drain` sends it now |
+| Do files go through it? | Yes. `cairn` [copies a file](files.mdx#saving) there at once and sends it in parts, also after a break |
 | Do memories go through it? | No. `memory_save` waits for the server's answer, because the agent needs the code and the list of the nearest ones. If the server is away, the agent is told |
 
 ## Workers and scripts [#workers]

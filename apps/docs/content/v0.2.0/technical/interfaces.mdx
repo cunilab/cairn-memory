@@ -42,13 +42,17 @@ flowchart LR
 | `space` | `project`, `me`, `team`, `chat` | By place |
 | `project` | ID or name of [a project you are a member of](spaces.mdx#another-project) | The one of the folder |
 | `for` | `main`, `worker`, an agent or a role. [Only for a rule](memory-model.mdx#for) | Everybody |
+| `files` | List of up to 20 paths on this computer | None. See [Files](files.mdx) |
+| `copy_of` | One code | None. See [Copies](origins.mdx#copies) |
 
-Reply: `{"code", "state", "same_as"?, "kept_here"?, "rests_on"?, "nearest": […], "clash": […], "near_topics"?}`. An agent reads it as [text](saving.mdx#the-answers).
+Reply: `{"code", "state", "same_as"?, "elsewhere"?, "files"?, "kept_here"?, "rests_on"?, "nearest": […], "clash": […], "near_topics"?}`. An agent reads it as [text](saving.mdx#the-answers).
 
 | Field of the reply | Holds |
 | --- | --- |
 | `code`, `state` | The new memory, or the one that already said the same |
 | `same_as` | The code that holds the same words |
+| `elsewhere` | A memory of yours in [another place](origins.mdx#search) with the same words or the same file |
+| `files` | For each file if it is `here` or `on its way` |
 | `kept_here` | Why a `general` lesson stays in its project |
 | `rests_on` | Up to 3 codes that may be its reason |
 | `nearest` | Up to 3 [nearest memories](saving.mdx#how-it-picks), each `{"code", "answer", "topic", "said_by_person", "date"}` |
@@ -83,14 +87,14 @@ Limits and meaning: [Fields](memory-model.mdx#fields). Errors: [Saving](saving.m
 | `topic`, `about` | Text | All |
 | `rules_only` | True or false | False |
 | `as_of` | Date: what counted on that day | Today |
-| `projects` | Up to 5 project IDs you are a member of, or `["all"]`: every project of yours but client work. Refused in a group chat: `others_can_read` | This project |
+| `projects` | Up to 5 project IDs you are a member of, or `["all"]`: every project of yours but client work, and your files from chats and mail. Refused in a group chat: `others_can_read` | This project |
 | `limit` | 1–20 | 5 |
 
 Reply: [Cairn rows](recall.mdx#the-text-an-agent-gets), best first, up to 1,200 tokens. The first line says how many there are in all. Programs get JSON.
 
 ### `memory_get`
 
-`code`, needed, and `for`, a question. Reply: all fields, the history (what it replaced and what replaced it, with dates and who), open pairs and the last result of its checks. An ID of an older server (`mem_…`) works too. With `for`, `more` comes as the whole lines that fit the question best, up to 300 tokens, then `12 more lines`.
+`code`, needed, `for`, a question, and `open`, true or false. Reply: all fields, the history (what it replaced and what replaced it, with dates and who), open pairs and the last result of its checks. An ID of an older server (`mem_…`) works too. With `for`, `more` comes as the whole lines that fit the question best, up to 300 tokens, then `12 more lines`. With `open`, its [files](files.mdx#opening) come to this computer, and the reply holds their paths. Without it only their names, kinds and sizes.
 
 ### `work_update`
 
@@ -121,7 +125,7 @@ Reply: [Cairn rows](recall.mdx#the-text-an-agent-gets), best first, up to 1,200 
 
 “On the server” means the computer where `cairn up` ran. **A device key never gets administrator rights**, so no command manages people or backups.
 
-**Whatever is typed in a terminal counts as an agent**, because agents type commands too. So `--rule` needs `--said`, as in the tool. No command asks a question. `cairn save -` takes a JSON record with the fields of `memory_save` on standard input.
+**Whatever is typed in a terminal counts as an agent**, because agents type commands too. So `--rule` needs `--said`, as in the tool. No command asks a question. `cairn save -` takes a JSON record with the fields of `memory_save` on standard input, also `files` and `copy_of`, which have no option of their own.
 
 ## Routes
 
@@ -134,6 +138,10 @@ All under `/cairn-memory/v2`. **Device** is a device key, **App** a browser sess
 | `POST /memories/search` | Device, App | `memory_search` |
 | `POST /memories/{code}/settle` | Device, App | `memory_settle` |
 | `POST /memories/{code}/blank` | App | [Blank a secret](security.mdx#forget-and-blank). Body: the characters to blank |
+| `POST /memories/{code}/files/{n}` | Device | [`have` or `send`](files.mdx#saving), then one part of the file after the other |
+| `GET /memories/{code}/files/{n}` | Device, App | The file. Asked for by its memory, never by its hash |
+| `POST /memories/{code}/files/{n}/blank` | App | [Blank a file](files.mdx#blank) |
+| `POST /files/used` | Device | A project used this file, or was told of a [newer one](origins.mdx#newer) |
 | `POST /recall` | Device | Memories for one moment, with checks and a `receipt` |
 | `POST /recall/done` | Device | What was shown, held back or used, if the next try worked, how an error ended, commands that worked, results of checks |
 | `POST /checks` | Device | Results of checks outside a recall, [moved checks](checks.mdx#when-the-code-moved) with the old and the new file, merged branches |
@@ -180,7 +188,7 @@ These stand under `/cairn-memory`, without `v2`.
 
 | HTTP | Codes | Meaning |
 | --- | --- | --- |
-| 400 | `too_long`, `check_fails`, `check_has_secret`, `said_not_found`, `other_space`, `validation` | The request is wrong. The text says which field |
+| 400 | `too_long`, `check_fails`, `check_has_secret`, `holds_secret`, `said_not_found`, `other_space`, `validation` | The request is wrong. The text says which field |
 | 401 | `unauthorized`, `session_required` | The key is missing, wrong or switched off |
 | 403 | `forbidden`, `needs_person`, `from_outside`, `others_can_read` | Known, and not allowed |
 | 404 | `not_found` | It doesn't exist, or you may not know that it does |
@@ -198,6 +206,6 @@ These stand under `/cairn-memory`, without `v2`.
 | `session_id`, `project_id`, `branch`, `checkout`, `agent`, `place` | Where it happens. `checkout`: the branch and folder in a repository, elsewhere the session |
 | `origin`, `role`, `parent` | [You, a worker or a script](memory-model.mdx#who-speaks), the role from `CAIRN_ROLE`, and the session that started this one. Empty: you |
 
-`place` holds `kind`, `id`, `speaker`, `owner` and `audience`, as in [Chats, mail and other places](spaces.mdx#chats). It is left out in a project folder. The server is updated before the add-on, because an older one refuses fields it doesn't know.
+`place` holds `kind`, `id`, `speaker`, `owner`, `audience` and the three names for [the origin](origins.mdx), as in [Chats, mail and other places](spaces.mdx#chats). It is left out in a project folder. The server is updated before the add-on, because an older one refuses fields it doesn't know.
 
 The reply holds up to twice the room of the moment, so that `cairn` can still fill it after a check breaks. `recall/done` with the same `receipt` twice counts once.

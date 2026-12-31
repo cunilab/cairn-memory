@@ -10,7 +10,7 @@ description: "Every memory lives in exactly one space. How Cairn decides who may
 ```mermaid
 flowchart LR
   accTitle: The five spaces
-  accDescr: Your own space holds what only you read. A project space is read by its members. A team space is read by everyone who is in one of the team’s projects, and counts in all of them. A chat space is read only in that chat or mail thread. The library is read by every account on the server, and lessons get there from projects by proof.
+  accDescr: Your own space holds what only you read, also what you say alone with your agent in a chat. A project space is read by its members. A team space is read by everyone who is in one of the team’s projects, and counts in all of them. A chat space is read only in that chat or mail thread. The library is read by every account on the server, and lessons get there from projects by proof.
   ME[me: only you]
   P[project: who works in it] --> T[team: who is in one of its projects]
   P -->|by proof| L[library: every account]
@@ -22,7 +22,7 @@ flowchart LR
 | `me` | You | Your account |
 | `project` | Its members | The committed `.cairn/project.json` and an account on the server. The first message joins you |
 | `team` | Everyone in one of its projects | The same: work in one of its projects |
-| `chat` | One chat, mail thread or other place outside a project. Read only there | A harness that works there, such as Hermes or OpenClaw |
+| `chat` | One chat, mail thread or other place outside a project. Read only there, but for [files](files.mdx#access) | A harness that works there, such as Hermes or OpenClaw |
 | `library` | Everyone reads. Nobody has to add: it [fills itself](#the-library) | An account |
 
 **There are no invitations.** Working in a project makes you its member. An account alone opens no project, and the project file alone opens nothing: in a public repository everyone can read it. [D15](../decisions.mdx#d15)
@@ -44,7 +44,8 @@ A memory you may not read answers `not_found`, never “forbidden”, so its exi
 | --- | --- | --- |
 | A project folder | `project` | Project, its team, your own |
 | Any other folder | `me` | Your own |
-| A chat or a mail thread | `chat` | See [Chats, mail and other places](#chats) |
+| A chat or mail, you alone with your agent | `me`. A rule: `chat` | This place, your projects, your own |
+| A chat or mail with others | `chat` | See [Chats, mail and other places](#chats) |
 
 A lesson saved with `space: "me"` in a project folder is shown only in that project. A rule of yours counts everywhere.
 
@@ -85,7 +86,9 @@ Nothing is deleted, and a double can be separated again.
 
 ## Moving and sharing
 
-A memory stays where it was saved. The one move is a lesson that proved itself and goes into [the library](#the-library), with the same code and the same words. An agent can also copy a memory into another space when you ask for it. The copy has its own code and no `proof` and no `said`.
+A memory stays where it was saved. The one move is a lesson that proved itself and goes into [the library](#the-library), with the same code and the same words. An agent can also copy a memory into another space when you ask for it. The copy has its own code and no `proof`. `copy_of` names its source, and it stays from outside when its source is.
+
+**A copy from your own space or a chat into a project or team needs your words.** Out of a project marked as client work there is none. [All cases](origins.mdx#copies)
 
 ## The library
 
@@ -141,7 +144,7 @@ Good lessons that don't get in aren't lost. They still come in your own other pr
 | Private | A project, person, organisation or thing | Never the library. For chats, mail and life outside code |
 
 - **Client work:** the owner marks a project as closed, in the app. Nothing leaves it, not even into the owner's other projects.
-- **Finding them there:** `memory_search` takes `projects: ["all"]`: all your projects but client work. When its own project has nothing, the first line says `cairn 0 of 412 here, 3 in your other projects`.
+- **Finding them there:** `memory_search` takes `projects: ["all"]`: all your projects but client work. When its own project has nothing, the first line says `cairn 0 of 412 here, 3 in your other projects`. With fewer than 3 it [counts your chats and mail too](origins.mdx#search).
 - **Memories copied from 0.1:** `about` is filled from the names they hold. **A copied lesson never travels itself,** because only a lesson marked `general` is shown elsewhere, and a general one holds no `more` and no `proof`. The agent that uses one in another project saves it again in one or two sentences, with `about` and `general`, and that new one travels. What 0.1 held for everybody is in the library at once.
 - **What readers see:** the lesson, its subject, version and in how many projects it worked. The name of its project, its files and its proof only show to members of that project.
 - **In the app:** one group for each shelf, with nothing to approve.
@@ -168,6 +171,7 @@ A removed person is listed in `project_removed`, because the project file would 
 | `speaker` | Hash of who wrote | `author_id`, for each message | `ctx.senderId` |
 | `owner` | Is the speaker you? | Not in its docs: the add-on compares with your own ID, set once | The same |
 | `audience` | `one`, `many` | Not in its docs: `many` when it can't tell | The same |
+| `place_name`, `speaker_name`, `sent_at` | Optional: the name of the chat or the subject, the name of who wrote, and when. For [the origin](origins.mdx) | Not looked up yet: [row 47](../plan.mdx#f-chats-and-mail) | The same |
 
 ```mermaid
 flowchart TD
@@ -186,7 +190,8 @@ flowchart TD
 - A place belongs to the account whose agent works there. Another account that knows its ID gets nothing.
 - In the app you see what you yourself said there, and nothing of what others said.
 - In a group, `memory_search` with `projects` is refused, and your open work isn't shown. When something is left out, the agent isn't told, so it can't mention it.
-- Cairn stores hashes of the IDs, not the IDs.
+- Cairn stores hashes of the IDs, not the IDs. The names of a chat and a sender are stored for [the origin](origins.mdx#who), and only you can read them.
+- **The harness hands over the file.** It puts an attachment on its own disk and gives the agent the path, and `cairn` [copies it at once](files.mdx#saving). Cairn itself never opens a mailbox.
 - For things outside code, `about` can be a person, an organisation or a thing. These subjects are private.
 
 **A group can't read its project's memories in 0.2.0.** The owner decided on December 24 that it may when everybody in it is a member. That needs a complete list of who is there, and the docs of Hermes and OpenClaw name none. The rule stays, and comes with the first harness that can send such a list: [Later](../limits.mdx#later).

@@ -77,10 +77,12 @@ A repeated change that is already true answers 200 and changes nothing.
 | `general` | True or false, default false | No | True: also right in a project that never heard of this one. Then `more`, `proof`, `said` and `rule` stay empty, so nothing of your project travels along |
 | `space` | `project`, `me`, `team`, `chat` | No | Default: see [Spaces and access](spaces.mdx#defaults). The library fills itself |
 | `project` | A project you are a member of | No | What it is about, when the agent works in another folder. See [Where a memory goes](spaces.mdx#another-project) |
+| `files` | Up to 20 paths on this computer | No | The files themselves, of any kind and size. `answer` says what they show. See [Files](files.mdx) |
+| `copy_of` | One code | No | Use a memory of another place here, with its files. From private to shared only with `said`. See [Copies](origins.mdx#copies) |
 
 Text that is too long is refused with its length. Cairn never cuts a memory.
 
-**Cairn adds by itself:** who, when, where, the agent, the version of the subject, [where it came from](#where-it-came-from), and the proof: the last command that failed in this session and the first one after it that worked. The agent writes nothing for that.
+**Cairn adds by itself:** who, when, where, the agent, the version of the subject, [where it came from](#where-it-came-from), [from which place and person](origins.mdx), and the proof: the last command that failed in this session and the first one after it that worked. The agent writes nothing for that.
 
 Codes: 4 characters give 1,048,576 names. When a new code collides, the server tries again. After 100,000 memories it gives 5 characters.
 
@@ -176,6 +178,8 @@ A changed main memory asks for a look at its exceptions, in the same way.
 - `cairn` keeps the rare words of outside text, only on this computer and only for the session. When half of the rare words of a new answer are among them, it is from outside. When a host doesn't pass on what its tools read, everything saved after such a tool ran counts as outside. Both are starting values for row 40.
 - A memory that rests on outside text is outside text too, however it is worded.
 - A check that holds in a real file makes it work. Words of another speaker stay outside.
+- Text in a [file](files.mdx) that somebody sent you is from outside too, and so is every copy of it.
+- This says how much power a text has. From which project or chat it is, from whom and when, is [its origin](origins.mdx).
 - It isn't hidden. Hiding it would also hide the many true things that agents read on the web.
 
 ## You, a worker, or a script [#who-speaks]
@@ -219,6 +223,7 @@ flowchart TD
 | --- | --- |
 | A new answer | A new memory. The old one is `replaced` and leads to it |
 | Forget | `retired`. Can be undone |
+| A file | Never changes. A new version is a new memory with its own file |
 | Work | Every earlier state stays, in `work_log` |
 | A check whose line [moved](checks.mdx#when-the-code-moved) | The files it stood in before, in `was_at` |
 | A memory from an older server | The complete old record stays, in `item_origin` |
