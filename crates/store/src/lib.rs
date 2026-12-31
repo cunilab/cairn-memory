@@ -225,8 +225,8 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// `migrations/v2/NNNN_*.sql`: the tables of 0.2.0. Only `migrate_v2` applies them, after all of
-/// the above. Until the 0.2.0 release these files may still change.
+/// `migrations/v2/NNNN_*.sql`: the tables and access rules of 0.2.0. Only `migrate_v2` applies them,
+/// after all of the above. Until the 0.2.0 release these files may still change.
 const MIGRATIONS_V2: &[(&str, &str)] = &[
     (
         "v2/0001_tables",
@@ -235,6 +235,10 @@ const MIGRATIONS_V2: &[(&str, &str)] = &[
     (
         "v2/0002_history",
         include_str!("../../../migrations/v2/0002_history.sql"),
+    ),
+    (
+        "v2/0003_who_reads",
+        include_str!("../../../migrations/v2/0003_who_reads.sql"),
     ),
 ];
 
@@ -384,8 +388,9 @@ impl Store {
         self.apply(MIGRATIONS).await
     }
 
-    /// Adds the tables of 0.2.0 to a migrated schema. Running it twice changes nothing, and no code
-    /// of 0.1 reads or writes them.
+    /// Adds the tables, logins and access rules of 0.2.0 to a migrated schema. Running it twice
+    /// changes nothing, and no code of 0.1 uses them. The rules don't hold back the owner's login,
+    /// which 0.1 signs in with.
     pub async fn migrate_v2(&self) -> Result<()> {
         self.apply(MIGRATIONS_V2).await
     }
