@@ -80,6 +80,8 @@ Nothing of 0.2.0 is built yet, and only drafts were measured. A decision settles
 | Never, without any exception | A leaked password stays readable for good |
 | By the person who saved it, in the app (the plan until December 27) | Facts can disappear, and nobody can see later why something was done |
 
+**A [file](./files.mdx) that holds a secret is blanked as a whole,** because Cairn can't look into a picture or a PDF. The memory stays, and so do the file's name, hash and dates.
+
 The database refuses to delete or rewrite, for every login. See [History](./technical/memory-model.mdx#history).
 
 Some data laws give people a right to have their data deleted. Blanking is meant for that case too. This is no legal advice, so check it before a company uses Cairn.
@@ -254,7 +256,7 @@ None of these needs an answer before work starts. Each can be changed until its 
 | --- | --- |
 | Cairn gives people no work: no review list, no approvals, no counts of what is waiting. AI agents do all of it | Owner, December 26 and 28 |
 | People use the app, and only for important things. Commands stay few and are for agents. Nothing typed in a terminal counts as a person's word | Owner, December 26 and 28 |
-| No memory is ever deleted or rewritten. All of it is history. The one exception is the characters of a leaked secret | Owner, December 28. The exception: [decision 5](#d5) |
+| No memory is ever deleted or rewritten. All of it is history. The one exception is the characters of a leaked secret, or a file with one | Owner, December 28. The exception: [decision 5](#d5) |
 | Cairn never connects to a chat or mail app. A harness does that and tells Cairn only the place | Owner, December 28 |
 | Data of older versions moves without loss | Owner, December 28 |
 | Decisions, rules and personal things of a project never reach another project | Owner, December 28 |
