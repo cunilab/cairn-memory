@@ -24,6 +24,31 @@ flowchart TD
 
 Rows 38 to 43 came on December 28, 44 and 45 on December 29, and 46 and 47 on December 30. Their numbers say nothing about the order, their groups do.
 
+## The order, in small steps [#steps]
+
+The owner said on December 31: build it in small steps, and not in one run. So **one step is one pull request**, and the next one starts after the last one is merged and the owner says go.
+
+| Phase | Step | Row | What works after it | |
+| --- | --- | --- | --- | --- |
+| **1. Database** | 1 | 6 | The new tables and the lock on history, only with `CAIRN_V2=1` | Built |
+| | 2a | 6 | Two limited logins, and [who reads what](./technical/sql.mdx#reads). A forgotten filter shows nothing | Built |
+| | 2b | 6 | What a request may change, and that each change leaves a trace | Next |
+| | 2c | 6 | The few functions with more power: blank a secret, files, members, the library. Then all 395 checks run | |
+| | 3 | 6 | The server says who asks and where, for each request | |
+| **2. Save** | 4 | 7 | An agent saves, reads and settles a memory: the first time that 0.2.0 can be used | |
+| | 5 | 8 | Cairn knows if you, a worker or a script speaks | |
+| | 6 | 9 | Each save shows the 3 nearest memories | |
+| **3. Find** | 7 | 10 | A memory whose line is gone from the code stays quiet | |
+| | 8 | 39 | It is found in other words, and in Indonesian. Reasons and exceptions | |
+| | 9 | 12 | The opening of a session | |
+| | 10 | 13 | The four moments. **Then the 34 tasks, against the released version and a notes file** | |
+| **Stop and decide** | | | Clearly better than the released version: go on. Else the design changes first | |
+| **4. Rest of the core, and the move** | | 5, 11, 14 to 19, 40 to 43 | The memories of an older server are in 0.2.0, and there is a way back | |
+| **5. Server, files, people, app** | | 20 to 34, 38, 44 to 46 | A team can install and use it | |
+| **6. Chats and release** | | 35, 36, 47, 37 | Hermes and OpenClaw, then the release test | |
+
+Step 2 was one step at first. Its rules and checks were 1,300 dense lines, too much to read in 20 minutes, so it became three. Phases 4 to 6 are cut into steps when phase 3 is done, because its numbers can change them.
+
 ## Rules for every pull request
 
 1. **A pull request that changes behaviour updates its docs page in the same pull request.** It also changes its status here.
@@ -52,7 +77,7 @@ The riskiest parts first. No product code, only scripts in `bench/` and pure fun
 | | Builds | Must match | Needs | Pass mark | Status |
 | --- | --- | --- | --- | --- | --- |
 | 5 | One settings folder on Windows, also in Git Bash | [Operations](./technical/operations.mdx#where-the-settings-are) | — | Set up in PowerShell, `cairn doctor` is fine in Git Bash | Not started |
-| 6 | New tables, `spaces`, two limited logins, access rules in the database and inside each query, the lock on [history](./technical/memory-model.mdx#history) | [Data model](./technical/data-model.mdx), [Spaces](./technical/spaces.mdx) | 1 to 4, [D5](./decisions.mdx#d5), [D8](./decisions.mdx#d8), [D13](./decisions.mdx#d13) | The 395 checks of [the SQL](./technical/sql.mdx) on PostgreSQL 17. 0 memories shown without access, also with a filter left out on purpose. No login can delete or rewrite | **First of three parts built**: the [tables and the lock on history](./technical/data-model.mdx#migrations), tested on PostgreSQL 17. Left: the two logins with the access rules, then the server that says for each request who asks |
+| 6 | New tables, `spaces`, two limited logins, access rules in the database and inside each query, the lock on [history](./technical/memory-model.mdx#history) | [Data model](./technical/data-model.mdx), [Spaces](./technical/spaces.mdx) | 1 to 4, [D5](./decisions.mdx#d5), [D8](./decisions.mdx#d8), [D13](./decisions.mdx#d13) | The 395 checks of [the SQL](./technical/sql.mdx) on PostgreSQL 17. 0 memories shown without access, also with a filter left out on purpose. No login can delete or rewrite | **[Steps](#steps) 1 and 2a built**, tested on PostgreSQL 17: the [tables and the lock on history](./technical/data-model.mdx#migrations), and [who reads what](./technical/sql.mdx#reads), with 109 of the 395 checks. Left: what a request may change (2b), the functions with more power (2c), and the server that says who asks (3) |
 | 7 | Save, get and the five states, `project` and `for`. `cairn save`, `get`, `settle` | [Memory model](./technical/memory-model.mdx), [Save and find](./save.mdx), [Where a memory goes](./technical/spaces.mdx#another-project) | 6, [D1](./decisions.mdx#d1), [D6](./decisions.mdx#d6) | Each line of “Who may change a state” has a test. From another folder an agent saves into a project of its person, and into no other | Not started |
 | 8 | Who speaks: you, a worker or a script. `said`: a person's exact words, with waiting messages sent first. A terminal counts as an agent | [You, a worker, or a script](./technical/memory-model.mdx#who-speaks), [A person said it](./technical/memory-model.mdx#said) | 7 | The real first text of an orchestrator is recognized, and a changed one from the fourth session on. What a worker learns is `current`. 0 rules from its messages. Invented words are refused. A true quote right after the message is found, also when the outbox is full. Each case of the table has a test | Not started |
 | 9 | Clashes: the 3 nearest in each reply, answers, open pairs from the two signs, [the same topic](./technical/saving.mdx#the-same-topic) | [Saving](./technical/saving.mdx), [When a fact changes](./changes.mdx) | 3, 8, [D2](./decisions.mdx#d2), [D7](./decisions.mdx#d7) | 0 hidden without an answer. Each line of “Who wins” has a test. No private memory in the list when others see it. The numbers of test 3 come out again | Not started |

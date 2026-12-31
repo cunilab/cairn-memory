@@ -2,14 +2,14 @@
 id: CM-20-SQL
 title: "Tables and access rules as SQL"
 status: draft
-description: "The tables are built. The access rules are the draft that rows 6, 46 and 47 of the build plan start from."
+description: "The tables and the rules for who reads what are built. The rules for changing something are still a draft."
 ---
 
 # Tables and access rules as SQL
 
-The [tables](#tables) and the lock on history are built. The [access rules](#access-rules) are a draft for rows 6, 46 and 47 of the [build plan](../plan.mdx). **They aren't a migration yet, and no Cairn server has used them.**
+The [tables](#tables), the lock on history and [who reads what](#reads) are built. The [rest](#access-rules), what a request may change and the functions with more power, is a draft for steps 2b and 2c and rows 46 and 47 of the [build plan](../plan.mdx#steps). **No Cairn server uses any of it yet.**
 
-The draft, tables included, ran on throwaway databases, on top of all 45 migrations of 0.1.24, and again on the 47 of 0.1.25.
+The complete draft, with its own rules for reading, ran on throwaway databases, on top of all 45 migrations of 0.1.24, and again on the 47 of 0.1.25.
 
 | Tested on December 28 to 31, 2026 | Result |
 | --- | --- |
@@ -19,7 +19,7 @@ The draft, tables included, ran on throwaway databases, on top of all 45 migrati
 | [Following moved code](checks.mdx#when-the-code-moved) and naming a commit, on the computer | **16 of 16 pass**, in real git repositories made for the test. They ran with a model of the client, not with `cairn` itself |
 | A filter left out on purpose | Every access check reads without any filter in the query. So only the database protects |
 | Fourteen holes made on purpose | All noticed: no rule on `items` (40 checks fail), words of others in the app (1), no lock on `items` and no mark for outside text (3), errors shown in a group (3), an ended error changed (1), a worker that signs for the person (1), a worker that changes the person's work (2), old states copied as lessons (4). For files and origins six more: a file that hasn't arrived is given out (5), private things shared without words (7), the sender shown to colleagues (2), no rule on `item_files` (15), files from the mailbox of somebody else (8), no lock on a file (8) |
-| Database | PostgreSQL 16 with pgvector 0.6. **Cairn uses 17 with 0.8.** For the test, the line in migration 3 that asks for 0.8 only gave a notice. Row 6 runs the checks again on 17 in GitHub's checks |
+| Database | PostgreSQL 16 with pgvector 0.6. **Cairn uses 17 with 0.8.** For the test, the line in migration 3 that asks for 0.8 only gave a notice. 109 of the 395 run on 17 so far, in the [new form](#reads) |
 | Data | Made up, with the worst cases that can happen. |
 
 | Not guarded by the database, only by the server | Why |
@@ -29,7 +29,8 @@ The draft, tables included, ran on throwaway databases, on top of all 45 migrati
 | That a general lesson names nothing private | It needs the names of your projects and people. The database only keeps proof, files and long text out |
 | If a file is in the repository, or was named by you in this session | Only the client sees that. The database only stops copies from a private memory. Saving the same file again under a new memory in a project is stopped by the server |
 | The bytes of a file, and that its hash is right | They lie outside the database. The server computes the hash |
-| Accounts, computers, projects, skills | They hold no memories. The server's own checks guard them |
+| Accounts, browser sessions, computers, skills | They hold no memories. The server's own checks guard them. Until step 3 decides what a request needs, `cairn_app` can't read them at all |
+| Who saved a lesson of the library | `cairn_app` may read `saved_by`, because a project shows it. The server leaves it out for the library |
 | Who may read the page Fixes | It holds no text of a memory |
 
 The [copy from an older server](move.mdx) was tested as SQL too. It doesn't fill `works` from the newest handoffs: whether one has a usable goal is decided by the code of row 16, so that is part of row 17, in Rust.
@@ -45,79 +46,46 @@ Built, and made by a server only with [`CAIRN_V2=1`](data-model.mdx#migrations).
 
 The lock is stricter than part 5 of the draft below: rows that are only ever added, such as `item_log`, `work_log` and `item_origin`, can't be changed either, and a lesson can't be turned into a rule. Blanking a secret isn't built, so until then nothing gets past the lock.
 
-## Access rules, history and the small functions [#access-rules]
+## Who reads what [#reads]
+
+Built in [`migrations/v2/0003_who_reads.sql`](../../../../../migrations/v2/0003_who_reads.sql), with the two [logins](data-model.mdx#logins-of-the-database). So far they can only read.
+
+| | |
+| --- | --- |
+| The server says, in every transaction | The account, who speaks, who sees the answer, the chat, the session, and if it is the app. Without the account or the audience nothing comes back |
+| PostgreSQL works out, once for each query | My projects, the spaces I may read, the chats of my agent, the memories with a file that reached one of them. All but this chat are empty in a group, or when somebody else speaks |
+| Everything that hangs on a memory | Follows it: names, search words, files, pairs, reasons |
+| Where it was born, its checks, its log, its proof and the files it names | Only for its writer and the members of that project, also when it is in the library or belongs to a team |
+| Work that somebody shared | Its log starts with the sharing. What it said before stays with its person |
+| Names of subjects | Public ones for everybody. A person, a private package or a practice only for who has a memory about it, or uses it in a project |
+| A table without a rule | Shows nothing. Only `help_days` and `repairs` have none, and hold no text of a memory |
+
+**It is tested with a table of who asks, for what, and all that may come back:** [`reads.txt`](../../../../../crates/store/tests/v2_access/reads.txt), 134 lines on made-up people. No query there has a filter of its own, so it is the case of a server that forgot one. Each line runs on PostgreSQL 17 with every pull request, and whoever adds a table or a function has to add it there. Of 30 holes made on purpose, all were noticed.
+
+**It is quick because the lists are made once,** and not for each row. Measured on PostgreSQL 17 with 200,000 memories, 32,000 of them readable for this person and 1,775 of those current:
+
+| Query | Time |
+| --- | --- |
+| All current memories that I may read | 4 ms |
+| Words, among them | 5 ms |
+| One memory by its code | 2 ms |
+| Memories that name one file | 4 ms |
+| 5,000 checks at once | 65 ms |
+
+What the database can't know: if the server names the right person. It trusts what the server says.
+
+## Changing something, history and the small functions [#access-rules]
+
+A draft. Two of its gaps are known, and a check for each is waiting in `reads.txt`: `cairn.blank` is a setting that anybody can set, so it would switch off the log of work, and a function with `search_path = cairn, pg_catalog` can be sent to a temporary table of the same name. The lock that is built has neither.
 
 ```sql
--- 1. LOGINS. cairn up sets the passwords. The owner login only migrates and backs up.
-CREATE ROLE cairn_app  LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;  -- every request
-CREATE ROLE cairn_jobs LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;  -- background work
-GRANT USAGE ON SCHEMA cairn TO cairn_app, cairn_jobs;
-
--- 2. WHO ASKS, AND WHO SEES THE ANSWER. The server sets these in every transaction:
---    cairn.account   the account of the device key or browser session
---    cairn.audience  'alone' when one person sees the answer, 'group' when others see it too
---    cairn.person    who speaks: the account itself, or empty when somebody else speaks
---    cairn.chat      the space of the chat or mail thread. Empty outside one
---    cairn.session   the session
+-- Parts 1 and 2 are built, and so is what part 3 and part 9 said about reading. This draft was written before them:
+-- where it asks in_project(ctx('person'), x), the built code asks if x is one of my_projects().
+-- One more setting of the server comes with it:
 --    cairn.origin    empty for a session of the person, 'worker' for an agent that another agent started,
 --                    'automation' for a script or CI
--- Without the first two, nothing can be read.
-CREATE FUNCTION ctx(name text) RETURNS text
-LANGUAGE sql STABLE SET search_path = pg_catalog AS
-$$ SELECT nullif(current_setting('cairn.' || name, true), '') $$;
 
-CREATE FUNCTION in_project(person text, project text) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
-  SELECT EXISTS (SELECT 1 FROM cairn.project_members m JOIN cairn.accounts a USING (person_id)
-                  WHERE m.project_id = project AND m.person_id = person
-                    AND a.status = 'active' AND a.closed_at IS NULL)
-     AND NOT EXISTS (SELECT 1 FROM cairn.project_removed r
-                      WHERE r.project_id = project AND r.person_id = person) $$;
-
-CREATE FUNCTION readable_spaces() RETURNS SETOF text
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
-  WITH q AS (SELECT cairn.ctx('account') AS account, cairn.ctx('person') AS person,
-                    cairn.ctx('chat') AS chat, cairn.ctx('audience') AS audience)
-  SELECT s.space_id FROM q JOIN cairn.spaces s
-      ON q.account IS NOT NULL AND q.audience IN ('alone','group')
-   WHERE (s.kind = 'chat' AND s.space_id = q.chat AND s.chat_account = q.account)
-      OR (q.audience = 'alone' AND q.person = q.account     -- a group, or somebody else: this place only
-          AND EXISTS (SELECT 1 FROM cairn.accounts a
-                       WHERE a.person_id = q.person AND a.status = 'active' AND a.closed_at IS NULL)
-          AND (s.kind = 'library' OR s.person_id = q.person
-            OR (s.kind = 'project' AND cairn.in_project(q.person, s.project_id))
-            OR (s.kind = 'team' AND EXISTS (SELECT 1 FROM cairn.projects p
-                 WHERE p.team_id = s.team_id AND cairn.in_project(q.person, p.project_id))))) $$;
-
--- In the app you also see what you yourself said in a chat, and nothing that others said there
-CREATE FUNCTION my_chat_words(space text, writer text) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
-  SELECT cairn.ctx('app') = 'yes' AND cairn.ctx('audience') = 'alone' AND cairn.ctx('chat') IS NULL
-     AND writer = cairn.ctx('person') AND writer = cairn.ctx('account')
-     AND EXISTS (SELECT 1 FROM cairn.accounts a
-                  WHERE a.person_id = writer AND a.status = 'active' AND a.closed_at IS NULL)
-     AND EXISTS (SELECT 1 FROM cairn.spaces s WHERE s.space_id = space AND s.kind = 'chat') $$;
-
--- A file that reached a chat or mailbox of mine is found from everywhere, when I am alone. Bare words of others stay there
-CREATE FUNCTION my_files() RETURNS SETOF text
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
-  SELECT DISTINCT f.code FROM cairn.item_files f JOIN cairn.items i USING (code) JOIN cairn.spaces s USING (space_id)
-   WHERE cairn.ctx('audience') = 'alone' AND cairn.ctx('person') = cairn.ctx('account')
-     AND s.kind = 'chat' AND s.chat_account = cairn.ctx('account')
-     AND EXISTS (SELECT 1 FROM cairn.accounts a
-                  WHERE a.person_id = cairn.ctx('person') AND a.status = 'active' AND a.closed_at IS NULL) $$;
-
--- 3. RULES FOR REQUESTS. ARRAY(...) makes PostgreSQL work out the list once for each query
-ALTER TABLE spaces ENABLE ROW LEVEL SECURITY;
-ALTER TABLE items  ENABLE ROW LEVEL SECURITY;
-CREATE POLICY readable ON spaces FOR SELECT TO cairn_app
-  USING (space_id = ANY (ARRAY(SELECT cairn.readable_spaces())));
-CREATE POLICY readable ON items FOR SELECT TO cairn_app
-  USING (space_id = ANY (ARRAY(SELECT cairn.readable_spaces())));
-CREATE POLICY my_words ON items FOR SELECT TO cairn_app
-  USING (other_speaker IS NULL AND cairn.my_chat_words(space_id, saved_by));
-CREATE POLICY my_files ON items FOR SELECT TO cairn_app
-  USING (code = ANY (ARRAY(SELECT cairn.my_files())));
+-- 3. WHAT A REQUEST MAY CHANGE
 CREATE POLICY add ON items FOR INSERT TO cairn_app
   WITH CHECK (space_id = ANY (ARRAY(SELECT cairn.readable_spaces()))
               AND saved_by = cairn.ctx('account')
@@ -131,26 +99,8 @@ CREATE POLICY change ON items FOR UPDATE TO cairn_app
          OR saved_by = cairn.ctx('person')
          OR EXISTS (SELECT 1 FROM cairn.accounts a WHERE a.person_id = cairn.ctx('person') AND a.is_admin)));
 
--- Where a memory was born, its files and its old record are only for the members of that project
-CREATE FUNCTION near(which text) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
-  SELECT EXISTS (SELECT 1 FROM cairn.items i
-    WHERE i.code = which AND i.space_id IN (SELECT cairn.readable_spaces())
-      AND (i.born_in IS NULL OR i.saved_by = cairn.ctx('person')
-           OR cairn.in_project(cairn.ctx('person'), i.born_in))) $$;
-
 -- What hangs on a memory follows that memory
 DO $$ DECLARE t text; BEGIN
-  FOREACH t IN ARRAY ARRAY['item_checks','item_names','item_vectors','item_log','item_asks','item_rests',
-                           'item_source','item_held','item_alarms','item_origin'] LOOP
-    EXECUTE format('ALTER TABLE cairn.%I ENABLE ROW LEVEL SECURITY', t);
-    EXECUTE format('CREATE POLICY readable ON cairn.%1$I FOR SELECT TO cairn_app
-      USING (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = %1$I.code) %2$s)', t,
-      CASE t WHEN 'item_names'  THEN 'AND (kind <> ''file'' OR cairn.near(code))'
-             WHEN 'item_rests'  THEN 'AND EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = on_code)'
-             WHEN 'item_checks' THEN 'AND cairn.near(code)' WHEN 'item_source' THEN 'AND cairn.near(code)'
-             WHEN 'item_origin' THEN 'AND cairn.near(code)' ELSE '' END);
-  END LOOP;
   FOREACH t IN ARRAY ARRAY['item_checks','item_names','item_asks','item_rests','item_alarms'] LOOP
     EXECUTE format('CREATE POLICY add ON cairn.%1$I FOR INSERT TO cairn_app
       WITH CHECK (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = %1$I.code) %2$s)', t,
@@ -162,68 +112,33 @@ CREATE POLICY look ON item_rests FOR UPDATE TO cairn_app
 CREATE POLICY result ON item_checks FOR UPDATE TO cairn_app
   USING (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = item_checks.code));
 
--- A file follows its memory. Its hash and size are seen only once the bytes are there, so a guessed hash opens nothing
-ALTER TABLE files      ENABLE ROW LEVEL SECURITY;
-ALTER TABLE item_files ENABLE ROW LEVEL SECURITY;
-ALTER TABLE item_from  ENABLE ROW LEVEL SECURITY;
-ALTER TABLE file_uses  ENABLE ROW LEVEL SECURITY;
-CREATE POLICY readable ON item_files FOR SELECT TO cairn_app
-  USING (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = item_files.code));
-CREATE POLICY readable ON files FOR SELECT TO cairn_app
-  USING (EXISTS (SELECT 1 FROM cairn.item_files f WHERE f.hash = files.hash AND f.proven_at IS NOT NULL AND f.blanked_at IS NULL));
--- The name of a chat or of a sender is only for the one whose agent was there. A project's name is for its members
-CREATE POLICY was_there ON item_from FOR SELECT TO cairn_app
-  USING (cairn.ctx('audience') = 'alone' AND EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = item_from.code
-         AND (i.saved_by = cairn.ctx('person') OR cairn.in_project(cairn.ctx('person'), item_from.project_id))));
 CREATE POLICY add ON item_from FOR INSERT TO cairn_app
   WITH CHECK (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = item_from.code AND i.saved_by = cairn.ctx('account')));
-CREATE POLICY mine ON file_uses FOR ALL TO cairn_app
+CREATE POLICY mine ON file_uses FOR ALL TO cairn_app      -- FOR ALL: reading is built, INSERT and UPDATE are left
   USING (person_id = cairn.ctx('person') AND cairn.ctx('audience') = 'alone' AND cairn.in_project(person_id, project_id)
          AND EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = file_uses.code));
 
--- A pair shows only when both sides may be read here
-ALTER TABLE pairs ENABLE ROW LEVEL SECURITY;
 CREATE POLICY both_sides ON pairs FOR ALL TO cairn_app
   USING (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = older)
      AND EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = newer));
 
--- In a group, my own work and what was shown to me elsewhere stay out of sight
-ALTER TABLE works ENABLE ROW LEVEL SECURITY;
-CREATE POLICY see ON works FOR SELECT TO cairn_app USING (
-  (person_id = cairn.ctx('person') AND cairn.ctx('audience') = 'alone')
-  OR (shared AND EXISTS (SELECT 1 FROM cairn.spaces s WHERE s.project_id = works.project_id)));
 CREATE POLICY add ON works FOR INSERT TO cairn_app WITH CHECK (
   person_id = cairn.ctx('person')
   AND cairn.ctx('origin') IS DISTINCT FROM 'automation' AND worker = (cairn.ctx('origin') IS NOT NULL)
   AND (project_id IS NULL OR cairn.in_project(person_id, project_id)));
 CREATE POLICY change ON works FOR UPDATE TO cairn_app USING (person_id = cairn.ctx('person')   -- a worker changes only
   AND (cairn.ctx('origin') IS NULL OR (cairn.ctx('origin') = 'worker' AND worker)));             -- a worker's work
-ALTER TABLE work_log ENABLE ROW LEVEL SECURITY;
-CREATE POLICY readable ON work_log FOR SELECT TO cairn_app
-  USING (EXISTS (SELECT 1 FROM cairn.works w WHERE w.code = work_log.code));
-
 DO $$ DECLARE t text; BEGIN                    -- deliveries, and the tables of 0.1 that hold words
   FOREACH t IN ARRAY ARRAY['deliveries','sessions','observations','hook_brief_stages','lookup_log'] LOOP
-    EXECUTE format('ALTER TABLE cairn.%I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('CREATE POLICY mine ON cairn.%I FOR ALL TO cairn_app
       USING (person_id = cairn.ctx(''account'')
         AND (session_id = cairn.ctx(''session'')
           OR (cairn.ctx(''audience'') = ''alone'' AND cairn.ctx(''chat'') IS NULL)))', t);
   END LOOP;
 END $$;
-ALTER TABLE person_days ENABLE ROW LEVEL SECURITY;
 CREATE POLICY mine ON person_days FOR ALL TO cairn_app
   USING (person_id = cairn.ctx('person') AND cairn.ctx('audience') = 'alone');
-ALTER TABLE memories ENABLE ROW LEVEL SECURITY;   -- frozen: no rule for cairn_app, so no row
 
-GRANT SELECT ON spaces, item_checks, item_names, item_vectors, item_asks, item_rests, item_source, item_alarms,
-  item_origin, item_log, subjects, project_stack, pairs, works, work_log,
-  deliveries, person_days, help_days, repairs, teams, project_removed, files, item_files, item_from, file_uses TO cairn_app;
-GRANT SELECT (code, worked, failed, version, at) ON item_held TO cairn_app;           -- the count, not the project
-DO $$ BEGIN                                                                   -- all of a memory but where it was born
-  EXECUTE (SELECT 'GRANT SELECT (' || string_agg(quote_ident(attname), ', ') || ') ON cairn.items TO cairn_app'
-             FROM pg_attribute WHERE attrelid = 'cairn.items'::regclass
-              AND attnum > 0 AND NOT attisdropped AND attname <> 'born_in'); END $$;
 GRANT INSERT ON items, item_checks, item_names, item_asks, item_rests, item_alarms, subjects, project_stack,
   pairs, works, deliveries, person_days, help_days, item_from, file_uses TO cairn_app;
 GRANT UPDATE (state, state_reason, replaced_by, replaces_code, on_branch, counts_to, heard_from, for_role) ON items TO cairn_app;
@@ -235,8 +150,8 @@ GRANT UPDATE (held_commit, last_result, last_branch, last_at) ON item_checks TO 
 GRANT UPDATE (state, choice, settled_by, settled_at) ON pairs TO cairn_app;
 GRANT UPDATE (goal, next, done, open, dead_end, state, shared, updated_at) ON works TO cairn_app;
 GRANT UPDATE (shown, warned, avoided, came_back, had_to_search, said_wrong) ON person_days TO cairn_app;
-GRANT SELECT, INSERT, UPDATE ON sessions, observations, hook_brief_stages, lookup_log TO cairn_app;
-GRANT SELECT, INSERT, UPDATE ON accounts, web_sessions, devices, projects, project_members TO cairn_app;
+GRANT INSERT, UPDATE ON sessions, observations, hook_brief_stages, lookup_log TO cairn_app;
+GRANT INSERT, UPDATE ON accounts, web_sessions, devices, projects, project_members TO cairn_app;
 GRANT SELECT, INSERT ON jobs, audit_events TO cairn_app;
 -- The other 0.1 tables without words of a memory get the rights that the 0.1 routes need (row 6).
 -- No right to change an answer, to add a space or a person by hand, or to delete anything.
@@ -672,7 +587,6 @@ GRANT EXECUTE ON FUNCTION blank_words(text, text) TO cairn_jobs;
 -- 8. WHAT CAIRN LEARNS FROM COMMANDS: errors, what ended them, and what works here. Only for members, never in a group
 DO $$ DECLARE t text; BEGIN
   FOREACH t IN ARRAY ARRAY['errors','error_ends','project_runs'] LOOP
-    EXECUTE format('ALTER TABLE cairn.%I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('CREATE POLICY members ON cairn.%I FOR ALL TO cairn_app
       USING (cairn.ctx(''audience'') = ''alone'' AND cairn.ctx(''person'') = cairn.ctx(''account'')
              AND cairn.in_project(cairn.ctx(''person''), project_id))', t);
@@ -681,7 +595,7 @@ DO $$ DECLARE t text; BEGIN
   END LOOP; END $$;
 CREATE POLICY own_session ON error_ends AS RESTRICTIVE FOR INSERT TO cairn_app WITH CHECK (person_id = cairn.ctx('person'));
 CREATE POLICY own_end ON error_ends AS RESTRICTIVE FOR UPDATE TO cairn_app USING (person_id = cairn.ctx('person'));
-GRANT SELECT, INSERT ON errors, error_ends, project_runs TO cairn_app;
+GRANT INSERT ON errors, error_ends, project_runs TO cairn_app;
 GRANT UPDATE (how, steps, commands, files, at) ON error_ends TO cairn_app;
 GRANT UPDATE (sessions, last_session, bytes, last_at) ON project_runs TO cairn_app;
 
@@ -757,11 +671,10 @@ CREATE POLICY jobs ON items        FOR ALL TO cairn_jobs USING (true);
 CREATE POLICY jobs ON item_vectors FOR ALL TO cairn_jobs USING (true);
 CREATE POLICY jobs ON deliveries   FOR ALL TO cairn_jobs USING (true);
 CREATE POLICY jobs ON observations FOR ALL TO cairn_jobs USING (true);
-GRANT SELECT (code, state, answer, topic, more, said, proof, until, counts_to) ON items TO cairn_jobs;
 GRANT UPDATE (state, state_reason, counts_to) ON items TO cairn_jobs;                  -- end dates
-GRANT SELECT, INSERT, DELETE ON item_vectors TO cairn_jobs;
-GRANT SELECT (at), DELETE ON deliveries TO cairn_jobs;
-GRANT SELECT (content, expires_at), UPDATE (content), DELETE ON observations TO cairn_jobs;
+GRANT INSERT, DELETE ON item_vectors TO cairn_jobs;
+GRANT DELETE ON deliveries TO cairn_jobs;
+GRANT UPDATE (content), DELETE ON observations TO cairn_jobs;
 GRANT SELECT, INSERT, UPDATE, DELETE ON jobs TO cairn_jobs;
 GRANT INSERT ON repairs TO cairn_jobs;
 ```

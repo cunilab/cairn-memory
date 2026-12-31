@@ -34,7 +34,7 @@ flowchart LR
 | 1 | In the server's store, inside the same query | The database still refuses |
 | 2 | In the database itself. The server signs in as `cairn_app`, a login with no power over the rules, and says in each transaction who asks and who will see the answer. With either one missing, nothing can be read | The query still filters |
 
-The rules of the second lock: [tables and access rules](sql.mdx).
+The rules of the second lock: [who reads what](sql.mdx#reads), which is built, and [what a request may change](sql.mdx#access-rules), which is a draft.
 
 A memory you may not read answers `not_found`, never “forbidden”, so its existence doesn't leak.
 
