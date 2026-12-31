@@ -10,7 +10,7 @@ description: "For whoever builds it: which code does what, which page has the ex
 ```mermaid
 flowchart TD
   accTitle: The parts of Cairn 0.2.0
-  accDescr: On each computer, agents talk to the cairn program through hooks and MCP. The program reads the checkout and sends requests to the Cairn server. People use the app in a browser, which talks to the same server. The server keeps everything in PostgreSQL and can run a small search model. No other service takes part, and no AI key is needed.
+  accDescr: On each computer, agents talk to the cairn program through hooks and MCP. The program reads the checkout and sends requests to the Cairn server. People use the app in a browser, which talks to the same server. The server keeps memories in PostgreSQL and files in a folder, and can run a small search model. No other service takes part, and no AI key is needed.
   subgraph PC[Each computer]
     A[Agents] -->|hooks, MCP| C[cairn]
     G[Checkout] -->|checks| C
@@ -18,6 +18,7 @@ flowchart TD
   subgraph SRV[Your server]
     W[App] --> S[Server]
     S --> DB[(PostgreSQL)]
+    S --> FO[Folder for files]
     S --> M[Search model]
   end
   C -->|HTTPS, device key| S
@@ -31,7 +32,7 @@ How the parts work together, in pictures: [Architecture](../architecture.mdx). T
 | Part | Code | Does | Never does |
 | --- | --- | --- | --- |
 | `cairn` | `crates/client` | Hooks, tools, commands, checks in the checkout, setup, repair | Keep memories. Its outbox only holds what is on its way |
-| Server | `crates/server` | HTTP, access, finding, jobs | Read your files. Call an AI model |
+| Server | `crates/server` | HTTP, access, finding, jobs, the folder for files | Read your checkout, or look into a file. Call an AI model |
 | Store | `crates/store` | All SQL and migrations | Decide what a memory means |
 | Core | `crates/core` | Pure logic: limits, packing, matching, redaction | Network or disk |
 | App | `apps/web` | Shows what happened. The few things a person does: accounts, computers, projects, backups | Give you a list to work through |
@@ -42,8 +43,8 @@ How the parts work together, in pictures: [Architecture](../architecture.mdx). T
 ```mermaid
 flowchart LR
   accTitle: From saving to showing
-  accDescr: An agent saves a memory. The server looks for older memories it may clash with and asks the agent. Later a moment in another session asks the server for memories. The cairn program checks them against the files of that checkout, shows the ones that hold, and reports what it showed.
-  S[Save] --> Q[Ask] --> R[Find] --> C[Check] --> V[Show]
+  accDescr: An agent saves a memory. The server lists the three nearest older memories, and the agent says if one of them clashes. Later a moment in another session asks the server for memories. The cairn program checks them against the files of that checkout, shows the ones that hold, and reports what it showed.
+  S[Save] --> Q[List the nearest] --> R[Find] --> C[Check] --> V[Show]
 ```
 
 | Step | Page |
@@ -55,6 +56,8 @@ flowchart LR
 | Prove it in the checkout | [Checks and branches](checks.mdx) |
 | Search in more languages | [Languages](languages.mdx) |
 | Who may read it, and what travels to other projects | [Spaces and access](spaces.mdx) |
+| Keep a file, and open it on another computer | [Files](files.mdx) |
+| Say where a memory came from, find it from elsewhere, copy it | [Origins and copies](origins.mdx) |
 | How each agent is connected | [How agents connect](agents.mdx) |
 | Exact tools, commands and routes | [Interfaces](interfaces.mdx) |
 | What the server does in the background | [Jobs](jobs.mdx) |
@@ -84,9 +87,14 @@ The order of building is in the [build plan](../plan.mdx).
 | People use the app, agents use commands | A person shouldn’t have to learn a command line | Decided, [D14](../decisions.mdx#d14) |
 | No invitations | Working in the project is enough | Decided, [D15](../decisions.mdx#d15) |
 | A code always means the same words | An agent that read `k7fq` an hour ago has the right text | Decided, [D1](../decisions.mdx#d1) |
-| Similar words only pick what to ask about | In a test, similarity alone would have dropped 306 of 2,000 different facts | Decided, [D2](../decisions.mdx#d2) |
+| Each save lists the 3 nearest memories, and the agent decides | In a test, similarity alone would have dropped 306 of 2,000 different facts. A question with a limit missed 39 to 52 of 100 clashes | Decided, [D2](../decisions.mdx#d2) |
 | All rules are shown, in up to two parts | A rule that is missing without a word is worse than 2,000 more tokens | Decided, [D3](../decisions.mdx#d3) |
+| Three kinds of sessions: you, a worker, a script | Only you make rules. What a worker learns counts at once, what a script saves waits | [Pick](../decisions.mdx#picks) |
 | Checks run in the reader's checkout, just before showing | A branch has its own truth | Decided, [D4](../decisions.mdx#d4) |
 | Docker or a direct install | Docker isn't allowed or wanted everywhere | Decided, [D17](../decisions.mdx#d17) |
+| Files lie in a folder, named by their hash, and not in PostgreSQL | No limit for the size, each content once, and no copy in each nightly backup | Decided, [December 30](../decisions.mdx#files) |
+| The agent decides which files to keep | You shouldn't have to say it each time | Decided, [December 30](../decisions.mdx#files) |
+| What comes from another place says so: place, person, day | Two files can have the same name, and a rule of one project is wrong in another | Decided, [December 30](../decisions.mdx#files) |
+| Something private reaches a shared project only with your words | It can't be taken back | [Pick](../decisions.mdx#files) |
 | Access is tested in the server and again in the database | One forgotten filter would show everything | Decided on December 24 |
 | Memories live in new tables | An older server finds its own tables as it left them | Decided, [D8](../decisions.mdx#d8) |

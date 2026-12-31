@@ -7,9 +7,19 @@ description: "Everything goes to your own Cairn server and nowhere else. No outs
 
 # What leaves your computer
 
-<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Stays on this computer</h3><div className="bub">The files you open</div><div className="bub">What your agent answers, except lines that start with Next, Open or Dead end</div><div className="bub">Commands that only read, such as <code>ls</code></div><div className="bub">What a command prints, except the one line that says what went wrong</div></div><div className="chat"><h3>Goes to your server</h3><div className="bub">Your messages, up to 8 KB each</div><div className="bub">The start of the new text in an edit, up to 1 KB, and the file’s name</div><div className="bub">Commands that change something, and errors</div><div className="bub">If a check held, and in which commit</div><div className="bub">The name of the file a checked line moved to</div></div><div className="chat"><h3>Is blanked first</h3><div className="bub cmd">password=<i>[REDACTED]</i></div><div className="bub cmd">Bearer <i>[REDACTED]</i></div><div className="bub">Keys from GitHub, AWS, Slack, Stripe, Google, npm, GitLab, Anthropic and OpenAI</div></div></div><figcaption>Blanking happens on your computer, and again on the server. It knows shapes of secrets, not every secret.</figcaption></figure>
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Stays on this computer</h3><div className="bub">The files you open, but for those an agent keeps</div><div className="bub">What your agent answers, except lines that start with Next, Open or Dead end</div><div className="bub">Commands that only read, such as <code>ls</code></div><div className="bub">What a command prints, except the one line that says what went wrong</div></div><div className="chat"><h3>Goes to your server</h3><div className="bub">Your messages, up to 8 KB each</div><div className="bub"><b>Whole</b>Files that an agent <a href="#files">keeps with a memory</a></div><div className="bub">The start of the new text in an edit, up to 1 KB, and the file’s name</div><div className="bub">Commands that change something, and errors</div><div className="bub">If a check held, and in which commit</div><div className="bub">The name of the file a checked line moved to</div></div><div className="chat"><h3>Is blanked first</h3><div className="bub cmd">password=<i>[REDACTED]</i></div><div className="bub cmd">Bearer <i>[REDACTED]</i></div><div className="bub">Keys from GitHub, AWS, Slack, Stripe, Google, npm, GitLab, Anthropic and OpenAI</div></div></div><figcaption>Blanking happens on your computer, and again on the server. It knows shapes of secrets, not every secret.</figcaption></figure>
 
 **When an update learns a new shape**, Cairn looks once through everything it has stored, blanks what it finds and tells you once. It can’t find a password that looks like a normal word, and it can’t change old backups. That one you [blank yourself](#nothing-is-deleted).
+
+## Files that an agent keeps [#files]
+
+An agent may keep a [file](./files.mdx) that its work rests on, without asking you. That file goes to your server as it is, and nowhere else.
+
+- **Refused:** a file that holds keys by its name, such as `.env` or `id_rsa`, a text file with a known shape of a secret, and everything in a folder with `.cairnignore`.
+- **Not seen:** a secret inside a picture or a PDF. Cairn has no model that could look into one. [Blank the file](#nothing-is-deleted) in the app.
+- **Private stays private.** What an agent keeps from a chat, a mail or somewhere on your computer is yours alone, until you say that a project may have it.
+
+Cairn also keeps the names of chats and senders, so that a memory can say [where it came from](./elsewhere.mdx). Only you can read them.
 
 ## How long it is kept
 
@@ -17,6 +27,8 @@ description: "Everything goes to your own Cairn server and nowhere else. No outs
 | --- | --- |
 | Raw records of a session | 30 days, or 7 days once the session has ended and been read |
 | Memories, and their history | For good |
+| Files | For good. The copy on a computer goes 30 days after its last use |
+| Names of chats and senders | For good, readable only by you |
 | Errors that came back: one line, and what ended them | For good, for members of the project |
 | What an agent was shown | 7 days. After that only numbers for each day |
 | Backups that Cairn makes | The last 7 nights |
@@ -26,17 +38,18 @@ description: "Everything goes to your own Cairn server and nowhere else. No outs
 
 A memory that is wrong or old becomes history. **Nothing in Cairn can delete one:** no agent, no command, no page, and not the administrator in the app. The database refuses. So you can always see later why something was done.
 
-| | Forget | Blank a secret |
+| | Forget | Blank a secret, or a file |
 | --- | --- | --- |
 | For | Something you don’t want used any more | A leaked password, or private data of a person who asks for that |
-| How | Tell your agent, or do it in the app | In the app: Memories, the memory, **Blank a secret**. An agent can’t |
+| How | Tell your agent, or do it in the app | In the app: Memories, the memory, **Blank a secret** or **Blank this file**. An agent can’t |
 | Who | You | You for what you saved, the project’s owner, or the administrator |
 | The words | Hidden from agents, still stored | Only the marked characters go, everywhere they are stored |
+| A file | Stays | Goes as a whole, with every copy made from it, and wherever you saved it yourself. Its name and dates stay |
 | Undo | Yes | No |
 
 <div className="chat not-prose" style={{maxWidth: '560px'}}><div className="bub cairn"><b>Before</b>The staging login is demo with password blue-Tiger-42.</div><div className="bub cairn"><b>After</b>The staging login is demo with password <i>[REDACTED]</i>.</div></div>
 
-Blanking can’t reach old backups, or what an agent has already read. So **change the password first.** [Decision 5](./decisions.mdx#d5) says why nothing is deleted.
+Blanking can’t reach old backups of the database, or what an agent has already read or brought to a computer. So **change the password first.** [Decision 5](./decisions.mdx#d5) says why nothing is deleted.
 
 ## Keep a folder out
 
@@ -44,4 +57,4 @@ Blanking can’t reach old backups, or what an agent has already read. So **chan
 $ touch .cairnignore
 ```
 
-With this file in the project’s top folder, Cairn records nothing there. It also adds nothing there.
+With this file in the project’s top folder, Cairn records nothing there. It also adds nothing there, and keeps no file from there.

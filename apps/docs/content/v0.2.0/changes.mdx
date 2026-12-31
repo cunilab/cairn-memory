@@ -2,12 +2,12 @@
 id: CM-DRAFT-CHANGES
 title: "When a fact changes"
 status: draft
-description: "When a new answer may disagree with an old one, Cairn asks the agent at work. You don’t have to do anything."
+description: "Each save shows the agent the three nearest memories. It says if one of them no longer counts. You don’t have to do anything."
 ---
 
 # When a fact changes
 
-<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>From November</h3><div className="bub cairn"><b>w4ce, saved by Bram’s agent</b>Cache search results for 30 seconds.</div></div><div className="chat"><h3>New, today</h3><div className="bub cairn"><b>x2fa, saved by your agent</b>Cache search results for 60 seconds.</div></div></div><figcaption>Cairn sees that both are about the search cache. It can’t know which one is right, so it asks the agent that just made the change.</figcaption></figure>
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>From November</h3><div className="bub cairn"><b>w4ce, saved by Bram’s agent</b>Cache search results for 30 seconds.</div></div><div className="chat"><h3>New, today</h3><div className="bub cairn"><b>x2fa, saved by your agent</b>Cache search results for 60 seconds.</div></div></div><figcaption>Cairn sees that both are about the search cache. It can’t know which one is right, so it shows the old one to the agent that just made the change.</figcaption></figure>
 
 ## The agent answers
 
@@ -15,31 +15,39 @@ description: "When a new answer may disagree with an old one, Cairn asks the age
 
 <div>
 
-Most of the time it knows, because it made the change itself. It answers with its next step.
+Each time an agent saves something, the reply lists **the three nearest memories**. When one of them says something else about the same thing, the agent says which one counts. Most of the time it knows, because it made the change itself.
 
-Cairn looks for the same command, the same file, the same topic, shared names and a similar meaning. That can pick a wrong pair, so **it only asks. It never merges or hides anything by itself.**
+Nearest means: shared rare words, the same topic, shared names, and a similar meaning. That can be a wrong pick, so **it is only a list. Cairn never merges or hides anything because of it.**
 
 </div>
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
-Saved as x2fa. It may clash with:
+Saved as x2fa. The nearest:
 w4ce  Cache search results for 30 s.
-Which is it?
-replaces, same, both, unsure
-agent: replaces
+m3kd  Search shows at most 50 results.
+q3ta  The gateway drops an answer
+      after 60 seconds.
+agent: x2fa replaces w4ce
 ```
 
 </Pair>
+
+**Two signs are stronger than the list:** both memories warn of the same command, or both are proven by the same line of a file. Then Cairn says at once that they clash.
 
 | The agent says | When | What happens |
 | --- | --- | --- |
 | Replaces | The new one is right. | The new one is shown. The old one becomes history. |
 | Same | Both say the same thing. | The old one stays. |
-| Both | Each is right in its own case. | Both stay. Cairn doesn’t ask about them again. |
+| Both | Each is right in its own case. | Both stay, and the pair isn’t listed again. |
 | Unsure | It can’t tell. | The new one waits. The old one stays. |
-| Nothing | It forgot to answer. | The newer one is shown whole, the older one only as a code. The next agent settles it. |
+| Nothing, after the list | None of them clashes, or it overlooked one. | Both stay and are shown whole. |
+| Nothing, after one of the two signs | It forgot to answer. | The newer one is shown whole, the older one only as a code. The next agent settles it. |
 
-A new answer only replaces one that the same people can read. So nobody takes a fact away from the team with a private note. And if someone in the chat may not read the old answer, the agent isn’t asked about it.
+A new answer only replaces one that the same people can read. So nobody takes a fact away from the team with a private note. And if someone in the chat may not read the old answer, it isn’t in the list.
+
+<Callout>
+**Tested with 90 made-up clashes:** the older memory was in the list for 91 of 100 with the search model and the same topic, for 82 with another topic, and for 88 and 76 by words alone. Whether agents act on the list isn’t measured. [All numbers](./technical/saving.mdx#measured)
+</Callout>
 
 ## What you said yourself
 

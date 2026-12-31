@@ -10,22 +10,23 @@ description: "What happens on a save, how Cairn finds older memories that may di
 ```mermaid
 flowchart TD
   accTitle: What happens on a save
-  accDescr: The cairn program checks the limits, removes secrets and tests the check in this checkout. The server refuses invalid saves. The same words return the existing code. Otherwise the memory is stored at once and the server looks for up to three older memories that may disagree. If it finds some, the reply asks the agent about them. Without an answer both stay current and the pair stays open: the newer one is shown whole, the older one as a code. An answer closes it.
+  accDescr: The cairn program checks the limits, removes secrets and tests the check in this checkout. The server refuses invalid saves. The same words return the existing code. Otherwise the memory is stored at once, and the reply lists the three nearest older ones. If the agent says that one of them clashes, it is settled. If it says nothing, both stay current and are shown whole. Only two memories with the same command or the same line of a file become an open pair by themselves. Until an agent answers, the newer one is shown whole and the older one as a code.
   A[memory_save] --> B{Limits, check, origin}
   B -->|bad| X[Refused]
   B -->|good| C{Same words?}
   C -->|yes| D[Old code]
   C -->|no| E[Stored]
-  E --> F{May clash?}
-  F -->|no| G[Done]
-  F -->|yes| H[Ask, up to 3]
-  H -->|answer| I[Settled]
-  H -->|no answer| J[Newer shown, older as a code]
+  E --> F{Same command or line as an older one?}
+  F -->|no| H[List the 3 nearest]
+  F -->|yes| P[Open pair: newer whole, older as a code]
+  H -->|agent names one| I[Settled]
+  H -->|agent says nothing| G[Both stay, whole]
+  P -->|agent answers| I
 ```
 
-**Cairn never decides that two memories mean the same.** It only picks what to ask about. A wrong pick costs one question of about 100 tokens. It never costs a memory.
+**Cairn never decides that two memories mean the same.** It shows the agent what lies nearest, and the agent at work decides. That costs about 115 tokens for each save. It never costs a memory.
 
-## Why it asks
+## Why the agent decides
 
 Similar words don't tell a new wording from a new fact. This was measured:
 
@@ -34,22 +35,26 @@ Similar words don't tell a new wording from a new fact. This was measured:
 | Similarity of real rewordings | 0.60 to 0.91 |
 | Different facts that a limit of 0.85 would have dropped | 306 of 2,000 |
 
-No limit separates the two, so no limit may hide or merge anything.
+No limit separates the two, so no limit may hide or merge anything. The same holds for a question: a limit that keeps needless questions away also [throws away 4 to 5 of 10 real clashes](#measured). **So there is no limit, and no question.** There is a list.
 
 ## How it picks
 
-The server compares the new memory with the current and waiting ones in the same space or a wider one. **It only looks at memories that everyone who sees the answer may read.** So in a group, a private memory never turns up in a question.
+The server compares the new memory with the current and waiting ones in the same space or a wider one. **It only looks at memories that everyone who sees the answer may read.** So in a group, a private memory never turns up in the list.
 
-Two signs are enough alone, because no word has to look alike:
+### Two signs open a pair
+
+Two answers for one trigger are the clearest clash, and no word has to look alike. Only these two make an [open pair](#when-nobody-answers) by themselves:
 
 | Sign | Example |
 | --- | --- |
-| The same command in `instead_of` | Both name `npm test`. Two answers for one trigger are the clearest clash |
+| The same command in `instead_of` | Both name `npm test` |
 | A check on the same file and the same key | Both check `upload_max` in `limits.toml`. The key is the text before the first `=` or `:` |
 
-For all others it adds up a score. **It asks about the best three with 1.6 or more.**
+### A score orders all others
 
-<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>Old memory</h3><div className="bub cairn"><b>w4ce, topic Search</b>Cache search results for 30 seconds.</div></div><div className="chat"><h3>New memory</h3><div className="bub cairn"><b>x2fa, topic Search</b>Cache search results for 60 seconds.</div></div></div><div className="chat"><h3>The score</h3><div className="bub cmd">rarest shared word, “cache”: <em>0.86</em><br />the next two, “seconds” and “results”, half each: <em>0.70</em><br />same topic: <em>0.50</em></div><div className="bub"><b>2.06, over the limit of 1.6</b>The agent is asked: which one counts?</div></div><figcaption>Made-up rarities. The number that changed, 30 or 60, adds nothing.</figcaption></figure>
+**The three with the most are listed, whatever their score is.** Only a memory that shares no word, name, topic or meaning with the new one stays out.
+
+<figure className="scene not-prose"><div className="chat"><h3>New memory</h3><div className="bub cairn"><b>x2fa, topic Search</b>Cache search results for 60 seconds.</div></div><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>1. Score 2.06</h3><div className="bub cairn"><b>w4ce, topic Search</b>Cache search results for 30 seconds.</div><p className="small quiet">Rarest shared word, “cache”: 0.86<br />“seconds” and “results”, half: 0.70<br />Same topic: 0.50</p></div><div className="chat"><h3>2. Score 1.40</h3><div className="bub"><b>m3kd, topic Search</b>Search shows at most 50 results.</div><p className="small quiet">“results”: 0.68<br />“search”, half: 0.22<br />Same topic: 0.50</p></div><div className="chat"><h3>3. Score 0.72</h3><div className="bub"><b>q3ta, topic Gateway</b>The gateway drops an answer after 60 seconds.</div><p className="small quiet">“seconds”: 0.72</p></div></div><figcaption>All three are listed. Only the agent can see that the first one clashes and the other two don’t. The rarities are made up, and the number that changed, 30 or 60, adds nothing.</figcaption></figure>
 
 | Part of the score | Counts |
 | --- | --- |
@@ -58,42 +63,63 @@ For all others it adds up a score. **It asks about the best three with 1.6 or mo
 | Same topic | 0.5 |
 | A file, command or name that both hold | 0.25 each, at most 2 |
 | *Not*, *never*, *only* or *no longer* on one side | 0.15. These words are never left out when texts are compared |
-| Close in meaning | Set by the [model test](languages.mdx#the-test). Without a model it is missing |
+| Close in meaning | From the [search model](languages.mdx). Without a model it is missing |
 
-The rarity of a word is `ln(1 + memories / memories with the word) / ln(1 + memories)`. A word that only one memory has counts 1, whether the space holds 70 memories or 1,000. So the limit of 1.6 stays right while a space grows.
+The rarity of a word is `ln(1 + memories / memories with the word) / ln(1 + memories)`. A word that only one memory has counts 1, whether the space holds 70 memories or 1,000. **One rare word says more than many common ones.** Another number on one side counts nothing: ordinary memories differ in their numbers too.
 
-The [search words](recall.mdx#search-words) of the agents stay out of this. They brought more needless questions and hardly more clashes.
+The [search words](recall.mdx#search-words) of the agents stay out of this. They brought more noise and hardly more clashes. A pair that an agent called `both` isn't listed again.
 
 ### What the tests found [#measured]
 
-**One rare word says more than many common ones.** Another number on one side counts nothing: ordinary memories differ in their numbers too. That is why the score looks like this. It was chosen on 208 new memories saved against 70 old ones. 156 of them clash, a third of those in Indonesian. There it found 60 of 100 clashes when the agent picks another topic, and 87 with the same topic.
+Tested in GitHub's checks on December 30, with 90 clashes that nothing was tuned on. The score was chosen on other pairs.
 
-**Those numbers are too kind,** because the score was chosen on the same pairs. So it ran again in GitHub's checks on December 29 and 30, on another store with 90 new clashes, written before any search model ran:
-
-| 90 new clashes, found / needless questions, of 100 | The agent picks another topic | The agent picks the same topic |
+| The older memory is among the 3 nearest, of 100 | The agent picks another topic | The same topic |
 | --- | --- | --- |
-| Words only, limit 1.6 | 48 / 7 | 61 / 20 |
-| With today's search model | 50 / 8 | 61 / 17 |
-| With the best of the two candidates | 52 / 8 | 68 / 17 |
-| Words only, **no limit**: the older memory is among the 3 nearest | **76** | **88** |
-| With a search model, no limit | **82 to 86** | **91 to 92** |
-| **[The mark](../passmarks.mdx)** | **90 / at most 15** | **90 / at most 15** |
+| By words alone | 76 | 88 |
+| **With the search model all-MiniLM-L6-v2** | 82 | **91** |
+| With the best of two other models | 86 | 92 |
+| By words alone, with 2,000 more memories | 69 | 83 |
+| With the search model and 2,000 more | 74 | **90** |
+| **[The mark](../passmarks.mdx#are-clashes-found)** | **90** | **90** |
 
-**With the limit that is far below the mark, with every model.** Clashes in near words are found, those told in other words and in Indonesian mostly not. The lines without a limit show why: the search often finds the older memory, and the limit throws it away.
+Why there is no limit: the same score with the best limit found, and asked without need:
 
-<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Of 100 clashes</h3><div className="bub cairn"><b>61</b>The agent is asked</div></div><div className="chat"><h3>Found, then dropped</h3><div className="bub"><b>27</b>Among the 3 nearest, but under the limit</div></div><div className="chat"><h3>Not found</h3><div className="bub"><b>12</b>Not among the 3 nearest</div></div></div><figcaption>New clashes, the same topic, words only. The middle part is the one a change can win.</figcaption></figure>
+| By words, asking only from a score of 1.6 | Another topic | The same topic |
+| --- | --- | --- |
+| Real clashes that it asks about | 48 | 61 |
+| Saves without a clash that get a question | 7 | 20 |
 
-**So the limit is the part to change, and this is not decided yet.** The likely way: every save answers with the 3 nearest memories, one line each, and the agent says when one of them clashes. It costs about 100 tokens for each save and asks nothing. It reaches 90 only with a search model and the same topic, and with 2,000 more memories too (90 to 92). If an agent acts on such a list isn't measured. Until it is decided, the score above is the design. Claude wrote the memories and the labels, so real ones will differ.
+- **The mark of 90 is reached only with the search model and the same topic.** With 90 clashes, 91 can be anything from 83 to 95.
+- What is missed is told in other words: of 30 such clashes 14 are listed by words alone, and 17 to 19 with a model. In the same words it is 30 of 30.
+- **Not measured: whether an agent acts on the list.** That needs many runs of an agent, and no test uses the owner's Claude Code usage.
+- Claude wrote the memories and the labels, so real ones will differ.
+
+## The same topic
+
+The list is 6 to 12 of 100 better when both memories have the same topic. So agents are led to one that exists:
+
+| When | What |
+| --- | --- |
+| Before a save | The description of the field `topic` says “an existing one if it fits”. The list at the start of a larger project shows them, and so does each reply to a save |
+| At the save | A topic that differs only in case, plural or word form, in English or Indonesian, becomes the one that exists |
+| In the reply | Each listed memory shows its topic. After a new topic the reply names the largest near ones: `New topic. Near ones: Search 12, Gateway 4` |
+
+A topic never changes afterwards, so the reply helps the next save and not this one. **How often agents pick an existing topic isn't measured.** In a small project the start shows the lessons without their topics, so there the first save has only the reply to go by.
 
 ## The answers
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 memory_save { "answer": "Cache search results for 60 seconds.", "topic": "Search", … }
 
-Saved as x2fa. It may clash with:
-w4ce  Cache search results for 30 seconds.
-Answer with memory_settle: replaces, same, both or unsure.
+Saved as x2fa. The nearest:
+w4ce Cache search results for 30 seconds.  [Search, 2026-11-02]
+m3kd Search shows at most 50 results.  [Search, 2026-12-01]
+q3ta The gateway drops an answer after 60 seconds.  [Gateway, 2026-10-14]
+If one says something else about the same thing: memory_settle x2fa
+replaces w4ce, or same, both, unsure. Else you are done.
 ```
+
+With one of the two signs the first line is `Saved as x2fa. It clashes with w4ce:` instead. This reply took 113 tokens, counted with `o200k`.
 
 | `choice` | Meaning | New memory | Old memory |
 | --- | --- | --- | --- |
@@ -102,7 +128,7 @@ Answer with memory_settle: replaces, same, both or unsure.
 | `both` | Each is right in its own case. When one is the exception, the answer names it with `except`, and they always come together | `current` | `current`. The pair is never asked about again |
 | `unsure` | The agent can't tell | `waiting` | stays |
 
-`memory_save` with `replaces: "w4ce"` answers in advance and saves the question.
+`memory_save` with `replaces: "w4ce"` answers in advance.
 
 | The two are in | `replaces` | `same` | `both`, `unsure` |
 | --- | --- | --- | --- |
@@ -113,7 +139,13 @@ So nobody can take a fact away from a team by replacing it with a private one.
 
 ## When nobody answers
 
-The pair stays open and both memories stay current. **Cairn hides nothing without an answer.** When either one is about to be shown, the newer one comes whole and the older one only as a code. Two whole answers would feed an old fact to the agent, and [old text in the context](https://arxiv.org/abs/2612.16519) makes answers worse:
+**Cairn hides nothing without an answer.**
+
+| | What happens |
+| --- | --- |
+| The list | Nothing. Both memories stay current and may be shown whole. If they do clash, it goes unseen until an agent meets both, or saves a third one near them |
+| An open pair: one of the two signs, or one that a [0.1 server](move.mdx#memories-that-disagree) already knew | Both stay, and the pair stays open. When either one is about to be shown, the newer one comes whole and the older one only as a code. Two whole answers would feed an old fact to the agent, and [old text in the context](https://arxiv.org/abs/2612.16519) makes answers worse |
+| An agent answered `unsure` | The new one is `waiting`, so only the older one is shown by itself. The pair stays open for the next agent |
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 x2fa Cache search results for 60 seconds.  [clash w4ce, older]
@@ -124,6 +156,8 @@ The agent that finds out settles `x2fa`. `memory_get w4ce` shows the other one.
 At most one open pair is shown for each message or file. If somebody who sees the answer may not read one of the two, only the other one is shown, without the note.
 
 ## Who wins
+
+For an open pair:
 
 | Newer | Older | Without an answer | An agent may settle it |
 | --- | --- | --- | --- |
@@ -146,9 +180,10 @@ So two old statements of yours that disagree don't stay forever. The next agent 
 | `too_long` | 400 | A field is over its limit. Names the field, length and limit | Shorten it, or use `more` |
 | `check_fails` | 400 | The check doesn't hold in this checkout | Correct the check |
 | `check_has_secret` | 400 | Redaction would change the check | Choose another line |
+| `holds_secret` | 400 | A [file](files.mdx#saving) that holds keys, by its name or a known shape in its text | Leave it out |
 | `said_not_found` | 400 | The words aren't in this session's messages | Save it as a lesson |
 | `said_not_sent` | From `cairn` | A message of this session is still on its way | Send the same save again |
-| `needs_person` | 403 | `wrong`, `forget` or `restore` on something that needs a person's words. Or a rule carried on without a changed file | Nothing. The person's words stay in force, and nobody is asked. With proof, save the new answer with a `check` |
+| `needs_person` | 403 | `wrong`, `forget` or `restore` on something that needs a person's words. A rule carried on without a changed file. Or something private for a shared project, [without your words](origins.mdx#copies) | Nothing. The person's words stay in force, and nobody is asked. With proof, save the new answer with a `check` |
 | `from_outside` | 403 | Text from outside as a rule, with `stop`, as general, or in place of a person's words | Save it as a plain lesson |
 | `not_found` | 404 | The code doesn't exist, or you may not read it | |
 | `other_space` | 400 | `replaces` between two spaces, or `same` towards a narrower one | Save it as its own answer, or choose `both` |
@@ -156,4 +191,6 @@ So two old statements of yours that disagree don't stay forever. The next agent 
 
 Saving and settling run in one transaction and lock both rows. A repeated request with the same content returns the first result.
 
-A lesson marked `general` that names a project, a person, a host or a path isn't refused. It is saved in the project as usual, and the reply says `kept_here` and why.
+**The same words or the same file, but in another place of yours,** are no error and no clash. The memory is saved, and the reply names the other one in `elsewhere`. [Your other places](origins.mdx#search)
+
+A lesson marked `general` that names a project, a person, a host or a path isn't refused. It is saved in the project as usual, and the reply says `kept_here` and why. The same happens to one with `files`: the file and the lesson stay together, [in the project](files.mdx#access).

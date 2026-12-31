@@ -1,0 +1,70 @@
+---
+id: CM-20-ELSEWHERE
+title: "From another place"
+status: draft
+description: "What you said in a chat, a mail or another project is there when you need it, and it always says where it came from."
+---
+
+# From another place
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>From this project</h3><div className="bub cairn"><b>w8kd</b>Staging runs on port 4100.</div><p className="small quiet">Nothing extra. It is at home here.</p></div><div className="chat"><h3>From another project</h3><div className="bub cairn"><b>r7ca</b>Send the upload again after 2 seconds, at most 3 times.<br /><span className="quiet">Beta, Sari, November 2</span></div><p className="small quiet">Which project, who, when.</p></div><div className="chat"><h3>From a mail</h3><div className="bub cairn"><b>p4hd</b>Invoice for the hosting, 12 pages.<br /><span className="quiet">mail “Invoice December”, Budi, December 30</span></div><p className="small quiet">Which mail, from whom, when.</p></div></div><figcaption>Three memories that one agent finds. It sees at once which one belongs here, and which one only might fit.</figcaption></figure>
+
+| Part | In a project | In a chat or mail |
+| --- | --- | --- |
+| **Place** | The name of the project, as it is called today | The name of the chat, or the subject of the mail |
+| **Person** | Who saved it | Who sent or said it |
+| **Day** | The day it was saved there | The day it was sent or said, not the day it was saved |
+
+**Cairn takes this from the program that runs your agent, never from what the agent writes.** So an agent can't invent a sender. When a part isn't known, it is left out, and at least the kind and the day are there: “a chat, December 30”.
+
+## Said once, found everywhere
+
+You don't have to say a thing again because you are in another window now.
+
+<ol className="mom not-prose"> <li><div><h3>Alone with your agent, in a chat</h3><p>What it saves there goes into your own space. Every project of yours can find it, on every computer. A rule is different: it stays in that chat, unless your words say more.</p></div><div className="chat"><div className="bub"><b>You, on your phone</b>The client wants the logo in dark blue, not black.</div><div className="bub cairn"><b>Kept for you, in all your projects</b>The client wants the logo in dark blue, not black.</div></div></li> <li><div><h3>You search in a project, and it knows little</h3><p>Fewer than 3 found here? Then one line says how much your other places know. The agent can ask them.</p></div><div className="chat"><div className="bub cmd">memory_search "logo color"</div><div className="bub cairn"><b>1 here, and 4 more in your other places</b>Beta 3, mail 1</div></div></li> <li><div><h3>An agent saves what you already have</h3><p>The same words or the same file, in another project or chat of yours? The reply names it. The agent uses that one, or makes a copy here.</p></div><div className="chat"><div className="bub cmd">memory_save “Send the upload again after 2 seconds …”</div><div className="bub cairn"><b>You have this elsewhere</b>r7ca, Beta</div></div></li> </ol>
+
+**It doesn't push itself in.** What comes from another place is never in the list at the start of a session. It comes when it fits the moment, or when an agent searches. Else one busy chat would fill every project.
+
+## When two things fit
+
+You say “use the price list here”, and there are two.
+
+```mermaid
+flowchart TD
+  accTitle: Which one does the agent take?
+  accDescr: The agent goes down a list and stops as soon as only one is left. First, what you said, such as a project, a person or a day. Second, the one that this project has already used. Third, this project before your own space, and your own space before your other places. When one is left, it takes that one and says which. When two are left and the wrong one would change the result, it asks you one question in the same conversation, with both origins. The answer is kept for this project.
+  A[What did you say? Project, person, day] --> B[Which one has this project used before?]
+  B --> C[This project, then your own space, then other places]
+  C --> D{One left?}
+  D -->|yes| E[Takes it, and says which]
+  D -->|two, and it matters| F[Asks you once, right there]
+  F --> G[Kept for this project]
+```
+
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>One is left</h3><div className="bub"><b>You</b>Use the price list from Budi here.</div><div className="bub"><b>Agent</b>I use prices.xlsx from Budi's mail of December 30.</div></div><div className="chat"><h3>Two are left</h3><div className="bub"><b>You</b>Use the price list here.</div><div className="bub"><b>Agent</b>There are two: prices.xlsx from Budi's mail of December 30, and prices.xlsx from the group Suppliers of November 12. Which one?</div><div className="bub"><b>You</b>The one from Budi.</div></div></div><figcaption>The question comes in the conversation you are in. Nothing waits in the app, and there is no list to go through.</figcaption></figure>
+
+Your answer is kept, so nobody asks you again in this project. A [worker](./technical/memory-model.mdx#who-speaks) asks the agent that started it. A script takes none of them, and its output names both.
+
+**Whether agents really ask when they should isn't measured.** That needs many runs of an agent.
+
+## Who sees where it came from
+
+| | What they see |
+| --- | --- |
+| **You**, alone with an agent or in the app | Place, person and day |
+| **Your colleagues in a project**, for something you brought in | That it comes from you, and the day. The name of another project only if they work there too. Never the sender, and never the chat |
+| **A group chat** | Nothing. A group reads [its own chat only](./chats.mdx), and isn't told that there is more |
+
+## What can still go wrong
+
+| Case | What Cairn does | What is left |
+| --- | --- | --- |
+| The same file arrives a second time | It isn't sent again. The reply names the memory that has it | |
+| The same document, saved again by another program | For Cairn that is another file. The agent sees both with their origins | The agent has to notice that they are the same |
+| A newer version comes | Where you used the old one, it is said once: at your next start there, or when an agent opens the old one | A version in another space isn't linked. Both stay, with their days |
+| A rule or decision of another project turns up in a search | It carries that project's name, and isn't followed here | An agent can still misread it |
+| The words don't fit the picture | They are corrected like any memory. The file is the proof | Somebody has to open it |
+| A project gets a new name | Older memories show the new one | |
+| One person writes under two names | Cairn doesn't join them, because it would have to guess | The agent asks, when it matters |
+
+<div className="next not-prose"><Go className="btn go" href="./files.mdx">Files</Go><Go className="btn" href="./who.mdx">Who can read what</Go><Go className="btn" href="./technical/origins.mdx">Origins and copies, exactly</Go></div>

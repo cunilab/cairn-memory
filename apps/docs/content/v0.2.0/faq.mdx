@@ -56,7 +56,7 @@ The members of the space a memory is in. Your own space is only yours in the app
 <details>
 <summary>Does my code leave the computer?</summary>
 
-It never goes anywhere but to your own server, and there only in small parts: the first 1 KB of the new text in an edit, and names of files. Files that an agent only reads stay on your computer. [The complete list](./technical/capture.mdx)
+It never goes anywhere but to your own server, and there only in small parts: the first 1 KB of the new text in an edit, and names of files. Files that an agent only reads stay on your computer. A file that it [keeps with a memory](./files.mdx) goes there whole. [The complete list](./technical/capture.mdx)
 
 </details>
 
@@ -67,12 +67,68 @@ You can forget it, so no agent uses it. It stays in the history. If it holds a p
 
 </details>
 
+<details>
+<summary>I sent my agent something private. Can my team see it?</summary>
+
+No. What you say or send alone with your agent goes into your own space. It reaches a project only when you say so, such as “use the invoice in this project”. Then your team gets that one thing, and not who sent it to you. [Who can open it](./files.mdx#who-can-open-it)
+
+</details>
+
 ## Daily work
 
 <details>
 <summary>Do I have to tell the agent to save?</summary>
 
 No. It saves what a new teammate would get wrong. To be sure about one thing, say “remember that”.
+
+</details>
+
+<details>
+<summary>Can it keep a file, such as a scan or a contract?</summary>
+
+Yes, of any kind and size, and your agent does it by itself when its work rests on it. Any agent of yours can open it, on any computer and in every project. [Files](./files.mdx)
+
+</details>
+
+<details>
+<summary>Why not just remember where the file is?</summary>
+
+Because a path opens on one computer only. `/Users/sam/Desktop/scan.png` means nothing on Windows, and not on a second Mac either. For files in git the path is enough, and Cairn keeps only that.
+
+</details>
+
+<details>
+<summary>I told my agent something in Telegram. Does my project know it?</summary>
+
+It can find it, when you were alone with your agent there. It comes with a note: which chat, who said it, and when. What was said in a group stays in that group. [From another place](./elsewhere.mdx)
+
+</details>
+
+<details>
+<summary>There are two files with the same name. Which one does it take?</summary>
+
+It goes by what you said, then by what this project used before, then by what is nearest. If two are left and it matters, it asks you once, in the same conversation. [When two things fit](./elsewhere.mdx#when-two-things-fit)
+
+</details>
+
+<details>
+<summary>Two memories disagree. Who notices?</summary>
+
+The agent that saves the second one. The reply to each save lists the three nearest memories, and the agent says if one of them no longer counts. You get no list to work through. [How well that works](./technical/saving.mdx#measured)
+
+</details>
+
+<details>
+<summary>One of my agents starts others. Does that confuse Cairn?</summary>
+
+No. What such a worker learns counts like anything else. But its messages aren't your words, so it can't make rules, and its work never takes the place of yours. Don't type rules into a worker's window, because Cairn can't tell that it was you. [Who is speaking](./technical/memory-model.mdx#who-speaks)
+
+</details>
+
+<details>
+<summary>Can I say a rule for only one agent?</summary>
+
+Yes: “only for Codex”, or “only for the agent that leads others”. The others see a line that counts such rules. [For one role](./technical/memory-model.mdx#for)
 
 </details>
 
@@ -116,7 +172,7 @@ Paste the install line on the server again. It makes a backup first, and goes ba
 <details>
 <summary>Can I move the server?</summary>
 
-Yes: download a backup in the app, and choose “Use a backup” on the first page of the new server. [How](./server.mdx#move)
+Yes: download a backup in the app, and choose “Use a backup” on the first page of the new server. Files that agents keep are copied as a folder. [How](./server.mdx#move)
 
 </details>
 
@@ -124,5 +180,12 @@ Yes: download a backup in the app, and choose “Use a backup” on the first pa
 <summary>How many people and memories can it hold?</summary>
 
 It is made for one person up to a small team on one server. A search in 200,000 memories, 5,000 of them current, took 0.6 ms in a test of the database alone. Larger numbers aren't tested.
+
+</details>
+
+<details>
+<summary>How much disk do I need for files?</summary>
+
+That depends on what your agents keep. Each content is stored once, and there is no limit for one file. Under 10% or 5 GB of free disk the server takes no new ones, and says so to the administrator. Memories go on. [A full disk](./files.mdx#when-the-disk-of-the-server-is-nearly-full)
 
 </details>

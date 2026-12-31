@@ -102,6 +102,55 @@ Ask your agent why. The usual reason is [a file that changed](./sees.mdx).
 </details>
 
 <details>
+<summary>My agent says that my rule wasn’t in this session (said_not_found)</summary>
+
+Cairn takes a rule only from your own words, and it didn’t find them here. Mostly one of these is why:
+
+- You typed into the window of an agent that **another agent started**. Its messages count as that agent’s. Say the rule to the agent you talk to, or write it in the app.
+- You paste the same long text at the start of many sessions. Cairn takes such a session for a worker.
+- The agent changed your words. It must quote them exactly.
+- The agent has no hooks, so Cairn hears no messages.
+
+</details>
+
+<details>
+<summary>A rule doesn’t reach one of my agents</summary>
+
+It may be [for another role](./technical/memory-model.mdx#for). The agent sees a line that counts such rules. Tell it who the rule is for, in your own words.
+
+</details>
+
+<details>
+<summary>A project is gone from the list</summary>
+
+A project without memories and without a session for 30 days is archived. It is in the tab Archived, and the next session there brings it back. Of two projects with the same name, owner and repository, the empty one leads to the other.
+
+</details>
+
+<details>
+<summary>“file still on sam-laptop”, and my agent can’t open it</summary>
+
+The memory is there, and its file hasn’t arrived yet. Open the lid of that computer and let it go online. The file goes on where it stopped, by itself. If it doesn’t, ask an agent there: “Does Cairn work here?”
+
+If the server says that its disk is nearly full, make room there. The files wait and go out by themselves.
+
+</details>
+
+<details>
+<summary>My agent says that a file was refused (holds_secret)</summary>
+
+Its name or its text says that it holds keys. Cairn doesn’t send such a file. Keep what it says in words, without the secret: “the keys are in the password manager, under Shop”.
+
+</details>
+
+<details>
+<summary>It took the wrong one of two files</summary>
+
+Say which one you mean, by project, person or day: “the one from Budi, from December”. It keeps your answer for this project, so it takes the right one next time.
+
+</details>
+
+<details>
 <summary>It says something wrong</summary>
 
 Tell your agent what is right, in your own words. It saves the new answer, and the wrong one becomes history.
@@ -113,7 +162,7 @@ If a file proves the new answer, you don’t even have to: the next agent that o
 <details>
 <summary>I saved a password by mistake</summary>
 
-**Change the password.** Only you can do that, and an agent or a backup may have it already. Then [blank it](./privacy.mdx#nothing-is-deleted) in the memory. The rest of the memory stays.
+**Change the password.** Only you can do that, and an agent or a backup may have it already. Then [blank it](./privacy.mdx#nothing-is-deleted) in the memory. The rest of the memory stays. If it is in a picture or a PDF, choose **Blank this file** there.
 
 </details>
 

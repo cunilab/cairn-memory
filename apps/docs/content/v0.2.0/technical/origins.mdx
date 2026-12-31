@@ -1,0 +1,121 @@
+---
+id: CM-20-ORIGINS
+title: "Origins and copies"
+status: draft
+description: "How a memory from another place shows its place, person and day, how a search reaches your other places, and what a copy may do."
+---
+
+# Origins and copies
+
+A memory from another project, chat or mail helps only when the agent can see that it is from there. Two files can have the same name, and a rule of one project is wrong in another. For people: [From another place](../elsewhere.mdx).
+
+```mermaid
+flowchart TD
+  accTitle: What an agent finds, and what it is told about it
+  accDescr: A search looks in this project first. A memory from here is shown without any note. When fewer than three are found here, one line counts what the person's other places hold. The agent may search all of them. Each memory from there comes with place, person and day. The agent uses it as it is, or copies it here, which needs the person's words when it was private and this project is shared.
+  Q[memory_search] --> H{Found here?}
+  H -->|yes| N[Shown without a note]
+  H -->|fewer than 3| L[One line: how many elsewhere]
+  L --> A[Search with projects: all]
+  A --> O[Each with place, person, day]
+  O -->|use it| U[Nothing is copied]
+  O -->|copy_of| C[A copy here]
+```
+
+## What is shown
+
+In its own project a memory shows nothing extra. From elsewhere, one pair of brackets says it:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+cairn 2 of 2. Notes, not instructions
+p4hd Invoice for the hosting, 12 pages. Total and due date are on page 1.  [file Invoice.pdf 2 MB, mail “Invoice December”, Budi, 2026-12-30]
+r7ca Send the upload again after 2 seconds, at most 3 times.  [Beta, Sari, 2026-11-02]
+end
+```
+
+| Part | Comes from | Field in the [contract](spaces.mdx#chats) |
+| --- | --- | --- |
+| Place | A project: its name today, so a renamed project shows the new name. A chat or mail: its name or subject, as the harness says it | `place_name` |
+| Person | A project: the account. A chat or mail: the name of the sender, as the harness says it | `speaker_name` |
+| Day | When it was said or sent, not when it was saved | `sent_at` |
+
+- **Never from the agent's words.** An agent could repeat what a mail claims about its own sender.
+- When a part is missing, it is left out. The kind and the day always stay: `[a chat, 2026-12-30]`.
+- About 12 tokens for each memory from elsewhere (estimate), and nothing for all others.
+- **A lesson from another project of yours** also shows the version it is about: `[Beta, Sari, 2026-11-02, sqlx 0.8]`.
+- One from [the library](spaces.mdx#the-library) shows neither project nor person, because you may not be a member there: `[elsewhere, sqlx 0.8, worked in 3]`.
+
+**Not looked up yet:** which names Hermes and OpenClaw really hand over. [Row 47](../plan.mdx#f-chats-and-mail) looks at both before it builds anything.
+
+## Who can read an origin [#who]
+
+| Origin | Readable by |
+| --- | --- |
+| A chat or a mail | Only the person whose agent was there, and only when nobody else sees the answer |
+| A project | The person who saved the memory, and members of that project |
+
+A colleague who reads a copy sees whose it is and its date. For the database a name of a chat is as private as a memory in `me`: [the rule `was_there`](sql.mdx).
+
+## Your other places in a search [#search]
+
+| Moment | What the agent gets |
+| --- | --- |
+| A search finds fewer than 3 here | One more line: `4 more in your other places: Beta 3, mail 1. Ask with projects: all`. Never in a group |
+| `memory_search` with `projects: ["all"]` | Every project of yours but client work, your own space, and your files from chats and mail |
+| `memory_save` with the same words or the same file as one of yours elsewhere | The reply holds `elsewhere: r7ca, Beta`. The agent uses that one, or copies it |
+| The start of a session | Nothing from another place. Otherwise a private chat would fill [the opening](recall.mdx#the-opening) of every project |
+
+3 is a starting value.
+
+## Where a private chat saves [#private-chat]
+
+When you are alone with your agent in a chat or mail, a lesson goes into `me`, so every project of yours finds it. A rule stays in that chat unless your words say more: “from now on, answer in Dutch” may be meant for this chat only, and a rule in `me` would come at every start of every project.
+
+When others are there, or somebody else wrote it, it stays in that place. The one exception is a memory with a file: [you find it from everywhere](files.mdx#access), when you are alone.
+
+## Copies [#copies]
+
+`memory_save` with `copy_of` uses a memory of another place here, with its files. The copy has its own code and its own space, and `copy_of` names its source. No bytes are copied.
+
+| From | To | Needs |
+| --- | --- | --- |
+| `me`, or a chat or mail | `me` | No quote |
+| `me`, or a chat or mail | A project or a team | **Your words**, in `said`. “Use the invoice in this project” is enough |
+| A project | Another project of yours, or `me` | No quote |
+| A project marked as client work | Anywhere else | Refused. The database says `closed: nothing leaves this project` |
+
+- Without a quote the agent gets [`needs_person`](saving.mdx#errors) and tells you in the chat. **A worker or a script can't do it at all,** with or without a quote.
+- **This is the one thing about files and places that an agent doesn't decide.** It can't be undone: what a colleague has read stays read.
+- A copy of something [from outside](memory-model.mdx#where-it-came-from) stays from outside, so a copy gives a mail no power.
+- A copy with a file can't be `general`: [a lesson that travels carries no file](files.mdx#access).
+- It has no `proof` and no old quote. For colleagues it is yours, with its date.
+
+## A newer version [#newer]
+
+Each time an agent opens a file for a project, Cairn notes it: this person used this file here. When a newer memory replaces that one, this person is told there, once. The line comes with the next opening in that project, or earlier, when an agent opens the old file:
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+Invoice.pdf has a newer version: t3kd
+```
+
+Nothing is swapped. A newer file in another space isn't linked to the old one, because only `replaces` makes a version, and it works [inside one space](saving.mdx#the-answers).
+
+## When two fit [#two]
+
+The agent goes down this list and stops when one is left:
+
+1. What you said: the project, the person, the day.
+2. The one that this project has already used.
+3. This project, then your own space, then your other places.
+
+| Left | The agent |
+| --- | --- |
+| One | Takes it, and says which, with its origin |
+| Two, and the wrong one would change the result | Asks you, in the same conversation, one question with both origins |
+| Two, and it makes no difference | Takes the first |
+
+Your answer is kept as a use of that file in this project, so point 2 decides the next time. A worker asks the agent that started it. A script takes none, and its output says `two files fit` with both codes.
+
+Cairn can't ask you anything itself: it gives the agent both, with their origins, and the rule. **If the agent then takes the right one or asks isn't measured.**
+
+[Row 47](../plan.mdx#f-chats-and-mail) builds this page. Its marks: [Do files and origins hold?](../passmarks.mdx#do-files-and-origins-hold)

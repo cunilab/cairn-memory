@@ -2,32 +2,35 @@
 id: CM-20-SQL
 title: "Tables and access rules as SQL"
 status: draft
-description: "The draft that row 6 of the build plan starts from. It isn't a migration yet."
+description: "The draft that rows 6, 46 and 47 of the build plan start from. It isn't a migration yet."
 ---
 
 # Tables and access rules as SQL
 
-The draft for row 6 of the [build plan](../plan.mdx). It ran on throwaway databases, on top of all 45 migrations of December 28, and again on the 47 of December 29. **It isn't a migration yet, and no Cairn server has used it.**
+The draft for rows 6, 46 and 47 of the [build plan](../plan.mdx). It ran on throwaway databases, on top of all 45 migrations of 0.1.24, and again on the 47 of 0.1.25. **It isn't a migration yet, and no Cairn server has used it.**
 
-| Tested on December 28 and 29, 2026 | Result |
+| Tested on December 28 to 31, 2026 | Result |
 | --- | --- |
-| Who can read, save, change, link, remove and blank | **135 of 135 pass** |
-| History, the copy from an older server, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, does Cairn help, checks that follow their code, errors and commands | **134 of 134 pass** |
+| Who can read, save, change, link, remove and blank, also as a [worker or a script](memory-model.mdx#who-speaks) | **153 of 153 pass** |
+| History, the copy from an older server, the library, search words, reasons, exceptions, outside text, rules carried on, wrong warnings, does Cairn help, checks that follow their code, errors and commands | **152 of 152 pass** |
+| [Files](files.mdx), [origins and copies](origins.mdx) | **90 of 90 pass** |
 | [Following moved code](checks.mdx#when-the-code-moved) and naming a commit, on the computer | **16 of 16 pass**, in real git repositories made for the test. They ran with a model of the client, not with `cairn` itself |
 | A filter left out on purpose | Every access check reads without any filter in the query. So only the database protects |
-| Five holes made on purpose | All noticed: no rule on `items` (40 checks fail), words of others in the app (1), no lock on `items` and no mark for outside text (3), errors shown in a group (3), an ended error changed (1) |
+| Fourteen holes made on purpose | All noticed: no rule on `items` (40 checks fail), words of others in the app (1), no lock on `items` and no mark for outside text (3), errors shown in a group (3), an ended error changed (1), a worker that signs for the person (1), a worker that changes the person's work (2), old states copied as lessons (4). For files and origins six more: a file that hasn't arrived is given out (5), private things shared without words (7), the sender shown to colleagues (2), no rule on `item_files` (15), files from the mailbox of somebody else (8), no lock on a file (8) |
 | Database | PostgreSQL 16 with pgvector 0.6. **Cairn uses 17 with 0.8.** For the test, the line in migration 3 that asks for 0.8 only gave a notice. Row 6 runs the checks again on 17 in GitHub's checks |
 | Data | Made up, with the worst cases that can happen. |
 
 | Not guarded by the database, only by the server | Why |
 | --- | --- |
 | Who may change a person's words | It depends on `said` and on checks. See [Who may change a state](memory-model.mdx#who-may-change-a-state). The database only stops outside text, and rules carried on without a broken check |
-| That the server names the right person and audience | The database trusts what the server says about them |
+| That the server names the right person and audience, and says if it is a worker or a script | The database trusts what the server says about them |
 | That a general lesson names nothing private | It needs the names of your projects and people. The database only keeps proof, files and long text out |
+| If a file is in the repository, or was named by you in this session | Only the client sees that. The database only stops copies from a private memory. Saving the same file again under a new memory in a project is stopped by the server |
+| The bytes of a file, and that its hash is right | They lie outside the database. The server computes the hash |
 | Accounts, computers, projects, skills | They hold no memories. The server's own checks guard them |
 | Who may read the page Fixes | It holds no text of a memory |
 
-The [copy from an older server](move.mdx) was tested as SQL too. It doesn't fill `works` from the newest handoffs yet: that is part of row 17.
+The [copy from an older server](move.mdx) was tested as SQL too. It doesn't fill `works` from the newest handoffs: whether one has a usable goal is decided by the code of row 16, so that is part of row 17, in Rust.
 
 ## Tables
 
@@ -43,6 +46,10 @@ CREATE TABLE teams (
 );
 ALTER TABLE projects ADD COLUMN team_id   text REFERENCES teams;
 ALTER TABLE projects ADD COLUMN closed    boolean NOT NULL DEFAULT false;  -- client work: nothing leaves it
+ALTER TABLE projects ADD COLUMN same_as   text REFERENCES projects,         -- an empty double: the server uses the other one
+  ADD CONSTRAINT not_its_own_double CHECK (same_as <> project_id);
+ALTER TABLE skills ADD COLUMN project_id text REFERENCES projects,           -- empty: for every project
+  ADD COLUMN used integer NOT NULL DEFAULT 0, ADD COLUMN used_at timestamptz;
 ALTER TABLE accounts ADD COLUMN closed_at timestamptz;
 -- Any harness may connect, not only six names. Goes into migrations/destructive-allowlist.txt, as in 0017 and 0020
 ALTER TABLE devices DROP CONSTRAINT devices_agent_check,
@@ -110,6 +117,7 @@ CREATE TABLE items (
   said         text CHECK (char_length(said) <= 300),
   said_by      text REFERENCES accounts,
   rule_from    text REFERENCES items,           -- a rule that an agent carried on, because the file changed
+  for_role     text CHECK (for_role ~ '^[a-z0-9][a-z0-9-]{0,39}$'),  -- 'main', 'worker', an agent or a role. Empty: everybody
   heard_from   text NOT NULL DEFAULT 'work' CHECK (heard_from IN ('person','work','outside')),
   other_speaker text,                           -- hash of who spoke, when it wasn't the owner of the account
   about        text REFERENCES subjects,
@@ -118,7 +126,7 @@ CREATE TABLE items (
   born_in      text REFERENCES projects,        -- shown only to members of that project
   state        text NOT NULL CHECK (state IN ('current','waiting','disputed','replaced','retired')),
   state_reason text CHECK (state_reason IN
-                 ('unsure','automated','needs_person','check','wrong','forgotten','until')),
+                 ('unsure','automated','needs_person','check','wrong','forgotten','until','moved')),  -- moved: history of 0.1
   replaced_by   text REFERENCES items,
   replaces_code text REFERENCES items,          -- both only for an answer on a side branch
   on_branch     text,
@@ -139,6 +147,7 @@ CREATE TABLE items (
   CHECK (char_length(answer) BETWEEN 1 AND 240),
   CHECK (char_length(more) <= CASE WHEN old_id IS NULL THEN 8000 ELSE 24000 END),
   CONSTRAINT rule_needs_a_person   CHECK (NOT rule OR said_by IS NOT NULL OR rule_from IS NOT NULL),
+  CONSTRAINT only_rules_have_a_role CHECK (for_role IS NULL OR rule),
   CONSTRAINT general_is_a_lesson   CHECK (NOT general OR (NOT rule AND about IS NOT NULL)),
   CONSTRAINT general_is_bare       CHECK (NOT general OR (more = '' AND proof = '{}' AND said IS NULL)),  -- its proof is in item_source
   CONSTRAINT outside_has_no_power  CHECK (heard_from <> 'outside' OR NOT (rule OR stop OR general)),
@@ -168,6 +177,47 @@ CREATE TABLE item_checks (
   PRIMARY KEY (code, n)
 );
 CREATE INDEX item_checks_path ON item_checks (path);
+
+-- FILES. The bytes lie in a folder of the server, named by their hash. A file always hangs on a memory
+CREATE TABLE files (                           -- one row for each content, however many memories use it
+  hash    text PRIMARY KEY CHECK (hash ~ '^[0-9a-f]{64}$'),   -- SHA-256
+  size    bigint NOT NULL CHECK (size >= 0),
+  kind    text NOT NULL CHECK (char_length(kind) <= 100),     -- read from the content, not from the name
+  on_disk boolean NOT NULL DEFAULT false,
+  at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE item_files (
+  code        text NOT NULL REFERENCES items,
+  n           smallint NOT NULL CHECK (n BETWEEN 1 AND 20),
+  hash        text NOT NULL REFERENCES files,
+  name        text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200 AND name !~ '[/\\[:cntrl:]]'),
+  repo_path   text CHECK (repo_path !~ '(^/|^[A-Za-z]:|(^|/)\.\.(/|$))'),   -- when it also lies in the repository
+  repo_commit text,
+  proven_at   timestamptz,                      -- the writer sent these bytes, or could read them. Empty: nobody gets them
+  blanked_at  timestamptz,
+  PRIMARY KEY (code, n)
+);
+CREATE INDEX item_files_hash ON item_files (hash);
+CREATE TABLE item_from (                       -- where a memory from another place came from, as the harness says it
+  code       text PRIMARY KEY REFERENCES items,
+  kind       text NOT NULL CHECK (kind IN ('project','chat','mail','web','other')),
+  project_id text REFERENCES projects,
+  place      text CHECK (char_length(place)  BETWEEN 1 AND 80),   -- the name of the chat, the subject of the mail
+  person     text CHECK (char_length(person) BETWEEN 1 AND 80),   -- who sent or said it
+  sent_at    timestamptz,
+  copy_of    text REFERENCES items,
+  said       text CHECK (char_length(said) <= 300),               -- the words that shared something private
+  CHECK ((kind = 'project') = (project_id IS NOT NULL))
+);
+CREATE INDEX item_from_copy ON item_from (copy_of) WHERE copy_of IS NOT NULL;
+CREATE TABLE file_uses (                       -- this person used this file in this project
+  code       text NOT NULL REFERENCES items,
+  project_id text NOT NULL REFERENCES projects,
+  person_id  text NOT NULL REFERENCES accounts,
+  at         timestamptz NOT NULL DEFAULT now(),
+  told_of    text REFERENCES items,             -- the newer one they were told about, so it is said once
+  PRIMARY KEY (code, project_id, person_id)
+);
 
 CREATE TABLE item_names (                      -- files, commands, errors, symbols, acronyms
   code text NOT NULL REFERENCES items,
@@ -246,12 +296,11 @@ CREATE TABLE item_vectors (
   PRIMARY KEY (code, model)
 );
 
-CREATE TABLE pairs (                           -- two that may disagree
+CREATE TABLE pairs (                           -- two that disagree, or that somebody compared. Nearness alone never makes one
   pair_id    text PRIMARY KEY,
   older      text NOT NULL REFERENCES items,
   newer      text NOT NULL REFERENCES items,
-  points     smallint NOT NULL,
-  signs      text[] NOT NULL,
+  signs      text[] NOT NULL CHECK (cardinality(signs) > 0),   -- 'same command', 'same line', 'said by the agent', …
   state      text NOT NULL DEFAULT 'open' CHECK (state IN ('open','settled')),
   choice     text CHECK (choice IN ('replaces','same','both','unsure')),
   settled_by text REFERENCES accounts,
@@ -279,6 +328,9 @@ CREATE TABLE works (
   person_id  text NOT NULL REFERENCES accounts,
   project_id text REFERENCES projects,
   session_id text,
+  checkout   text NOT NULL CHECK (checkout <> ''),  -- in a repository its branch and checkout, elsewhere the session
+  worker     boolean NOT NULL DEFAULT false,     -- made by an agent that another agent started
+  parent     text REFERENCES works,              -- the work it is a part of, when the harness says so
   goal       text NOT NULL CHECK (char_length(goal) BETWEEN 1 AND 240),
   next       text NOT NULL DEFAULT '' CHECK (char_length(next) <= 240),
   done       text[] NOT NULL DEFAULT '{}' CHECK (cardinality(done) <= 10),
@@ -287,8 +339,10 @@ CREATE TABLE works (
   state      text NOT NULL DEFAULT 'active' CHECK (state IN ('active','quiet','done')),
   shared     boolean NOT NULL DEFAULT false,
   updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (parent <> code),
   CHECK (NOT shared OR project_id IS NOT NULL)
 );
+CREATE INDEX works_checkout ON works (project_id, checkout, updated_at DESC) WHERE state <> 'done';
 CREATE INDEX works_open ON works (person_id, updated_at DESC) WHERE state <> 'done';
 CREATE TABLE work_log (                        -- how it stood before each change
   log_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -397,6 +451,8 @@ GRANT USAGE ON SCHEMA cairn TO cairn_app, cairn_jobs;
 --    cairn.person    who speaks: the account itself, or empty when somebody else speaks
 --    cairn.chat      the space of the chat or mail thread. Empty outside one
 --    cairn.session   the session
+--    cairn.origin    empty for a session of the person, 'worker' for an agent that another agent started,
+--                    'automation' for a script or CI
 -- Without the first two, nothing can be read.
 CREATE FUNCTION ctx(name text) RETURNS text
 LANGUAGE sql STABLE SET search_path = pg_catalog AS
@@ -434,6 +490,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
                   WHERE a.person_id = writer AND a.status = 'active' AND a.closed_at IS NULL)
      AND EXISTS (SELECT 1 FROM cairn.spaces s WHERE s.space_id = space AND s.kind = 'chat') $$;
 
+-- A file that reached a chat or mailbox of mine is found from everywhere, when I am alone. Bare words of others stay there
+CREATE FUNCTION my_files() RETURNS SETOF text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
+  SELECT DISTINCT f.code FROM cairn.item_files f JOIN cairn.items i USING (code) JOIN cairn.spaces s USING (space_id)
+   WHERE cairn.ctx('audience') = 'alone' AND cairn.ctx('person') = cairn.ctx('account')
+     AND s.kind = 'chat' AND s.chat_account = cairn.ctx('account')
+     AND EXISTS (SELECT 1 FROM cairn.accounts a
+                  WHERE a.person_id = cairn.ctx('person') AND a.status = 'active' AND a.closed_at IS NULL) $$;
+
 -- 3. RULES FOR REQUESTS. ARRAY(...) makes PostgreSQL work out the list once for each query
 ALTER TABLE spaces ENABLE ROW LEVEL SECURITY;
 ALTER TABLE items  ENABLE ROW LEVEL SECURITY;
@@ -443,10 +508,14 @@ CREATE POLICY readable ON items FOR SELECT TO cairn_app
   USING (space_id = ANY (ARRAY(SELECT cairn.readable_spaces())));
 CREATE POLICY my_words ON items FOR SELECT TO cairn_app
   USING (other_speaker IS NULL AND cairn.my_chat_words(space_id, saved_by));
+CREATE POLICY my_files ON items FOR SELECT TO cairn_app
+  USING (code = ANY (ARRAY(SELECT cairn.my_files())));
 CREATE POLICY add ON items FOR INSERT TO cairn_app
   WITH CHECK (space_id = ANY (ARRAY(SELECT cairn.readable_spaces()))
               AND saved_by = cairn.ctx('account')
-              AND (said_by IS NULL OR said_by = cairn.ctx('person'))        -- nobody signs for another
+              AND (said_by IS NULL OR (said_by = cairn.ctx('person')        -- nobody signs for another,
+                   AND cairn.ctx('origin') IS NULL))                        -- and what an agent tells its worker isn't the person's word
+              AND (cairn.ctx('origin') IS DISTINCT FROM 'automation' OR state = 'waiting')
               AND (cairn.ctx('person') IS NOT NULL OR other_speaker IS NOT NULL));
 CREATE POLICY change ON items FOR UPDATE TO cairn_app
   USING (space_id = ANY (ARRAY(SELECT cairn.readable_spaces())) AND (
@@ -485,6 +554,25 @@ CREATE POLICY look ON item_rests FOR UPDATE TO cairn_app
 CREATE POLICY result ON item_checks FOR UPDATE TO cairn_app
   USING (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = item_checks.code));
 
+-- A file follows its memory. Its hash and size are seen only once the bytes are there, so a guessed hash opens nothing
+ALTER TABLE files      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE item_files ENABLE ROW LEVEL SECURITY;
+ALTER TABLE item_from  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE file_uses  ENABLE ROW LEVEL SECURITY;
+CREATE POLICY readable ON item_files FOR SELECT TO cairn_app
+  USING (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = item_files.code));
+CREATE POLICY readable ON files FOR SELECT TO cairn_app
+  USING (EXISTS (SELECT 1 FROM cairn.item_files f WHERE f.hash = files.hash AND f.proven_at IS NOT NULL AND f.blanked_at IS NULL));
+-- The name of a chat or of a sender is only for the one whose agent was there. A project's name is for its members
+CREATE POLICY was_there ON item_from FOR SELECT TO cairn_app
+  USING (cairn.ctx('audience') = 'alone' AND EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = item_from.code
+         AND (i.saved_by = cairn.ctx('person') OR cairn.in_project(cairn.ctx('person'), item_from.project_id))));
+CREATE POLICY add ON item_from FOR INSERT TO cairn_app
+  WITH CHECK (EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = item_from.code AND i.saved_by = cairn.ctx('account')));
+CREATE POLICY mine ON file_uses FOR ALL TO cairn_app
+  USING (person_id = cairn.ctx('person') AND cairn.ctx('audience') = 'alone' AND cairn.in_project(person_id, project_id)
+         AND EXISTS (SELECT 1 FROM cairn.items i WHERE i.code = file_uses.code));
+
 -- A pair shows only when both sides may be read here
 ALTER TABLE pairs ENABLE ROW LEVEL SECURITY;
 CREATE POLICY both_sides ON pairs FOR ALL TO cairn_app
@@ -498,8 +586,10 @@ CREATE POLICY see ON works FOR SELECT TO cairn_app USING (
   OR (shared AND EXISTS (SELECT 1 FROM cairn.spaces s WHERE s.project_id = works.project_id)));
 CREATE POLICY add ON works FOR INSERT TO cairn_app WITH CHECK (
   person_id = cairn.ctx('person')
+  AND cairn.ctx('origin') IS DISTINCT FROM 'automation' AND worker = (cairn.ctx('origin') IS NOT NULL)
   AND (project_id IS NULL OR cairn.in_project(person_id, project_id)));
-CREATE POLICY change ON works FOR UPDATE TO cairn_app USING (person_id = cairn.ctx('person'));
+CREATE POLICY change ON works FOR UPDATE TO cairn_app USING (person_id = cairn.ctx('person')   -- a worker changes only
+  AND (cairn.ctx('origin') IS NULL OR (cairn.ctx('origin') = 'worker' AND worker)));             -- a worker's work
 ALTER TABLE work_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY readable ON work_log FOR SELECT TO cairn_app
   USING (EXISTS (SELECT 1 FROM cairn.works w WHERE w.code = work_log.code));
@@ -520,16 +610,17 @@ ALTER TABLE memories ENABLE ROW LEVEL SECURITY;   -- frozen: no rule for cairn_a
 
 GRANT SELECT ON spaces, item_checks, item_names, item_vectors, item_asks, item_rests, item_source, item_alarms,
   item_origin, item_log, subjects, project_stack, pairs, works, work_log,
-  deliveries, person_days, help_days, repairs, teams, project_removed TO cairn_app;
+  deliveries, person_days, help_days, repairs, teams, project_removed, files, item_files, item_from, file_uses TO cairn_app;
 GRANT SELECT (code, worked, failed, version, at) ON item_held TO cairn_app;           -- the count, not the project
 DO $$ BEGIN                                                                   -- all of a memory but where it was born
   EXECUTE (SELECT 'GRANT SELECT (' || string_agg(quote_ident(attname), ', ') || ') ON cairn.items TO cairn_app'
              FROM pg_attribute WHERE attrelid = 'cairn.items'::regclass
               AND attnum > 0 AND NOT attisdropped AND attname <> 'born_in'); END $$;
 GRANT INSERT ON items, item_checks, item_names, item_asks, item_rests, item_alarms, subjects, project_stack,
-  pairs, works, deliveries, person_days, help_days TO cairn_app;
-GRANT UPDATE (state, state_reason, replaced_by, replaces_code, on_branch, counts_to, heard_from) ON items TO cairn_app;
+  pairs, works, deliveries, person_days, help_days, item_from, file_uses TO cairn_app;
+GRANT UPDATE (state, state_reason, replaced_by, replaces_code, on_branch, counts_to, heard_from, for_role) ON items TO cairn_app;
 GRANT UPDATE (looked_at) ON item_rests TO cairn_app;
+GRANT UPDATE (at, told_of) ON file_uses TO cairn_app;
 GRANT UPDATE (version, seen_at) ON project_stack TO cairn_app;
 GRANT UPDATE (shown, shown_ok, held, held_ok, shown_steps, held_steps) ON help_days TO cairn_app;
 GRANT UPDATE (held_commit, last_result, last_branch, last_at) ON item_checks TO cairn_app;
@@ -560,6 +651,10 @@ BEGIN
         WHERE o.code = NEW.rule_from AND o.rule AND NOT o.stop AND o.space_id = NEW.space_id
           AND c.last_result = 'broken') THEN
     RAISE EXCEPTION 'needs_person'; END IF;
+  IF TG_OP = 'UPDATE' AND NEW.for_role IS DISTINCT FROM OLD.for_role THEN    -- who a rule is for: the person, in their own session or the app
+    IF ctx('origin') IS NOT NULL THEN RAISE EXCEPTION 'needs_person'; END IF;
+    INSERT INTO item_log (code, from_state, to_state, reason, person_id)
+    VALUES (NEW.code, OLD.state, NEW.state, 'for ' || coalesce(NEW.for_role, 'everybody'), ctx('person')); END IF;
   IF TG_OP = 'INSERT' OR NEW.state IS DISTINCT FROM OLD.state THEN
     INSERT INTO item_log (code, from_state, to_state, reason, person_id, device_id)
     VALUES (NEW.code, CASE WHEN TG_OP = 'UPDATE' THEN OLD.state END, NEW.state, NEW.state_reason,
@@ -630,11 +725,34 @@ BEGIN
 END $$;
 DO $$ DECLARE t text; BEGIN
   FOREACH t IN ARRAY ARRAY['items','item_log','item_checks','item_names','item_asks','item_rests','item_source','item_held',
-                           'item_alarms','item_origin','pairs','works','work_log'] LOOP
+                           'item_alarms','item_origin','pairs','works','work_log','files','item_files','item_from'] LOOP
     EXECUTE format('CREATE TRIGGER keep_rows BEFORE DELETE ON cairn.%I FOR EACH ROW EXECUTE FUNCTION cairn.keep_history()', t);
     EXECUTE format('CREATE TRIGGER keep_all BEFORE TRUNCATE ON cairn.%I FOR EACH STATEMENT EXECUTE FUNCTION cairn.keep_history()', t);
   END LOOP; END $$;
 CREATE TRIGGER keep_words BEFORE UPDATE ON items FOR EACH ROW EXECUTE FUNCTION keep_history();
+
+CREATE FUNCTION keep_file() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF (NEW.code, NEW.n, NEW.hash) IS DISTINCT FROM (OLD.code, OLD.n, OLD.hash)
+  OR (OLD.blanked_at IS NOT NULL AND NEW.blanked_at IS NULL)
+  OR (NEW.name IS DISTINCT FROM OLD.name AND coalesce(current_setting('cairn.blank', true), '') = '') THEN
+    RAISE EXCEPTION 'history: file % of % never changes. A new version is a new memory', OLD.n, OLD.code; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER keep_file BEFORE UPDATE ON item_files FOR EACH ROW EXECUTE FUNCTION keep_file();
+-- A lesson that travels is bare: no file goes with it, whichever of the two comes first. The locked row keeps both apart
+CREATE FUNCTION general_has_no_file() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+DECLARE travels boolean;
+BEGIN
+  IF TG_TABLE_NAME = 'item_files' THEN SELECT general INTO travels FROM items WHERE code = NEW.code FOR UPDATE;
+  ELSE travels := EXISTS (SELECT 1 FROM item_files WHERE code = NEW.code); END IF;
+  IF travels THEN RAISE EXCEPTION 'general_has_no_file: %', NEW.code; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER bare BEFORE INSERT ON item_files FOR EACH ROW EXECUTE FUNCTION general_has_no_file();
+CREATE TRIGGER bare BEFORE UPDATE OF general ON items FOR EACH ROW WHEN (NEW.general AND NOT OLD.general)
+  EXECUTE FUNCTION general_has_no_file();
 
 CREATE FUNCTION log_work() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
 BEGIN INSERT INTO work_log (code, was) VALUES (OLD.code, to_jsonb(OLD)); RETURN NEW; END $$;
@@ -658,6 +776,9 @@ BEGIN
   UPDATE item_names  SET name = replace(name, secret, r) WHERE code = which AND position(secret IN name) > 0;
   UPDATE item_checks SET has = left(replace(has, secret, r), 200) WHERE code = which;
   UPDATE item_source SET content = left(replace(content, secret, r), 2048) WHERE code = which;
+  UPDATE item_files  SET name = left(replace(name, secret, r), 200) WHERE code = which AND position(secret IN name) > 0;
+  UPDATE item_from   SET place = left(replace(place, secret, r), 80), person = left(replace(person, secret, r), 80),
+    said = left(replace(said, secret, r), 300) WHERE code = which;
   UPDATE item_origin SET record = replace(record::text, j, r)::jsonb, aliases = replace(aliases::text, j, r)::jsonb,
     names = replace(names::text, j, r)::jsonb WHERE code = which;
   UPDATE memories SET title = replace(title, secret, r), summary = replace(summary, secret, r),
@@ -674,17 +795,96 @@ BEGIN
     SELECT code, state, state, 'secret blanked', ctx('person') FROM items WHERE code = which;
   RETURN true;
 END $$;
-CREATE FUNCTION blank_secret(which text, secret text) RETURNS boolean     -- for a person, in the app
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
-BEGIN
-  IF ctx('app') IS DISTINCT FROM 'yes' OR ctx('audience') IS DISTINCT FROM 'alone' OR NOT EXISTS (
+CREATE FUNCTION may_blank(which text) RETURNS boolean     -- the writer, the project's owner or the administrator, in the app
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+  SELECT coalesce(ctx('app') = 'yes' AND ctx('audience') = 'alone', false) AND EXISTS (
      SELECT 1 FROM items i JOIN spaces s USING (space_id) LEFT JOIN projects p ON p.project_id = s.project_id
       WHERE i.code = which AND (i.saved_by = ctx('person')
          OR i.space_id IN (SELECT readable_spaces()) AND (p.owner_id = ctx('person')
-            OR EXISTS (SELECT 1 FROM accounts a WHERE a.person_id = ctx('person') AND a.is_admin AND s.kind <> 'me'))))
-  THEN RETURN false; END IF;
+            OR EXISTS (SELECT 1 FROM accounts a WHERE a.person_id = ctx('person') AND a.is_admin AND s.kind <> 'me')))) $$;
+CREATE FUNCTION blank_secret(which text, secret text) RETURNS boolean     -- for a person, in the app
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+BEGIN
+  IF NOT may_blank(which) THEN RETURN false; END IF;
   RETURN blank_words(which, secret);
 END $$;
+
+-- 5b. FILES
+-- Hang a file on a memory. 'have': the bytes are here and the writer could read them. 'send': send them.
+-- Whoever only knows a hash gets 'send', the same answer as for a file that nobody has
+CREATE FUNCTION add_file(which text, nr int, content text, bytes bigint, media text, named text, path text, at_commit text) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+DECLARE have boolean;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM items WHERE code = which AND saved_by = ctx('account') AND space_id IN (SELECT readable_spaces())) THEN
+    RAISE EXCEPTION 'not_found'; END IF;
+  INSERT INTO files (hash, size, kind) VALUES (content, bytes, media) ON CONFLICT DO NOTHING;
+  have := EXISTS (SELECT 1 FROM item_files f JOIN files b USING (hash) JOIN items i USING (code)
+    WHERE f.hash = content AND b.on_disk AND f.proven_at IS NOT NULL AND f.blanked_at IS NULL
+      AND (i.space_id IN (SELECT readable_spaces()) OR i.code IN (SELECT my_files())));
+  INSERT INTO item_files (code, n, hash, name, repo_path, repo_commit, proven_at)
+    VALUES (which, nr, content, named, path, at_commit, CASE WHEN have THEN now() END);
+  RETURN CASE WHEN have THEN 'have' ELSE 'send' END;
+END $$;
+-- The server has all bytes and has counted the hash itself. Size and kind are what it measured, not what somebody said
+CREATE FUNCTION file_arrived(which text, nr int, content text, bytes bigint, media text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+BEGIN
+  UPDATE item_files f SET proven_at = coalesce(f.proven_at, now()) FROM items i
+   WHERE f.code = which AND f.n = nr AND f.hash = content AND f.blanked_at IS NULL
+     AND i.code = f.code AND i.saved_by = ctx('account');
+  IF NOT FOUND THEN RETURN false; END IF;
+  UPDATE files SET on_disk = true, size = bytes, kind = media WHERE hash = content;
+  RETURN true;
+END $$;
+-- Blank a whole file, with every copy made from it and wherever the same person saved it. The memory, the name, the hash and the dates stay.
+-- 'gone': no other memory uses these bytes, so the server removes them. 'used': somebody else saved the same file
+CREATE FUNCTION blank_file(which text, nr int) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+DECLARE h text;
+BEGIN
+  SELECT hash INTO h FROM item_files WHERE code = which AND n = nr AND blanked_at IS NULL;
+  IF NOT FOUND OR NOT may_blank(which) THEN RETURN NULL; END IF;
+  WITH RECURSIVE all_of_it AS (
+    SELECT f.code FROM item_files f JOIN items i USING (code)
+     WHERE f.hash = h AND i.saved_by = (SELECT saved_by FROM items WHERE code = which)
+    UNION SELECT c.code FROM all_of_it a JOIN item_from c ON c.copy_of = a.code),
+  done AS (UPDATE item_files f SET blanked_at = now() FROM all_of_it a
+            WHERE f.code = a.code AND f.hash = h AND f.blanked_at IS NULL RETURNING f.code)
+  INSERT INTO item_log (code, from_state, to_state, reason, person_id)
+    SELECT i.code, i.state, i.state, 'file blanked', ctx('person') FROM items i WHERE i.code IN (SELECT code FROM done);
+  IF EXISTS (SELECT 1 FROM item_files WHERE hash = h AND blanked_at IS NULL AND proven_at IS NOT NULL) THEN RETURN 'used'; END IF;
+  UPDATE files SET on_disk = false WHERE hash = h;
+  RETURN 'gone';
+END $$;
+-- Files that this person used here and that have a newer version by now
+CREATE FUNCTION newer_files(project text) RETURNS TABLE (used text, newest text) LANGUAGE sql STABLE AS $$
+  WITH RECURSIVE mine AS (
+    SELECT code, told_of FROM cairn.file_uses WHERE project_id = project AND person_id = cairn.ctx('person')),
+  up AS (
+    SELECT m.code AS used, i.replaced_by AS next FROM mine m JOIN cairn.items i USING (code) WHERE i.state = 'replaced'
+    UNION SELECT up.used, i.replaced_by FROM up JOIN cairn.items i ON i.code = up.next WHERE i.state = 'replaced')
+  SELECT up.used, i.code FROM up JOIN cairn.items i ON i.code = up.next JOIN mine m ON m.code = up.used
+   WHERE i.state = 'current' AND m.told_of IS DISTINCT FROM i.code $$;
+
+-- A copy keeps the weight of its source. Something private reaches a project or a team only with the person's own words
+CREATE FUNCTION guard_from() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
+DECLARE o items; was text; goes text; shut boolean;
+BEGIN
+  IF NEW.copy_of IS NULL THEN RETURN NEW; END IF;
+  SELECT * INTO o FROM items WHERE code = NEW.copy_of
+     AND (space_id IN (SELECT readable_spaces()) OR code IN (SELECT my_files()));
+  IF NOT FOUND THEN RAISE EXCEPTION 'not_found'; END IF;
+  SELECT s.kind, coalesce(p.closed, false) INTO was, shut FROM spaces s LEFT JOIN projects p USING (project_id) WHERE s.space_id = o.space_id;
+  SELECT s.kind INTO goes FROM items i JOIN spaces s USING (space_id) WHERE i.code = NEW.code AND i.space_id <> o.space_id;
+  IF shut AND goes IS NOT NULL THEN RAISE EXCEPTION 'closed: nothing leaves this project'; END IF;
+  IF was IN ('me','chat') AND goes IN ('project','team') AND (NEW.said IS NULL OR ctx('origin') IS NOT NULL
+       OR ctx('person') IS DISTINCT FROM ctx('account')) THEN RAISE EXCEPTION 'needs_person'; END IF;
+  IF o.heard_from = 'outside' THEN UPDATE items SET heard_from = 'outside' WHERE code = NEW.code AND heard_from <> 'outside'; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER guard_from BEFORE INSERT ON item_from FOR EACH ROW EXECUTE FUNCTION guard_from();
 
 -- 6. SEARCH WORDS, REASONS, EXCEPTIONS, OUTSIDE TEXT
 CREATE FUNCTION few_asks() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = cairn, pg_catalog AS $$
@@ -853,7 +1053,8 @@ END $$;
 DO $$ DECLARE f text; BEGIN                     -- nobody may call anything that isn't named here
   FOR f IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'cairn'::regnamespace
             AND p.proname IN ('ctx','in_project','readable_spaces','my_chat_words','near','link_chat','move_check','set_removed','blank_words',
-             'blank_secret','shaken','still_right','as_shown','is_quiet','fits','does_it_help','without_lesson','lesson_rate','fails_elsewhere','from_elsewhere','used','attach_source') LOOP
+             'blank_secret','shaken','still_right','as_shown','is_quiet','fits','does_it_help','without_lesson','lesson_rate','fails_elsewhere','from_elsewhere','used','attach_source',
+             'my_files','may_blank','add_file','file_arrived','blank_file','newer_files') LOOP
     EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f || ' FROM PUBLIC';
     IF f NOT LIKE '%blank_words%' THEN EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f || ' TO cairn_app'; END IF;
   END LOOP;

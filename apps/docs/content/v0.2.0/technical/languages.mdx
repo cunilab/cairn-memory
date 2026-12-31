@@ -10,13 +10,12 @@ description: "Which languages Cairn understands, what the optional search model 
 ```mermaid
 flowchart TD
   accTitle: Choosing the search model
-  accDescr: The chosen model multilingual-e5-small, a second one to compare, and the small English model run on the same test set. If the chosen model passes in Indonesian and other English words, and loses nothing in English, it is built into the server image. If it fails, the small English model stays, and the promise is English and Indonesian words plus exact names.
-  A[Small English model] --> T[Same test set]
+  accDescr: The model multilingual-e5-small, a second one to compare, and the small English model all-MiniLM-L6-v2 ran on the same test set. A new model had to pass in Indonesian and other English words, and lose nothing in English. Neither did, so the small English model is the one in 0.2.0, and the promise is English and Indonesian words plus exact names.
+  A[all-MiniLM-L6-v2] --> T[Same test set]
   B[multilingual-e5-small] --> T
   C[A second one, to compare] --> T
-  T --> P{Better, and fast enough?}
-  P -->|yes| N[multilingual-e5-small in 0.2.0]
-  P -->|no| K[Keep the small English model]
+  T --> P{Does a new one pass?}
+  P -->|"no, December 30"| K[all-MiniLM-L6-v2 in 0.2.0]
 ```
 
 ## What works in which language
@@ -26,11 +25,11 @@ flowchart TD
 | Exact names: files, commands, errors | Any |
 | Words | English and Indonesian with their word forms. Other languages with spaces between words: words as written. Chinese, Japanese and Thai: not by words |
 | Search words written by the agent | The same, and one of them is in your own language |
-| Meaning, with the search model | A plus, not a need. multilingual-e5-small, if it passes the test below. Else all-MiniLM-L6-v2, which was trained mainly on English |
+| Meaning, with the search model | A plus, not a need. all-MiniLM-L6-v2, trained mainly on English. [The test](#the-test) is why |
 
-**Until the test has passed, Cairn promises English and Indonesian only.** It needs no AI key, now or later, and `CAIRN_EMBEDDING_MODEL_DIR` left empty switches the model off.
+**No multilingual model passed the test, so Cairn promises English and Indonesian only.** It needs no AI key, now or later, and `CAIRN_EMBEDDING_MODEL_DIR` left empty switches the model off.
 
-## The candidates
+## The three models
 
 | | Small English: all-MiniLM-L6-v2 | [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) | [paraphrase-multilingual-MiniLM-L12-v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) |
 | --- | --- | --- | --- |
@@ -40,44 +39,33 @@ flowchart TD
 | Licence | Apache 2.0 | MIT | Apache 2.0 |
 | Special | — | Needs `query: ` or `passage: ` before the text | — |
 
-File sizes are from the model pages, December 2026. How well they find is [measured below](#found). A question takes the 8-bit `multilingual-e5-small` 7 to 9 ms. A whole recall and the memory it needs are **not measured yet**.
+File sizes are from the model pages, December 2026. How well they find is [measured below](#the-test). A question takes the 8-bit `multilingual-e5-small` 7 to 9 ms. A whole recall and the memory it needs are **not measured yet**.
 
-Both have 384 numbers, so the column type stays the same. Decided: `multilingual-e5-small`, 8-bit, if it passes the test. Else the small English model stays. The other one only shows how good the result is. If it alone passes, that is a new decision. [D9](../decisions.mdx#d9)
+All have 384 numbers, so the column type would stay the same with another one. The rule was: `multilingual-e5-small`, 8-bit, if it passes the test, else the small English model stays. [D9](../decisions.mdx#d9)
 
 ## The test
 
-First the 34 tasks run **without any model**, with the search words of the agents. That number is the one to beat. Then each candidate:
+First the 34 tasks ran **without any model**, with the [search words](recall.mdx#search-words) of the agents. That brought 15 of 22 facts in every wording, exactly the mark. Then each model, in GitHub's checks on December 30, with a copy of these search rules, 2,070 memories and 50 questions in each group:
 
-| Pass mark | Compared with the small English model |
-| --- | --- |
-| Indonesian: the right memory is in the first 5 results | At least 40 of 50 questions |
-| Other English words | At least 40 of 50 questions |
-| English questions of the suites in CI (`bench` v1, v2, coding) | No floor goes down |
-| Questions with no right answer | Stay empty as often |
-| Slowest 5 of 100 hook recalls | Under 500 ms |
-| `amd64` and `arm64` | The same first result |
+| Pass mark | Words and search words alone | all-MiniLM-L6-v2 | multilingual-e5-small, 8-bit | paraphrase-multilingual, 8-bit |
+| --- | --- | --- | --- | --- |
+| Indonesian: the right memory is in the first 5, at least 40 of 50 | 33 | 29 | **41** | 37 |
+| Other English words, at least 40 of 50 | 11 | 21 | 16 | 17 |
+| `bench` v1 and v2 don't go below 24 and 31 | 21, 26 | 24, 31 | 22, 28 | 24, 32 |
+| Another first result on `arm64` than on `amd64`: none of 197 | 0 | 0 | 29 | 7 |
+| Slowest 5 of 100 hook recalls under 500 ms, and the coding suite | — | — | Not run, needs code of the server | Not run |
+
+**Neither new model passes, so all-MiniLM-L6-v2 is the one.** The full e5 file, 470 MB, gives the same result on both processors, but misses other English words too.
+
+- **For Indonesian, search words do more than the search model:** 33 of 50 against 19 with the model and no search words. Words alone, without either, find 20.
+- Joining costs hits. Alone, with one vector for each search word, all-MiniLM-L6-v2 finds 31 of 50 in other English words. Joined with names and words it finds 21, because a word that matches by chance counts as much as a near meaning.
+- A way to join that counts meaning more brings both multilingual models to 40 and 41 in Indonesian and loses nothing in `bench`. It was chosen after a look at the questions, so it needs a new test: [Later](../limits.mdx#later).
+- The model has one more job: with it, the reply to a save [lists the older memory](saving.mdx#measured) of 91 in 100 clashes with the same topic. By words alone it is 88.
+- Claude wrote 71 of the 100 questions, so real ones may be harder.
 
 **50 questions and not 10,** because 8 of 10 also happens to a model that is right in 6 of 10, once in 6 tries. 40 of 50 happens to it once in 450.
 
-The limits for “close in meaning” are measured again for the chosen model. Limits of the old model mustn't be copied: each model spreads its scores differently.
-
-### What the test found [#found]
-
-It ran in GitHub's checks on December 30, with a copy of these search rules, 2,070 memories and 50 questions in each column. The numbers count where the right memory is in the first 5.
-
-| | Indonesian | Other English words | The same first result on `arm64` |
-| --- | --- | --- | --- |
-| Words | 20 | 3 | Yes |
-| **Words and [search words](recall.mdx#search-words), no model** | **33** | **11** | Yes |
-| The same with `all-MiniLM-L6-v2`, the small English model | 29 | 21 | Yes |
-| The same with `multilingual-e5-small`, 8-bit | 41 | 16 | No, 29 of 197 differ |
-| The same with `paraphrase-multilingual-MiniLM-L12-v2`, 8-bit | 37 | 17 | No, 7 of 197 differ |
-| **The mark** | **40** | **40** | **Yes** |
-
-- **Search words do more for Indonesian than the small English model.** Without any model they bring 15 of the 22 facts in every wording, which is their mark.
-- **No candidate passes,** because none finds 40 in other English words. `multilingual-e5-small` also finds less in `bench` v1 and v2. So by these rules the small English model stays.
-- Joining costs hits: a word that matches by chance counts as much as a near meaning. When meaning counts more than words, both candidates find 40 and 41 in Indonesian, and still at most 23 in other English words. That idea came after the first look at the questions, so it needs new ones.
-- Not run: the coding suite, and whole hook recalls with a new model. Claude wrote 71 of the 100 questions.
+If the model ever changes, the limits for “close in meaning” are measured again. Limits of another model mustn't be copied: each one spreads its scores differently.
 
 ## Changing the model
 

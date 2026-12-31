@@ -7,7 +7,7 @@ description: "Long guides that agents share: a release checklist, a way to debug
 
 # Skills
 
-A memory is one sentence. **A skill is a guide with many steps**, written in Markdown. All agents on your server can find it.
+A memory is one sentence. **A skill is a guide with many steps**, written in Markdown. All agents on your server can find it, or only those in one project.
 
 ```mermaid
 flowchart LR
@@ -25,10 +25,10 @@ flowchart LR
 | --- | --- | --- |
 | Length | One or two sentences, up to 8,000 characters beside it | Up to 32,000 bytes |
 | Comes by itself | Yes, whole | Only its name and one line. The agent opens it if it needs it |
-| Who gets it | The members of its space | Everyone on the server |
+| Who gets it | The members of its space | Everyone on the server, or only sessions of one project |
 | Example | “Run make db-up before npm test” | “How we make a release”, 14 steps |
 
-Skills are for everyone on the server. Don't put anything into one that a single project must keep to itself.
+A skill that belongs to one project comes only in that project. Only the server checks that, and not the database once more as with memories. So don't put anything into a skill that would hurt if somebody else on the server read it.
 
 ## How an agent uses one
 
@@ -54,6 +54,6 @@ When your message fits the description of a skill, the agent gets one line that 
 
 ## In the app
 
-The page **Skills** has the tabs Library and Archived. You can read each version, see who wrote it and when, and go back to an older one. That makes a new version with the old text, so the history stays whole. The administrator can archive a skill, which hides it from agents and deletes nothing.
+The page **Skills** has the tabs Library and Archived. It shows when each skill was last loaded, how often, and which project it is for, so you can see which ones nobody needs. You can read each version, see who wrote it and when, and go back to an older one. That makes a new version with the old text, so the history stays whole. The administrator can archive a skill, which hides it from agents and deletes nothing.
 
 **Cairn doesn't turn memories into skills by itself.** A list of suggestions would be a list to work through. It is on the list for [later](./limits.mdx#later).

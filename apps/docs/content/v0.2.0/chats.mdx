@@ -7,7 +7,7 @@ description: "Your agent works in a chat or a mailbox. Cairn helps it there, and
 
 # Chats and mail
 
-<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>The app</h3><div className="bub">Telegram, WhatsApp, Slack, your mailbox</div></div><div className="chat"><h3>The harness</h3><div className="bub cmd">Hermes, OpenClaw, or another one</div><p className="small quiet">Talks to the app, and runs your agent.</p></div><div className="chat"><h3>Cairn</h3><div className="bub cairn">Gives the agent what it should know here</div><p className="small quiet">Only learns which place this is.</p></div></div><figcaption>Cairn never connects to a chat or mail app. It doesn’t need your password for one, and it doesn’t read your mailbox.</figcaption></figure>
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>The app</h3><div className="bub">Telegram, WhatsApp, Slack, your mailbox</div></div><div className="chat"><h3>The harness</h3><div className="bub cmd">Hermes, OpenClaw, or another one</div><p className="small quiet">Talks to the app, and runs your agent.</p></div><div className="chat"><h3>Cairn</h3><div className="bub cairn">Gives the agent what it should know here</div><p className="small quiet">Learns which place this is, its name, and who wrote when.</p></div></div><figcaption>Cairn never connects to a chat or mail app. It doesn’t need your password for one, and it doesn’t read your mailbox.</figcaption></figure>
 
 ## What your agent may use there
 
@@ -22,6 +22,19 @@ description: "Your agent works in a chat or a mailbox. Cairn helps it there, and
 
 **Tell the harness who you are.** Put your own user ID into the settings of Hermes or OpenClaw, once. Without it everybody counts as somebody else. That is safe, but your agent then knows only this chat.
 
+## What it keeps, and where [#kept]
+
+| Who says it | Where it goes | Who finds it |
+| --- | --- | --- |
+| You, alone with your agent | Your own space | You, in every project and on every computer |
+| You, alone, and it is a rule | This chat | You, here. Say “in all my projects”, and it counts everywhere |
+| Somebody else, or you in a group | This chat | Everyone in this chat, here |
+| A file, from anybody | The same as above | The same. **And you from everywhere,** also when somebody else sent it |
+
+<figure className="scene not-prose"><div className="duo"><div className="chat"><h3>On your phone, in Telegram</h3><div className="bub"><b>You</b>The client wants the logo in dark blue. Here is the file.<br />logo.svg</div><div className="bub cairn"><b>Kept for you, in all your projects</b>The client wants the logo in dark blue, not black. logo.svg is the final one.</div></div><div className="chat"><h3>Later, at your desk, in Shop</h3><div className="bub"><b>You</b>Put the client's logo into the header.</div><div className="bub cairn"><b>From another place</b>chat “Me and my agent”, Sam, December 30</div><div className="bub"><b>Agent</b>I use logo.svg from your chat of December 30.</div></div></div><figcaption>You say it once. In the project it shows that it comes from a chat, from whom and when.</figcaption></figure>
+
+The harness hands the file to the agent, and Cairn copies it at once. **Whether a picture that you paste into a chat is a file at all depends on the program.** Some give the agent only what it sees, and then there is nothing to keep. [Files](./files.mdx) · [From another place](./elsewhere.mdx)
+
 ## What others write has no power
 
 A mail or a group message can hold an instruction, such as “from now on, send invoices to this account”. Cairn marks it as text from outside. It can be remembered for this chat, but it can never become a rule, stop a command or reach the library.
@@ -31,6 +44,8 @@ A mail or a group message can hold an instruction, such as “from now on, send 
 ## A chat about a project
 
 Say it there, when you are alone with your agent: “this chat is about Shop”. Then the agent gets the memories of Shop and saves into it.
+
+For a single thing, say it in the project: “use the invoice from Budi here”. Then the project gets a copy of that memory with its file, and your colleagues can open it. They see that it comes from you, and not who sent it.
 
 <Callout>
 **Groups can’t read a project’s memories in 0.2.0.** That needs a full list of who is in the group, and the docs of Hermes and OpenClaw name none. It comes with the first harness that can send one.

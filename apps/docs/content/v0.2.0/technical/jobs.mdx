@@ -25,13 +25,14 @@ flowchart LR
 | Job | Started by | Does | Changes |
 | --- | --- | --- | --- |
 | **Vectors** | A save, or a new search model | Turns the answer and its search words into numbers, 8 memories at a time | `item_vectors` |
-| **Work** | The end of a turn or a session | Fills the open work from the session, if the agent didn't | `works`, `work_log` |
+| **Work** | The end of a turn or a session | Fills the open work from the session, if the agent didn't and there is [a goal](memory-model.mdx#goal). Never from a script | `works`, `work_log` |
 | **End dates** | Each night | Retires memories whose last day has passed | State `retired`, reason `until` |
 | **Quiet work** | Each night | Work without a change for 7 days leaves the start of sessions | State `quiet` |
 | **Proof** | A report that an advice was used | Notes where it worked or failed. A lesson that proved itself goes into the library, and one that stops working goes [home](spaces.mdx#the-library) | `item_held`, the space of the lesson |
 | **Search words** | A search whose memory was used | Adds the question as a learned search word, at most 5 | `item_asks` |
 | **Secrets** | An update that knows new shapes | Looks once through everything that is stored, and blanks what it finds | Everywhere the characters stand |
-| **Repairs** | Each night | Missing vectors, stopped jobs | [The fixed list](operations.mdx#repairs), table `repairs` |
+| **Repairs** | Each night | Missing vectors, stopped jobs, [empty and double projects](spaces.mdx#empty-projects) | [The fixed list](operations.mdx#repairs), table `repairs` |
+| **Files** | Each night | Reads the new [files](files.mdx#backup) and a thirtieth of the old ones, and compares each with its hash. Takes a damaged one from the second place, else from a computer that still has it | The folder `server/files`, table `repairs` |
 | **Old records** | Each hour | Deletes recorded events (7 or 30 days) and the list of what was shown (7 days). Closes sessions without an event for 30 minutes | `observations`, `deliveries`, `sessions` |
 | **Totals** | When a day is over | Adds up numbers for each person and for the server | `person_days`, `help_days` |
 

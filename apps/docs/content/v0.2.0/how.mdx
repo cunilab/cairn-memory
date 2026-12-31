@@ -24,7 +24,7 @@ description: "One memory is one short answer. It names the mistake it prevents, 
 | State | What it means | Does the agent get it by itself? |
 | --- | --- | --- |
 | <span className="tag current">Current</span> | It counts now. | Yes, if its check holds here |
-| <span className="tag waiting">Waiting</span> | Its writer wasn’t sure, or it would replace a person’s words without proof. | No. A search shows it and says why |
+| <span className="tag waiting">Waiting</span> | Its writer wasn’t sure, a script saved it, or it would replace a person’s words without proof. | No. A search shows it and says why |
 | <span className="tag disputed">Disputed</span> | Its check broke for everyone, or someone said it’s wrong. | No. A search shows it and says why |
 | <span className="tag old">Replaced</span> | A newer answer took its place. | No. You get the newer one |
 | <span className="tag old">Retired</span> | Someone forgot it, or its end date passed. | No. You can bring it back |
@@ -35,14 +35,17 @@ A memory never changes its state because it is old or rarely used. **No state me
 
 | What happens | Who takes care of it |
 | --- | --- |
-| Two answers disagree | The agent at work. If it can’t tell, the next agent that meets them |
+| Two answers disagree | The agent that saves the second one. Cairn [shows it the three nearest](./changes.mdx). If it can’t tell, the next agent that meets them |
 | A file changes | The next agent that opens it. It sees [which commit](./technical/checks.mdx#who-corrects-it) took the line out |
 | Code moves to another file | Cairn. The check [follows its line](./technical/checks.mdx#when-the-code-moved), and the memory stays |
 | Something you said is no longer true | An agent, when the file that proved it has changed. Else you, by saying so |
 | A memory rested on something that changed | The next agent that needs it. Until then it stays quiet |
+| Another agent gives the orders | Cairn. It [keeps apart](./technical/memory-model.mdx#who-speaks) what you said and what a program wrote |
+| A scan or an attachment is worth keeping | The agent. It [keeps the file](./files.mdx#you-dont-have-to-ask) without being told |
+| Two files fit what you said | The agent. If it matters which one, it [asks you](./elsewhere.mdx#when-two-things-fit), once |
 | A lesson is useful elsewhere | Cairn. It counts [where the advice was used and worked](./library.mdx) |
 | The library must stay in order | Cairn. The shelf follows from what a lesson is about |
-| A password got into a memory | Cairn blanks the shapes it knows. Another one you mark in the app. You change the password |
+| A password got into a memory | Cairn blanks the shapes it knows. Another one, or a file, you mark in the app. You change the password |
 | Hooks, jobs or backups fail | Cairn, for [a fixed list of faults](./technical/operations.mdx#repairs). It names the rest |
 
 The design behind this page: [memory model](./technical/memory-model.mdx) and [checks and branches](./technical/checks.mdx).

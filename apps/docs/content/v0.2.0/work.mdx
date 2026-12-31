@@ -17,6 +17,18 @@ Your agent ends a piece of work when it is done. Work that nobody touches for 7 
 
 Each earlier state is kept, so you can see how a piece of work went.
 
-Your work is private. Say “share this with the team” if someone else should take it over. Agents that run by themselves, such as workers in CI, never change it.
+Your work is private. Say “share this with the team” if someone else should take it over.
+
+## If the agent says nothing
+
+Then Cairn builds the work from the session. It takes the goal from a line such as “Goal: …”, else from your first message, else from the branch and what was edited. When none of them says anything, there is no work. A wrong goal at the top of each session is worse than none.
+
+**A new goal never writes over an open one.** It starts new work beside it. Work ends when the agent says so, or when its branch is merged.
+
+## When one agent starts others
+
+<figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>You and your agent</h3><div className="bub cairn"><b>Your work</b>Rewrite checkout<br />Next: check both branches</div><p className="small quiet">Only you two change it.</p></div><div className="chat"><h3>Worker on feat/cart</h3><div className="bub"><b>Its own work, under yours</b>Cart page<br />Next: empty cart</div><p className="small quiet">The next agent on this branch goes on here.</p></div><div className="chat"><h3>A script in CI</h3><div className="bub"><b>No work</b><span className="quiet">It never makes or changes any</span></div></div></div><figcaption>A worker is an agent that another agent started. It can’t push your goal aside.</figcaption></figure>
+
+How Cairn tells them apart: [you, a worker, or a script](./technical/memory-model.mdx#who-speaks).
 
 The design: [work](./technical/memory-model.mdx#work).

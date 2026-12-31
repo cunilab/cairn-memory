@@ -14,8 +14,8 @@ description: "What works in one project reaches your others by itself. Rules, de
 You sort nothing and share nothing. **Its advice must have worked elsewhere**, and Cairn must have seen it.
 
 <StepThrough label="One lesson on its way">
-<li className="wide"><div><h3>Saved in Shop</h3><p>The agent marks it as general and says what it is about. The server checks that it names no project, person, host or path. If it does, it stays in Shop.</p></div><div className="chat"><div className="bub cairn"><b>m3tz, about sqlx 0.8</b>Run cargo sqlx prepare after every query change.</div></div></li>
-<li className="wide"><div><h3>It comes to your other projects</h3><p>Beta uses sqlx 0.8 too. Cairn sees that in the lock file. You could read the lesson before, so nothing leaks.</p></div><div className="chat"><div className="bub cmd">$ cargo test<br /><i>query data is out of date</i></div><div className="bub cairn"><b>m3tz, elsewhere, sqlx 0.8</b>Run cargo sqlx prepare after every query change.</div></div></li>
+<li className="wide"><div><h3>Saved in Shop</h3><p>The agent marks it as general and says what it is about. The server checks that it names no project, person, host or path, and carries no file. Otherwise it stays in Shop.</p></div><div className="chat"><div className="bub cairn"><b>m3tz, about sqlx 0.8</b>Run cargo sqlx prepare after every query change.</div></div></li>
+<li className="wide"><div><h3>It comes to your other projects</h3><p>Beta uses sqlx 0.8 too. Cairn sees that in the lock file. You could read the lesson before, so nothing leaks.</p></div><div className="chat"><div className="bub cmd">$ cargo test<br /><i>query data is out of date</i></div><div className="bub cairn"><b>m3tz, from Shop, sqlx 0.8</b>Run cargo sqlx prepare after every query change.</div></div></li>
 <li className="wide"><div><h3>Its advice is used, and works</h3><p>What an agent says about a lesson doesn’t count. The next try has to hold the command, and it has to work.</p></div><div className="chat"><div className="bub cmd">$ cargo sqlx prepare<br />$ cargo test<br /><em>42 passed</em></div></div></li>
 <li className="wide"><div><h3>Two other projects later: the library</h3><p>It worked in two projects besides its own, and clearly more often than the next try works without a lesson. Now everyone on your server gets it, when their project uses sqlx 0.8.</p></div><div className="chat"><div className="bub cairn"><b>m3tz, library, worked in 3</b>Run cargo sqlx prepare after every query change.</div></div></li>
 <li className="wide"><div><h3>One day it stops working: home again</h3><p>sqlx changed, and the advice fails more and more often. When it helps hardly more than no lesson at all, it leaves the library and goes back to Shop. Nothing is deleted, and new proof brings it back.</p></div><div className="chat"><div className="bub cmd">$ cargo sqlx prepare<br /><i>error: no such command</i></div><div className="bub"><b>m3tz, back in Shop</b>Out of the library: works no better than without it</div></div></li>
@@ -43,9 +43,11 @@ At the start of a session, one line says what is known elsewhere, such as `elsew
 
 ## What others see
 
-They see the lesson, its subject and version, and in how many projects it worked. They never see the name of its project, its files or its proof.
+They see the lesson, its subject and version, and in how many projects it worked. They never see the name of its project, its files or its proof. A lesson that carries a [file](./files.mdx) doesn't travel at all.
 
-**Work for a client?** The owner marks the project in the app: Projects, the project, Settings, **Client work**. Then nothing leaves it, not even into your own other projects.
+**Looking for something yourself?** Ask your agent: “did we solve that in another project?” It can search all of your projects, chats and mails at once, and each find says [where it is from](./elsewhere.mdx). When its own project knows nothing, Cairn tells it how much the others have.
+
+**Work for a client?** The owner marks the project in the app: Projects, the project, Settings, **Client work**. Then nothing leaves it, no memory, no copy and no file, not even into your own other projects.
 
 <Callout>
 **The library starts almost empty.** It grows with your work, and only when you have more than two projects. The limits are starting values. In a simulation where agents get by alone in half of the cases, 84 to 100 of 100 good lessons are in, 7 to 19 of 100 that do nothing, and no harmful one. With real agents nothing is measured. The rest is in [decision 16](./decisions.mdx#d16).

@@ -16,7 +16,7 @@ This page is only for a server that already holds 0.1 memories. For people: [Mov
 ```mermaid
 flowchart LR
   accTitle: The move from 0.1
-  accDescr: cairn up --update makes a backup, starts the 0.2 server, which adds tables and copies the memories. It looks for pairs that may disagree, makes new vectors, compares the counts, and only then reports success.
+  accDescr: cairn up --update makes a backup, starts the 0.2 server, which adds tables and copies the memories. It keeps the pairs that 0.1 knew, makes new vectors, compares the counts, and only then reports success.
   B[Backup] --> C[Copy] --> P[Pairs] --> V[Vectors] --> N[Count]
 ```
 
@@ -28,17 +28,22 @@ The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it 
 | --- | --- |
 | `rule`, `preference`, and every pinned memory | Rule. Rules and preferences count as said by their owner on their last change, although an agent may have written them. [D6](../decisions.mdx#d6) |
 | `decision`, `gotcha`, `procedure`, `fact`, `note` | Lesson |
-| The newest active `status` of a place | Lesson with the topic `Status`. All older ones: `replaced`, as history |
-| `handoff` | The newest of each place: lesson, and the [work](memory-model.mdx#work) that goes on. All older ones: `replaced`, as history |
+| `status`, `handoff` | **History:** `retired` with the reason `moved`, never a lesson. A status from last month must not count as true |
+| The newest `handoff` of a project | Also becomes the [work](memory-model.mdx#work) that goes on, but only when it has [a goal](memory-model.mdx#goal), is at most 14 days old and its branch isn't merged |
 | Scope project, personal, chat, global | Space `project`, `me`, `chat`, `library`. Global rules stay rules for everybody |
 | `applies_here` | `only_project` |
+| A personal lesson that names exactly one of your projects | The same: shown only there. Not for rules and preferences. It needs the whole name, of at least 4 characters |
+| `applies_when.agents` with one agent, on a rule | [`for`](memory-model.mdx#for) |
+| `applies_when.agents`, all others | Stays in the copied record |
 | `applies_when.commands` | `instead_of` for a gotcha. For others, only names for finding |
 | Status `active` | `current` |
 | `stale_cause` set, or a `wrong` vote | `disputed` |
 | `held` | `waiting` |
 | `superseded` | `replaced`, with its chain |
 | `forgotten` | `retired` |
-| Notes written by the system that nobody ever saw or fetched | `waiting` |
+| Notes that Cairn wrote by itself, such as “failed until … changed” | Nobody ever saw or fetched it: **history,** `retired` with the reason `moved`. Somebody saw it: `waiting`. From now on [errors it has seen](recall.mdx#errors-it-has-seen) do this job |
+| A topic | 0.1 has none. The service, command or module that the memory names, else the first folder of a file, else `Other`. Never the kind: a list with “Gotcha, Decision, Fact” says nothing |
+| Two projects with the same name, owner and repository, one of them empty | [One leads to the other](spaces.mdx#empty-projects) |
 | Search phrases (`aliases`) | [Search words](recall.mdx#search-words) |
 | Votes, uses, trust, relations, vectors | Votes, uses, trust and relations stay in the copied record and decide nothing. Vectors are made again from the text |
 | **Every column of the old row** | `item_origin`, so the row can be rebuilt |
@@ -69,7 +74,19 @@ One that names no file may never get a check.
 
 ### Memories that disagree
 
-The copied memories are compared with each other by the [same points](saving.mdx#how-it-picks). Found pairs are open, nothing is hidden, and agents settle them when they meet them. Two rules of yours that disagree are among them: the later one wins.
+**Copied memories aren't compared with each other.** The only open pairs are what 0.1 already knew: `contradicts` that an agent set, and the same words twice. Comparing all of them would open pairs that are none, and each one would hide the older memory behind its code.
+
+So old doubles and old clashes stay as they are, and two rules of yours that disagree too. They come up when an agent saves something near them, and it settles what it sees.
+
+### What the move can't see [#not-seen]
+
+These stay current lessons, and only an agent that meets them can tell:
+
+| Stays | Why | What helps |
+| --- | --- | --- |
+| A fact that was true for a while, or for an old version | No field of 0.1 says so, and a date in a text can mean anything | Every copied lesson shows its date, such as `[from 2026-12-09]`, until an agent answers `right` or adds a check |
+| A project fact among the personal ones that doesn't write the project's whole name | “Gateway” may be anything | An agent [saves it again](spaces.mdx#another-project) with `project` |
+| A rule that only makes sense for one role | 0.1 knows agents, no roles | Every session gets it as before. Tell an agent once [who it is for](memory-model.mdx#for) |
 
 ### What was tested
 
@@ -91,7 +108,7 @@ Server: 0.1.24 is running
 | New in 0.2 | Added with their dates and owners. Rule → `rule`, lesson → `fact`, or `gotcha` with `instead_of` |
 | Forgotten in 0.2 | Forgotten in 0.1 too |
 | A blanked secret | Blanked in 0.1 too |
-| Work, teams, pairs, reasons, search words | Stay in the 0.2 tables. 0.1 doesn't show them. Search words of the agent become `aliases` again |
+| Work, teams, pairs, reasons, search words, files, origins, who a rule is for | Stay in the 0.2 tables, and the files in their folder. 0.1 doesn't show them. Search words of the agent become `aliases` again |
 
 **One thing 0.1 can't keep:** it doesn't know that somebody was removed from a project. Anyone removed in 0.2 could come back by working there with their account. So the command names these people, and you can close their accounts first.
 

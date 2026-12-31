@@ -33,10 +33,14 @@ flowchart LR
 | `CAIRN_CONFIG` | Another settings file. Normally `~/.config/cairn/config.json`, on Windows `%APPDATA%\cairn\config.json`. |
 | `CAIRN_NO_NUDGE=1` | No reminder to save at the end of a turn |
 | `CAIRN_CAPTURE_ASSISTANT=1` | Also records what the agent answers |
-| `CAIRN_SESSION_ORIGIN=automation` | For scripts and CI, so that they don’t change your own work |
+| `CAIRN_SESSION_ORIGIN=automation` | For [scripts and CI](./technical/memory-model.mdx#who-speaks). They never change your work, and what they save waits until an agent confirms it |
+| `CAIRN_SESSION_ORIGIN=worker` | Another agent started this one. What it learns counts, and it can’t speak for you |
+| `CAIRN_PARENT_SESSION` | The session that started it, so its work stands under that one |
+| `CAIRN_ROLE` | A word such as `coordinator`. Rules with this word in [`for`](./technical/memory-model.mdx#for) come only there |
 | `CAIRN_NO_UPDATE_CHECK=1` | No daily line about a new release |
 | `.cairnignore` | A file in a project’s top folder. Cairn stays out of it. |
 
+The program that starts the agent sets the three for workers and roles. Cairn also works when nobody sets them: it then goes by the first message.
 
 ## Files that `cairn up` writes
 
@@ -48,6 +52,7 @@ All are planned, and readable only by you. The folder is `~/.config/cairn`, on W
 | `server/compose.yaml` | The containers, with exact versions |
 | `server/.env` | The database passwords, one for each login, and the names above, and until the first account is made, the secret of its link |
 | `server/backups/` | The last 7 nights |
+| `server/files/` | The [files](./files.mdx) that agents keep, each named by the hash of its content |
 | `server/first-time.sql` | Only with a direct install, when PostgreSQL doesn’t let you make a database. Run it once, then delete it |
 
 A direct install has no `compose.yaml`. Its services are in the [table of each system](./technical/operations.mdx#direct). All options of the install line: [the list](./technical/operations.mdx#options).

@@ -7,12 +7,12 @@ description: "Every part of Cairn, what it is made of, where data lives, and the
 
 # Architecture
 
-**Cairn is two programs and one database.** A small program, `cairn`, runs on each computer beside your agents. A server keeps all memories in PostgreSQL, finds the right ones, and serves the app. Nothing else takes part: no AI key, no cloud service, no other company.
+**Cairn is two programs and one database.** A small program, `cairn`, runs on each computer beside your agents. A server keeps all memories in PostgreSQL and all files in a folder, finds the right ones, and serves the app. Nothing else takes part: no AI key, no cloud service, no other company.
 
 ```mermaid
 flowchart TD
   accTitle: The whole system
-  accDescr: On each computer, the agents talk to the cairn program through hooks, tools and commands. The cairn program reads the files of the checkout, and keeps an outbox for events on their way. It talks to the server over HTTPS with a device key. On the server side, the server process answers requests and runs jobs, the app shows pages to people in a browser, and PostgreSQL holds everything. A small search model is optional. A backup runs each night.
+  accDescr: On each computer, the agents talk to the cairn program through hooks, tools and commands. The cairn program reads the files of the checkout, and keeps an outbox for events on their way. It talks to the server over HTTPS with a device key. On the server side, the server process answers requests and runs jobs, the app shows pages to people in a browser, and PostgreSQL holds the memories, and a folder holds the files that agents keep. A small search model is optional. A backup runs each night.
   subgraph PC[Each computer: the client]
     AG[Coding agents] -->|hooks, tools, commands| CA[cairn]
     CA -->|reads| FI[Your checkout]
@@ -20,6 +20,7 @@ flowchart TD
   end
   subgraph SV[One computer: the server]
     SE[Server :3111] --> DB[(PostgreSQL)]
+    SE --> FO[(Folder for files)]
     AP[App :3000] --> SE
     SE -.-> MO[Search model, optional]
     BK[Backup, each night] --> DB
@@ -44,7 +45,8 @@ One file without any other software behind it, written in Rust. It holds no memo
 | Error picker | Reads the output of a failed command, and picks the one line that says what went wrong | After a failure |
 | Stack reader | Reads names and versions of packages from lock files | At the start of a session, when a lock file has changed |
 | Redaction | Blanks known shapes of secrets | Before anything leaves the computer |
-| Outbox | Keeps events in order on the disk until the server has them | When something is on its way |
+| Files | Copies a file that an agent saves, sends it in parts, brings one back when an agent opens it, and tests that it is the same. [Files](./technical/files.mdx) | When an agent saves or opens one |
+| Outbox | Keeps events in order, and files, on the disk until the server has them | When something is on its way |
 | Setup and doctor | Connects agents, tests every part, repairs a fixed list of faults | When you or your agent ask |
 
 ### The server
@@ -55,13 +57,19 @@ One Rust program. It answers requests at port 3111 and runs jobs in the backgrou
 | --- | --- |
 | Routes | HTTP and JSON under `/cairn-memory/v2` |
 | Access | Finds out who asks and who will see the answer, and passes both to the database |
-| Saving | Tests limits, looks for a person's exact words, finds memories that may clash |
+| Who speaks | Keeps apart [you, a worker and a script](./technical/memory-model.mdx#who-speaks), so no program speaks in your name |
+| Saving | Tests limits, looks for a person's exact words, finds the three nearest memories |
 | Recall | Finds, orders and packs memories for one moment |
-| Jobs | Vectors, open work, end dates, the library, secrets, repairs, cleaning up. [All jobs](./technical/jobs.mdx) |
+| Files | Takes them in parts, computes the hash itself, stores each content once, and never opens one |
+| Jobs | Vectors, open work, end dates, the library, files, secrets, repairs, cleaning up. [All jobs](./technical/jobs.mdx) |
 
 ### The database
 
 PostgreSQL 17 with the extension pgvector. **It is the only place where memories live**, and it guards two things by itself, whatever the server does: [who may read a memory](./technical/spaces.mdx), and that [no memory is deleted or rewritten](./technical/memory-model.mdx#history).
+
+### The folder for files
+
+Bytes don't belong in the database: one field there ends at 1 GB, and every nightly backup would hold each file again. So they lie in `server/files`, each under the hash of its content. **The database still decides who gets one**, with the same rules as for memories. [How files are kept](./technical/files.mdx)
 
 ### The app
 
@@ -69,7 +77,7 @@ A web page for people, served at port 3000. It shows what Cairn knows and did, a
 
 ### The search model
 
-A small model that turns a sentence into 384 numbers, so that sentences with a similar meaning can be found. It runs inside the server. It writes no text and calls nobody. **Cairn works without it.** [Languages](./technical/languages.mdx)
+A small model that turns a sentence into 384 numbers, so that sentences with a similar meaning can be found. It runs inside the server. It writes no text and calls nobody. **Cairn works without it.** It is all-MiniLM-L6-v2, because [no other one passed the test](./technical/languages.mdx#the-test).
 
 ## What it is made of
 
@@ -78,7 +86,7 @@ A small model that turns a sentence into 384 numbers, so that sentences with a s
 | Client and server | Rust. `axum` for HTTP, `sqlx` for the database | One file for each system, starts in milliseconds. A hook has to be done before the agent waits |
 | Database | PostgreSQL 17, pgvector 0.8.0 or newer | Rules for access inside the database, search by words and by meaning in one place, and backups that everybody knows |
 | App | Next.js and React | |
-| Search model | ONNX, run by `fastembed` inside the server | No Python, no graphics card |
+| Search model | all-MiniLM-L6-v2 as ONNX, run by `fastembed` inside the server | No Python, no graphics card |
 | Between agent and `cairn` | Hooks of each agent, and MCP | Nothing stands between the agent and its model |
 | Between `cairn` and server | HTTPS with JSON, one key for each computer | |
 | Server in containers | Docker Compose, Caddy for HTTPS | [One of two ways](./start-server.mdx) to run it |
@@ -91,7 +99,7 @@ A small model that turns a sentence into 384 numbers, so that sentences with a s
 ```mermaid
 sequenceDiagram
   accTitle: Saving a memory
-  accDescr: The agent calls memory_save. The cairn program tests the limits, removes secrets, looks for the check in the files, and marks where the text came from. It sends the memory. The server tests the person's words if there are any, stores the memory in one transaction, looks for up to three older memories that may clash, and answers with the new code and the question. The agent answers with memory_settle. A job makes the vector afterwards.
+  accDescr: The agent calls memory_save. The cairn program tests the limits, removes secrets, looks for the check in the files, and marks where the text came from. It sends the memory. The server tests the person's words if there are any, stores the memory in one transaction, looks for the three nearest older memories, and answers with the new code and the list. If one of them says something else, the agent settles it with memory_settle. A job makes the vector afterwards.
   participant A as Agent
   participant C as cairn
   participant S as Server
@@ -100,14 +108,37 @@ sequenceDiagram
   C->>C: limits, secrets, check, origin
   C->>S: POST /v2/memories
   S->>D: store it
-  S->>D: look for older ones that may clash
-  S-->>A: Saved as k7fq. May clash with h2vu
+  S->>D: find the 3 nearest
+  S-->>A: Saved as k7fq. The nearest: h2vu, …
   A->>S: memory_settle: replaces
   S->>D: h2vu is replaced by k7fq
   S-)D: later: make the vector
 ```
 
 Everything up to “Saved as” is one database transaction. If it breaks in the middle, nothing is stored. [Saving and clashes](./technical/saving.mdx)
+
+### With a file
+
+```mermaid
+sequenceDiagram
+  accTitle: A file from a mail, opened in a project on another computer
+  accDescr: On the first computer an agent saves a memory with a file. The cairn program computes the hash, makes a copy and sends the memory. The server says if it needs the bytes, and cairn sends them in parts. On another computer an agent finds the memory and opens it. The cairn program there fetches the file, tests the hash and gives the agent a path that works on this computer.
+  participant A as Agent, laptop
+  participant C as cairn, laptop
+  participant S as Server
+  participant D as cairn, desktop
+  participant B as Agent, desktop
+  A->>C: memory_save with a file
+  C->>C: refuse keys, hash, copy
+  C->>S: memory, name, hash
+  S-->>C: send
+  C-)S: the file, in parts
+  B->>D: memory_get, open
+  D->>S: the file of p4hd
+  S-->>D: bytes
+  D->>D: test the hash
+  D-->>B: a path that works here
+```
 
 ### Showing
 
@@ -148,12 +179,14 @@ Apart from memories, hooks send events: your messages, commands that change some
 | **Your repository** | `.cairn/project.json`: the name and ID of the project, no secret. `.cairnignore`, if you want Cairn to stay out | As long as you keep them |
 | **Each computer** | `config.json`: the server's address and this computer's key | Until you disconnect it |
 | | The outbox: events the server doesn't have yet | Until they are delivered |
+| | Copies of files: those on their way, and those an agent opened here | Until the server has them, and 30 days after the last use |
 | | State of running sessions: what was shown, the rare words of text from outside | Until the session ends |
 | **The server's database** | Memories and their history, errors, work | For good |
 | | Recorded events | At most 30 days |
 | | What was shown | 7 days |
 | | Accounts, computers, projects, skills | Until you close or remove them |
-| **The server's disk** | Nightly backups | 7 nights |
+| **The server's disk** | `server/files`: [files](./technical/files.mdx) that agents keep, each content once | For good |
+| | Nightly backups of the database | 7 nights |
 | | Passwords of the database, in `server/.env` | With the server |
 
 ## Ports and addresses
@@ -193,9 +226,10 @@ What Cairn does not protect against is on the page [Security](./technical/securi
 | The database is away | As if the server were away. `/health` says so | Nothing is half stored |
 | The search model is missing or broken | Memories are found by names, words and search words | New vectors are made when it is back |
 | A job stops in the middle | Nothing | It runs again, up to 5 times. After that the page Activity shows it |
-| The disk of the server is full | Saving fails and says so | The administrator sees it in the app. Cairn can't make room |
-| A computer is lost | — | Revoke its key in the app. It held no memories |
-| The server's disk is lost | — | The backups on the same disk are lost too. [Name a second place](./server.mdx) |
+| The disk of the server is nearly full | Nothing. Memories are saved, and new files wait on the computers | They go out by themselves when there is room. The administrator sees one line |
+| The disk is full, because something else filled it | Saving fails and says so | The administrator sees it in the app. Cairn can't make room |
+| A computer is lost | — | Revoke its key in the app. It held no memories, but copies of files that an agent saved or opened there. Files it hadn't sent yet are lost |
+| The server's disk is lost | — | The backups on the same disk are lost too, and every file. [Name a second place](./server.mdx) |
 
 ## The code
 
@@ -205,7 +239,7 @@ One repository, `cunilab/cairn-memory`.
 | --- | --- | --- |
 | `crates/core` | Pure logic: limits, packing, matching, the error picker, redaction | Network or disk |
 | `crates/store` | All SQL, and the access to the database | Decide what a memory means |
-| `crates/server` | Routes, access, recall, jobs | Read your files. Call an AI model |
+| `crates/server` | Routes, access, recall, jobs, the folder for files | Read your checkout, or look into a file. Call an AI model |
 | `crates/client` | `cairn`: hooks, tools, commands, checks, setup, repair | Keep memories |
 | `apps/web` | The app | Ask you to work through a list |
 | `apps/docs` | These pages | |

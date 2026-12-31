@@ -9,6 +9,14 @@ description: "All your rules at the start. The rest when it fits. Never half a m
 
 <figure className="scene not-prose"><div className="duo" style={{gridTemplateColumns: 'repeat(3,minmax(0,1fr))'}}><div className="chat"><h3>Always, at the start</h3><div className="bub cairn"><b>Open work</b>Rewrite checkout. Next: payment page.</div><div className="bub cairn"><b>All rules</b>Deploy to staging first.<br />Answer in short sentences.</div></div><div className="chat"><h3>At the start, if they are few</h3><div className="bub cairn"><b>All lessons</b>as long as they take at most 1,500 tokens, about 30 lessons</div></div><div className="chat"><h3>Else, when it fits</h3><div className="bub cmd">$ npm run e2e<br /><i>0 products</i></div><div className="bub cairn"><b>e7sd</b>Run npm run seed first.</div></div></div><figcaption>The start comes again after the agent shortens a long session.</figcaption></figure>
 
+## From another place [#elsewhere]
+
+What belongs to this project comes without a note. What was saved in another project, or said in a chat or mail, shows where it is from. So the agent can tell what counts here and what only might fit:
+
+<div className="chat not-prose" style={{maxWidth: '620px'}}><div className="bub cairn"><b>w8kd</b>Staging runs on port 4100.</div><div className="bub cairn"><b>r7ca, from Beta, Sari, November 2</b>Send the upload again after 2 seconds, at most 3 times.</div><div className="bub cairn"><b>p4hd, from the mail “Invoice December”, Budi, December 30</b>Invoice for the hosting, 12 pages. Invoice.pdf, 2 MB</div></div>
+
+Such a memory never comes at the start. It comes at its moment, or in a search. [From another place](./elsewhere.mdx)
+
 ## With many rules
 
 A rule takes about 45 tokens (estimate). Agents cut one long text, so the start comes in **two parts of up to 2,000 tokens**, both before the agent begins. A rule that names a command or a file waits for it, so the usual start is much smaller.
@@ -26,11 +34,24 @@ The start also holds one line of commands that work here, learned from sessions 
 
 <div className="chat not-prose" style={{maxWidth: '560px'}}><div className="bub cairn"><b>works here</b>test <code>cargo test -q</code>, build <code>cargo build</code>, lint <code>cargo clippy</code></div></div>
 
+## What not every agent gets
+
+- **A rule for one role.** You can say “only for the agent that leads others”, or “only for Codex”. All others see one line that counts such rules, so nothing is missing without a word. [How](./technical/memory-model.mdx#for)
+- **Your open work.** An agent that another agent started gets its own work, on its own branch. [Continue anywhere](./work.mdx)
+
 ## After the start
 
 <ol className="mom not-prose"> <li><div><h3>You write a message</h3><p>One memory that fits. Often none.</p><p className="small quiet">Up to 200 tokens</p></div><div className="chat"><div className="bub"><b>You</b>Why do big videos fail to upload?</div><div className="bub cairn"><b>k7fq</b>Uploads are limited to 50 MB. Larger files go through the chunk endpoint.</div></div></li> <li><div><h3>It repeats a known mistake</h3><p>One memory, right after the command. It comes once in a session for each command, also when the memory was in the list at the start. If you asked in your own words to stop this command, it comes before it, every time.</p><p className="small quiet">Up to 100 tokens</p></div><div className="chat"><div className="bub cmd">$ npm install</div><div className="bub cairn"><b>n8pj</b>Use pnpm, not npm. The lock file belongs to pnpm.</div></div></li> <li><div><h3>It opens a file</h3><p>One memory tied to that file.</p><p className="small quiet">Up to 150 tokens</p></div><div className="chat"><div className="bub cmd">reads src/queue.rs</div><div className="bub cairn"><b>q3lo</b>Lock the queue before the order row, or two workers block each other.</div></div></li> <li><div><h3>A command fails</h3><p>Up to two memories, and one line if this error was here before. This is when help is worth the most.</p><p className="small quiet">Up to 300 tokens</p></div><div className="chat"><div className="bub cmd">$ npm run e2e<br /><i>checkout tests fail, 0 products</i></div><div className="bub cairn"><b>e7sd</b>Run npm run seed first. The tests expect three products.</div></div></li> <li><div><h3>It searches</h3><p>Whole memories, best first, also the ones in doubt. The same search again gives one line, not the same text.</p><p className="small quiet">Up to 1,200 tokens</p></div><div className="chat"><div className="bub cmd">memory_search "retry rules"</div><div className="bub cairn"><b>r9mt, disputed</b>Retry a failed job 3 times, then park it. <span className="quiet">config/queue.toml doesn’t say 3 any more</span></div></div></li> </ol>
 
 One good memory helps more than three that fit a little, so Cairn shows few. Without searches, these moments stop at 1,500 tokens in one session. The last 500 are kept for mistakes and failures. All limits are starting values, and the [pass marks](./passmarks.mdx) test them.
+
+## A reminder
+
+Say “remind me before the first customer to switch on the rate limit”. It comes when somebody writes about a first customer. For a command it comes at the command.
+
+<div className="chat not-prose" style={{maxWidth: '560px'}}><div className="bub"><b>You, weeks later</b>The first customer starts on Monday. What is left?</div><div className="bub cairn"><b>c5vq</b>Before the first customer: switch on the rate limit in config/api.toml.</div></div>
+
+Cairn knows words and commands, not events. When nobody writes the words, the reminder doesn’t come.
 
 ## An error it has seen before
 

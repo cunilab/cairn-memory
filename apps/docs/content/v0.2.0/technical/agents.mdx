@@ -73,6 +73,22 @@ These are upper limits for bad days. A recall waits at most 1 second for the ser
 
 Settings are always in `%APPDATA%\cairn`, also when a command runs in Git Bash.
 
+## When one agent starts others [#workers]
+
+An orchestrator, a subagent or a task runner starts agents by itself. Cairn has to know that, because [a worker's messages aren't your words](memory-model.mdx#who-speaks).
+
+| It sets | So that |
+| --- | --- |
+| `CAIRN_SESSION_ORIGIN=worker` | Nothing in this session counts as said by you, and its work stays its own |
+| `CAIRN_PARENT_SESSION=<session>` | The worker's work stands under the work that started it |
+| `CAIRN_ROLE=<word>` | Rules [for this role](memory-model.mdx#for) come here, and only here |
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ CAIRN_SESSION_ORIGIN=worker CAIRN_ROLE=reviewer codex exec "Review feat/cart"
+```
+
+A program that sets nothing works too. Cairn then goes by a field in the event, by known first sentences, and by beginnings that repeat. For scripts and CI it is `CAIRN_SESSION_ORIGIN=automation`.
+
 ## Any other agent
 
 | It has | What works |

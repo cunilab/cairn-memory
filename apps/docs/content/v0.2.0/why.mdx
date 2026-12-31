@@ -9,13 +9,14 @@ description: "The problem, what was measured, what others found, which ideas com
 
 ## The problem
 
-An agent starts every session without knowing what the last one learned. Giving it a memory sounds easy, and mostly goes wrong in five ways:
+An agent starts every session without knowing what the last one learned. Giving it a memory sounds easy, and mostly goes wrong in six ways:
 
 | Problem | What it looks like | What Cairn does about it |
 | --- | --- | --- |
 | **The fact exists and doesn't arrive** | It was saved in other words, or nobody searched | It comes [at the moment it is needed](./technical/recall.mdx#the-moments), and with [search words](./technical/recall.mdx#search-words) in other words |
 | **An old fact is used** | “The limit is 20 MB”, and since May it is 50 | [Checks](./technical/checks.mdx) and [reasons](./technical/memory-model.mdx#reasons-and-exceptions) take it away in time |
-| **Two facts disagree** | Both stay, and the agent picks one | [The agent is asked](./technical/saving.mdx) when the second one is saved |
+| **Two facts disagree** | Both stay, and the agent picks one | [The three nearest](./technical/saving.mdx) are shown when the second one is saved, and the agent says if one disagrees |
+| **A program speaks for a person** | An orchestrator writes the first message, and it counts as your word | Cairn keeps [you, a worker and a script](./technical/memory-model.mdx#who-speaks) apart |
 | **Too much is shown** | The one useful line is buried | [One memory at a time](./technical/recall.mdx#the-moments), whole |
 | **Something false gets in** | A web page or a mail teaches the agent | [Text from outside has no power](./technical/memory-model.mdx#where-it-came-from) |
 
@@ -44,10 +45,10 @@ These are tests of the plan, on made-up data and drafts of the code. **None of t
 | --- | --- | --- |
 | Does the needed fact arrive, when everything is shown at the start? | 22 of 22, as long as everything fits into 2,000 tokens. Past that 18 or fewer | Then wrong memories come along too: 4 of 4. That is what checks are for |
 | Does a plain notes file do that too? | Yes, 22 of 22, for about 2,220 tokens in each session | It has no checks, and doesn't scale past a small project |
-| Do the database rules hold? | 269 of 269 checks pass: 135 for access, 134 for history, library and the rest | PostgreSQL 16, made-up data. Cairn uses 17 |
+| Do the database rules hold? | 395 of 395 checks pass: 153 for access, 152 for history, library and the rest, 90 for files and origins | PostgreSQL 16, made-up data. Cairn uses 17 |
 | Does code move without changing? | Of 2,154 lines that were gone from their file, 344 (16%) stood unchanged in exactly one other file. [So a check follows its line](./technical/checks.mdx#when-the-code-moved) | Nine public repositories over a year, 0 to 27% each. 2% in a tenth one, rewritten in another language |
 | Can git say which commit took a line out? | For 225 of 230 lines, in 90 ms at the median | Ten public repositories. If agents then correct memories faster isn't measured |
-| Would the database notice a missing filter? | Yes. Every access check runs without any filter in the query. Five holes made on purpose were all found | |
+| Would the database notice a missing filter? | Yes. Every access check runs without any filter in the query. Fourteen holes made on purpose were all found | |
 | Do search words of the agent help? | Asked in other words, the right one of 24 facts is in the first five 23 times, without them 8 times. In Indonesian 24 and 12 | A best case: the same writer made the search words and the questions |
 | What do five memories cost to read? | 149 tokens as Cairn rows, 184 as TOON, 232 as JSON | Counted with a GPT tokenizer. Claude's differs |
 | Does history slow the search down? | No. 200,000 memories, 5,000 of them current: 0.6 ms | The database alone |
@@ -57,12 +58,16 @@ These are tests of the plan, on made-up data and drafts of the code. **None of t
 | When may a lesson go into the library? | When it worked in two other projects and at least 15 points more often than no lesson. 84 to 100% of good ones are in, 7 to 19% of those that do nothing, and no harmful one | A [simulation](./technical/spaces.mdx#the-library) with its own assumptions, where agents get by alone in half of the cases |
 | Do 50 rules fit at the start? | Yes. 50 rules of 100, 160 or 240 characters arrive whole, in English and in Indonesian. 83 rules of 160 characters fit too, and 62 of 240 | A script that counts as Claude Code and Codex say they do, not the programs themselves |
 | Does a message bring the right memory by itself? | For 67 of 118 messages when the [best sentence](./technical/recall.mdx#finding-for-a-moment) decides, for 55 when the whole message does. Where nothing fits it spoke in 3 and 5 of 151 | Without the search model. In Indonesian 12 of 24 |
-| Are [clashes](./technical/saving.mdx#measured) found, on 90 pairs that nothing was tuned on? | 48 of 100 when the agent picks another topic, 61 with the same topic. With the best search model 52 and 68. **The mark is 90** | Claude wrote the memories and the labels |
+| Is the older memory of a [clash](./technical/saving.mdx#measured) among the 3 nearest, on 90 pairs that nothing was tuned on? | By words alone for 76 of 100 when the agent picks another topic, and 88 with the same one. With the search model 82 and **91**. The mark is 90 | Claude wrote the memories and the labels. If agents act on the list isn't measured |
+| Would a question with a limit be better? | No. It found 48 and 61 of 100, and asked without need at 7 and 20 of 100 saves | The same test |
+| Do search words work without a search model? | 15 of 22 facts in every wording, among 500 other memories. Without search words 15 with the same words, 10 with other words, 10 in Indonesian | A copy of the search rules, not Cairn |
+| Is a multilingual search model better? | [Not enough](./technical/languages.mdx#the-test). Two were tested, and neither reaches 40 of 50 in other English words | 50 questions in each group |
 
 ### What is not proven
 
 - That agents solve more tasks with Cairn, or need fewer steps. The tests show what reaches the agent, not what it does with it.
 - That agents judge well if a lesson is general. The proof in two other projects is there to catch their mistakes.
+- That agents act on the three nearest memories after a save, and that they pick a topic that exists.
 - How well real agents write search words and reasons.
 - Everything that needs the finished code: speed, PostgreSQL 17, your data, the harness add-ons.
 

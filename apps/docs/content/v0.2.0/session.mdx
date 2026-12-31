@@ -37,7 +37,7 @@ Sam works in the project Shop. The agent is Claude Code.
 <li className="wide"><div><h3>4. It makes a known mistake</h3><p>The command starts with one that a memory warns of. The warning comes right after it. If Sam once said “stop this command”, it comes before, and the command doesn’t run.</p></div><div className="chat"><div className="bub cmd">$ npm install</div><div className="bub cairn"><b>n8pj</b>Use pnpm, not npm. The lock file belongs to pnpm.</div></div></li>
 <li className="wide"><div><h3>5. A command fails</h3><p>Cairn picks the line that says what went wrong. It shows up to two fitting memories, and what ended this error last time.</p></div><div className="chat"><div className="bub cmd">$ cargo test<br /><i>error: query data is out of date</i></div><div className="bub cairn"><b>Seen in 3 sessions here</b>it worked again after <code>cargo sqlx prepare</code></div></div></li>
 <li className="wide"><div><h3>6. It works again</h3><p>Cairn notes which commands and files lay between the failure and the success. If a memory’s advice was used, that counts as proof for it.</p></div><div className="chat"><div className="bub cmd">$ cargo sqlx prepare<br />$ cargo test<br /><em>42 passed</em></div></div></li>
-<li className="wide"><div><h3>7. The agent saves what surprised it</h3><p>One short answer. Cairn adds the proof. If an older memory may say something else, it asks at once, and the agent answers.</p></div><div className="chat"><div className="bub cmd">memory_save “The payment test needs STRIPE_MOCK=1. Without it, it waits for the network.”</div><div className="bub cairn"><b>Saved as t6wn</b>in project Shop</div></div></li>
+<li className="wide"><div><h3>7. The agent saves what surprised it</h3><p>One short answer. Cairn adds the proof, and lists the three nearest memories. If one says something else about the same thing, the agent says which one counts. Here none does.</p></div><div className="chat"><div className="bub cmd">memory_save “The payment test needs STRIPE_MOCK=1. Without it, it waits for the network.”</div><div className="bub cairn"><b>Saved as t6wn in Shop. The nearest:</b>p2xd Run make db-up before npm test.<br />w8kd Staging runs on port 4100.</div></div></li>
 <li className="wide"><div><h3>8. The turn ends</h3><p>Cairn keeps where the work stands. If files changed and nothing was saved, it asks the agent once: is there something a new teammate would get wrong?</p></div><div className="chat"><div className="bub"><b>Agent</b>The payment page is done. Next: the receipt mail.</div><div className="bub cairn"><b>Work kept</b>Next: the receipt mail</div></div></li>
 <li className="wide"><div><h3>9. The session gets long</h3><p>Agents shorten a long conversation, and lose what stood at the top. Cairn sends the opening once more, and may show a memory again that was lost with it.</p></div><div className="chat"><div className="bub"><i>Conversation shortened</i></div><div className="bub cairn"><b>Open work and rules</b>once more</div></div></li>
 <li className="wide"><div><h3>10. The session ends</h3><p>The next morning Lee opens the same project on another computer with Codex. Lee gets the rules and t6wn. Sam’s open work waits for Sam.</p></div><div className="chat"><div className="bub cmd">Lee, in Codex: $ npm run test:payment</div><div className="bub cairn"><b>t6wn</b>The payment test needs STRIPE_MOCK=1. Without it, it waits for the network.</div></div></li>
@@ -53,7 +53,8 @@ Sam works in the project Shop. The agent is Claude Code.
 | **Mistake** | The first words of the command | 1 memory, 100 tokens | The command, if it changes something | 30 days at most |
 | **Failure** | The whole output, on your computer | 2 memories and 1 line, 300 tokens | The command, and the one line that says what went wrong | The line and what ended it: for good |
 | **Works again** | What ran in between | Nothing | The commands and file names in between | For good |
-| **Save** | The check, and where the text came from | The code, or a question of about 100 tokens | The memory | For good |
+| **Save** | The check, and where the text came from | The code and the 3 nearest memories, about 115 tokens | The memory | For good |
+| **Save with a file** | The name of the file, and its text if it is text | The same, and if each file is here or on its way | The file, whole, in parts. Not one that [holds keys](./files.mdx#what-is-never-sent) | For good |
 | **Search** | The question | 5 memories, 1,200 tokens | The question | Learned words, if the memory helped |
 | **Turn ends** | The last lines of the answer | At most one reminder to save | Lines that start with `Next:`, `Open:` or `Dead end:` | In your open work |
 | **Shortened** | — | The opening once more | That it happened | — |
@@ -65,11 +66,12 @@ After the opening, messages, files, mistakes and failures share **1,500 tokens**
 
 | When | What Cairn does by itself |
 | --- | --- |
-| At once | Fills your open work from the session, if the agent didn't |
+| At once | Fills your open work from the session, if the agent didn't and [a goal can be found](./technical/memory-model.mdx#goal) |
+| Soon after a save | Sends the [files](./files.mdx) of the memory, and goes on after a break |
 | Soon after a save | Makes the vector for each new memory, if there is a search model |
 | After 30 minutes without an event | Closes a session that never said goodbye |
 | After 7 days | Deletes the recorded events of a session that ended. Forgets what was shown. Work nobody touched goes quiet |
-| At night | Looks for missing vectors and stopped jobs, and makes a backup |
+| At night | Looks for missing vectors, stopped jobs and [empty projects](./technical/spaces.mdx#empty-projects), tests files, and makes a backup |
 
 ## When something is missing
 
@@ -79,6 +81,9 @@ After the opening, messages, files, mistakes and failures share **1,500 tokens**
 | The agent has no hooks | It can still search and save. The other moments don't reach it |
 | A folder with `.cairnignore` | Nothing is recorded, nothing is shown |
 | A folder without a project | Memories go into your own space |
-| A script or a robot runs the agent | Events are recorded. It never changes your open work, and what it saves waits until another session confirms it |
+| A chat or mail | Alone with you: into your own space. With others: into that chat. [Chats and mail](./chats.mdx#kept) |
+| Another agent started this one | It gets memories like any agent, and what it saves counts at once. Its messages aren't your words, and its work never pushes yours aside. [Workers](./technical/memory-model.mdx#who-speaks) |
+| A script or CI runs the agent | Events are recorded. It makes no work, and what it saves waits until another agent confirms it |
+| A rule is for another kind of agent | One line counts it. The rule itself [doesn't come](./technical/memory-model.mdx#for) |
 
 Which agent has which moment: [how agents connect](./technical/agents.mdx). What exactly is recorded: [what is recorded](./technical/capture.mdx).
