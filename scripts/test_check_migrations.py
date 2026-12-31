@@ -21,14 +21,14 @@ def run(root: pathlib.Path) -> tuple[int, str]:
 class CheckMigrationTests(unittest.TestCase):
     def write(self, root: pathlib.Path, name: str, sql: str, allowlist: str = "") -> None:
         migrations = root / "migrations"
-        migrations.mkdir(parents=True)
+        (migrations / name).parent.mkdir(parents=True)
         (migrations / name).write_text(sql, encoding="utf-8")
         (migrations / "destructive-allowlist.txt").write_text(allowlist, encoding="utf-8")
 
     def test_current_tree_passes(self):
         code, out = run(ROOT)
         self.assertEqual(code, 0, out)
-        n = len(list((ROOT / "migrations").glob("*.sql")))
+        n = len(list((ROOT / "migrations").rglob("*.sql")))
         allowlist = (ROOT / "migrations" / "destructive-allowlist.txt").read_text(encoding="utf-8").splitlines()
         a = sum(1 for line in allowlist if line.strip() and not line.strip().startswith("#"))
         self.assertIn(f"migrations: {n} files, {a} allowlisted", out)
@@ -62,6 +62,23 @@ class CheckMigrationTests(unittest.TestCase):
             code, out = run(root)
             self.assertEqual(code, 1, out)
             self.assertIn("migrations/0099_truncate.sql", out)
+
+    def test_files_in_a_folder_are_checked(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            self.write(root, "v2/0099_drop.sql", "DROP TABLE x;\n")
+            code, out = run(root)
+            self.assertEqual(code, 1)
+            self.assertIn("migrations/v2/0099_drop.sql", out)
+
+    def test_only_a_trigger_may_name_truncate(self):
+        lock = "CREATE TRIGGER keep BEFORE TRUNCATE OR DELETE ON t EXECUTE FUNCTION refuse();\n"
+        for sql, expected in ((lock, 0), (lock + "TRUNCATE t;\n", 1), (lock + "BEGIN; TRUNCATE t;\n", 1)):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = pathlib.Path(temporary)
+                self.write(root, "0099_lock.sql", sql)
+                code, out = run(root)
+                self.assertEqual(code, expected, out)
 
     def test_comments_and_fk_rules_pass(self):
         with tempfile.TemporaryDirectory() as temporary:
