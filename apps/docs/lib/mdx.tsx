@@ -13,11 +13,11 @@ import { isReleased, type Version } from './versions';
 import { basePath, repository } from './site';
 import { DiagramViewer } from './diagram-viewer';
 
-function Mermaid({ chart }: { chart: string }) {
+function Mermaid({ chart, maxWidth }: { chart: string; maxWidth?: number }) {
   const id = useId();
   const label = /^\s*accTitle: (.+)$/m.exec(chart)?.[1] ?? 'Diagram';
   const settings = { fontSize: 18, padding: 12 };
-  const wide = render(chart, { ...settings, idPrefix: id });
+  const wide = render(chart, { ...settings, idPrefix: id, maxWidth });
   const narrow = wide.width > 280
     ? render(chart, { ...settings, idPrefix: `${id}-small`, maxWidth: 280 })
     : undefined;
@@ -71,7 +71,11 @@ export function components(version: Version, page: NonNullable<ReturnType<Source
     a: link,
     // For pictures: HTML in a page doesn't get the components above.
     Go: link,
-    ...(version.pictures && { pre: Code }),
+    ...(version.pictures && {
+      pre: Code,
+      // The text column. A wider picture is cut at the right until somebody drags it.
+      Mermaid: ({ chart }: { chart: string }) => <Mermaid chart={chart} maxWidth={656} />,
+    }),
     Pair: ({ children }) => <div className="pair">{children}</div>,
     StepThrough,
     Term,
