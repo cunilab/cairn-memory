@@ -10,13 +10,17 @@ description: "How a file is saved, sent, stored once, opened on any computer, ba
 A path outside a repository opens on one computer only. So Cairn keeps the file itself. Paths inside a repository are stored from its top folder, with `/` on every system, and need no copy. For people: [Files](../files.mdx).
 
 ```mermaid
-flowchart LR
+flowchart TD
   accTitle: A file, from a chat to a project on another computer
   accDescr: An agent in a chat, a mail or a project saves a memory with a file. The cairn program copies the file at once and sends it in parts to the server, where each content lies once, under its hash. Later an agent on any computer finds the memory by its words or the file's name. The cairn program brings the file to that computer, tests the hash and gives the agent a path that works there.
-  A[Agent in a chat, mail or project] -->|memory and file| C[cairn, a copy at once]
+  subgraph ONE[One computer]
+    A[Agent in a chat, mail or project] -->|memory and file| C[cairn: a copy at once]
+  end
   C -->|in parts| S[(Server: each content once)]
-  S -->|on request| D[cairn on any computer]
-  D -->|a path that works there| B[Agent in a project]
+  S -->|when an agent opens it| D
+  subgraph TWO[Any other computer]
+    D[cairn: tests the hash] -->|a path that works there| B[Agent in a project]
+  end
 ```
 
 **A file has no row of its own that somebody could search.** It hangs on a memory, and has everything a memory has: a space, a history, a date, and somebody who saved it.

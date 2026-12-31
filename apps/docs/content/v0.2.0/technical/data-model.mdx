@@ -11,7 +11,7 @@ description: "Every table of the database: what it holds, who may read it, and h
 flowchart LR
   accTitle: The new tables of 0.2
   accDescr: A space holds many items. An item has checks, names, search words, reasons, a source, its old record if it was copied, and one vector. It can have files, whose contents are stored once, and an origin. Pairs connect two items that may disagree. A delivery notes one item shown or held back in one session. An item can be about one subject, and a project uses many subjects. A project also has errors with how they ended, and commands that work.
-  TE --> SP[spaces]
+  TE[teams] --> SP[spaces]
   SP --> I[items]
   I --> C[item_checks]
   I --> N[item_names, item_asks]
