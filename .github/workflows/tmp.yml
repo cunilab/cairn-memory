@@ -1,0 +1,30 @@
+name: tmp
+on:
+  push:
+    branches: ['tmp/0.1-tests-with-v2-rules']
+permissions:
+  contents: read
+jobs:
+  all-of-0-1:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env: {POSTGRES_USER: cairn, POSTGRES_PASSWORD: cairn}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U cairn" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CAIRN_TEST_DATABASE_URL: postgres://cairn:cairn@127.0.0.1:5432/postgres
+      CAIRN_TEST_REQUIRE_DB: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # As its own login that owns the tables and is no superuser, so the rules would show if they held back the owner.
+      - run: |
+          export PGPASSWORD=cairn
+          psql -h 127.0.0.1 -U cairn -d postgres -c "create role small login password 'cairn' createrole createdb" -c 'create database small owner small'
+          psql -h 127.0.0.1 -U cairn -d small -c 'create extension vector schema public'
+      - run: cargo test --workspace --exclude cairn-client --locked --no-fail-fast
+        env:
+          CAIRN_TEST_DATABASE_URL: postgres://small:cairn@127.0.0.1:5432/small
