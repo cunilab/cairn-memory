@@ -217,7 +217,7 @@ flowchart TD
 
 ## History
 
-**The database refuses to delete a memory or to change its words, for every login, also the owner's.** Triggers do that, so a mistake in the server can't get around it.
+**The database refuses to delete a memory or to change its words, for every login, also the owner's.** Triggers do that, so a mistake in the server can't get around it. They don't stop an owner who means it: whoever may change the tables can switch a trigger off or drop a table. Then only a [backup](../backup.mdx) helps.
 
 | What | How it becomes history |
 | --- | --- |

@@ -18,7 +18,8 @@ FLAG_PATTERNS = (
     ),
     re.compile(r"\bALTER\s+TABLE\b.*\bDROP\b", re.IGNORECASE | re.DOTALL),
     re.compile(r"\bDELETE\s+FROM\b", re.IGNORECASE),
-    re.compile(r"\bTRUNCATE\b", re.IGNORECASE),
+    # A trigger that fires `BEFORE TRUNCATE` refuses one, as the lock on history of 0.2.0 does.
+    re.compile(r"(?<!\bBEFORE )\bTRUNCATE\b", re.IGNORECASE),
 )
 BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 LINE_COMMENT = re.compile(r"--[^\n]*")
@@ -59,12 +60,12 @@ def allowlist(path: Path) -> list[tuple[str, str]]:
 
 def check(root: Path) -> tuple[int, list[str]]:
     migrations = root / "migrations"
-    files = sorted(migrations.glob("*.sql"))
+    files = sorted(migrations.rglob("*.sql"))
     entries = allowlist(migrations / "destructive-allowlist.txt")
     found: list[tuple[str, str]] = []
     for path in files:
         found.extend(
-            (path.name, statement)
+            (path.relative_to(migrations).as_posix(), statement)
             for statement in statements(path.read_text(encoding="utf-8"))
             if flagged(statement)
         )

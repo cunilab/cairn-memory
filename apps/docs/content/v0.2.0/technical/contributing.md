@@ -44,7 +44,7 @@ Preserve user state across all database revisions:
 
 - **Additive only**: New columns must be nullable or provide defaults; write idempotent backfills for existing rows.
 - **Destructive check**: `scripts/check_migrations.py` scans SQL files for `DROP`, `TRUNCATE`, and column deletions. Any destructive statement requires explicit entry in `migrations/destructive-allowlist.txt` with user approval.
-- Applied migrations are strictly immutable.
+- Applied migrations are strictly immutable. The one exception is the files of 0.2.0 in `migrations/v2/`, which run only with `CAIRN_V2=1`: they may change [until the release](data-model.mdx#migrations).
 
 ## Documentation
 

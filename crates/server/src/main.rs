@@ -43,6 +43,13 @@ async fn main() {
             eprintln!("failed to open Cairn PostgreSQL storage: {error}");
             process::exit(1);
         });
+    // 0.2.0 is built step by step on `main`. Nothing of it is reached without this switch.
+    if env::var("CAIRN_V2").as_deref() == Ok("1") {
+        store.migrate_v2().await.unwrap_or_else(|error| {
+            eprintln!("failed to add the tables of Cairn 0.2.0: {error}");
+            process::exit(1);
+        });
+    }
     let embeddings = match model {
         Some(model) => match model.await {
             Ok(Ok(model)) => Some(model),
