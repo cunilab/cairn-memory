@@ -128,9 +128,9 @@ DO $$ DECLARE t text; BEGIN
                     USING (project_id = ANY (ARRAY(SELECT my_projects())))', t);
   END LOOP;
 END $$;
--- A subject can be the name of a person or of a private package
+-- A subject can be the name of a person, of a private package or of a plan
 CREATE POLICY known ON subjects FOR SELECT TO cairn_app
-  USING ((SELECT asker()) IS NOT NULL AND (public OR shelf = 'practice'
+  USING ((SELECT asker()) IS NOT NULL AND (public
       OR EXISTS (SELECT 1 FROM items i WHERE i.about = subjects.subject)
       OR EXISTS (SELECT 1 FROM project_stack k WHERE k.subject = subjects.subject)));
 

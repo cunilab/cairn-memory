@@ -74,12 +74,16 @@ ann/- group chat=group                 | item_checks.code | gann goth
 cem alone                              | items.born_in | refused: permission denied for table items
 cem alone                              | item_held.project_id | refused: permission denied for table item_held
 cem alone                              | item_alarms.command | refused: permission denied for table item_alarms
+cem alone                              | memories.title | refused: permission denied for table memories
+cem alone                              | accounts.email | refused: permission denied for table accounts
 
-# Files: only once the bytes are there, and not after they were blanked. The name of a chat or sender stays with me
+# Files: a known hash opens nothing before the bytes were sent, nor does a blanked one. The name of a chat or sender stays with me
 ann alone                              | select string_agg(left(hash, 1), '' order by hash) from files | ade
 bob alone                              | select string_agg(left(hash, 1), '' order by hash) from files | de
 ann/- alone chat=mail                  | select string_agg(left(hash, 1), '' order by hash) from files | d
 bob alone                              | item_files.name | invoice.pdf logo.png photo.png
+ann/- alone chat=dm                    | files.size | -
+gus alone                              | files.size | -
 eve alone                              | files.size | -
 admin alone                            | files.size | -
 ann group chat=group                   | files.size | -
@@ -100,12 +104,15 @@ bob alone                              | teams.name | Farmers Tools
 ann alone                              | teams.name | Tools
 ann alone                              | errors.project_id | shop
 bob alone                              | errors.project_id | farm shop
+ann alone                              | error_ends.project_id | shop
 bob alone                              | error_ends.project_id | farm shop
+ann alone                              | project_runs.project_id | shop
 bob alone                              | project_runs.project_id | farm shop
 ann alone                              | project_stack.subject | @acme/pay
-eve alone                              | subjects.subject | sqlx testing
-ann alone                              | subjects.subject | @acme/pay sqlx testing
-bob alone                              | subjects.subject | @acme/pay dr-ivan sqlx testing
+eve alone                              | subjects.subject | sqlx
+ann alone                              | subjects.subject | @acme/pay sqlx
+bob alone                              | subjects.subject | @acme/pay dr-ivan sqlx
+cem alone                              | subjects.subject | @acme/pay sqlx testing
 
 # Work: shared is seen by the project, and only as it stood since then
 bob alone                              | works.code | barn both priv
@@ -133,12 +140,13 @@ ann group chat=group                   | observations.content | -
 old alone session=s_old                | tables | help_days repairs
 ann/- alone                            | tables | help_days repairs subjects
 eve alone                              | tables | help_days item_asks item_held item_names item_vectors items repairs spaces subjects
-ann/- group chat=group                 | tables | help_days item_asks item_checks item_held item_log item_names item_origin item_source item_vectors items near_items repairs spaces subjects
+ann group chat=group                   | tables | help_days item_asks item_checks item_held item_log item_names item_origin item_source item_vectors items near_items repairs spaces subjects
 owner                                  | tables | deliveries error_ends errors file_uses files help_days hook_brief_stages item_asks item_checks item_files item_from item_held item_log item_names item_origin item_rests item_source item_vectors items lookup_log observations pairs person_days project_members project_removed project_runs project_stack projects repairs sessions spaces subjects teams work_log works
 
 # What a new table or function has to be decided for: the ones without a rule, any right but reading, what runs as the owner
 owner                                  | select string_agg(relname, ' ' order by relname) from pg_class where relnamespace = current_schema()::regnamespace and relkind = 'r' and not relrowsecurity | help_days repairs
 owner                                  | select string_agg(relname, ' ') from pg_class c, unnest('{cairn_app,cairn_jobs}'::text[]) login where relnamespace = current_schema()::regnamespace and relkind in ('r', 'v') and (has_table_privilege(login, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') or has_any_column_privilege(login, c.oid, 'INSERT, UPDATE, REFERENCES')) | -
+owner                                  | select bool_or(rolsuper or rolbypassrls or rolcreaterole)::text from pg_roles where rolname in ('cairn_app', 'cairn_jobs') | false
 owner                                  | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prosecdef | asker my_chats my_files my_projects readable_spaces
 
 # Background work reads the words, and not whose they are

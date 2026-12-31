@@ -29,7 +29,7 @@ flowchart LR
   PR --> RU[project_runs]
 ```
 
-**Built so far:** the 31 tables for memories, their new columns in older tables, and [the lock on history](memory-model.mdx#history). They lie in `migrations/v2/`, a server makes them only with `CAIRN_V2=1`, and nothing reads or writes them yet. The [logins](#logins-of-the-database) and access rules come next.
+**Built so far:** the 31 tables for memories, their new columns in older tables, and [the lock on history](memory-model.mdx#history). Since the second step also two [logins](#logins-of-the-database) and the rules for [who reads what](sql.mdx#reads). They lie in `migrations/v2/`, a server makes them only with `CAIRN_V2=1`, and no code uses them yet. What a request may change comes next.
 
 There are three groups: 31 tables for [memories and what belongs to them](#new-tables), 18 for [accounts, projects, events, jobs and skills](#shared), and the ones of an older server, which are [only read once](#old).
 
@@ -150,7 +150,7 @@ flowchart LR
 
 ## Logins of the database
 
-Not built yet.
+The two limited ones are built and can read. What they may change comes next, and then the server that signs in with them.
 
 | Login | Used for | May |
 | --- | --- | --- |
@@ -158,7 +158,7 @@ Not built yet.
 | `cairn_app` | Every request | Only what the rules in the database allow for the person who asks and for everyone who sees the answer. No delete, and no change of words |
 | `cairn_jobs` | Jobs: vectors, secrets, repairs | Read the text it must work on, and blank a shape it knows. It can't see who said what |
 
-`cairn up` makes the two logins and their passwords. With your own database, the first start makes them, or writes a short file that you run once if it may not. At its start, the server tests that its login can't go around the rules, and stops if it can.
+They count for the whole database server, so two databases on one server share them. The first start makes them, without a password, so nobody can sign in with them yet. `cairn up` sets the passwords. With your own database, the first start also makes them, or writes a short file that you run once if it may not. It refuses a login of that name that could go around the rules. At its start, the server tests that its login can't go around the rules, and stops if it can.
 
 ## Migrations of 0.2.0 [#migrations]
 

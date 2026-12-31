@@ -30,9 +30,9 @@ INSERT INTO project_stack (project_id, subject, version) VALUES ('shop', '@acme/
 INSERT INTO items (code, space_id, answer, state, saved_by, answer_hash, born_in, about, other_speaker, heard_from)
 SELECT code, space_id, 'Secret ' || code, 'current', by, code, born, about, CASE WHEN outside THEN 'h9' END, CASE WHEN outside THEN 'outside' ELSE 'work' END
   FROM (VALUES ('mann', 'me_ann', 'ann', NULL, NULL, false), ('mbob', 'me_bob', 'bob', NULL, 'dr-ivan', false),
-               ('mcem', 'me_cem', 'cem', NULL, NULL, false), ('mdee', 'me_dee', 'dee', NULL, NULL, false),
+               ('mcem', 'me_cem', 'cem', NULL, 'testing', false), ('mdee', 'me_dee', 'dee', NULL, NULL, false),
                ('mgus', 'me_gus', 'gus', NULL, NULL, false), ('mold', 'me_old', 'old', NULL, NULL, false),
-               ('shop', 'in_shop', 'bob', 'shop', '@acme/pay', false), ('till', 'in_till', 'dee', 'till', NULL, false),
+               ('shop', 'in_shop', 'old', 'shop', '@acme/pay', false), ('till', 'in_till', 'dee', 'till', NULL, false),
                ('farm', 'in_farm', 'dee', 'farm', 'sqlx', false), ('team', 'team_tools', 'ann', 'shop', NULL, false),
                ('libr', 'library', 'gus', 'shop', 'sqlx', false), ('libf', 'library', 'dee', 'farm', NULL, false),
                ('gann', 'group', 'ann', NULL, NULL, false), ('goth', 'group', 'ann', NULL, NULL, true),
@@ -56,12 +56,12 @@ INSERT INTO item_rests (code, on_code) VALUES ('team', 'shop'), ('shop', 'mbob')
 INSERT INTO pairs (pair_id, older, newer, signs) VALUES ('bob_shop', 'mbob', 'shop', '{same command}'), ('shop_team', 'shop', 'team', '{same command}'),
   ('group_ann', 'gann', 'mann', '{same command}'), ('shop_group', 'shop', 'gann', '{same command}');
 
--- Files: `mbob` waits for its bytes, the second one of `mann` was blanked. `copy` is the invoice from the mailbox, now in
--- shop. `from` came from shop and is in farm.
-INSERT INTO files (hash, size, kind, on_disk) SELECT repeat(h, 64), 9, 'text/plain', h <> 'b' FROM unnest('{a,b,c,d,e}'::text[]) h;
+-- Files: Bob only knows the hash of Ann's `plan.pdf` and never sent the bytes. The second file of `mann` was blanked. `copy` is
+-- the invoice from the mailbox, now in shop. `from` came from shop and is in farm.
+INSERT INTO files (hash, size, kind, on_disk) SELECT repeat(h, 64), 9, 'text/plain', true FROM unnest('{a,c,d,e}'::text[]) h;
 INSERT INTO item_files (code, n, hash, name, proven_at, blanked_at) VALUES
   ('mann', 1, repeat('a', 64), 'plan.pdf', now(), NULL), ('mann', 2, repeat('c', 64), 'key.pdf', now(), now()),
-  ('mbob', 1, repeat('b', 64), 'photo.png', NULL, NULL), ('mfil', 1, repeat('d', 64), 'invoice.pdf', now(), NULL),
+  ('mbob', 1, repeat('a', 64), 'photo.png', NULL, NULL), ('mfil', 1, repeat('d', 64), 'invoice.pdf', now(), NULL),
   ('copy', 1, repeat('d', 64), 'invoice.pdf', now(), NULL), ('shop', 1, repeat('e', 64), 'logo.png', now(), NULL);
 INSERT INTO item_from (code, kind, project_id, place, person, copy_of) VALUES ('mfil', 'mail', NULL, 'Invoice December', 'Budi', NULL),
   ('copy', 'mail', NULL, 'Invoice December', 'Budi', 'mfil'), ('from', 'project', 'shop', NULL, NULL, 'shop');
