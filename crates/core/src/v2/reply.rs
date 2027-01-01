@@ -40,6 +40,9 @@ pub struct Saved {
     /// Your project that the words name, when they were saved for you alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub about_project: Option<String>,
+    /// Memories that this session has seen and that share words with it. One of them may be its reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rests_on: Vec<Near>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub clash: Vec<Near>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -141,6 +144,17 @@ pub struct Step {
     pub person: Option<String>,
 }
 
+/// A reason that changed. Without a code, the person may not read it.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shaken {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The code that counts now, or its state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
+}
+
 /// Everything about one memory: the answer to `memory_get`.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -200,6 +214,16 @@ pub struct Memory {
     /// Others that disagree with it, and nobody has settled it yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_pairs: Vec<Near>,
+    /// Its reasons. When one of them changes, this one goes quiet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub because: Vec<Near>,
+    /// What changed below it since somebody last said that it is right.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shaken: Vec<Shaken>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exceptions: Vec<Near>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exception_of: Option<Near>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<Step>,
     /// Its ID on an older server.

@@ -2,10 +2,17 @@
 //! and says in every transaction who asks and who sees the answer (`migrations/v2/0003_who_reads.sql`).
 //! Work in the background signs in as `cairn_jobs`. The owner of the tables only migrates.
 
+mod checked;
 mod days;
+mod dress;
+mod here;
+mod meaning;
 mod memory;
 mod nearest;
+mod recall;
+mod search;
 mod words;
+mod work;
 
 use crate::{Result, Store, StoreError};
 use cairn_core::v2::{At, Origin, Refusal, Why};

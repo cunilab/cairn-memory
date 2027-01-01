@@ -5,6 +5,7 @@
 
 mod asking;
 mod memory;
+mod recall;
 
 pub use asking::Asking;
 
@@ -15,6 +16,10 @@ use axum::routing::{get, post};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/memories", post(memory::save))
+        .route("/memories/search", post(recall::search))
         .route("/memories/{code}", get(memory::get))
         .route("/memories/{code}/settle", post(memory::settle))
+        .route("/recall", post(recall::recall))
+        .route("/recall/done", post(recall::done))
+        .route("/checks", post(recall::checked))
 }

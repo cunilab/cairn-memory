@@ -50,6 +50,7 @@ pub(super) async fn list(
     let text = format!("{} {}", save.answer, save.topic);
     let words = words::words(db, &[&text]).await?.remove(0);
     let hits = words::hits(db, &words, &spaces, &STATES).await?;
+    saved.rests_on = may_rest_on(db, save, &saved.code, &words).await?;
     let meanings = stands_out(db, meaning, &spaces).await?;
     let (mine, negated) = (names(&save.answer), is_negated(&save.answer));
     let clash: BTreeSet<&str> = saved
@@ -115,6 +116,54 @@ pub(super) async fn list(
         .map(|(_, other)| other.clone())
         .collect();
     Ok(())
+}
+
+/// Agents forget to name a reason. What they read in this session and what shares words with the new memory
+/// may be one.
+async fn may_rest_on(
+    db: &mut PgConnection,
+    save: &Save,
+    code: &str,
+    words: &[words::Word],
+) -> Result<Vec<Near>> {
+    if !save.because.is_empty() || save.replaces.is_some() {
+        return Ok(Vec::new());
+    }
+    let seen: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT d.code FROM deliveries d JOIN items i USING (code)
+          WHERE d.session_id = ctx('session') AND d.shown AND i.state = 'current' AND d.moment <> 'opening' AND d.code <> $1",
+    )
+    .bind(code)
+    .fetch_all(&mut *db)
+    .await?;
+    if seen.is_empty() {
+        return Ok(Vec::new());
+    }
+    let hits = words::hits_in(
+        db,
+        &seen.iter().map(String::as_str).collect::<Vec<_>>(),
+        words,
+    )
+    .await?;
+    let mut shared: Vec<(usize, &String)> = hits
+        .by_code
+        .iter()
+        .map(|(code, held)| (held.len(), code))
+        .filter(|(held, _)| *held >= 2)
+        .collect();
+    shared.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    let codes: Vec<&String> = shared
+        .into_iter()
+        .take(LISTED)
+        .map(|(_, code)| code)
+        .collect();
+    let rows = sqlx::query(&format!(
+        "SELECT {NEAR} FROM items WHERE code = ANY($1) ORDER BY array_position($1, code)"
+    ))
+    .bind(&codes)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.iter().map(near).collect())
 }
 
 /// The same space and every wider one that counts here.

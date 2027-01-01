@@ -2,9 +2,14 @@
 //! without `CAIRN_V2=1`.
 
 pub mod at;
+pub mod budget;
+pub mod checked;
 pub mod code;
+pub mod command;
+pub mod error;
 pub mod memory;
 pub mod nearest;
+pub mod recall;
 pub mod refusal;
 pub mod reply;
 pub mod rows;

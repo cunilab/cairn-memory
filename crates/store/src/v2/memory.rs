@@ -4,7 +4,7 @@ use super::{Asker, Meaning, V2, nearest, refused};
 use crate::{Result, StoreError, epoch};
 use cairn_core::v2::memory::{Save, Space};
 use cairn_core::v2::reply::{
-    CheckShown, Memory, Near, Replaced, Saved, Settle, Settled, Stands, Step,
+    CheckShown, Memory, Near, Replaced, Saved, Settle, Settled, Shaken, Stands, Step,
 };
 use cairn_core::v2::settle::{self, Change, Checked, Known, Replace};
 use cairn_core::v2::{Choice, Origin, Reason, Refusal, State, Voice, Why, code};
@@ -64,7 +64,7 @@ impl V2 {
         let voice = voice(db, who, save.said.as_deref()).await?;
         let by_person = matches!(voice, Voice::App | Voice::Said);
         let carries = match &save.replaces {
-            Some(code) if save.rule && !by_person => carries_on(db, code, save, &goes).await?,
+            Some(code) if save.rule && !by_person => carries_on(db, who, code, save, &goes).await?,
             _ => None,
         };
         if save.rule && !by_person && carries.is_none() {
@@ -162,6 +162,15 @@ impl V2 {
         add_checks(db, &code, &save.check, save.held_commit.as_deref()).await?;
         add_names(db, &code, save).await?;
         add_asks(db, &code, &save.asks).await?;
+        for reason in &save.because {
+            let reason = real_code(db, reason).await?;
+            rest_on(db, &code, &reason, "because").await?;
+        }
+        if let Some(main) = &save.except {
+            let main = real_code(db, main).await?;
+            rest_on(db, &code, &main, "except").await?;
+            pair(db, who, &main, &code, Some(Choice::Both), SAID).await?;
+        }
 
         let mut answer = Saved {
             code: code.clone(),
@@ -390,7 +399,7 @@ fn others_can_read(text: &str) -> Refusal {
 }
 
 /// A project of mine, by its ID or its name. Anything else is the same `not_found`.
-async fn named_project(db: &mut PgConnection, named: &str) -> Result<String> {
+pub(super) async fn named_project(db: &mut PgConnection, named: &str) -> Result<String> {
     let found: Vec<(String, bool)> = sqlx::query_as(
         "SELECT project_id, project_id = $1 FROM projects
           WHERE project_id = $1 OR (lower(name) = lower($1) AND archived_at IS NULL) ORDER BY 2 DESC",
@@ -439,13 +448,17 @@ async fn names_project(db: &mut PgConnection, answer: &str) -> Result<Option<Str
 /// An agent replaces a person's rule with the same rule for a changed file. The database looks at the check again.
 async fn carries_on(
     db: &mut PgConnection,
+    who: &Asker,
     code: &str,
     save: &Save,
     goes: &Goes,
 ) -> Result<Option<String>> {
     let code = real_code(db, code).await?;
     let old = known(db, &code).await?;
-    let holds = save.held_commit.is_some() && !save.check.is_empty();
+    // `cairn` tested the new check. On the default branch the file must be committed too, else everybody
+    // would lose the rule for a change that only this checkout has.
+    let holds =
+        !save.check.is_empty() && (save.held_commit.is_some() || who.at.side_branch().is_some());
     let fits = old.rule
         && !old.stop
         && !save.stop
@@ -541,6 +554,13 @@ async fn add_names(db: &mut PgConnection, code: &str, save: &Save) -> Result<()>
     let (kinds, names): (Vec<_>, Vec<_>) = found
         .iter()
         .map(|entity| (entity.kind.as_str().to_owned(), entity.name.clone()))
+        // Names such as DATABASE_URL, as an error line has them. A path is a file, and only members see those.
+        .chain(
+            cairn_core::v2::nearest::names(&format!("{} {}", save.answer, save.topic))
+                .into_iter()
+                .filter(|name| !name.contains(['/', '.', ' ']))
+                .map(|name| ("name".to_owned(), name)),
+        )
         .unzip();
     sqlx::query(
         "INSERT INTO item_names (code, kind, name) SELECT $1, k, n FROM unnest($2::text[], $3::text[]) x (k, n) ON CONFLICT DO NOTHING",
@@ -654,7 +674,7 @@ pub(super) async fn known(db: &mut PgConnection, code: &str) -> Result<Known> {
 }
 
 /// A memory that may be read and not changed belongs to somebody else: the library's, or words in another chat.
-async fn change(
+pub(super) async fn change(
     db: &mut PgConnection,
     code: &str,
     to: State,
@@ -685,7 +705,7 @@ fn was_mine(rows: u64) -> Result<()> {
 }
 
 /// The old one leads to the new one from now on.
-async fn lead_to(db: &mut PgConnection, old: &str, new: &str) -> Result<()> {
+pub(super) async fn lead_to(db: &mut PgConnection, old: &str, new: &str) -> Result<()> {
     let done = sqlx::query(
         "UPDATE items SET state = 'replaced', state_reason = NULL, replaced_by = $2, counts_to = now() WHERE code = $1",
     )
@@ -817,6 +837,10 @@ async fn settle_one(
                 .execute(&mut *db)
                 .await?;
         nothing_changed &= looked.rows_affected() == 0;
+        // Said on the default branch, an answer of a side branch counts for everyone.
+        if who.at.branch.is_some() && who.at.side_branch().is_none() {
+            super::checked::merged(db, code).await?;
+        }
     }
     if !settle.check.is_empty() {
         nothing_changed = false;
@@ -1116,6 +1140,31 @@ async fn read(db: &mut PgConnection, code: &str) -> Result<Memory> {
         replaces: row.get("replaces_code"),
         on_branch: row.get("on_branch"),
         open_pairs,
+        because: list(
+            db,
+            "code IN (SELECT on_code FROM item_rests WHERE code = $1 AND kind = 'because')",
+        )
+        .await?,
+        exceptions: list(
+            db,
+            "code IN (SELECT code FROM item_rests WHERE on_code = $1 AND kind = 'except')",
+        )
+        .await?,
+        exception_of: list(
+            db,
+            "code IN (SELECT on_code FROM item_rests WHERE code = $1 AND kind = 'except')",
+        )
+        .await?
+        .pop(),
+        shaken: sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "SELECT reason, now_is FROM shaken($1) ORDER BY 1",
+        )
+        .bind(code)
+        .fetch_all(&mut *db)
+        .await?
+        .into_iter()
+        .map(|(code, now)| Shaken { code, now })
+        .collect(),
         history: history
             .iter()
             .map(|step| Step {

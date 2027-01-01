@@ -100,6 +100,12 @@ pub fn saved(saved: &Saved) -> String {
     } else {
         out.push('\n');
     }
+    if !saved.rests_on.is_empty() {
+        out.push_str(
+            "Seen in this session, maybe its reason. If so, save the next one with `because`:\n",
+        );
+        out.extend(saved.rests_on.iter().map(near));
+    }
     if !saved.near_topics.is_empty() {
         let topics: Vec<String> = saved
             .near_topics
@@ -239,6 +245,42 @@ pub fn memory(memory: &Memory) -> String {
         line(
             "replaces",
             &format!("{old}, only on {branch} until it is merged"),
+        );
+    }
+    for reason in &memory.because {
+        line(
+            "because",
+            &format!("{} {}", reason.code, one_line(&reason.answer)),
+        );
+    }
+    for shaken in &memory.shaken {
+        let reason = shaken
+            .code
+            .as_deref()
+            .unwrap_or("a memory that you can’t read");
+        let now = shaken
+            .now
+            .as_deref()
+            .map(|now| format!(" (now {now})"))
+            .unwrap_or_default();
+        line(
+            "its reason changed",
+            &format!(
+                "{reason}{now}. If it is still right: memory_settle {} right",
+                memory.code
+            ),
+        );
+    }
+    if let Some(main) = &memory.exception_of {
+        line(
+            "exception of",
+            &format!("{} {}", main.code, one_line(&main.answer)),
+        );
+    }
+    for except in &memory.exceptions {
+        line(
+            "except",
+            &format!("{} {}", except.code, one_line(&except.answer)),
         );
     }
     for other in &memory.open_pairs {
