@@ -125,7 +125,7 @@ The server filters by [space](spaces.mdx) and state first, then looks in three w
 | `mistake` | The command starts with a text from `instead_of`, compared word by word |
 | `file` | A check on this file, or its path in the text. A file that a command prints counts too, such as `sed -n 1,80p src/queue.rs` |
 | `failed` | The command or its file, and 3 shared words with the error. Or a name from the error line |
-| `message` | 2 shared words that carry at least 0.40 of the word weight of the message or of one of its sentences, or enough meaning |
+| `message` | 2 shared words that carry at least 0.40 of the word weight of the message or of one of its sentences, or the [topic](#a-topic-is-enough) of the memory, or enough meaning |
 | `search` | Any of the three |
 
 **The best sentence decides, not the whole message.** A request for work has 10 to 35 words, and the right memory shares 3 or 4 of them. Over the whole message their share drops with every sentence somebody adds.
@@ -139,7 +139,21 @@ The server filters by [space](spaces.mdx) and state first, then looks in three w
 
 - It holds with 8 to 1,570 memories, and with limits set on one part of the messages and counted on another. In Indonesian it brings nothing yet: 12 of 24, against 13 for the whole message.
 - Common Indonesian words such as `untuk` and `yang` are left out. PostgreSQL has no list of them.
-- Row 13 of the [build plan](../plan.mdx) sets the limit again with the real code.
+
+### A rare topic is enough [#a-topic-is-enough]
+
+“Point the domain of the landing page to the new address” shares one word with “Only Budi may change records at the registrar”: its topic, *Domain*. So a message that names every word of a topic fits too, **when at most 3 memories hold these words.** With more of them, the topic says too little, and the shared words decide alone. They also decide between two memories of the same topic.
+
+Measured with the built programs and without a model, among 500 other memories:
+
+| | Without this rule | With it |
+| --- | --- | --- |
+| Needed facts that come by themselves, of 22: same words, other words, Indonesian | 15, 15, 15 | **18, 15, 17** |
+| Messages with a right memory, of 46: right one, wrong one | 30, 4 | 31, 6 |
+| Messages where nothing fits, of 46: spoke | 1 | 1 |
+| Odd questions with a word of a topic, such as “payment plan for a used car”, of 19: spoke | 1 | 3 |
+
+With at most 5 or 8 memories it spoke on 6 of the 19 and brought hardly more. The price of a wrong one is small: one memory in a few lines, once in a session.
 
 The limits for meaning depend on the model, so they are set by its test. Order: score, then a check that holds, then the newer one. How often a memory was shown or used never counts, and never holds one back. The app only shows these numbers. Hiding what nobody opened would punish memories that say enough.
 

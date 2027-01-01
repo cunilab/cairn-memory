@@ -245,6 +245,27 @@ async fn a_message_brings_the_one_that_fits_its_best_sentence() {
             .await,
         [mail]
     );
+    // One word is enough when it is the topic, and few memories are about it.
+    assert_eq!(
+        s.says("Write the announcement for the robots team, they have twenty people now")
+            .await,
+        Vec::<String>::new()
+    );
+    let domain = w
+        .app
+        .keep(
+            &w.ann,
+            "Only Budi may change records at the registrar.",
+            json!({"topic": "Domain"}),
+        )
+        .await;
+    assert_eq!(
+        s.says(
+            "Point the domain of the landing page to the new address, then check that it answers"
+        )
+        .await,
+        [domain]
+    );
 }
 
 #[tokio::test]

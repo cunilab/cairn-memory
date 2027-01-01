@@ -64,7 +64,7 @@ class Cairn:
             command += ["--embedding-model-dir", args.model_dir]
         self.log = open(self.dir / "server.log", "w")
         self.server = subprocess.Popen(command, stdout=self.log, stderr=self.log, cwd=self.dir,
-                                       env={"PATH": os.environ["PATH"], "HOME": str(self.dir), **self.v2, **{k: v for k, v in os.environ.items() if k.startswith("X_")}})
+                                       env={"PATH": os.environ["PATH"], "HOME": str(self.dir), **self.v2})
         self.http = bench.Http(self.url + "/cairn-memory")
         for _ in range(600):
             try:

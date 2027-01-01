@@ -261,6 +261,13 @@ async fn message(
     for (code, near) in &near.enough {
         *points.entry(code).or_default() += near;
     }
+    let named = words::named(db, here, &parts[0]).await?;
+    for code in &named {
+        // The shared words still decide which one comes.
+        let share = fits.get(code).copied().unwrap_or_default();
+        points.entry(code).or_insert(share);
+    }
+    close.retain(|(code, _)| !points.contains_key(code));
     let mut found = Found::default();
     for code in ranked(&points, &here.newest(db, points.keys().copied()).await?) {
         if shown.codes.contains(&code) {

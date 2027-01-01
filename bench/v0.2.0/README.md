@@ -1,6 +1,6 @@
 # Tests on data for 0.2.0
 
-Rows 1 to 4 of the build plan (`apps/docs/content/v0.2.0/`). They check the riskiest ideas before anything is built. No product code, no agent, no AI key. The workflow "Data tests 0.2.0" runs them when a file here changes.
+Rows 1 to 4 of the build plan (`apps/docs/content/v0.2.0/`) checked the riskiest ideas before anything was built, without product code. [Part 5](#5-the-built-020) scores the built programs (row 13). No agent, no AI key. The workflow "Data tests 0.2.0" runs them when a file here changes.
 
 | Row | Script | Question | Mark | Result, December 30, 2026 |
 | --- | --- | --- | --- | --- |
@@ -8,6 +8,7 @@ Rows 1 to 4 of the build plan (`apps/docs/content/v0.2.0/`). They check the risk
 | 2 | `rules.py` | Do all rules fit at the start of a session? | 50 rules of 160 characters, whole | **Reached** |
 | 3 | `clashes.py` | Does Cairn bring up the older memory that a new one contradicts? | 90 of 100, and at most 15 of 100 needless questions | **Missed** |
 | 4 | `search.py` | Do search words work without a model? Is another model better than today's? | 15 of 22 facts, then 40 of 50 questions | Search words **reached**, models **missed** |
+| 13 | `tasks.py --v2`, `messages.py` | The same as row 1, with the built 0.2.0 | 22 of 22 in a small project. 18, 15 and 15 among 500 other memories | **Reached**, January 1, 2027 |
 
 A missed mark doesn't turn the check red. Only `rules.py` fails when its mark is missed.
 
@@ -18,6 +19,8 @@ export CAIRN_TEST_DATABASE_URL=postgres://…          # a PostgreSQL that may b
 pip install -r bench/v0.2.0/requirements.txt         # for clashes.py and search.py
 python3 bench/v0.2.0/rules.py
 python3 bench/v0.2.0/tasks.py --bin DIR              # DIR holds cairn and cairn-server. --model-dir DIR adds the search model
+python3 bench/v0.2.0/tasks.py --bin DIR --v2 rules --others 500    # 0.2.0: about 4 minutes on 4 cores
+python3 bench/v0.2.0/messages.py --bin DIR --others 500            # 0.2.0: messages with and without a right memory
 python3 bench/v0.2.0/model.py all MODELS             # today's model and the two candidates, 0.9 GB
 python3 bench/v0.2.0/clashes.py --models MODELS
 python3 bench/v0.2.0/search.py --models MODELS
@@ -122,3 +125,30 @@ Not run: the coding suite and whole hook recalls with a new model. Both need ser
 ## What these numbers can't show
 
 Claude wrote the tasks, the saves, the pairs, the labels, the Indonesian search words and 71 of the 100 questions, so real memories may be harder. The filler notes come from templates. Nothing here says that an agent solves more.
+
+## 5. The built 0.2.0
+
+`tasks.py --v2` saves, asks and searches through the real `cairn` and `cairn-server`, as an agent's hooks and tools do. What a person made a rule is saved as one (`--v2 rules`). With `--v2 lessons` everything is a lesson. Nothing but the words decides: no search model.
+
+Facts that arrive without a search, of 22, in the same words, in other words and in Indonesian:
+
+| | By themselves | After two searches | Wrong ones shown, of 4 | Shown to a task that needs none, of 6 | Bytes for a task |
+| --- | --- | --- | --- | --- | --- |
+| 0.2.0, small project | 22, 22, 22 | 22, 22, 22 | 4, 4, 4 | 6 | 546 |
+| **0.2.0, 500 others** | **18, 15, 17** | 22, 21, 22 | 3, 3, 2 | 4 | 500 |
+| 0.1.24, 156 others for each person | 15, 9, 10 | | 3, –, – | | |
+| A plain notes file with 156 other notes | 22, 22, 22 | | 4, 4, 4 | 6 | 7,965 |
+
+- The topic rule (“a rare topic is enough” in the docs) came in because the first run among 500 others gave 15, 15 and 15. It was chosen on the messages below with 3, 5 and 8 memories for a topic, and then run on the 34 tasks once. So 18 is a little kind.
+- The topics and search words of the 34 tasks (`topics-tasks.json`) and of the 70 memories (`topics.txt`) were written from the memory alone. An agent may pick worse ones.
+- A wrong memory still comes in 3 of 4 tasks that hold one. Nothing in the message says that it is wrong.
+- Not proven: that an agent solves more tasks with it.
+
+`messages.py` asks for 117 messages with a right memory and 65 without, among 70 memories and 500 others:
+
+| | Right one | Wrong one | Nothing |
+| --- | --- | --- | --- |
+| Messages as people write them, 46 | 31 | 6 | 9 |
+| Questions in Indonesian, 50 | 11 | 4 | 35 |
+| Questions in other English words, 21 | 1 | 5 | 15 |
+| Nothing fits, 65 | – | 4 | 61 |

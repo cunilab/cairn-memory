@@ -199,6 +199,31 @@ pub(super) async fn share(
     Ok(best)
 }
 
+/// Memories whose topic the text names, with every word of the topic. Only for a topic whose words few
+/// memories hold: a message about it is then about them, and else it says too little.
+pub(super) async fn named(
+    db: &mut PgConnection,
+    here: &Here,
+    words: &[Word],
+) -> Result<Vec<String>> {
+    let stems: Vec<&str> = words.iter().map(|word| word.english.as_str()).collect();
+    Ok(sqlx::query_scalar(&format!(
+        "WITH pool AS MATERIALIZED (SELECT i.code, lower(i.topic) AS topic, i.words FROM items i WHERE {}),
+              topics AS MATERIALIZED (SELECT topic, plainto_tsquery('english', topic) AS words FROM pool WHERE topic NOT IN ('', 'other')
+                GROUP BY topic HAVING numnode(plainto_tsquery('english', topic)) > 0
+                   AND tsvector_to_array(to_tsvector('english', topic)) <@ $3::text[]),
+              rare AS (SELECT t.topic FROM topics t JOIN pool p ON p.words @@ t.words GROUP BY t.topic HAVING count(*) <= $4)
+         SELECT code FROM pool JOIN rare USING (topic)",
+        Here::COUNTS
+    ))
+    .bind(&here.spaces)
+    .bind(&here.project)
+    .bind(&stems)
+    .bind(cairn_core::v2::budget::TOPIC_HOLDS as i64)
+    .fetch_all(db)
+    .await?)
+}
+
 /// Joins ranked lists: a memory that stands high in two of them comes before one that stands high in only one.
 pub(super) fn join(lists: &[Vec<String>]) -> BTreeMap<String, f64> {
     const SMOOTH: f64 = 60.0;
