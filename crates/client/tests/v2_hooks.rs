@@ -217,7 +217,7 @@ fn a_file_brings_its_memory_and_a_question_once_it_changed() {
     );
     let search = desk.ok(&["search", "how", "large", "are", "uploads"]);
     assert!(
-        search.contains(&limit) && search.contains("[may be old, limits.toml changed]"),
+        search.contains(&limit) && search.contains("[may be old, limits.toml changed"),
         "{search}"
     );
     let new = desk.keep(

@@ -165,7 +165,10 @@ impl Item {
 
     fn row_with(&self, more: &[String]) -> String {
         let mut row = format!("{} {}", self.code, one_line(&self.answer));
-        let marks: Vec<&str> = self.marks.iter().chain(more).map(String::as_str).collect();
+        // The server knows that a check broke, and this checkout knows which file did it: once is enough.
+        let twice = |mark: &&String| !more.is_empty() && mark.ends_with(CHECK_BROKE);
+        let known = self.marks.iter().filter(|mark| !twice(mark));
+        let marks: Vec<&str> = known.chain(more).map(String::as_str).collect();
         if !marks.is_empty() {
             let _ = write!(row, "  [{}]", marks.join(", "));
         }
@@ -176,6 +179,8 @@ impl Item {
         row
     }
 }
+
+const CHECK_BROKE: &str = "its check broke";
 
 /// How the checks of a memory stand in this checkout.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -370,7 +375,7 @@ pub fn fill(
             Tested::Moved { to } => item.row_with(&[format!("now {to}")]),
             Tested::Unknown => item.row_with(&["not checked".to_owned()]),
             // A person's words stay in force until they say something else.
-            Tested::Broken { .. } if item.stop => item.row_with(&["its check broke".to_owned()]),
+            Tested::Broken { .. } if item.stop => item.row_with(&[CHECK_BROKE.to_owned()]),
             Tested::Broken { path, has, gone }
                 if file == Some(&path) || moment == Moment::Search =>
             {
@@ -499,7 +504,7 @@ pub fn open(told: &Told, already: &[String], mut test: impl FnMut(&Item) -> Test
             Tested::Holds => item.row(),
             Tested::Moved { to } => item.row_with(&[format!("now {to}")]),
             Tested::Unknown => item.row_with(&["not checked".to_owned()]),
-            Tested::Broken { .. } if item.stop => item.row_with(&["its check broke".to_owned()]),
+            Tested::Broken { .. } if item.stop => item.row_with(&[CHECK_BROKE.to_owned()]),
             Tested::Broken { .. } => {
                 if item.rule {
                     in_doubt.push(item.code.clone());
