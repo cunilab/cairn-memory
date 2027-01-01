@@ -105,6 +105,26 @@ jobs:
           git add -N apps/web/lib/generated
           git diff --exit-code apps/web/lib/generated
 
+  install:
+    name: Install on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The Intel Mac is the only system here that no other job builds on.
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p cairn-client
+      - name: The install scripts, with a made-up release and with this cairn
+        shell: bash
+        run: |
+          binary="$PWD/target/debug/cairn"
+          if [ "$RUNNER_OS" = Windows ]; then binary="$(cygpath -w "$binary.exe")"; fi
+          CAIRN_BINARY="$binary" python3 scripts/test_install.py
+
   build-other-platforms:
     name: Build on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -542,10 +562,24 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Build only, never pushed: the release workflow pushes. This catches a broken Dockerfile (a
-      # missing COPY, a failing build) in the pull request instead of at tag time.
+      # Never pushed: the release workflow pushes. This catches a broken Dockerfile (a missing COPY, a
+      # failing build) in the pull request instead of at tag time.
       - run: docker build -f docker/server.Dockerfile -t cairn-memory-server:ci .
       - run: docker build -f docker/web.Dockerfile -t cairn-memory-web:ci .
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p cairn-client
+      - name: cairn up with these images, and the move of a server of 0.1.24
+        env:
+          CAIRN_SERVER_IMAGE: cairn-memory-server:ci
+          CAIRN_WEB_IMAGE: cairn-memory-web:ci
+          CAIRN_OLDER_SERVER_IMAGE: ghcr.io/cunilab/cairn-memory-server:v0.1.24
+          CAIRN_OLDER_WEB_IMAGE: ghcr.io/cunilab/cairn-memory-web:v0.1.24
+        run: |
+          echo "127.0.0.1 cairn.localhost" | sudo tee -a /etc/hosts
+          docker pull -q "$CAIRN_OLDER_SERVER_IMAGE"
+          docker pull -q "$CAIRN_OLDER_WEB_IMAGE"
+          python3 scripts/smoke_up.py
 
   docs-validation:
     name: Documentation validation

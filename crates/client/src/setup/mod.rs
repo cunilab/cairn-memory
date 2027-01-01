@@ -806,6 +806,10 @@ pub fn check_url(url: &str) -> Result<(), Error> {
     crate::normalize_url(url).map(drop)
 }
 
+pub fn same_url(one: &str, other: &str) -> bool {
+    crate::normalize_url(one).is_ok_and(|one| one == other)
+}
+
 pub struct Saved {
     pub url: String,
     pub path: PathBuf,

@@ -85,7 +85,7 @@ fn config_check(path: &Path) -> Check {
     check("ok", "config", path.display().to_string())
 }
 
-fn outbox_check(config: &Config) -> Check {
+pub(crate) fn outbox_check(config: &Config) -> Check {
     match crate::hook::spool::diagnostics(config) {
         Ok(messages) if messages.is_empty() => check("ok", "outbox", "nothing blocks the outbox"),
         Ok(messages) => check("warn", "outbox", redact(&messages.join(". "))),

@@ -1,6 +1,6 @@
 //! `cairn uninstall`: takes Cairn off this computer, the agents first. The memories stay on the server.
 
-use crate::{Config, Error, hook, selected_config_path, setup, v2};
+use crate::{Config, Error, doctor, hook, selected_config_path, setup, v2};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -26,8 +26,15 @@ pub fn run(words: &[String]) -> Result<(), Error> {
 fn this_computer() -> Result<(), Error> {
     let home = setup::home_dir()?;
     // What waits for the server would be lost with the settings.
-    if Config::load().is_ok() {
+    if let Ok(config) = Config::load() {
         let _ = hook::drain_outbox(false);
+        let check = doctor::outbox_check(&config);
+        if check.level != "ok" {
+            println!(
+                "Not everything reached the server, and it goes now: {}",
+                check.detail
+            );
+        }
     }
     for agent in setup::detect(&home)
         .iter()
@@ -45,6 +52,12 @@ fn this_computer() -> Result<(), Error> {
     }
     let config = selected_config_path()?;
     let server = clear(&config)?;
+    if let Ok(state) = hook::spool::state_root() {
+        // On Windows the program itself lies in the same folder.
+        let _ = fs::remove_dir_all(state.join("spool"));
+        let _ = fs::remove_dir_all(state.join("running"));
+        let _ = fs::remove_dir(&state);
+    }
     println!("Settings removed: {}", config.display());
     if let Some(server) = server {
         println!(
@@ -122,6 +135,45 @@ fn remove_program(home: &Path) -> Result<(), Error> {
             Error::Config(format!("cannot remove {}: {error}", place.display()))
         })?;
     }
+    off_path(home, place.parent().unwrap_or(home));
     println!("Program removed: {}", place.display());
     Ok(())
+}
+
+/// The lines of the install script in the files that a terminal reads first. Nothing else in them changes.
+fn off_path(home: &Path, folder: &Path) {
+    if cfg!(windows) {
+        let script = "$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true); \
+            $p = $k.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); \
+            $k.SetValue('Path', ($p -split ';' | Where-Object { $_ -and $_ -ne $env:CAIRN_FOLDER }) -join ';', 'ExpandString'); \
+            [Environment]::SetEnvironmentVariable('CAIRN_PATH_CHANGED', $null, 'User')";
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("CAIRN_FOLDER", folder)
+            .status();
+        return;
+    }
+    let base = |name: &str, or: PathBuf| std::env::var_os(name).map_or(or, PathBuf::from);
+    let zsh = base("ZDOTDIR", home.to_owned()).join(".zshrc");
+    let fish = base("XDG_CONFIG_HOME", home.join(".config")).join("fish/conf.d/cairn.fish");
+    let others = [".bashrc", ".bash_profile", ".profile"].map(|name| home.join(name));
+    for file in others.iter().chain([&zsh, &fish]) {
+        let Ok(text) = fs::read_to_string(file) else {
+            continue;
+        };
+        let kept: String = text
+            .split_inclusive('\n')
+            .filter(|line| !is_ours(line, folder))
+            .collect();
+        if kept.is_empty() && !text.is_empty() {
+            let _ = fs::remove_file(file);
+        } else if kept != text {
+            // Written in place: it can be a link into somebody's own collection of settings.
+            let _ = fs::write(file, kept);
+        }
+    }
+}
+
+fn is_ours(line: &str, folder: &Path) -> bool {
+    line.trim_end().ends_with(" # cairn") && line.contains(&*folder.to_string_lossy())
 }

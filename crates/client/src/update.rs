@@ -29,8 +29,9 @@ const NO_CHECK_ENV: &str = "CAIRN_NO_UPDATE_CHECK";
 const SUMS_ASSET: &str = "SHA256SUMS";
 /// The targets `release.yml` builds; keep the two lists together. Linux uses musl so one
 /// static binary runs on any glibc or musl distribution.
-const TARGETS: [&str; 4] = [
+const TARGETS: [&str; 5] = [
     "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
     "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-musl",
     "x86_64-pc-windows-msvc",
@@ -676,6 +677,7 @@ mod tests {
     fn assets_are_chosen_per_target() {
         for (target, asset) in [
             ("aarch64-apple-darwin", "cairn-aarch64-apple-darwin"),
+            ("x86_64-apple-darwin", "cairn-x86_64-apple-darwin"),
             (
                 "x86_64-unknown-linux-musl",
                 "cairn-x86_64-unknown-linux-musl",
@@ -688,7 +690,7 @@ mod tests {
         ] {
             assert_eq!(asset_name(target).unwrap(), asset);
         }
-        for unsupported in ["x86_64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+        for unsupported in ["riscv64gc-unknown-linux-musl", "x86_64-unknown-linux-gnu"] {
             let error = asset_name(unsupported).unwrap_err();
             assert!(error.to_string().contains("no prebuilt cairn release"));
         }

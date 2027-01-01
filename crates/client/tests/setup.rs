@@ -2131,3 +2131,122 @@ fn a_users_exec_hook_that_only_mentions_the_flag_is_left_alone() {
         assert_eq!(kept(), 1, "{step}");
     }
 }
+
+/// 0.2.0: `cairn uninstall` takes Cairn out of every agent, then its settings and itself.
+#[cfg(unix)]
+#[test]
+fn uninstall_leaves_this_computer_as_it_was() {
+    let home = Home::new("uninstall", true);
+    for (file, text) in [
+        (".claude/CLAUDE.md", "Be brief.\n"),
+        (".claude/settings.json", "{\n  \"model\": \"opus\"\n}\n"),
+        (".codex/config.toml", "model = \"x\" # mine\n"),
+        (".codex/AGENTS.md", "Use tabs.\n"),
+        (".config/opencode/AGENTS.md", "No emoji.\n"),
+        (".gemini/config/AGENTS.md", "Ask first.\n"),
+        (".grok/AGENTS.md", "Be kind.\n"),
+        (".hermes/SOUL.md", "You are Hermes.\n"),
+        (".hermes/config.yaml", "model: y\nplugins: {}\n"),
+        (".bashrc", "alias ll='ls -l'\n"),
+    ] {
+        home.write(file, text);
+    }
+    let before = home.snapshot(".");
+    for agent in [
+        "claude",
+        "codex",
+        "opencode",
+        "grok",
+        "antigravity",
+        "hermes",
+    ] {
+        home.ok(agent, false);
+    }
+    // What the install script does.
+    let place = home.dir.join(".local/bin/cairn");
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    fs::copy(EXE, &place).unwrap();
+    let line = format!(
+        "export PATH=\"{}:$PATH\" # cairn\n",
+        place.parent().unwrap().display()
+    );
+    home.write(".bashrc", &format!("alias ll='ls -l'\n{line}"));
+    home.write(".config/cairn/hook-state/x.json", "{}");
+    // A server here stays until somebody takes it down.
+    home.write(".config/cairn/server/.env", "CAIRN_VERSION='0.2.0'\n");
+    let uninstall = || {
+        let base = command(&home.dir.join(".config"));
+        let cmd = std::process::Command::new(&place)
+            .envs(
+                base.get_envs()
+                    .filter_map(|(name, value)| Some((name, value?))),
+            )
+            .env("HOME", &home.dir)
+            .env("USERPROFILE", &home.dir)
+            .env("PATH", &home.path)
+            .env("CODEX_HOME", home.dir.join(".codex"))
+            .env("CLAUDE_CONFIG_DIR", home.dir.join(".claude"))
+            .env("CAIRN_V2", "1")
+            .arg("uninstall")
+            .output()
+            .unwrap();
+        assert!(cmd.status.success(), "{cmd:?}");
+        String::from_utf8(cmd.stdout).unwrap()
+    };
+    let said = uninstall();
+    assert!(
+        said.contains("The server stays") && place.exists(),
+        "{said}"
+    );
+    assert!(!home.config().exists());
+    fs::remove_dir_all(home.dir.join(".config/cairn")).unwrap();
+
+    let said = uninstall();
+    assert!(said.contains("Program removed"), "{said}");
+    let after = home.snapshot(".");
+    let names =
+        |all: &[(PathBuf, Vec<u8>)]| all.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>();
+    let extra: Vec<PathBuf> = names(&after)
+        .into_iter()
+        .filter(|path| !names(&before).contains(path))
+        .collect();
+    // Setup makes a list for its own entry, and it can't know later that nobody had an empty one.
+    fn without_empty(value: &mut Value) {
+        if let Value::Object(fields) = value {
+            fields.values_mut().for_each(without_empty);
+            fields.retain(|_, value| *value != json!([]) && *value != json!({}));
+        }
+    }
+    let parsed = |path: &PathBuf, bytes: &[u8]| {
+        let mut value: Value = match path.extension()?.to_str()? {
+            "json" => serde_json::from_slice(bytes).ok()?,
+            "yaml" => yaml_serde::from_slice(bytes).ok()?,
+            _ => return None,
+        };
+        without_empty(&mut value);
+        Some(value)
+    };
+    for (path, text) in &before {
+        let now = fs::read(path).unwrap_or_default();
+        let name = path.display();
+        match parsed(path, text) {
+            Some(was) => assert_eq!(Some(was), parsed(path, &now), "{name}"),
+            None => {
+                let (now, was) = (String::from_utf8_lossy(&now), String::from_utf8_lossy(text));
+                assert_eq!(now.trim_end(), was.trim_end(), "{name}");
+            }
+        }
+    }
+    for path in extra {
+        // The stand-in for OpenCode keeps its own notes.
+        if path.ends_with(".opencode-fixture-state") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            !text.to_lowercase().contains("cairn"),
+            "{}: {text}",
+            path.display()
+        );
+    }
+}

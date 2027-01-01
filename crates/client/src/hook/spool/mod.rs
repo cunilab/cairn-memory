@@ -25,7 +25,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MAX_WAITING: usize = 256;
 const SHORT_WRITE: &str = "retained a non-admitted short write";
 
-fn state_root() -> io::Result<PathBuf> {
+/// Where the outbox of this user is, for every server.
+pub(crate) fn state_root() -> io::Result<PathBuf> {
     let absolute_env = |name: &str| {
         std::env::var_os(name)
             .map(PathBuf::from)

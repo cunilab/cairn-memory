@@ -1,7 +1,7 @@
 //! `cairn setup`: its options, the guided run and the checklist of agents.
 
 use crate::read_token;
-use cairn_client::{Client, Config, Error, setup, warn_ignored_legacy_config};
+use cairn_client::{Client, Config, Error, setup, v2, warn_ignored_legacy_config};
 use console::{Key, Term};
 use std::io::{self, BufRead, IsTerminal};
 use std::time::Duration;
@@ -162,7 +162,9 @@ pub fn run(args: &[String]) -> Result<(), Error> {
     if options.guided() {
         return guided(options.yes);
     }
-    let saves = (options.url.is_some() || options.token.is_some()) && !options.ignores_url();
+    let given = options.url.is_some() || options.token.is_some();
+    let connected = options.ask_token && !options.remove && is_connected(options.url.as_deref());
+    let saves = given && !options.ignores_url() && !connected;
     // Removing needs no server, so it works without a saved one.
     if let Some(agent) = options
         .agent
@@ -211,6 +213,18 @@ pub fn run(args: &[String]) -> Result<(), Error> {
         None => {}
     }
     Ok(())
+}
+
+/// With 0.2.0 the line of the page Devices can be pasted again, to update. It asks for no second token then.
+fn is_connected(url: Option<&str>) -> bool {
+    let saved = Config::load()
+        .ok()
+        .filter(|config| v2::on() && url.is_some_and(|url| setup::same_url(url, config.url())));
+    saved.is_some_and(|config| {
+        Client::with_timeout(config, Duration::from_secs(10))
+            .get("/cairn-memory/auth/me")
+            .is_ok()
+    })
 }
 
 fn advise(installed: &[&str], gateway: bool) {

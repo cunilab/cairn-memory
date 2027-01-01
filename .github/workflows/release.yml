@@ -43,6 +43,8 @@ jobs:
       matrix:
         include:
           - { os: macos-15, target: aarch64-apple-darwin, server_target: aarch64-apple-darwin, ext: "" }
+          # Only the client: ONNX Runtime has no build for these Macs.
+          - { os: macos-15-intel, target: x86_64-apple-darwin, server_target: "", ext: "" }
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, server_target: x86_64-unknown-linux-gnu, ext: "" }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, server_target: aarch64-unknown-linux-gnu, ext: "" }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, server_target: x86_64-pc-windows-msvc, ext: ".exe" }
@@ -60,17 +62,22 @@ jobs:
             *-musl) export "CC_$(echo "${{ matrix.target }}" | tr - _)=musl-gcc" ;;
           esac
           cargo build --release --locked --target ${{ matrix.target }} -p cairn-client
-          cargo build --release --locked --target ${{ matrix.server_target }} -p cairn-server
+          if [ -n "${{ matrix.server_target }}" ]; then
+            cargo build --release --locked --target ${{ matrix.server_target }} -p cairn-server
+          fi
       - name: Stage raw assets
         shell: bash
         run: |
           mkdir dist
           cp "target/${{ matrix.target }}/release/cairn${{ matrix.ext }}" "dist/cairn-${{ matrix.target }}${{ matrix.ext }}"
-          cp "target/${{ matrix.server_target }}/release/cairn-server${{ matrix.ext }}" "dist/cairn-server-${{ matrix.server_target }}${{ matrix.ext }}"
+          if [ -n "${{ matrix.server_target }}" ]; then
+            cp "target/${{ matrix.server_target }}/release/cairn-server${{ matrix.ext }}" "dist/cairn-server-${{ matrix.server_target }}${{ matrix.ext }}"
+          fi
       - name: The staged CLI runs on this runner
         shell: bash
         run: ./dist/cairn-${{ matrix.target }}${{ matrix.ext }} --version
       - name: The staged server runs on this runner
+        if: matrix.server_target != ''
         shell: bash
         run: ./dist/cairn-server-${{ matrix.server_target }}${{ matrix.ext }} --version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

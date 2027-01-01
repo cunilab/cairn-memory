@@ -4,6 +4,7 @@
 //! so no route can forget to say it.
 
 mod asking;
+mod install;
 mod memory;
 pub mod older;
 mod recall;
@@ -39,6 +40,7 @@ pub fn router() -> Router<AppState> {
             post(start::backup).layer(DefaultBodyLimit::disable()),
         )
         .route("/try", post(server::try_it))
+        .route("/install/{name}", get(install::script))
         .route("/server", get(server::page))
         .route("/server/backup", post(server::backup))
         .route("/server/backups/{name}", get(server::download))

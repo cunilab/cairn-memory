@@ -36,13 +36,18 @@ pub enum Kind {
 }
 
 /// What `server_state` says about the last one.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, rename = "LastBackup"))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Last {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub at: i64,
     pub name: Option<String>,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub bytes: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub memories: i64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub accounts: i64,
     /// Nothing without a second place, else `ok` or what went wrong.
     pub second: Option<String>,
@@ -51,10 +56,13 @@ pub struct Last {
 }
 
 /// One file in the folder.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, rename = "BackupFile"))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct File {
     pub name: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub bytes: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub at: i64,
 }
 
