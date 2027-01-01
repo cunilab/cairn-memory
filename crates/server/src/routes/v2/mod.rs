@@ -7,6 +7,8 @@ mod asking;
 mod memory;
 pub mod older;
 mod recall;
+mod server;
+mod start;
 mod why;
 mod work;
 
@@ -14,6 +16,7 @@ pub use asking::Asking;
 
 use crate::AppState;
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 
 pub fn router() -> Router<AppState> {
@@ -27,4 +30,16 @@ pub fn router() -> Router<AppState> {
         .route("/why/{code}", get(why::why))
         .route("/checks", post(recall::checked))
         .route("/work", get(work::list).post(work::update))
+        .route("/start", post(start::begin))
+        .route("/start/page", post(start::page))
+        .route("/start/told", post(start::told))
+        // A backup is as large as it is.
+        .route(
+            "/start/backup",
+            post(start::backup).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/try", post(server::try_it))
+        .route("/server", get(server::page))
+        .route("/server/backup", post(server::backup))
+        .route("/server/backups/{name}", get(server::download))
 }

@@ -417,7 +417,8 @@ CREATE TABLE start_links (                     -- one use, then worthless
   token_hash text PRIMARY KEY,
   kind       text NOT NULL CHECK (kind IN ('first_account','new_password')),
   expires_at timestamptz NOT NULL,
-  used_at    timestamptz
+  used_at    timestamptz,
+  told       jsonb                                -- what the install line did after it: the page shows it
 );
 
 -- WHO SPEAKS IN A SESSION. A beginning of 60 characters that three other sessions of 30 days also had is a template, and

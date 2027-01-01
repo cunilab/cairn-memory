@@ -3,6 +3,7 @@
 
 pub mod account;
 pub mod backfill;
+pub mod backup;
 pub mod capture;
 pub mod console;
 pub mod consolidate;

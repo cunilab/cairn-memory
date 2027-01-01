@@ -93,6 +93,11 @@ pub async fn bootstrap(
     Json(body): Json<Credentials>,
 ) -> ApiResult<Session> {
     state.reject_device_bearer(&headers)?;
+    if state.v2.is_some() && !state.anybody_first {
+        return Err(ApiError::forbidden(
+            "open the link that the install line showed: only it makes the first account",
+        ));
+    }
     let session = state.store.bootstrap(&body.email, &body.password).await?;
     let person = session.account.person_id.clone();
     for action in ["account_registered", "login"] {
@@ -138,7 +143,12 @@ pub async fn login(
     Json(body): Json<Credentials>,
 ) -> ApiResult<Session> {
     state.reject_device_bearer(&headers)?;
-    match state.store.login(&body.email, &body.password).await {
+    let login = state.store.login(&body.email, &body.password);
+    let login = match state.v2.is_some() {
+        true => state.sign_in.slowly(&body.email, login).await,
+        false => login.await,
+    };
+    match login {
         Ok(session) => {
             // Failed sign-ins are not recorded: there is no per-email state, by design.
             state

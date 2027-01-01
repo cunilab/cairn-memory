@@ -1,8 +1,10 @@
 //! REST transport for Cairn Memory: routes under `/cairn-memory`, on `cairn-store`.
 
 mod auth;
+pub mod commands;
 mod error;
 pub mod routes;
+mod sign_in;
 pub mod worker;
 
 pub use error::ApiError;
@@ -11,8 +13,11 @@ pub use worker::LocalEmbeddings;
 use axum::Router;
 use axum::http::HeaderMap;
 use cairn_store::Store;
+use cairn_store::backup::Backups;
 use cairn_store::v2::{Meaning, V2};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
 
 /// The server's version, for `GET /health` and for judging a device's client.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -27,6 +32,14 @@ pub struct AppState {
     pub v2: Option<V2>,
     /// `CAIRN_PUBLIC_URL`: the address agents are given, no trailing slash.
     public_url: Option<String>,
+    /// The folder of the nightly backups, when this server has one.
+    pub backups: Option<Backups>,
+    /// Whoever comes first may make the first account, as in 0.1. Only for tests: a server of 0.2.0 wants
+    /// the start link.
+    pub anybody_first: bool,
+    /// The server ends after this answer. Whatever started it starts it again.
+    pub stop: Arc<Notify>,
+    sign_in: sign_in::SignIn,
 }
 
 impl AppState {
@@ -37,6 +50,10 @@ impl AppState {
             debug_scores: false,
             v2: None,
             public_url: None,
+            backups: None,
+            anybody_first: false,
+            stop: Arc::default(),
+            sign_in: sign_in::SignIn::default(),
         }
     }
 
@@ -50,6 +67,11 @@ impl AppState {
             .map(|u| u.trim().trim_end_matches('/').to_owned())
             .filter(|u| !u.is_empty());
         self
+    }
+
+    /// `CAIRN_PUBLIC_URL`, when somebody set it.
+    fn fixed_url(&self) -> Option<&str> {
+        self.public_url.as_deref()
     }
 
     /// What these texts mean, if the search model answers within `wait`. Nothing waits longer for it.

@@ -7,6 +7,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use cairn_server::{AppState, LocalEmbeddings, router, worker};
+use cairn_store::backup::Backups;
 use cairn_store::testing::TestDb;
 use cairn_store::v2::{Passwords, V2};
 use serde_json::{Value, json};
@@ -38,6 +39,20 @@ impl App {
         Self::new_v2_answering_in(std::time::Duration::from_secs(60)).await
     }
 
+    /// A server of 0.2.0 that nobody has started yet: only its link does. `folder` is for backups.
+    pub async fn new_unstarted(folder: &std::path::Path) -> Option<Self> {
+        let mut app = Self::new_v2().await?;
+        app.state.anybody_first = false;
+        app.state.backups = Some(Backups::new(
+            &app.db.store,
+            app.db.url(),
+            folder.into(),
+            None,
+        ));
+        app.router = router(app.state.clone());
+        Some(app)
+    }
+
     pub async fn new_v2_answering_in(time: std::time::Duration) -> Option<Self> {
         let db = TestDb::new().await?;
         db.store.migrate_v2().await.expect("the tables of 0.2.0");
@@ -45,7 +60,8 @@ impl App {
             .await
             .expect("the logins of 0.2.0")
             .answering_in(time);
-        let state = AppState::new(db.store.clone(), None).with_v2(Some(v2));
+        let mut state = AppState::new(db.store.clone(), None).with_v2(Some(v2));
+        state.anybody_first = true;
         let router = router(state.clone());
         Some(Self { db, state, router })
     }
@@ -67,7 +83,8 @@ impl App {
             .await
             .expect("the logins of 0.2.0")
             .answering_in(std::time::Duration::from_secs(60));
-        let state = AppState::new(db.store.clone(), None).with_v2(Some(v2));
+        let mut state = AppState::new(db.store.clone(), None).with_v2(Some(v2));
+        state.anybody_first = true;
         let router = router(state.clone());
         Self { db, state, router }
     }

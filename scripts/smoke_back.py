@@ -127,7 +127,7 @@ def main():
             DELETE FROM {SCHEMA}.project_members WHERE person_id = (SELECT person_id FROM {SCHEMA}.accounts WHERE email LIKE 'bob@%');
             UPDATE {SCHEMA}.accounts SET closed_at = now() WHERE email LIKE 'cat@%'""")
 
-    back = [str(newer), "--database-url", DATABASE, "--schema", SCHEMA, "--back-to-0.1"]
+    back = [str(newer), "back-to-0.1", "--database-url", DATABASE, "--schema", SCHEMA]
     done = json.loads(subprocess.run(back, check=True, capture_output=True, text=True).stdout.splitlines()[-1])
     print("the way back:", done)
     assert (done["new"], done["corrected"], done["forgotten"], done["accounts"]) == (4, 1, 1, 1), done

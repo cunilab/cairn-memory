@@ -255,6 +255,7 @@ dependencies = [
  "cairn-core",
  "cairn-store",
  "fastembed",
+ "futures-util",
  "serde",
  "serde_json",
  "sha2 0.11.3",

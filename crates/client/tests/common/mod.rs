@@ -189,6 +189,7 @@ impl Server {
                     let passwords = cairn_store::v2::Passwords::default();
                     let v2 = cairn_store::v2::V2::open(&db.store, db.url(), &passwords).await;
                     state = state.with_v2(Some(v2.expect("the logins of 0.2.0")));
+                    state.anybody_first = true;
                 }
                 let app = router(state.clone())
                     .layer(axum::middleware::from_fn_with_state(stall, stall_after))

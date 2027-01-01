@@ -17,12 +17,14 @@ mod older;
 mod ran;
 mod recall;
 mod search;
+mod start;
 mod words;
 mod work;
 
 pub use back::{Back, Removed};
 pub use meaning::Unread;
 pub use moved::Moved;
+pub use start::{Link, Start};
 
 use crate::{Result, Store, StoreError};
 use cairn_core::v2::{At, Origin, Refusal, Why};
@@ -40,6 +42,16 @@ const JOBS: &str = "cairn_jobs";
 pub struct Passwords {
     pub app: Option<String>,
     pub jobs: Option<String>,
+}
+
+impl Passwords {
+    pub fn from_env() -> Self {
+        let password = |name| std::env::var(name).ok().filter(|it| !it.is_empty());
+        Self {
+            app: password("CAIRN_APP_DB_PASSWORD"),
+            jobs: password("CAIRN_JOBS_DB_PASSWORD"),
+        }
+    }
 }
 
 #[derive(Clone)]
