@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 pub(crate) struct Here {
     pub at: At,
-    pub cwd: PathBuf,
     /// The folder of the project: the checkout, or the folder that holds `.cairn/project.json`.
     pub top: Option<PathBuf>,
     /// `top` is a git checkout.
@@ -42,7 +41,6 @@ impl Here {
         }
         Self {
             at,
-            cwd: cwd.to_path_buf(),
             top,
             git: is_git,
         }

@@ -45,17 +45,19 @@ flowchart LR
 | `files` | List of up to 20 paths on this computer | None. See [Files](files.mdx) |
 | `copy_of` | One code | None. See [Copies](origins.mdx#copies) |
 
-Reply: `{"code", "state", "same_as"?, "elsewhere"?, "files"?, "kept_here"?, "rests_on"?, "nearest": […], "clash": […], "near_topics"?}`. An agent reads it as [text](saving.mdx#the-answers).
+Reply, for programs. An agent reads it as [text](saving.mdx#the-answers).
 
 | Field of the reply | Holds |
 | --- | --- |
-| `code`, `state` | The new memory, or the one that already said the same |
-| `same_as` | The code that holds the same words |
+| `code`, `state`, `reason` | The new memory, or the one that already said the same. `reason` says why it waits |
+| `same` | True: the code held these words already, and nothing new was saved |
+| `replaced` | For `replaces`: its `code`, if it leads to the new one `now`, and `on_branch` when that counts only there so far |
+| `about_project` | It was saved for you alone, and the words name this project of yours |
 | `elsewhere` | A memory of yours in [another place](origins.mdx#search) with the same words or the same file |
 | `files` | For each file if it is `here` or `on its way` |
 | `kept_here` | Why a `general` lesson stays in its project, such as a name in it or a file on it |
 | `rests_on` | Up to 3 codes that may be its reason |
-| `nearest` | Up to 3 [nearest memories](saving.mdx#how-it-picks), each `{"code", "answer", "topic", "said_by_person", "date"}` |
+| `nearest` | Up to 3 [nearest memories](saving.mdx#how-it-picks), each `{"code", "answer", "topic", "said_by_person", "at"}` |
 | `clash` | Those that share a command or a line of a file, in the same form. They are an open pair already |
 | `near_topics` | Only with a new topic: the largest near ones, with their number of memories |
 
@@ -131,6 +133,23 @@ Reply: [Cairn rows](recall.mdx#the-text-an-agent-gets), best first, up to 1,200 
 
 All under `/cairn-memory/v2`. **Device** is a device key, **App** a browser session, **Admin** the administrator's browser session. An error is `{"error": "what went wrong", "code": "too_long"}`.
 
+### Where a request comes from [#at]
+
+Every request with a device key says it in one header, `cairn-at`. It holds JSON in one line of ASCII. Without it, or with a field that the server doesn't know, the request is refused: that field could be the one that keeps something private. The app never sends it.
+
+| Field | Value |
+| --- | --- |
+| `session`, `agent` | The session as the harness names it, and the agent, such as `codex` |
+| `project`, `branch`, `main`, `checkout` | The project of the folder, its branch, the default branch of the repository, and the branch with the folder. Outside a repository `checkout` is the session |
+| `origin`, `role`, `parent` | [You, a worker or a script](memory-model.mdx#who-speaks): `person`, `worker` or `automation`. The role from `CAIRN_ROLE`, and the session that started this one. Without `origin`: you |
+| `place` | Instead of `project`, for [a chat, a mail or another place](spaces.mdx#chats): `kind`, `id` and `speaker` as hashes, `owner`, `audience` |
+
+What is left out of `place` counts as the careful answer: somebody else speaks, and others can read it.
+
+```http
+cairn-at: {"session":"7f3a","project":"prj_shop","branch":"feat/cart","main":"main","agent":"codex"}
+```
+
 | Route | Who | Does |
 | --- | --- | --- |
 | `POST /memories` | Device, App | `memory_save` |
@@ -203,9 +222,7 @@ These stand under `/cairn-memory`, without `v2`.
 | `moment` | `opening`, `message`, `mistake`, `file`, `failed` |
 | `part` | 1 or 2, only for `opening` |
 | `text`, `command`, `file`, `error` | What the moment is about, redacted. `text` up to 1,024 bytes. `error` is the [picked line](recall.mdx#errors-it-has-seen), up to 200 characters, and its name. The output itself stays on your computer |
-| `session_id`, `project_id`, `branch`, `checkout`, `agent`, `place` | Where it happens. `checkout`: the branch and folder in a repository, elsewhere the session |
-| `origin`, `role`, `parent` | [You, a worker or a script](memory-model.mdx#who-speaks), the role from `CAIRN_ROLE`, and the session that started this one. Empty: you |
 
-`place` holds `kind`, `id`, `speaker`, `owner`, `audience` and the three names for [the origin](origins.mdx), as in [Chats, mail and other places](spaces.mdx#chats). It is left out in a project folder. The server is updated before the add-on, because an older one refuses fields it doesn't know.
+Where it happens stands in the [header](#at). The server is updated before the add-on, because an older one refuses fields it doesn't know.
 
 The reply holds up to twice the room of the moment, so that `cairn` can still fill it after a check breaks. `recall/done` with the same `receipt` twice counts once.

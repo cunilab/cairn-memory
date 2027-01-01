@@ -25,6 +25,7 @@ flowchart LR
 | `CAIRN_EMBEDDING_MODEL_DIR` | The folder with the search model. The Docker image has it built in. Empty: search uses names, words and search words, without a model. No AI key is needed either way. |
 | `CAIRN_API_URL` | For the app only: where the server is, inside Docker. |
 | `CAIRN_SCHEMA` | The name of Cairn’s part of the database. Normally `cairn`. |
+| `CAIRN_APP_DB_PASSWORD`, `CAIRN_JOBS_DB_PASSWORD` | The passwords of the two [limited logins](./technical/data-model.mdx#logins-of-the-database). `cairn up` makes them. Empty: the server signs in as the owner and gives its rights away, so the same rules hold |
 
 ## Each computer
 
@@ -36,6 +37,7 @@ flowchart LR
 | `CAIRN_SESSION_ORIGIN=automation` | For [scripts and CI](./technical/memory-model.mdx#who-speaks). They never change your work, and what they save waits until an agent confirms it |
 | `CAIRN_SESSION_ORIGIN=worker` | Another agent started this one. What it learns counts, and it can’t speak for you |
 | `CAIRN_PARENT_SESSION` | The session that started it, so its work stands under that one |
+| `CAIRN_AGENT`, `CAIRN_SESSION` | For a harness that runs `cairn save` as a command: the name of the agent, and its session. Only with the session the words of a person can be found |
 | `CAIRN_ROLE` | A word such as `coordinator`. Rules with this word in [`for`](./technical/memory-model.mdx#for) come only there |
 | `CAIRN_NO_UPDATE_CHECK=1` | No daily line about a new release |
 | `.cairnignore` | A file in a project’s top folder. Cairn stays out of it. |

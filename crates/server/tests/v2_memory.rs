@@ -2,7 +2,6 @@
 
 mod common;
 
-use common::App;
 use common::v2::{Who, world};
 use serde_json::{Value, json};
 
