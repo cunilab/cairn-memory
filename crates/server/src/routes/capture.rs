@@ -125,6 +125,10 @@ pub async fn repo_state(
     Device(account): Device,
     Json(body): Json<RepoState>,
 ) -> Result<Json<Value>, ApiError> {
+    // 0.2.0 tests its checks in the checkout. What 0.1 found out about files would only change old memories.
+    if state.v2.is_some() {
+        return Ok(Json(json!({"stale": 0, "revived": 0, "promoted": 0})));
+    }
     let report = state.store.repo_state(&account.person_id, &body).await?;
     Ok(Json(json!(report)))
 }

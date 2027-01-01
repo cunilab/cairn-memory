@@ -123,6 +123,41 @@ impl V2 {
     }
 }
 
+impl V2 {
+    /// Codes of what was saved in this time and fits the words, the replaced ones too. Only 0.1 asks so.
+    pub(super) async fn search_between(
+        &self,
+        who: &Asker,
+        search: &Search,
+        (from, to): super::older::Between,
+        meaning: Option<&Meaning>,
+    ) -> Result<Vec<String>> {
+        let mut tx = self.ask(who).await?;
+        let db = &mut *tx;
+        let here = Here::find(db, who).await?;
+        let places = places(db, who, &here, &search.projects).await?;
+        let rows = sqlx::query(
+            "SELECT i.code, i.answer || ' ' || i.topic AS text, i.for_role, length(i.words)::float8 AS length,
+                    (extract(epoch FROM i.counts_from) * 1e6)::bigint AS since
+               FROM items i WHERE i.space_id = ANY($1) AND (i.only_project IS NULL OR i.only_project = $2)
+                AND i.state <> 'retired' AND ($3::float8 IS NULL OR i.created_at >= to_timestamp($3))
+                AND ($4::float8 IS NULL OR i.created_at < to_timestamp($4) + interval '1 second') ORDER BY i.counts_from DESC, i.code",
+        )
+        .bind(&places.spaces)
+        .bind(&places.project)
+        .bind(from.map(|at| at as f64))
+        .bind(to.map(|at| at as f64))
+        .fetch_all(&mut *db)
+        .await?;
+        let pool: Vec<Candidate> = rows.iter().map(Candidate::read).collect();
+        let query = search.query.as_deref().unwrap_or_default();
+        let mut codes = found(db, query, &pool, meaning).await?;
+        codes.truncate(budget::SEARCH_MOST);
+        tx.commit().await?;
+        Ok(codes)
+    }
+}
+
 /// The same words again in this session, nothing new since then, and no memory that the agent hasn't got.
 async fn same_again(
     db: &mut PgConnection,
@@ -233,6 +268,18 @@ struct Candidate {
     since: i64,
 }
 
+impl Candidate {
+    fn read(row: &sqlx::postgres::PgRow) -> Self {
+        Self {
+            code: row.get("code"),
+            text: row.get("text"),
+            role: row.get("for_role"),
+            length: row.get("length"),
+            since: row.get("since"),
+        }
+    }
+}
+
 async fn places(
     db: &mut PgConnection,
     who: &Asker,
@@ -305,16 +352,7 @@ async fn pool(db: &mut PgConnection, search: &Search, places: &Places) -> Result
     .bind(&search.as_of)
     .fetch_all(db)
     .await?;
-    Ok(rows
-        .iter()
-        .map(|row| Candidate {
-            code: row.get("code"),
-            text: row.get("text"),
-            role: row.get("for_role"),
-            length: row.get("length"),
-            since: row.get("since"),
-        })
-        .collect())
+    Ok(rows.iter().map(Candidate::read).collect())
 }
 
 /// Each way ranks its own finds, and a memory that stands high in two comes before one that stands high in one.

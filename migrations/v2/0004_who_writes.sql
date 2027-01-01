@@ -54,6 +54,10 @@ CREATE POLICY change ON pairs FOR UPDATE TO cairn_app
   USING (EXISTS (SELECT 1 FROM items i WHERE i.code IN (older, newer) AND i.space_id = ANY (ARRAY(SELECT writable_spaces()))))
   WITH CHECK (settled_by IS NULL OR settled_by = (SELECT asker()));
 
+-- What a program of 0.1 saved stays beside it in its own form, under the ID that the way back gives it
+CREATE POLICY add ON item_origin FOR INSERT TO cairn_app WITH CHECK (old_id = 'mem_v2_' || code
+  AND EXISTS (SELECT 1 FROM items i WHERE i.code = item_origin.code AND i.saved_by = (SELECT asker())
+               AND i.space_id = ANY (ARRAY(SELECT writable_spaces()))));
 -- Where a memory came from, by whoever saved it. A use of a file, in my name
 CREATE POLICY add ON item_from FOR INSERT TO cairn_app WITH CHECK (
   (project_id IS NULL OR project_id = ANY (ARRAY(SELECT my_projects())))
@@ -199,7 +203,7 @@ GRANT INSERT (code, space_id, only_project, rule, stop, answer, topic, more, ins
   heard_from, other_speaker, about, about_version, general, born_in, state, state_reason, replaces_code, on_branch, until,
   saved_by, device_id, agent, session_id, answer_hash) ON items TO cairn_app;
 GRANT UPDATE (state, state_reason, replaced_by, replaces_code, on_branch, counts_to, heard_from, for_role) ON items TO cairn_app;
-GRANT INSERT ON item_checks, item_names, item_asks, item_rests, item_alarms, pairs, item_from, file_uses, subjects, project_stack,
+GRANT INSERT ON item_checks, item_origin, item_names, item_asks, item_rests, item_alarms, pairs, item_from, file_uses, subjects, project_stack,
   works, deliveries, person_days, help_days, errors, error_ends, project_runs TO cairn_app;
 GRANT UPDATE (held_commit, last_result, last_branch, last_at) ON item_checks TO cairn_app;
 GRANT UPDATE (looked_at) ON item_rests TO cairn_app;

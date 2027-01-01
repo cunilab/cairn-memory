@@ -495,6 +495,12 @@ jobs:
       - run: ./scripts/smoke_mcp.sh
         env:
           CAIRN_EMBEDDING_MODEL_DIR: ${{ runner.temp }}/cairn-minilm
+      - name: cairn 0.1.24 on a server of 0.2.0
+        run: |
+          git fetch --depth 1 origin tag v0.1.24
+          git worktree add --detach "$RUNNER_TEMP/older" v0.1.24
+          CARGO_TARGET_DIR="$RUNNER_TEMP/older-target" cargo build --locked -p cairn-client --manifest-path "$RUNNER_TEMP/older/Cargo.toml"
+          CAIRN_OLDER_BIN="$RUNNER_TEMP/older-target/debug/cairn" ./scripts/smoke_older.sh
       - run: ./scripts/smoke_web.sh
         env:
           CAIRN_EMBEDDING_MODEL_DIR: ${{ runner.temp }}/cairn-minilm

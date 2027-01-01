@@ -111,9 +111,10 @@ impl V2 {
             && goes.only_project.is_none()
             && goes.space != "library";
         let script = who.at.origin == Origin::Automation;
-        let (state, reason) = match script {
-            true => (State::Waiting, Some(Reason::Automated)),
-            false => (State::Current, None),
+        let (state, reason) = match (script, &save.older) {
+            (true, _) => (State::Waiting, Some(Reason::Automated)),
+            (_, Some(older)) if older.waits => (State::Waiting, Some(Reason::Unsure)),
+            _ => (State::Current, None),
         };
 
         let names: Vec<String> = (0..16)
@@ -163,6 +164,18 @@ impl V2 {
         .execute(&mut *db)
         .await
         .map_err(refused)?;
+        if let Some(older) = &save.older {
+            sqlx::query(
+                "INSERT INTO item_origin (code, old_id, record, links, aliases, names, votes, usage)
+                 VALUES ($1, $2, $3, '[]', '[]', '[]', '[]', '{}')",
+            )
+            .bind(&code)
+            .bind(cairn_core::v2::older::id(&code))
+            .bind(&older.record)
+            .execute(&mut *db)
+            .await
+            .map_err(refused)?;
+        }
         add_checks(db, &code, &save.check, save.held_commit.as_deref()).await?;
         add_names(db, &code, save).await?;
         add_asks(db, &code, &save.asks).await?;
@@ -628,8 +641,12 @@ async fn keeps_it_here(db: &mut PgConnection, save: &Save) -> Result<Option<Stri
     ))
 }
 
-/// The code of a memory that this person may read. An ID of an older server leads to it too.
+/// The code of a memory that this person may read. An ID of an older server leads to it too, also the one
+/// that the way back gave it.
 pub(super) async fn real_code(db: &mut PgConnection, named: &str) -> Result<String> {
+    let named = named
+        .strip_prefix(cairn_core::v2::older::PREFIX)
+        .unwrap_or(named);
     let found: Option<String> =
         sqlx::query_scalar("SELECT code FROM items WHERE code = $1 OR old_id = $1")
             .bind(named)

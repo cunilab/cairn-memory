@@ -122,6 +122,9 @@ pub struct Save {
     pub outside: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<From>,
+    /// Set by the server, when a program of 0.1 saves.
+    #[serde(skip)]
+    pub older: Option<super::older::Older>,
 }
 
 fn is_false(value: &bool) -> bool {

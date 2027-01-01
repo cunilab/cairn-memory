@@ -50,6 +50,20 @@ impl App {
         Some(Self { db, state, router })
     }
 
+    /// The same server, started again with `CAIRN_V2=1`.
+    pub async fn switched_on(self) -> Self {
+        let Self { db, .. } = self;
+        db.store.migrate_v2().await.expect("the tables of 0.2.0");
+        db.store.move_from_old().await.expect("the move");
+        let v2 = V2::open(&db.store, db.url(), &Passwords::default())
+            .await
+            .expect("the logins of 0.2.0")
+            .answering_in(std::time::Duration::from_secs(60));
+        let state = AppState::new(db.store.clone(), None).with_v2(Some(v2));
+        let router = router(state.clone());
+        Self { db, state, router }
+    }
+
     /// A server started with `CAIRN_DEBUG_SCORES=1`.
     pub async fn with_debug_scores() -> Option<Self> {
         let db = TestDb::new().await?;

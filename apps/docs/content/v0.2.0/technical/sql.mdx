@@ -24,7 +24,7 @@ The SQL stands in [`migrations/v2/`](https://github.com/cunilab/cairn-memory/tre
 | Lines | In | About |
 | --- | --- | --- |
 | 134 | [`reads.txt`](../../../../../crates/store/tests/v2_access/reads.txt) | Every table, for people, groups, strangers, workers, scripts and a request that says nothing |
-| 254 | [`writes.txt`](../../../../../crates/store/tests/v2_access/writes.txt) | Every table, and what the same people try to change |
+| 258 | [`writes.txt`](../../../../../crates/store/tests/v2_access/writes.txt) | Every table, and what the same people try to change |
 | 256 | [`powers.txt`](../../../../../crates/store/tests/v2_access/powers.txt) | Every function that may do more than the one who calls it |
 
 They run on PostgreSQL 17 with every pull request. Whoever adds a table, a function or a right has to add it there, or the test fails.

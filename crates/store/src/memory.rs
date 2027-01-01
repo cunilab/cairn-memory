@@ -763,6 +763,19 @@ impl Store {
 
     /// How a request attaches. An explicit project id counts only when the person is already a
     /// member (capture joins first). `by_repository` is the single-membership fallback.
+    /// The project of this folder. Whoever works in it is a member from then on.
+    pub async fn project_of_work(
+        &self,
+        person_id: &str,
+        work: &WorkContext,
+        device_id: Option<&str>,
+    ) -> Result<Option<String>> {
+        let mut tx = self.pool.begin().await?;
+        let found = context_project_on(&mut tx, person_id, work, device_id).await?;
+        tx.commit().await?;
+        Ok(found.project_id)
+    }
+
     pub async fn resolve_project(
         &self,
         person_id: &str,

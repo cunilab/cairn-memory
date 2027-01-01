@@ -1,5 +1,6 @@
+use super::v2::older::{OldAsker, OldSaved};
 use crate::AppState;
-use crate::auth::{Agent, Caller, Web};
+use crate::auth::{Caller, Web};
 use crate::error::{ApiError, ApiResult};
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -40,6 +41,16 @@ struct Coaching {
 }
 
 impl Coaching {
+    /// What 0.2.0 says to a program of 0.1 about its save.
+    fn of(saved: &OldSaved, input: &SaveInput) -> Option<Self> {
+        let mut hints = saved.hints.clone();
+        hints.extend(length_hints(&input.title, &input.summary));
+        (!hints.is_empty()).then_some(Self {
+            hints,
+            improve: None,
+        })
+    }
+
     /// The store's coaching and similarity hints, plus size notes.
     fn from_saved(saved: &mut Saved, title: &str, summary: &str) -> Option<Self> {
         if saved.status == Status::Held {
@@ -243,6 +254,22 @@ pub async fn remember(
         return save_items(&state, &caller, &context, session_id.as_deref(), body).await;
     }
     let input = parse_save(body).map_err(|e| ApiError::invalid(e.to_string()))?;
+    if let Some(old) = OldAsker::of(&state, &caller, session_id.as_deref(), &context).await? {
+        let saved = old.save(&state, &input).await?;
+        return Ok(Json(Receipt {
+            coaching: Coaching::of(&saved, &input),
+            id: saved.code,
+            status: if saved.held {
+                Status::Held
+            } else {
+                Status::Active
+            },
+            deduplicated: saved.same,
+            related: Vec::new(),
+            suggest: None,
+        })
+        .into_response());
+    }
     let (title, summary) = (input.title.clone(), input.summary.clone());
     let embedding = save_vector(&state, &input, &context).await;
     let mut saved = state
@@ -311,19 +338,39 @@ async fn save_item(
     session_id: Option<&str>,
     item: &Value,
 ) -> ItemResult {
+    let failed = |error: String| ItemResult {
+        id: None,
+        status: "error",
+        error: Some(error),
+        coaching: None,
+        related: Vec::new(),
+        suggest: None,
+    };
     let input = match parse_save(item.clone()) {
         Ok(input) => input,
-        Err(error) => {
-            return ItemResult {
-                id: None,
-                status: "error",
-                error: Some(error.to_string()),
-                coaching: None,
-                related: Vec::new(),
-                suggest: None,
+        Err(error) => return failed(error.to_string()),
+    };
+    match OldAsker::of(state, caller, session_id, context).await {
+        Ok(None) => {}
+        Ok(Some(old)) => {
+            return match old.save(state, &input).await {
+                Ok(saved) => ItemResult {
+                    coaching: Coaching::of(&saved, &input),
+                    status: match (saved.held, saved.same) {
+                        (true, _) => "held",
+                        (_, true) => "duplicate",
+                        _ => "saved",
+                    },
+                    id: Some(saved.code),
+                    error: None,
+                    related: Vec::new(),
+                    suggest: None,
+                },
+                Err(error) => failed(error.message),
             };
         }
-    };
+        Err(error) => return failed(error.message),
+    }
     let (title, summary) = (input.title.clone(), input.summary.clone());
     let embedding = save_vector(state, &input, context).await;
     match state
@@ -353,14 +400,7 @@ async fn save_item(
             related: saved.related,
             suggest: saved.suggest,
         },
-        Err(error) => ItemResult {
-            id: None,
-            status: "error",
-            error: Some(error.to_string()),
-            coaching: None,
-            related: Vec::new(),
-            suggest: None,
-        },
+        Err(error) => failed(error.to_string()),
     }
 }
 
@@ -442,9 +482,10 @@ pub async fn get(
 /// The agent read: up to 10 records in request order, each counted as a fetch.
 pub async fn get_many(
     State(state): State<AppState>,
-    Agent(account): Agent,
+    caller: Caller,
     Json(body): Json<GetMany>,
 ) -> ApiResult<Got> {
+    let account = &caller.account;
     let session = super::retrieve::push_session_id(body.session_id.as_deref())?;
     if body.ids.is_empty() || body.ids.len() > 10 || body.ids.iter().any(|id| id.len() > 128) {
         return Err(ApiError::invalid(
@@ -455,6 +496,9 @@ pub async fn get_many(
         return Err(ApiError::invalid(
             "field and timeline are for one memory at a time",
         ));
+    }
+    if let Some(old) = OldAsker::of(&state, &caller, session, &WorkContext::default()).await? {
+        return get_old(&old, body).await;
     }
     let mut found: HashMap<String, Memory> = state
         .store
@@ -519,6 +563,30 @@ pub async fn get_many(
     Ok(Json(reply))
 }
 
+/// The same from the memories of 0.2.0.
+async fn get_old(old: &OldAsker, body: GetMany) -> ApiResult<Got> {
+    let (mut memories, mut missing) = (Vec::new(), Vec::new());
+    let mut seen = HashSet::new();
+    let detail = body.detail || body.field.as_deref() == Some("detail");
+    for id in body.ids {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        match old.get(&id, detail, body.timeline).await? {
+            Some(mut record) => {
+                if let Some(field) = &body.field {
+                    record
+                        .narrow_to_field(field)
+                        .map_err(|error| ApiError::invalid(error.to_string()))?;
+                }
+                memories.push(record);
+            }
+            None => missing.push(id),
+        }
+    }
+    Ok(Json(Got { memories, missing }))
+}
+
 /// At most six other memories on the supersedes chain, newer and older. Hidden memories are absent.
 async fn correction_timeline(
     state: &AppState,
@@ -573,15 +641,23 @@ async fn correction_timeline(
 
 pub async fn feedback(
     State(state): State<AppState>,
-    Agent(account): Agent,
+    caller: Caller,
     Json(body): Json<Feedback>,
 ) -> ApiResult<Value> {
+    let account = &caller.account;
     let session = super::retrieve::push_session_id(body.session_id.as_deref())?;
     let vote = match body.vote.as_str() {
         "helpful" => Vote::Helpful,
         "wrong" | "stale" => Vote::Wrong,
         _ => return Err(ApiError::invalid("vote must be helpful or wrong")),
     };
+    if let Some(old) = OldAsker::of(&state, &caller, session, &WorkContext::default()).await? {
+        let mut reply = json!({"id": body.id, "status": Status::Active});
+        if !old.vote(&body.id, vote == Vote::Helpful).await? {
+            reply["stale_cause"] = json!("feedback");
+        }
+        return Ok(Json(reply));
+    }
     let (status, cause) = state
         .store
         .feedback(&account.person_id, &body.id, vote)
@@ -752,6 +828,10 @@ async fn erase(state: &AppState, caller: &Caller, body: Target) -> Result<String
     let id = body
         .memory_id
         .ok_or_else(|| ApiError::invalid("id is required"))?;
+    if let Some(old) = OldAsker::of(state, caller, None, &WorkContext::default()).await? {
+        old.forget(&id).await?;
+        return Ok(id);
+    }
     if state.store.forget(&caller.account.person_id, &id).await? {
         state
             .store

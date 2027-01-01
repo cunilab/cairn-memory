@@ -13,7 +13,7 @@ use cairn_store::v2::Meaning;
 use std::time::Duration;
 
 /// A person waits for a hook. The words decide when the model is busy.
-const HOOK: Duration = Duration::from_millis(300);
+pub(super) const HOOK: Duration = Duration::from_millis(300);
 pub(super) const TOOL: Duration = Duration::from_secs(2);
 /// More sentences than this say nothing new.
 const SENTENCES: usize = 12;
