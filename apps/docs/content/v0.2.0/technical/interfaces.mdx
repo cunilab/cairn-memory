@@ -169,8 +169,9 @@ cairn-at: {"session":"7f3a","project":"prj_shop","branch":"feat/cart","main":"ma
 | `GET /why/{code}` | Device, App | The last 7 days for this person |
 | `POST /work`, `GET /work` | Device, App | `work_update`, the list |
 | `POST /start` | The [start link](security.mdx#keys) | Make the first account, load a backup into an empty server, or set a new password |
-| `POST /accounts/{id}/close` | Admin | Close an account |
-| `POST /projects/{id}/remove`, `POST /projects/{id}/add-back` | App: project owner, or Admin | Take a person out, let them in again |
+| `POST /accounts/{id}/close` | Admin | Close an account. Sign-in and all its computers stop with the next request |
+| `POST /projects/{id}/remove`, `POST /projects/{id}/add-back` | App: project owner, or Admin | Take a person out, let them in again. Body: `person_id` |
+| `GET /projects/{id}/removed` | App: project owner, or Admin | Who was taken out, and when |
 | `POST /projects/{id}/team` | App: project owner, or Admin | Put the project into a team, or into none |
 | `POST /projects/{id}/closed` | App: project owner, or Admin | Mark it as client work, or lift that |
 | `GET /changes` | App | What happened, newest first, 50 on a page |

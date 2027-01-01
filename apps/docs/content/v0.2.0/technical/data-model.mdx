@@ -101,7 +101,7 @@ All in the schema `cairn`, 31 tables. As SQL: [`0001_tables.sql`](../../../../..
 | `work_log` | `log_id`, `code`, `was`, `at`. How a piece of work stood before each change |
 | `deliveries` | `receipt`, `person_id`, `session_id`, `code`, `moment`, `shown`, `reason`, `command` (for a warning), `at`. Kept 7 days |
 | `teams` | `team_id`, `name`. Its members are the members of its projects |
-| `project_removed` | `project_id`, `person_id`, `removed_by`, `at` |
+| `project_removed` | `project_id`, `person_id`, `removed_by`, `at`, and `back_at` when somebody let them in again |
 | `start_links` | `token_hash`, `kind` (`first_account`, `new_password`), `expires_at`, `used_at`, `told`: what the install line did after it |
 | `person_days` | `person_id`, `day`, `shown`, `warned`, `avoided`, `came_back`, `had_to_search`, `said_wrong`. Numbers only, never used to choose a memory |
 | `help_days` | `day`, `shown`, `shown_ok`, `shown_steps`, `held`, `held_ok`, `held_steps`. For [Does Cairn help](recall.mdx#does-cairn-help). Numbers of the whole server, without names |

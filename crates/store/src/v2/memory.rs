@@ -356,7 +356,17 @@ async fn where_to(db: &mut PgConnection, who: &Asker, save: &Save) -> Result<Goe
     };
     let here = at.project.clone().or(linked);
     let here = match here {
-        Some(project) => Some(named_project(db, &project).await?),
+        Some(project) => match named_project(db, &project).await {
+            Ok(project) => Some(project),
+            Err(_) if save.space == Some(Space::Me) => None,
+            Err(_) => {
+                return Err(Refusal::new(
+                    Why::NotFound,
+                    "The project of this folder isn't on the server, or you aren't in it any more. `space: \"me\"` keeps it for the person alone.",
+                )
+                .into());
+            }
+        },
         None => None,
     };
     let space = save.space.unwrap_or(match (&here, &chat) {

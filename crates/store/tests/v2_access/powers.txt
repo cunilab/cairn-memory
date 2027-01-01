@@ -312,12 +312,28 @@ bob alone | select coalesce(free_code('{mann,shop}'), 'none') | none
 bob alone | select string_agg(n, ' ' order by n collate "C") from private_names() n | @acme/pay Farm Farmers Shop Tools ann bob cem dee dr-ivan fay gus old
 bob group chat=group | select coalesce(string_agg(n, ' ' order by n collate "C"), 'none') from private_names() n | none
 
-# An empty double leads to the other project, and one that rested is back: only for who is in it
-owner | insert into projects (project_id, owner_id, repository, name, same_as, rests_since) values ('shop2', 'ann', 'example/shop', 'Shop', 'shop', now()), ('quiet', 'ann', 'example/quiet', 'Quiet', null, now()) | 2 changed
+# Working in a project lets somebody in, but not who was taken out, and nobody through a group. Who knows no project gets no error
+eve alone | select count(*) from items where space_id = 'in_shop' | 0
+eve alone device=dev_eve | select at_work('shop') || ' ' || at_work('nowhere') | shop nowhere
+eve alone | select count(*) > 0 from items where space_id = 'in_shop' | true
+eve alone device=dev_eve | select at_work('shop') | shop
+owner | select count(*) || ' ' || max(device_id) || ' ' || max(subject_id) from audit_events where person_id = 'eve' and action = 'project_auto_joined' | 1 dev_eve shop
+gus alone | select at_work('shop') | shop
+gus alone | select count(*) from items where space_id = 'in_shop' | 0
+fay group chat=group | select at_work('shop') | shop
+fay alone | select count(*) from items where space_id = 'in_shop' | 0
+# An empty double leads to the other project, one that rested is back, and nobody gets into one that an owner archived
+owner | insert into projects (project_id, owner_id, repository, name, same_as, rests_since, archived_at) values ('shop2', 'ann', 'example/shop', 'Shop', 'shop', null, null), ('quiet', 'ann', 'example/quiet', 'Quiet', null, now(), null), ('past', 'ann', 'example/past', 'Past', null, null, now()) | 3 changed
 owner | insert into project_members (project_id, person_id) values ('shop2', 'ann'), ('quiet', 'ann') | 2 changed
-ann alone | select at_work('shop2') || ' ' || at_work('shop') || ' ' || at_work('nowhere') | shop shop nowhere
-bob alone | select at_work('shop2') || ' ' || at_work('quiet') | shop2 quiet
-ann group chat=group other | select at_work('shop2') | shop2
+ann alone | select at_work('shop2') || ' ' || at_work('shop') | shop shop
+gus alone | select at_work('shop2') | shop2
 owner | select string_agg(project_id, ' ') from projects where rests_since is not null | quiet
-ann alone | select at_work('quiet') | quiet
+ann alone | select at_work('quiet') || ' ' || at_work('past') | quiet past
 owner | select count(*) from projects where rests_since is not null | 0
+owner | select count(*) from project_members where project_id = 'past' | 0
+
+# Since when an account is closed
+owner | update accounts set status = 'disabled' where person_id = 'eve' | 1 changed
+owner | select closed_at is not null from accounts where person_id = 'eve' | true
+owner | update accounts set status = 'active' where person_id = 'eve' | 1 changed
+owner | select closed_at is null from accounts where person_id = 'eve' | true

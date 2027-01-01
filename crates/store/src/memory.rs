@@ -32,12 +32,12 @@ pub(crate) async fn context_project_on(
             .map(str::trim)
             .filter(|id| !id.is_empty())
     {
-        let (exists, inserted) = join_member(conn, person_id, project_id).await?;
+        let (member, inserted) = join_member(conn, person_id, project_id).await?;
         if inserted {
             crate::account::audit_tx(conn, person_id, device_id, "project_auto_joined", Some(project_id), serde_json::json!({"project_id":project_id,"person":person_id,"device":device_id,"source":"project_file"})).await?;
         }
         return Ok(ProjectResolution {
-            project_id: exists.then(|| project_id.to_owned()),
+            project_id: member.then(|| project_id.to_owned()),
             by_repository: false,
         });
     }

@@ -188,6 +188,14 @@ BEGIN
 END $$;
 CREATE TRIGGER stay_out BEFORE INSERT ON project_members FOR EACH ROW EXECUTE FUNCTION stay_out();
 
+-- The sign-in reads the status, also in 0.1. Since when it is closed is for the lists
+CREATE FUNCTION closed_since() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.closed_at := CASE WHEN NEW.status <> 'active' THEN coalesce(OLD.closed_at, now()) END;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER closed_since BEFORE UPDATE OF status ON accounts FOR EACH ROW EXECUTE FUNCTION closed_since();
+
 -- 6. BACKGROUND WORK: vectors, the end date of a memory, and the list of what was shown after 7 days
 CREATE POLICY jobs_add ON item_vectors FOR INSERT TO cairn_jobs WITH CHECK (true);
 CREATE POLICY jobs_change ON item_vectors FOR UPDATE TO cairn_jobs USING (true);

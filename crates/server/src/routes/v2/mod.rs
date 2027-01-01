@@ -8,6 +8,7 @@ mod file;
 mod install;
 mod memory;
 pub mod older;
+mod people;
 mod recall;
 mod server;
 mod start;
@@ -40,6 +41,10 @@ pub fn router() -> Router<AppState> {
         .route("/why/{code}", get(why::why))
         .route("/checks", post(recall::checked))
         .route("/work", get(work::list).post(work::update))
+        .route("/projects/{id}/remove", post(people::remove))
+        .route("/projects/{id}/add-back", post(people::add_back))
+        .route("/projects/{id}/removed", get(people::removed))
+        .route("/accounts/{id}/close", post(people::close))
         .route("/start", post(start::begin))
         .route("/start/page", post(start::page))
         .route("/start/told", post(start::told))

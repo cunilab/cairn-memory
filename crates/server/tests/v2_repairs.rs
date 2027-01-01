@@ -117,8 +117,6 @@ async fn empty_and_double_projects_leave_the_lists_and_come_back() {
     let quiet =
         "SELECT (rests_since IS NOT NULL)::text FROM projects WHERE project_id = 'proj_quiet'";
     assert_eq!(state(quiet).await, "true");
-    finds(&w, &w.bob.with(json!({"project": "proj_quiet"}))).await;
-    assert_eq!(state(quiet).await, "true", "Bob isn't in it");
     finds(&w, &w.ann.with(json!({"project": "proj_quiet"}))).await;
     assert_eq!(state(quiet).await, "false");
 

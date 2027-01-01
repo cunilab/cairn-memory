@@ -200,8 +200,8 @@ async fn the_real_model_finds_a_paraphrase() {
             .await;
         told["items"]
             .as_array()
-            .unwrap()
-            .iter()
+            .into_iter()
+            .flatten()
             .map(|item| item["code"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };

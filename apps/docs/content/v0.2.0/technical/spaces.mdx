@@ -20,12 +20,12 @@ flowchart LR
 | Space | Who reads and writes | How you get in |
 | --- | --- | --- |
 | `me` | You | Your account |
-| `project` | Its members | The committed `.cairn/project.json` and an account on the server. The first message joins you |
+| `project` | Its members | The committed `.cairn/project.json` and an account on the server. The first request of an agent there joins you |
 | `team` | Everyone in one of its projects | The same: work in one of its projects |
 | `chat` | One chat, mail thread or other place outside a project. Read only there, but for [files](files.mdx#access) | A harness that works there, such as Hermes or OpenClaw |
 | `library` | Everyone reads. Nobody has to add: it [fills itself](#the-library) | An account |
 
-**There are no invitations.** Working in a project makes you its member. An account alone opens no project, and the project file alone opens nothing: in a public repository everyone can read it. [D15](../decisions.mdx#d15)
+**There are no invitations.** Working in a project makes you its member, before the first answer. A group or a mail doesn’t: nobody gets in through somebody else’s message. An account alone opens no project, and the project file alone opens nothing: in a public repository everyone can read it. [D15](../decisions.mdx#d15)
 
 **Access is tested twice, on every read and every change.**
 
@@ -158,7 +158,9 @@ Good lessons that don't get in aren't lost. They still come in your own other pr
 | The administrator closes the account, in the app | Sign-in and all computers stop at once | Shared ones stay. Their own stay closed to everyone, for good. Nothing deletes them ([D5](../decisions.mdx#d5)) |
 | The only owner of a project leaves or is closed | The administrator can do what the owner could: remove, add back, choose the team | Stays |
 
-A removed person is listed in `project_removed`, because the project file would let them in again. Only an owner undoes it, with **Add back** under Members in the app.
+A removed person is listed in `project_removed`, because the project file would let them in again, and the database refuses it. Only an owner undoes it, with **Add back** under Members in the app. An owner can’t be taken out. The project goes to somebody else first.
+
+An agent of a removed person in that folder gets their own memories only. A save answers `not_found`, and says that `space: "me"` keeps it for them alone.
 
 ## Chats, mail and other places [#chats]
 

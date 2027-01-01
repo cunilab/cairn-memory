@@ -363,13 +363,23 @@ CREATE FUNCTION runs_here(project text) RETURNS TABLE (job text, command text) L
    ORDER BY r.job, r.bytes, r.last_at DESC;
 END;
 
--- Where does this session work? An empty double leads to the project with the memories, and one that rested is back on the lists
+-- Where does this session work? Whoever works in a project is in it, so the first request from its folder lets them in: with an
+-- account, and not after an owner took them out. An empty double leads to the project with the memories, and one that rested is
+-- back on the lists
 CREATE FUNCTION at_work(project text) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
-DECLARE p record;
+DECLARE p projects;
 BEGIN
-  SELECT * INTO p FROM projects WHERE project_id = project AND project_id IN (SELECT my_projects());
+  SELECT f.* INTO p FROM projects e JOIN projects f ON f.project_id = coalesce(e.same_as, e.project_id) WHERE e.project_id = project;
+  IF p.project_id IS NULL OR me() IS NULL THEN RETURN project; END IF;
+  IF p.project_id NOT IN (SELECT my_projects()) THEN
+    INSERT INTO project_members (project_id, person_id) SELECT p.project_id, me() WHERE p.archived_at IS NULL ON CONFLICT DO NOTHING;
+    IF NOT FOUND THEN RETURN project; END IF;                                -- `stay_out` keeps out who was taken out
+    INSERT INTO audit_events (audit_id, person_id, device_id, action, subject_id, metadata)
+      VALUES ('aud_' || replace(gen_random_uuid()::text, '-', ''), me(), ctx('device'), 'project_auto_joined', p.project_id,
+              jsonb_build_object('project_id', p.project_id, 'person', me(), 'device', ctx('device'), 'source', 'project_file'));
+  END IF;
   IF p.rests_since IS NOT NULL THEN UPDATE projects SET rests_since = NULL WHERE project_id = p.project_id; END IF;
-  RETURN coalesce(p.same_as, project);
+  RETURN p.project_id;
 END $$;
 
 -- 7. WHO MAY CALL WHAT. PostgreSQL lets everybody call a new function, so first nobody may

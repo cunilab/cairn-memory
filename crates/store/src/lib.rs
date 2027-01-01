@@ -16,6 +16,7 @@ pub mod instructions;
 pub mod jobs;
 pub mod link;
 pub mod memory;
+pub mod people;
 pub mod project;
 pub mod provenance;
 pub mod repair;
