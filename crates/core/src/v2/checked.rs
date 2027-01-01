@@ -45,8 +45,12 @@ pub struct MovedCheck {
     pub to: String,
 }
 
-/// A memory that isn't shown, and may be once this checkout was looked at: a new answer of a side branch, or
-/// one whose check broke.
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+/// Something that may change once this checkout was looked at: a new answer of a side branch, work on one, or
+/// a memory whose check broke.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Look {
     pub code: String,
@@ -54,6 +58,9 @@ pub struct Look {
     pub branch: Option<String>,
     /// When it was saved.
     pub since: i64,
+    /// Work of this very folder. When its branch is gone here, it is over.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub from_here: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckShown>,
 }

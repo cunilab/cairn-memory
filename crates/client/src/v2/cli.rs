@@ -31,20 +31,25 @@ const SEARCH: Options = Options {
     many: &["projects"],
     flags: &["rules-only"],
 };
+const WORK: Options = Options {
+    one: &["goal", "next", "code"],
+    many: &["done-line", "open", "dead-end"],
+    flags: &["share", "done", "all"],
+};
 const GET: Options = Options {
     one: &[],
     many: &[],
     flags: &[],
 };
 
-/// `cairn save`, `search`, `get` and `settle`, and nothing else.
+/// `cairn save`, `search`, `get`, `settle` and `work`, and nothing else.
 pub fn is_command(name: &str) -> bool {
     tools::TOOLS.iter().any(|tool| tool.cli == name)
 }
 
 /// Runs a command and gives the text it prints.
 pub fn run(name: &str, words: &[String]) -> Result<String, Error> {
-    let args = arguments(name, words, || {
+    let mut args = arguments(name, words, || {
         let mut text = String::new();
         std::io::stdin()
             .read_to_string(&mut text)
@@ -67,6 +72,9 @@ pub fn run(name: &str, words: &[String]) -> Result<String, Error> {
     };
     let tool =
         tools::find(name).ok_or_else(|| Error::Input(format!("there is no command {name}")))?;
+    if name == "work" && args.remove("all").is_some() {
+        return tools::works(&link, true);
+    }
     tools::call(&link, tool.name, args)
 }
 
@@ -80,6 +88,7 @@ fn arguments(
         "save" => &SAVE,
         "settle" => &SETTLE,
         "search" => &SEARCH,
+        "work" => &WORK,
         _ => &GET,
     };
     let (mut args, rest) = parse(options, words)?;
@@ -113,6 +122,25 @@ fn arguments(
                 let number = limit.as_str().and_then(|text| text.parse::<u32>().ok());
                 *limit = json!(number.ok_or_else(|| Error::Input("--limit is a number".into()))?);
             }
+        }
+        ("work", code) if code.len() < 2 => {
+            if let [code] = code {
+                args.insert("code".into(), json!(code));
+            }
+            if args.remove("share").is_some() {
+                args.insert("shared".into(), json!(true));
+            }
+            if args.remove("done").is_some() {
+                args.insert("state".into(), json!("done"));
+            }
+            if let Some(lines) = args.remove("done_line") {
+                args.insert("done".into(), lines);
+            }
+        }
+        ("work", _) => {
+            return Err(Error::Input(
+                "cairn work [code] --next \"…\" --dead-end \"…\" --done".into(),
+            ));
         }
         ("settle", [code, choice, other @ ..]) if other.len() < 2 => {
             args.insert("code".into(), json!(code));

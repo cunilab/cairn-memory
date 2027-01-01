@@ -2265,6 +2265,7 @@ impl Hook<'_> {
         // Origin sticks in the jsonb merge, so only an automated session may set it.
         if self.session_automated() {
             context.origin = Some("automation".to_owned());
+            context.worker = crate::v2::on() && !Self::env_automated();
         }
         let mut body = json!({
             "event_id": event_id,

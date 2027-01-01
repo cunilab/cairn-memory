@@ -495,3 +495,88 @@ fn an_answer_of_a_side_branch_counts_after_the_merge() {
     soon(&new, later);
     assert!(desk.ok(&["get", &old]).contains("state: replaced"));
 }
+
+#[test]
+fn the_work_of_a_session_opens_the_next_one() {
+    let Some(server) = Server::start_v2() else {
+        return;
+    };
+    let desk = Desk::new(&server, "v2-work");
+    desk.commit("README.md", "Shop\n");
+    desk.git(&["checkout", "-qb", "feat/cart"]);
+    desk.says("s1", "Rewrite the cart page");
+    desk.write("web/cart.ts", "export {}\n");
+    let edit = json!({"session_id": "s1", "tool_name": "Write", "tool_response": {},
+                      "tool_input": {"file_path": desk.dir.join("web/cart.ts"), "content": "export {}"}});
+    desk.gets("claude", "PostToolUse", edit);
+    let answer = json!({"session_id": "s1", "last_assistant_message": "The cart is there.\nNext: the payment page\nDead end: mocking the clock - the ORM ignores it"});
+    desk.gets("claude", "Stop", answer.clone());
+    desk.gets("claude", "SessionEnd", answer);
+    soon("work:\n", || {
+        server.jobs();
+        desk.starts(
+            "codex",
+            &format!("n{}", cairn_core::id::new_id("x")),
+            "startup",
+        )
+    });
+    let opening = desk.starts("codex", "s2", "startup");
+    assert!(
+        opening.contains("Rewrite the cart page  next: the payment page  dead end: mocking the clock - the ORM ignores it\n"),
+        "{opening}"
+    );
+
+    let codex = Claude::start(&desk, "s2");
+    let (text, refused) = codex_work(
+        codex,
+        json!({"next": "the receipt", "done": "payment page"}),
+    );
+    assert!(
+        !refused && text.contains("  next: the receipt\n  done: payment page\n"),
+        "{text}"
+    );
+    let listed = desk.ok(&["work"]);
+    assert!(
+        listed.contains("Rewrite the cart page  [Shop, on feat/cart]\n"),
+        "{listed}"
+    );
+
+    // The branch is merged, and a session on the default branch notices it. Git counts in seconds.
+    std::thread::sleep(std::time::Duration::from_millis(1_600));
+    desk.git(&["add", "-A"]);
+    desk.git(&["commit", "-qm", "Cart"]);
+    desk.git(&["checkout", "-q", "-"]);
+    desk.git(&["merge", "-q", "--no-ff", "-m", "Merge", "feat/cart"]);
+    desk.starts("claude", "s3", "startup");
+    soon("No open work.", || desk.ok(&["work"]));
+    assert!(
+        desk.ok(&["work", "--all"])
+            .contains("[done, Shop, on feat/cart]")
+    );
+
+    // As commands, for an agent without the tools.
+    let begun = desk.ok(&[
+        "work",
+        "--goal",
+        "Order import",
+        "--next",
+        "the last file",
+        "--dead-end",
+        "a cron job, it runs twice",
+    ]);
+    let code = begun.split(' ').next().unwrap();
+    assert!(
+        desk.ok(&["work", code, "--share", "--done-line", "the parser"])
+            .contains("[Shop, shared]")
+            || begun.contains(" on ")
+    );
+    assert!(desk.ok(&["work", code, "--done"]).contains("done"));
+    assert!(
+        desk.fails(&["work", "--next", "x"])
+            .contains("no open work yet")
+    );
+}
+
+fn codex_work(mut agent: Claude, update: Value) -> (String, bool) {
+    agent.tool("work_update", update)
+}

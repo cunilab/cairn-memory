@@ -144,6 +144,7 @@ pub struct Server {
     pub url: String,
     pub store: Store,
     pub tap: Arc<Tap>,
+    state: AppState,
     handle: tokio::runtime::Handle,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -189,13 +190,14 @@ impl Server {
                     let v2 = cairn_store::v2::V2::open(&db.store, db.url(), &passwords).await;
                     state = state.with_v2(Some(v2.expect("the logins of 0.2.0")));
                 }
-                let app = router(state)
+                let app = router(state.clone())
                     .layer(axum::middleware::from_fn_with_state(stall, stall_after))
                     .layer(axum::middleware::from_fn_with_state(served, tap_requests));
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let up = (
                     listener.local_addr().unwrap(),
                     db.store.clone(),
+                    state,
                     tokio::runtime::Handle::current(),
                 );
                 sender.send(Some(up)).unwrap();
@@ -209,10 +211,11 @@ impl Server {
             });
         });
         match receiver.recv().unwrap() {
-            Some((addr, store, handle)) => Some(Self {
+            Some((addr, store, state, handle)) => Some(Self {
                 url: register_real(format!("http://{addr}")),
                 store,
                 tap,
+                state,
                 handle,
                 stop: Some(stop),
                 thread: Some(thread),
@@ -255,6 +258,12 @@ impl Server {
             .block_on(self.store.distill_session(person_id, session))
             .unwrap()
             .notes
+    }
+
+    /// The jobs that a running server does every two seconds.
+    pub fn jobs(&self) {
+        self.handle
+            .block_on(cairn_server::worker::tick(&self.state));
     }
 
     /// Runs `future` on the server runtime that owns the pool.

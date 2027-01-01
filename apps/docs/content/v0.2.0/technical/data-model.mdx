@@ -97,7 +97,7 @@ All in the schema `cairn`, 31 tables. As SQL: [`0001_tables.sql`](../../../../..
 | `item_from` | `code`, `kind` (`project`, `chat`, `mail`, `web`, `other`), `project_id`, `place`, `person`, `sent_at`, `copy_of`, `said`. [The origin](origins.mdx). Only for the one whose agent was there, and for members of `project_id` |
 | `file_uses` | `code`, `project_id`, `person_id`, `at`, `told_of`. Who used a file where, and which [newer one](origins.mdx#newer) they were told about |
 | `pairs` | `pair_id`, `older`, `newer`, `signs` (never empty: nearness alone makes no pair), `state` (`open`, `settled`), `choice`, `settled_by`, `settled_at`. One row for each two codes |
-| `works` | The fields of [Work](memory-model.mdx#work), with `checkout`, `worker` and `parent`, and `person_id`, `project_id`, `session_id`, `updated_at` |
+| `works` | The fields of [Work](memory-model.mdx#work), with `checkout`, `worker` and `parent`, and `person_id`, `project_id`, `session_id`, `by_itself`: Cairn read the goal from the session, `began_at`, `updated_at` |
 | `work_log` | `log_id`, `code`, `was`, `at`. How a piece of work stood before each change |
 | `deliveries` | `receipt`, `person_id`, `session_id`, `code`, `moment`, `shown`, `reason`, `command` (for a warning), `at`. Kept 7 days |
 | `teams` | `team_id`, `name`. Its members are the members of its projects |

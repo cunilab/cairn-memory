@@ -242,13 +242,15 @@ Work is not a memory. It is a goal that changes until it is done.
 | --- | --- |
 | `code` | Like a memory's code |
 | `goal`, `next` | 240 characters each |
-| `done`, `open`, `dead_end` | Up to 10 lines of 200 characters each |
-| `state` | `active`, `quiet` (no change for 7 days) or `done` |
+| `done`, `open`, `dead_end` | Up to 10 lines of 200 characters each. Of more than 10 the newest stay, the others are in the history. A line in `done` leaves `open` |
+| `state` | `active` or `done`. Without a change for 7 days it counts as `quiet`, and a change wakes it up |
 | `shared` | False: only you. True: everyone in the project |
 | `checkout` | Set by `cairn`: the branch and folder in a repository, elsewhere the session |
 | `worker`, `parent` | Set by `cairn`: made by a [worker](#who-speaks), and the work it belongs to |
 
-**If an agent never calls `work_update`, Cairn builds the work from the session:** the goal, the `Next:`, `Open:` and `Dead end:` lines, and the edited files.
+**If an agent never calls `work_update`, Cairn builds the work from the session:** the goal, and the `Next:`, `Open:` and `Dead end:` lines of the agent's last answer that has some. Only a session that changed a file or left such a line counts: a question and its answer are no work. What an agent wrote during the same turn stays.
+
+**Which work a call is about:** the one with the `code`, else the one with the same `goal`, else the one this session began, else the newest in this folder, else the newest on this branch. So the next agent goes on with it on another computer.
 
 ### Where the goal comes from [#goal]
 
@@ -257,17 +259,18 @@ The first of these that exists:
 | | Source | Example |
 | --- | --- | --- |
 | 1 | A line of the first message that starts with `Goal:`, `Task:`, `Tujuan:` or `Tugas:` | `Goal: rewrite checkout` |
-| 2 | Your first message, if it has at least 3 words. Not for a worker, because its first message is a template | “Rewrite the checkout page” |
-| 3 | The branch and what was edited | `feat/uploads, 15 files in apps/web` |
+| 2 | Your first message: its first line with at least 3 words, without a greeting. Not “continue …”, which goes on with the open work. Not for a worker, because its first message is a template | “Rewrite the checkout page” |
+| 3 | The branch and what was edited. Not on `main`, `master`, `trunk`, `develop` or `dev`, which say nothing | `feat/uploads, 15 files in apps/web` |
 | 4 | Nothing. Then no work is made | A wrong goal at the top of every opening is worse than none |
 
 ### Whose work it is
 
 | | |
 | --- | --- |
-| A new goal | Starts new work. **It never writes over an open one** |
-| When it ends | An agent says `done`, or `cairn` sees that the branch is merged or gone |
-| Who gets it | You get yours, on every computer. A worker's work only comes to a session on the same side branch or in the same folder, so the next agent can go on where one stopped |
+| A new goal | Starts new work. **It never writes over an open one.** Only a goal that Cairn read from the session itself makes room for the agent's own words |
+| When it ends | An agent says `done`. Or a session of yours on the default branch sees that its branch is merged, or is gone from the folder it was in. After a squash merge Git knows no connection, so that work ends with its branch |
+| Who gets it | You get yours, on every computer, at most 2 at the start. A worker's work only comes to a session on the same side branch or in the same folder, so the next agent can go on where one stopped. A worker gets only that |
+| Shared work | Everyone in the project sees it. Only you change it. In a group chat none is shown |
 | Scripts and CI | Never make or change work |
 
 Each change keeps the state before it.

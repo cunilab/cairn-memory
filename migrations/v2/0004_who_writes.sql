@@ -206,7 +206,7 @@ GRANT UPDATE (looked_at) ON item_rests TO cairn_app;
 GRANT UPDATE (state, choice, settled_by, settled_at) ON pairs TO cairn_app;
 GRANT UPDATE (at, told_of) ON file_uses TO cairn_app;
 GRANT UPDATE (version, seen_at) ON project_stack TO cairn_app;
-GRANT UPDATE (goal, next, done, open, dead_end, state, shared, updated_at) ON works TO cairn_app;
+GRANT UPDATE (goal, next, done, open, dead_end, state, shared, by_itself, updated_at) ON works TO cairn_app;
 GRANT UPDATE (shown, reason) ON deliveries TO cairn_app;
 GRANT UPDATE (shown, warned, avoided, came_back, had_to_search, said_wrong) ON person_days TO cairn_app;
 GRANT UPDATE (shown, shown_ok, held, held_ok, shown_steps, held_steps) ON help_days TO cairn_app;

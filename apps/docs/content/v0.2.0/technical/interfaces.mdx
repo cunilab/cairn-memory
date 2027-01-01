@@ -100,7 +100,7 @@ Reply: [Cairn rows](recall.mdx#the-text-an-agent-gets), best first, up to 1,200 
 
 ### `work_update`
 
-`goal`, `next`, `done`, `open`, `dead_end`, `state`, `shared`, `project`, `code`. `project` is for a chat: what it is about. Without `code` it changes the work of this session, or starts one when `goal` is set. Another `goal` starts new work and never writes over an open one. `done`, `open` and `dead_end` add lines. **What was finished belongs here and not into a memory:** a release is work with the state `done`.
+`goal`, `next`, `done`, `open`, `dead_end`, `state`, `shared`, `project`, `code`. `project` is for a chat: what it is about. Without `code` it changes the work of this session, or starts one when `goal` is set. Another `goal` starts new work and never writes over an open one. `done`, `open` and `dead_end` add lines. `cairn work` with no options lists the open work, also of others who shared theirs. **What was finished belongs here and not into a memory:** a release is work with the state `done`.
 
 ## Commands
 
@@ -118,7 +118,7 @@ Reply: [Cairn rows](recall.mdx#the-text-an-agent-gets), best first, up to 1,200 
 | `search "…"` | `--topic`, `--rules`, `--as-of`, `--all-projects`, `--limit` | Any computer |
 | `get <code>` | `--open`: brings its files here and prints their paths | Any computer |
 | `settle <code> <choice> [other]` | `--check` and `--for` with `right`, `--except` with `both`, `--said` | Any computer |
-| `work` | `--share`, `--done` | Any computer |
+| `work [code]` | `--goal`, `--next`, `--open`, `--dead-end`, `--done-line`, `--done`: it is finished, `--share`, `--all`: also what is done | Any computer |
 | `why <code>` | — | Any computer |
 | `update` | `--check` | Any computer |
 | `import claude-memory` | `--yes` | Any computer |

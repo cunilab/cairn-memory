@@ -292,7 +292,8 @@ fn find(job: &Job, main: Option<String>, head: &str, cache: &mut Cache) -> Check
         };
         let all = !look.checks.is_empty() && look.checks.iter().all(holds);
         if let Some(branch) = &look.branch {
-            if all || follow::is_merged(top, branch, look.since) {
+            let gone = look.from_here && !follow::exists(top, branch);
+            if all || gone || follow::is_merged(top, branch, look.since) {
                 report.merged.push(look.code.clone());
             }
         } else if all {

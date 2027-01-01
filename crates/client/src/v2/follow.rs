@@ -115,6 +115,20 @@ pub(crate) fn includes(top: &Path, held: &str) -> bool {
     git(top, &["merge-base", "--is-ancestor", held, "HEAD"]).is_some()
 }
 
+/// The branch is here, or was on the remote when somebody last asked it.
+pub(crate) fn exists(top: &Path, branch: &str) -> bool {
+    names(branch)
+        .iter()
+        .any(|name| git(top, &["rev-parse", "--verify", "--quiet", name]).is_some())
+}
+
+fn names(branch: &str) -> [String; 2] {
+    [
+        format!("refs/heads/{branch}"),
+        format!("refs/remotes/origin/{branch}"),
+    ]
+}
+
 /// A side branch is in this checkout by now. One without a commit of its own since `since` isn't: nothing
 /// was merged, it only starts here.
 pub(crate) fn is_merged(top: &Path, branch: &str, since: i64) -> bool {
@@ -125,18 +139,15 @@ pub(crate) fn is_merged(top: &Path, branch: &str, since: i64) -> bool {
         return false;
     };
     let then = then.trim();
-    [
-        format!("refs/heads/{branch}"),
-        format!("refs/remotes/origin/{branch}"),
-    ]
-    .iter()
-    .filter_map(|name| git(top, &["rev-parse", "--verify", "--quiet", name]))
-    .any(|tip| {
-        let tip = tip.trim();
-        let in_here =
-            |commit: &str| git(top, &["merge-base", "--is-ancestor", tip, commit]).is_some();
-        in_here("HEAD") && (then.is_empty() || !in_here(then))
-    })
+    names(branch)
+        .iter()
+        .filter_map(|name| git(top, &["rev-parse", "--verify", "--quiet", name]))
+        .any(|tip| {
+            let tip = tip.trim();
+            let in_here =
+                |commit: &str| git(top, &["merge-base", "--is-ancestor", tip, commit]).is_some();
+            in_here("HEAD") && (then.is_empty() || !in_here(then))
+        })
 }
 
 #[cfg(test)]

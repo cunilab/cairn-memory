@@ -320,6 +320,8 @@ CREATE TABLE works (
   dead_end   text[] NOT NULL DEFAULT '{}' CHECK (cardinality(dead_end) <= 10),
   state      text NOT NULL DEFAULT 'active' CHECK (state IN ('active','quiet','done')),
   shared     boolean NOT NULL DEFAULT false,
+  by_itself  boolean NOT NULL DEFAULT false,     -- Cairn read it from the session, and no agent has named it yet
+  began_at   timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CHECK (parent <> code),
   CHECK (NOT shared OR project_id IS NOT NULL)

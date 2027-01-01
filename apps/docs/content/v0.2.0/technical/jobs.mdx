@@ -24,7 +24,7 @@ flowchart LR
 | Job | Started by | Does | Changes |
 | --- | --- | --- | --- |
 | **Vectors** | Within 2 seconds after a save, and after a new search model | Turns the topic and the answer into numbers, 8 memories at a time | `item_vectors` |
-| **Work** | The end of a turn or a session | Fills the open work from the session, if the agent didn't and there is [a goal](memory-model.mdx#goal). Never from a script | `works`, `work_log` |
+| **Work** | Within 2 seconds after the end of a turn or a session | Fills the open work from the session, if the agent didn't and there is [a goal](memory-model.mdx#goal). Never from a script | `works`, `work_log` |
 | **End dates** | Each hour | Retires memories whose last day has passed | State `retired`, reason `until` |
 | **Proof** | A report that an advice was used | Notes where it worked or failed. A lesson that proved itself goes into the library, and one that stops working goes [home](spaces.mdx#the-library) | `item_held`, the space of the lesson |
 | **Search words** | A search whose memory was used | Adds the question as a learned search word, at most 5 | `item_asks` |

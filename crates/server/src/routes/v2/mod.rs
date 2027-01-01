@@ -6,6 +6,7 @@
 mod asking;
 mod memory;
 mod recall;
+mod work;
 
 pub use asking::Asking;
 
@@ -22,4 +23,5 @@ pub fn router() -> Router<AppState> {
         .route("/recall", post(recall::recall))
         .route("/recall/done", post(recall::done))
         .route("/checks", post(recall::checked))
+        .route("/work", get(work::list).post(work::update))
 }

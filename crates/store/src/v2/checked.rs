@@ -33,6 +33,7 @@ impl V2 {
             }
             for code in &checks.merged {
                 merged(db, code).await?;
+                super::work::over(db, code).await?;
             }
         }
         tx.commit().await?;
@@ -156,13 +157,13 @@ pub(super) async fn looks(db: &mut PgConnection, who: &Asker, here: &Here) -> Re
     .await?;
     let codes: Vec<String> = rows.iter().map(|(code, ..)| code.clone()).collect();
     let mut checks = dress::checks(db, &codes).await?;
-    Ok(rows
-        .into_iter()
-        .map(|(code, branch, since)| Look {
-            checks: checks.remove(&code).unwrap_or_default(),
-            code,
-            branch,
-            since,
-        })
-        .collect())
+    let mut works = super::work::looks(db, who, here).await?;
+    works.extend(rows.into_iter().map(|(code, branch, since)| Look {
+        checks: checks.remove(&code).unwrap_or_default(),
+        code,
+        branch,
+        since,
+        from_here: false,
+    }));
+    Ok(works)
 }

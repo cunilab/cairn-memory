@@ -356,6 +356,13 @@ async fn distill(state: &AppState) {
     for job in claim(state, JobKind::Distill).await {
         let end = match parse_distill_key(&job.key) {
             None => JobEnd::Quarantine("invalid distill key".into()),
+            // 0.2.0 writes no notes by itself. It only keeps the open work up to date.
+            Some((person, session)) if let Some(v2) = &state.v2 => {
+                match work(state, v2, &person, &session).await {
+                    Ok(()) => JobEnd::Succeeded,
+                    Err(error) => JobEnd::Retry(job_error(&error)),
+                }
+            }
             Some((person, session)) => match state.store.distill_session(&person, &session).await {
                 Ok(_) => JobEnd::Succeeded,
                 Err(error) if is_empty_session(&error.to_string()) => JobEnd::Succeeded,
@@ -364,6 +371,11 @@ async fn distill(state: &AppState) {
         };
         settle(state, &job, end).await;
     }
+}
+
+async fn work(state: &AppState, v2: &V2, person: &str, session: &str) -> Result<(), StoreError> {
+    let events = state.store.take_session(person, session).await?;
+    v2.work_from(person, session, &events).await
 }
 
 async fn embed(state: &AppState) {

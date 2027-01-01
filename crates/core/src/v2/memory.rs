@@ -456,7 +456,7 @@ fn long(field: &str, text: &str, limit: usize) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn few(field: &str, is: usize, limit: usize) -> Result<(), Refusal> {
+pub(super) fn few(field: &str, is: usize, limit: usize) -> Result<(), Refusal> {
     if is > limit {
         return Err(Refusal::new(
             Why::TooLong,
@@ -484,7 +484,11 @@ fn text(field: &str, value: &str, limit: usize) -> Result<String, Refusal> {
     Ok(value)
 }
 
-fn some_line(field: &str, value: Option<&str>, limit: usize) -> Result<Option<String>, Refusal> {
+pub(super) fn some_line(
+    field: &str,
+    value: Option<&str>,
+    limit: usize,
+) -> Result<Option<String>, Refusal> {
     let value = value.map(|value| line(field, value, limit)).transpose()?;
     Ok(value.filter(|value| !value.is_empty()))
 }

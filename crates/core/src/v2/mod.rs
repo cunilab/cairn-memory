@@ -16,6 +16,7 @@ pub mod rows;
 pub mod settle;
 pub mod shelf;
 pub mod speaker;
+pub mod work;
 
 pub use at::{At, Audience, Origin, Place, PlaceKind};
 pub use memory::{Check, Save, Space};

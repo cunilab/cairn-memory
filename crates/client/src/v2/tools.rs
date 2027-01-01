@@ -8,12 +8,14 @@ use crate::{Client, Config, Error};
 use cairn_core::v2::checked::{CheckResult, Checks};
 use cairn_core::v2::recall::{self, Done, Moment, Search, Told};
 use cairn_core::v2::reply::{Memory, Saved, Settle, Settled};
+use cairn_core::v2::work::{self, Update, Work};
 use cairn_core::v2::{At, Check, Refusal, Save, rows};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
 
 const MEMORIES: &str = "/cairn-memory/v2/memories";
+const WORK: &str = "/cairn-memory/v2/work";
 const RECALLED: &str = "/cairn-memory/v2/recall/done";
 /// For the checks of one search. Nobody waits for a command here, so it is more than a hook has.
 const CHECKS: Duration = Duration::from_secs(1);
@@ -46,7 +48,7 @@ fn object(properties: Value, required: &[&str]) -> Value {
 /// `file: text` or `{"path", "has"}`.
 const CHECK: &str = "file: exact text of one line that proves it, such as limits.toml: max_mb = 50";
 
-pub const TOOLS: [Tool; 4] = [
+pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "memory_save",
         description: "Save one thing a new agent would get wrong: when it applies, what to do, why. Not what the code already says, and not what was done. Send it with your next tool call.",
@@ -127,6 +129,27 @@ pub const TOOLS: [Tool; 4] = [
         route: "",
         schema: || object(json!({"code": text("")}), &["code"]),
     },
+    Tool {
+        name: "work_update",
+        description: "Keep the open work of this session up to date, so that the next agent can go on: when you begin something bigger, finish a part, or stop.",
+        cli: "work",
+        route: "",
+        schema: || {
+            object(
+                json!({
+                    "goal": text("what this is about, in one line. Another goal begins new work"),
+                    "next": text("the next step"),
+                    "done": list(10, "parts that are finished now"),
+                    "open": list(10, "questions that are open"),
+                    "dead_end": list(10, "what didn't work, and why"),
+                    "state": json!({"type": "string", "enum": ["active", "done"]}),
+                    "shared": flag("everyone in the project may take it over. Only when the person wants that"),
+                    "code": text("other work than this session's"),
+                }),
+                &[],
+            )
+        },
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Tool> {
@@ -142,6 +165,7 @@ pub(crate) fn call(link: &Link, name: &str, args: Map<String, Value>) -> Result<
         "memory_search" => search(link, args),
         "memory_settle" => settle(link, args),
         "memory_get" => get(link, args),
+        "work_update" => work(link, args),
         _ => Err(Error::Input(format!("there is no tool {name}"))),
     }
 }
@@ -157,6 +181,9 @@ fn tidy(args: &mut Map<String, Value>) {
         "check",
         "files",
         "projects",
+        "done",
+        "open",
+        "dead_end",
     ] {
         if let Some(value) = args.get_mut(key)
             && matches!(value, Value::String(_) | Value::Object(_))
@@ -251,6 +278,27 @@ fn get(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
         .get_from(&format!("{MEMORIES}/{code}"), Some(&link.here.at.header()));
     let memory: Memory = answer(reply, why)?;
     Ok(rows::memory(&memory))
+}
+
+fn work(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
+    tidy(&mut args);
+    if args.is_empty() {
+        return works(link, false);
+    }
+    let update: Update = read(args)?;
+    let work: Work = ask(link, WORK, &json!(update.checked().map_err(refused)?))?;
+    Ok(work::text(&work))
+}
+
+/// `cairn work`: what is open, or everything there ever was.
+pub(crate) fn works(link: &Link, all: bool) -> Result<String, Error> {
+    let path = format!("{WORK}{}", if all { "?all=true" } else { "" });
+    let (reply, why) = link.client.get_from(&path, Some(&link.here.at.header()));
+    let works: Vec<Work> = answer(reply, why)?;
+    if works.is_empty() {
+        return Ok("No open work.\n".to_owned());
+    }
+    Ok(works.iter().map(work::text).collect())
 }
 
 /// The file of the old answer may have changed here. An agent may carry a rule on only then, so the server

@@ -485,7 +485,7 @@ pub fn open(told: &Told, already: &[String], mut test: impl FnMut(&Item) -> Test
         true => opening
             .work
             .iter()
-            .map(|line| format!("{}\n", one_line(line)))
+            .map(|line| format!("{}\n", line.replace(['\n', '\r'], " ")))
             .collect(),
         false => Vec::new(),
     };
@@ -597,6 +597,7 @@ pub fn whole(parts: &[String]) -> String {
 pub const HOW: &str = "Cairn is the memory of this project and its people. memory_search before work that is new to you. \
     memory_save what a new agent would get wrong: one thing, when it applies, and why. When the person corrects you, \
     save that as a rule with their exact words in `said`. When two memories disagree, memory_settle says which one counts. \
+    work_update when you begin something bigger, finish a part or stop: the goal, what is next, what didn't work. \
     Don't write built-in memory files.";
 
 /// Once in a session, when files changed and nothing was saved. `{files}` becomes their number.

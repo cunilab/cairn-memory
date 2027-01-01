@@ -247,6 +247,29 @@ impl Store {
         Ok(queued)
     }
 
+    /// What a session did, for 0.2.0. Afterwards it isn't waiting any more, unless it went on meanwhile.
+    pub async fn take_session(
+        &self,
+        person_id: &str,
+        session_id: &str,
+    ) -> Result<Vec<Observation>> {
+        let began: f64 = sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM clock_timestamp())::float8")
+            .fetch_one(&self.pool)
+            .await?;
+        let events = self.session_observations(person_id, session_id).await?;
+        sqlx::query(
+            "UPDATE sessions SET pending_since = NULL WHERE person_id = $1 AND session_id = $2
+                AND NOT EXISTS (SELECT 1 FROM observations o WHERE o.person_id = $1 AND o.session_id = $2
+                                   AND o.captured_at > to_timestamp($3))",
+        )
+        .bind(person_id)
+        .bind(session_id)
+        .bind(began)
+        .execute(&self.pool)
+        .await?;
+        Ok(events)
+    }
+
     pub async fn session_observations(
         &self,
         person_id: &str,

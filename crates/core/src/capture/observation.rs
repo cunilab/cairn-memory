@@ -44,6 +44,9 @@ pub struct WorkContext {
     /// `sessions.context`; it is not a git fact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// With `origin`: another agent started this session, and no script.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worker: bool,
 }
 
 /// What the hook captured (apps/docs/content/v{version}/technical/hooks/index.md#events).
