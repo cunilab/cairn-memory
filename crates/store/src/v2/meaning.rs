@@ -74,13 +74,16 @@ pub struct Unread {
     pub code: String,
     pub text: String,
     pub hash: String,
+    /// It is an hour old, so this is no first vector on its way.
+    pub late: bool,
 }
 
 impl V2 {
     /// Found by looking, so none is forgotten: a new memory, a blanked one, and all of them with a new model.
     pub async fn without_vector(&self, model: &str, most: usize) -> Result<Vec<Unread>> {
-        let rows: Vec<(String, String, String)> = sqlx::query_as(&format!(
-            "SELECT i.code, {TEXT}, {HASH} FROM items i WHERE i.state IN ('current', 'waiting', 'disputed')
+        let rows: Vec<(String, String, String, bool)> = sqlx::query_as(&format!(
+            "SELECT i.code, {TEXT}, {HASH}, i.created_at < now() - interval '1 hour'
+                    AND NOT EXISTS (SELECT 1 FROM item_vectors v WHERE v.code = i.code AND v.model = $1) FROM items i WHERE i.state IN ('current', 'waiting', 'disputed')
                 AND NOT EXISTS (SELECT 1 FROM item_vectors v WHERE v.code = i.code AND v.model = $1 AND v.source_hash = {HASH})
               ORDER BY i.code LIMIT $2"
         ))
@@ -90,7 +93,12 @@ impl V2 {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(code, text, hash)| Unread { code, text, hash })
+            .map(|(code, text, hash, late)| Unread {
+                code,
+                text,
+                hash,
+                late,
+            })
             .collect())
     }
 

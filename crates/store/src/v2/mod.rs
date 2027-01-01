@@ -145,24 +145,26 @@ impl V2 {
         Ok(tx)
     }
 
-    /// The same request, as a worker's when this session began like a worker's. `cairn` knows a worker when the
-    /// harness says it, and the server when its first message is a template.
+    /// What the request can't know. This session began like a worker's: `cairn` knows one when the harness says it,
+    /// and the server when its first message is a template. And its project is an empty double of another one.
     pub async fn recognize(&self, mut asker: Asker) -> Result<Asker> {
-        let Some(session) = &asker.at.session else {
+        let at = &asker.at;
+        if at.project.is_none() && (at.session.is_none() || at.origin != Origin::Person) {
             return Ok(asker);
-        };
-        if asker.at.origin == Origin::Person {
-            let mut tx = self.ask(&asker).await?;
-            let worker: Option<bool> =
-                sqlx::query_scalar("SELECT worker FROM sessions WHERE session_id = $1")
-                    .bind(session)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            tx.commit().await?;
-            if worker == Some(true) {
-                asker.at.origin = Origin::Worker;
-            }
         }
+        let mut tx = self.ask(&asker).await?;
+        let (worker, project): (bool, Option<String>) = sqlx::query_as(
+            "SELECT coalesce((SELECT worker FROM sessions WHERE session_id = $1), false), at_work($2)",
+        )
+        .bind(&at.session)
+        .bind(&at.project)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if worker && asker.at.origin == Origin::Person {
+            asker.at.origin = Origin::Worker;
+        }
+        asker.at.project = project;
         Ok(asker)
     }
 

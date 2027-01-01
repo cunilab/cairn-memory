@@ -75,6 +75,25 @@ async fn a_backup_counts_after_it_came_back() {
     let after = backups.last().await.unwrap();
     assert_eq!((after.tries, after.name.as_deref()), (1, Some(&name[..])));
     assert!(after.problem.is_some());
+    // The fourth in a row is the last for this night, and the page Fixes says so. Then one that works.
+    for failed in 2..=4 {
+        assert_eq!(blocked.attempt(Kind::Night).await.1, failed);
+    }
+    assert_eq!(backups.attempt(Kind::Night).await.1, 0);
+    assert_eq!(backups.attempt(Kind::Night).await.1, 0);
+    let told = db.store.repairs().await.unwrap();
+    let told: Vec<_> = told.iter().map(|it| (it.worked, &it.did[..])).collect();
+    assert_eq!(
+        told[0],
+        (
+            true,
+            "The last backup failed. Made again, and it came back whole"
+        )
+    );
+    assert!(
+        told.len() == 2 && !told[1].0 && told[1].1.starts_with("The backup failed 4 times: "),
+        "{told:?}"
+    );
 
     // A damaged file never takes the place of the live tables.
     let bytes = std::fs::read(&file).unwrap();

@@ -44,6 +44,15 @@ impl Desk {
         }
     }
 
+    pub fn config(&self) -> PathBuf {
+        self.agent.home.join("cairn/config.json")
+    }
+
+    /// The browser of its person, who is the administrator.
+    pub fn web(&self) -> &cairn_client::Client {
+        &self.web
+    }
+
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = super::command(&self.agent.home);
         command

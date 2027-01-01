@@ -111,7 +111,7 @@ All in the schema `cairn`, 31 tables. As SQL: [`0001_tables.sql`](../../../../..
 | `repairs` | `repair_id`, `fault`, `place`, `did`, `worked`, `at`. For the page Fixes. Holds no text of a memory |
 | `item_log` | `code`, `from_state`, `to_state`, `reason`, `person_id`, `device_id`, `at`. Never deleted, holds no text |
 
-New columns beside them: `projects.team_id`, `projects.closed`, `projects.same_as` (an [empty double](spaces.mdx#empty-projects) leads to the other one), `accounts.closed_at`, `skills.project_id`, `skills.used`, `skills.used_at`. With row 35 of the [build plan](../plan.mdx), `devices.agent` accepts any name of small letters, digits and hyphens, so every harness can connect. Until then it takes six names.
+New columns beside them: `projects.team_id`, `projects.closed`, `projects.same_as` (an [empty double](spaces.mdx#empty-projects) leads to the other one), `projects.rests_since` (empty and quiet, so off the lists until the next session), `accounts.closed_at`, `skills.project_id`, `skills.used`, `skills.used_at`. With row 35 of the [build plan](../plan.mdx), `devices.agent` accepts any name of small letters, digits and hyphens, so every harness can connect. Until then it takes six names.
 
 Closing an account sets `closed_at` **and** the status that the sign-in reads.
 

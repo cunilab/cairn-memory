@@ -127,18 +127,7 @@ async fn begin(db: &mut PgConnection) -> Result<()> {
     )
     .execute(&mut *tx)
     .await?;
-    // Only when nobody loses a project by it, and only to the one that holds the memories.
-    sqlx::query(
-        "UPDATE projects e SET same_as = f.project_id FROM projects f
-          WHERE f.project_id <> e.project_id AND f.owner_id = e.owner_id AND f.repository = e.repository
-            AND lower(f.name) = lower(e.name) AND e.same_as IS NULL AND f.same_as IS NULL
-            AND NOT EXISTS (SELECT 1 FROM memories WHERE project_id = e.project_id)
-            AND EXISTS (SELECT 1 FROM memories WHERE project_id = f.project_id)
-            AND NOT EXISTS (SELECT person_id FROM project_members WHERE project_id = e.project_id
-                            EXCEPT SELECT person_id FROM project_members WHERE project_id = f.project_id)",
-    )
-    .execute(&mut *tx)
-    .await?;
+    crate::repair::lead_doubles(&mut tx).await?;
     tx.commit().await?;
     Ok(())
 }

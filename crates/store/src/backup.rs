@@ -6,6 +6,7 @@
 
 use crate::Store;
 use crate::files::Files;
+use crate::repair::Fault;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::postgres::PgConnectOptions;
@@ -19,6 +20,8 @@ use std::time::Duration;
 
 /// Where the last one stands, in `server_state`, and that somebody wants one now.
 const STATE: &str = "backup";
+/// In one night, with an hour between them.
+const TRIES: u32 = 4;
 const WANTED: &str = "backup_wanted";
 const NIGHTS: usize = 7;
 /// Of those before an update or by hand.
@@ -313,7 +316,7 @@ impl Backups {
                 continue;
             }
             let kind = if wanted { Kind::Now } else { Kind::Night };
-            let made = self.make(kind).await;
+            let (made, failed) = self.attempt(kind).await;
             match &made {
                 Ok(last) => println!(
                     "backup {} holds {} memories and came back whole",
@@ -334,13 +337,36 @@ impl Backups {
                     Err(problem) => eprintln!("files: {problem}"),
                 }
             }
-            let tries = self.last().await.map_or(0, |last| last.tries);
-            if made.is_err() && tries <= 3 {
+            if made.is_err() && !failed.is_multiple_of(TRIES) {
                 next = Some(std::time::Instant::now() + Duration::from_secs(3600));
             } else if due {
                 next = self.until_night().await;
             }
         }
+    }
+
+    /// Makes one, and how many failed in a row by now. The page Fixes shows one that worked after a failure, and
+    /// one that Cairn gave up for the night.
+    pub async fn attempt(&self, kind: Kind) -> (Result<Last>, u32) {
+        let before = self.last().await.map_or(0, |last| last.tries);
+        let made = self.make(kind).await;
+        let failed = self.last().await.map_or(0, |last| last.tries);
+        let did = match &made {
+            Ok(_) if before > 0 => {
+                "The last backup failed. Made again, and it came back whole".to_owned()
+            }
+            Err(problem) if failed == TRIES => {
+                format!("The backup failed {TRIES} times: {problem}")
+            }
+            _ => return (made, failed),
+        };
+        let told = self
+            .store
+            .note_repair(Fault::Backup, "server", &did, made.is_ok());
+        if let Err(error) = told.await {
+            eprintln!("the page Fixes doesn't show it: {error}");
+        }
+        (made, failed)
     }
 
     /// In the time zone of `CAIRN_TIME_ZONE`, which the install line takes from the computer.

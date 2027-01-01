@@ -1,7 +1,7 @@
 # The few functions that may do more than a request. Columns and empty lines as in writes.txt.
 
 # Who may call what. Without a name here nobody can
-owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_app', oid, 'EXECUTE') | add_file asker attach_source blank_error blank_file blank_secret blanking can_open can_read ctx does_it_help fails_elsewhere file_arrived file_wants fits free_code from_elsewhere is_admin is_quiet lesson_rate link_chat may_blank me move_check my_chats my_files my_projects newer_files place_of private_names readable_spaces runs_here seen_before shaken still_right used waits_on without_lesson writable_spaces
+owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_app', oid, 'EXECUTE') | add_file asker at_work attach_source blank_error blank_file blank_secret blanking can_open can_read ctx does_it_help fails_elsewhere file_arrived file_wants fits free_code from_elsewhere is_admin is_quiet lesson_rate link_chat may_blank me move_check my_chats my_files my_projects newer_files place_of private_names readable_spaces runs_here seen_before shaken still_right used waits_on without_lesson writable_spaces
 owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_jobs', oid, 'EXECUTE') | blank_learned blank_words blanking
 owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prosecdef and prolang = (select oid from pg_language where lanname = 'plpgsql') and not exists (select 1 from unnest(proconfig) c where c like 'search_path=%pg_temp') | -
 
@@ -311,3 +311,13 @@ bob alone | select coalesce(free_code('{mann,shop}'), 'none') | none
 # What a general lesson may not hold: names of my projects, their people and what I know in private
 bob alone | select string_agg(n, ' ' order by n collate "C") from private_names() n | @acme/pay Farm Farmers Shop Tools ann bob cem dee dr-ivan fay gus old
 bob group chat=group | select coalesce(string_agg(n, ' ' order by n collate "C"), 'none') from private_names() n | none
+
+# An empty double leads to the other project, and one that rested is back: only for who is in it
+owner | insert into projects (project_id, owner_id, repository, name, same_as, rests_since) values ('shop2', 'ann', 'example/shop', 'Shop', 'shop', now()), ('quiet', 'ann', 'example/quiet', 'Quiet', null, now()) | 2 changed
+owner | insert into project_members (project_id, person_id) values ('shop2', 'ann'), ('quiet', 'ann') | 2 changed
+ann alone | select at_work('shop2') || ' ' || at_work('shop') || ' ' || at_work('nowhere') | shop shop nowhere
+bob alone | select at_work('shop2') || ' ' || at_work('quiet') | shop2 quiet
+ann group chat=group other | select at_work('shop2') | shop2
+owner | select string_agg(project_id, ' ') from projects where rests_since is not null | quiet
+ann alone | select at_work('quiet') | quiet
+owner | select count(*) from projects where rests_since is not null | 0

@@ -142,7 +142,8 @@ fn main() {
         },
         Some("setup") => setup_cli::run(&args[1..]),
         Some("up") if v2::on() => v2::up::run(&args[1..]),
-        Some("launch") if v2::on() => v2::up::launch(&args[1..]),
+        // Started by the system, which doesn't say CAIRN_V2 on Windows.
+        Some("launch") => v2::up::launch(&args[1..]),
         Some("uninstall") if v2::on() => v2::uninstall::run(&args[1..]),
         Some("init") => init(&args[1..]),
         Some("import") => match &args[1..] {
@@ -371,7 +372,11 @@ fn doctor_command() -> Result<(), Error> {
         .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .ok_or_else(|| Error::Config("no home directory (set HOME)".to_owned()))?;
-    if doctor::print(&doctor::run(&home)) {
+    let checks = match v2::on() {
+        true => v2::doctor::run(&home),
+        false => doctor::run(&home),
+    };
+    if doctor::print(&checks) {
         process::exit(1);
     }
     Ok(())

@@ -18,6 +18,7 @@ pub mod link;
 pub mod memory;
 pub mod project;
 pub mod provenance;
+pub mod repair;
 pub mod repo;
 pub mod retrieve;
 pub mod rule_cards;

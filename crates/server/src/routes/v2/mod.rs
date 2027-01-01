@@ -51,6 +51,7 @@ pub fn router() -> Router<AppState> {
         .route("/try", post(server::try_it))
         .route("/install/{name}", get(install::script))
         .route("/server", get(server::page))
+        .route("/repairs", get(server::repairs).post(server::repaired))
         .route("/server/backup", post(server::backup))
         .route("/server/backups/{name}", get(server::download))
 }

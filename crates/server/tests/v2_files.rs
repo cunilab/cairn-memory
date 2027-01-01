@@ -577,6 +577,27 @@ async fn a_lost_file_comes_back_from_the_second_place_or_from_a_computer() {
     s.send(&bob, &code, &bytes).await;
     assert_eq!(s.opens(&ann, &code).await, (200, bytes));
     assert_eq!(s.w.app.v2(&bob, "POST", "files/lost", ask).await, json!([]));
+    // The page Fixes knows each of it once, without the name of the file.
+    let page =
+        s.w.app
+            .v2(&s.w.ann_app, "GET", "repairs", Value::Null)
+            .await;
+    let page: Vec<_> = page
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["did"].as_str().unwrap())
+        .collect();
+    let back = "A file was missing or damaged. Taken from the second place";
+    assert_eq!(
+        page,
+        [
+            "A file was missing. A computer that still had it sent it again",
+            "A file was missing or damaged, and not in a second place. A computer that still has it sends it",
+            back,
+            back,
+        ]
+    );
     s.w.app.finish().await;
 }
 

@@ -6,9 +6,10 @@ use cairn_core::process::embed::{EMBED_BATCH, model_label};
 use cairn_core::process::jobs::{
     JOB_POLL_SECONDS, JobEnd, JobKind, embed_job_end, is_empty_session, parse_distill_key,
 };
-use cairn_store::StoreError;
 use cairn_store::jobs::Job;
+use cairn_store::repair::Fault;
 use cairn_store::v2::V2;
+use cairn_store::{Store, StoreError};
 use fastembed::{
     AutoDevicePolicy, InitOptionsUserDefined, Pooling, TextEmbedding, TokenizerFiles,
     UserDefinedEmbeddingModel,
@@ -276,27 +277,50 @@ fn prepare(state: &AppState) {
 /// The jobs of 0.2.0: vectors as soon as a memory needs one, and the rest each hour.
 pub fn spawn_v2(state: &AppState) {
     let Some(v2) = state.v2.clone() else { return };
-    let hourly = v2.clone();
+    let (hourly, store) = (v2.clone(), state.store.clone());
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60 * 60));
         loop {
             interval.tick().await;
-            if let Err(error) = hourly.round().await {
-                eprintln!("the hourly jobs failed, and run again in an hour: {error}");
-            }
+            let job = || {
+                let (hourly, store) = (hourly.clone(), store.clone());
+                async move {
+                    hourly.round().await?;
+                    store.repair_projects().await
+                }
+            };
+            hourly_jobs(&store, job, Duration::from_secs(60)).await;
         }
     });
     let Some(model) = state.embeddings.clone() else {
         return;
     };
+    let store = state.store.clone();
     tokio::spawn(async move {
         const LONGEST: Duration = Duration::from_secs(5 * 60);
         let first = Duration::from_secs(JOB_POLL_SECONDS);
         let mut pause = first;
+        let mut late = 0;
         loop {
             match vectors(&v2, &model).await {
-                Ok(0) => pause = first,
-                Ok(_) => continue,
+                Ok((0, _)) => {
+                    pause = first;
+                    if late > 0 {
+                        let of = if late == 1 { "memory" } else { "memories" };
+                        let did = format!("{late} {of} had no vector of this search model. Made");
+                        if let Err(error) = store
+                            .note_repair(Fault::Vectors, "server", &did, true)
+                            .await
+                        {
+                            eprintln!("the page Fixes doesn't show it: {error}");
+                        }
+                    }
+                    late = 0;
+                }
+                Ok((_, more)) => {
+                    late += more;
+                    continue;
+                }
                 Err(error) => {
                     eprintln!("vectors wait for {} s: {error}", pause.as_secs());
                     pause = (pause * 2).min(LONGEST);
@@ -307,15 +331,47 @@ pub fn spawn_v2(state: &AppState) {
     });
 }
 
-/// Gives a few memories their vector. How many it was, so 0 when none is left.
-pub async fn vectors(v2: &V2, model: &LocalEmbeddings) -> Result<usize, String> {
+/// A job that stops is tried again, up to 5 times, each pause twice as long. Each step of it is one transaction,
+/// so nothing is half done.
+pub async fn hourly_jobs<F: Future<Output = cairn_store::Result<()>> + Send>(
+    store: &Store,
+    job: impl Fn() -> F,
+    mut pause: Duration,
+) {
+    let mut tries = 0;
+    let (did, worked) = loop {
+        let Err(error) = job().await else {
+            if tries == 0 {
+                return;
+            }
+            break (
+                "The hourly jobs stopped. Run again, and they ended".to_owned(),
+                true,
+            );
+        };
+        eprintln!("the hourly jobs stopped: {error}");
+        tries += 1;
+        if tries > 5 {
+            break (format!("The hourly jobs stopped 6 times: {error}"), false);
+        }
+        tokio::time::sleep(pause).await;
+        pause *= 2;
+    };
+    if let Err(error) = store.note_repair(Fault::Job, "server", &did, worked).await {
+        eprintln!("the page Fixes doesn't show it: {error}");
+    }
+}
+
+/// Gives a few memories their vector. How many it was, so 0 when none is left, and how many of them should have
+/// had one long ago.
+pub async fn vectors(v2: &V2, model: &LocalEmbeddings) -> Result<(usize, usize), String> {
     let label = model_label();
     let unread = v2
         .without_vector(&label, EMBED_BATCH)
         .await
         .map_err(|error| error.to_string())?;
     if unread.is_empty() {
-        return Ok(0);
+        return Ok((0, 0));
     }
     let texts = unread.iter().map(|one| one.text.clone()).collect();
     for (one, vector) in unread.iter().zip(model.embed(texts).await?) {
@@ -323,7 +379,8 @@ pub async fn vectors(v2: &V2, model: &LocalEmbeddings) -> Result<usize, String> 
             .await
             .map_err(|error| error.to_string())?;
     }
-    Ok(unread.len())
+    let late = unread.iter().filter(|one| one.late).count();
+    Ok((unread.len(), late))
 }
 
 /// Runs every due job once: distill, then embed, then link, then consolidate.

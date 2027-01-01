@@ -363,12 +363,21 @@ CREATE FUNCTION runs_here(project text) RETURNS TABLE (job text, command text) L
    ORDER BY r.job, r.bytes, r.last_at DESC;
 END;
 
+-- Where does this session work? An empty double leads to the project with the memories, and one that rested is back on the lists
+CREATE FUNCTION at_work(project text) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
+DECLARE p record;
+BEGIN
+  SELECT * INTO p FROM projects WHERE project_id = project AND project_id IN (SELECT my_projects());
+  IF p.rests_since IS NOT NULL THEN UPDATE projects SET rests_since = NULL WHERE project_id = p.project_id; END IF;
+  RETURN coalesce(p.same_as, project);
+END $$;
+
 -- 7. WHO MAY CALL WHAT. PostgreSQL lets everybody call a new function, so first nobody may
 DO $$ DECLARE f regprocedure; BEGIN
   FOR f IN SELECT p.oid FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.prorettype <> 'trigger'::regtype
             AND p.proname IN ('can_read','free_code','private_names','blank_words','may_blank','blank_secret','blank_learned','blank_error','can_open','add_file','file_wants','waits_on','file_arrived','blank_file',
               'newer_files','place_of','link_chat','move_check','still_right','shaken','is_quiet','fits','does_it_help','without_lesson','lesson_rate','fails_elsewhere',
-              'from_elsewhere','used','attach_source','seen_before','runs_here') LOOP
+              'from_elsewhere','used','attach_source','seen_before','runs_here','at_work') LOOP
     EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I', f, CASE WHEN f::text ~ 'blank_(words|learned)' THEN 'cairn_jobs' ELSE 'cairn_app' END);
   END LOOP;

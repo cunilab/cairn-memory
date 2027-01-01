@@ -10,9 +10,11 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 
+use cairn_core::capture::redact_sensitive_content;
 use cairn_store::backup::{File, Last, is_backup};
 use cairn_store::files::Checked;
-use serde::Serialize;
+use cairn_store::repair::{Fault, Repair};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::Read;
 
@@ -132,4 +134,49 @@ async fn record(
 pub async fn try_it(asking: Asking) -> ApiResult<Value> {
     let works = asking.v2.try_it(&asking.who).await?;
     Ok(Json(json!({"works": works})))
+}
+
+/// For the page Fixes.
+pub async fn repairs(State(state): State<AppState>, Admin(_): Admin) -> ApiResult<Vec<Repair>> {
+    Ok(Json(state.store.repairs().await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repaired {
+    repairs: Vec<OnComputer>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnComputer {
+    fault: Fault,
+    did: String,
+    worked: bool,
+}
+
+/// What `cairn doctor` repaired on a computer. The server knows its name.
+pub async fn repaired(
+    State(state): State<AppState>,
+    asking: Asking,
+    Json(body): Json<Repaired>,
+) -> ApiResult<Value> {
+    let device =
+        asking.who.device.as_deref().ok_or_else(|| {
+            ApiError::invalid("a computer says what it repaired, and not the app")
+        })?;
+    if body.repairs.len() > 20 || body.repairs.iter().any(|it| !it.fault.is_of_a_computer()) {
+        return Err(ApiError::invalid(
+            "at most 20 repairs, each of a fault that a computer repairs",
+        ));
+    }
+    let place = state.store.device_name(device).await?;
+    for it in &body.repairs {
+        let did = redact_sensitive_content(&it.did);
+        state
+            .store
+            .note_repair(it.fault, &place, &did, it.worked)
+            .await?;
+    }
+    Ok(Json(json!({"ok": true})))
 }

@@ -166,6 +166,9 @@ pub fn env_automated() -> bool {
 /// Returns the exit code. `args` is everything after `hook`.
 pub fn run(args: &[String]) -> Result<i32, Error> {
     let options = Options::parse(args)?;
+    if std::env::var_os(TRY).is_some() {
+        return tried(&options);
+    }
     budget::start(&options.agent, &options.event);
     let _running = spool::register_process();
     // Grok imports Claude's hooks. Its native Cairn hooks own capture when installed.
@@ -180,6 +183,23 @@ pub fn run(args: &[String]) -> Result<i32, Error> {
     if let Err(message) = handle {
         eprintln!("cairn hook: {message}");
     }
+    Ok(0)
+}
+
+/// `cairn doctor` starts the command of a hook with this. Whoever reads the answer knows that the agent can start
+/// it, and that it finds its settings. Nothing is recorded.
+pub(crate) const TRY: &str = "CAIRN_HOOK_TRY";
+pub(crate) const TRIED: &str = "cairn hook works";
+
+fn tried(options: &Options) -> Result<i32, Error> {
+    let raw = std::io::read_to_string(std::io::stdin())
+        .map_err(|error| Error::Input(format!("cannot read hook input: {error}")))?;
+    Payload::parse(&raw).map_err(Error::Input)?;
+    match &options.config {
+        Some(path) => Config::load_from(path)?,
+        None => Config::load()?,
+    };
+    println!("{TRIED}");
     Ok(0)
 }
 

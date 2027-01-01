@@ -150,6 +150,15 @@ impl Store {
         Ok(())
     }
 
+    pub async fn device_name(&self, device_id: &str) -> Result<String> {
+        Ok(
+            sqlx::query_scalar("SELECT name FROM devices WHERE device_id = $1")
+                .bind(device_id)
+                .fetch_one(self.pool())
+                .await?,
+        )
+    }
+
     pub async fn list_devices(&self, person_id: &str) -> Result<Vec<Device>> {
         let rows = sqlx::query(&format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE person_id = $1 ORDER BY created_at, device_id"))
             .bind(person_id)

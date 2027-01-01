@@ -192,7 +192,7 @@ async fn the_real_model_finds_a_paraphrase() {
     for other in ["We ship every second Tuesday.", "The queue is RabbitMQ."] {
         w.app.keep(&w.ann, other, json!({})).await;
     }
-    while worker::vectors(&v2, &model).await.unwrap() > 0 {}
+    while worker::vectors(&v2, &model).await.unwrap().0 > 0 {}
     let found = async |who: &Who, query: &str| {
         let told = w
             .app

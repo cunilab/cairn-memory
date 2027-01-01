@@ -4,6 +4,7 @@
 //! them in parts, counts the hash itself, and repairs a damaged file from the second place.
 
 use crate::Store;
+use crate::repair::Fault;
 use cairn_core::v2::file::{Arrived, HEAD, kind_of};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -171,8 +172,36 @@ impl Files {
         if !part.is_empty() && !self.has_room(part.len() as u64) {
             return Err(Problem::NoRoom);
         }
-        let this = self.clone();
-        blocking(move || this.receive_now(&name, &hash, from, of, &part)).await
+        let (this, content) = (self.clone(), hash.clone());
+        let arrived = blocking(move || this.receive_now(&name, &hash, from, of, &part)).await?;
+        if arrived.0.have && self.was_lost(&content).await? {
+            self.tell(
+                "A file was missing. A computer that still had it sent it again",
+                true,
+            )
+            .await?;
+        }
+        Ok(arrived)
+    }
+
+    /// It was here once, and somebody can still open it.
+    async fn was_lost(&self, hash: &str) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM files b JOIN item_files f USING (hash)
+                             WHERE b.hash = $1 AND NOT b.on_disk AND f.proven_at IS NOT NULL AND f.blanked_at IS NULL)",
+        )
+        .bind(hash)
+        .fetch_one(self.store.pool())
+        .await
+        .map_err(database)
+    }
+
+    /// For the page Fixes. No name of a file: not everybody who reads the page may know it.
+    async fn tell(&self, did: &str, worked: bool) -> Result<()> {
+        self.store
+            .note_repair(Fault::File, "server", did, worked)
+            .await
+            .map_err(|error| Problem::Disk(error.to_string()))
     }
 
     fn receive_now(
@@ -261,32 +290,40 @@ impl Files {
         let opened = blocking(move || {
             let path = this.file(&name);
             let whole = |path: &Path| fs::metadata(path).is_ok_and(|meta| meta.len() == size);
-            if !whole(&path) && !this.repair(&name)? {
+            let repaired = !whole(&path) && this.repair(&name)?;
+            if !repaired && !whole(&path) {
                 return Err(Problem::Missing);
             }
-            File::open(&path).map_err(disk("read", &path))
+            let file = File::open(&path).map_err(disk("read", &path))?;
+            Ok((file, repaired))
         })
         .await;
         match opened {
-            Ok(file) => {
+            Ok((file, repaired)) => {
                 self.is_on_disk(hash, true).await?;
+                if repaired {
+                    self.tell(&taken_back(1), true).await?;
+                }
                 Ok((file, size))
             }
             Err(Problem::Missing) => {
-                self.is_on_disk(hash, false).await?;
+                if self.is_on_disk(hash, false).await? {
+                    self.tell(&lost(1), false).await?;
+                }
                 Err(Problem::Missing)
             }
             Err(problem) => Err(problem),
         }
     }
 
-    async fn is_on_disk(&self, hash: &str, is: bool) -> Result<()> {
+    /// Whether that is news.
+    async fn is_on_disk(&self, hash: &str, is: bool) -> Result<bool> {
         sqlx::query("UPDATE files SET on_disk = $2 WHERE hash = $1 AND on_disk <> $2")
             .bind(hash)
             .bind(is)
             .execute(self.store.pool())
             .await
-            .map(drop)
+            .map(|done| done.rows_affected() > 0)
             .map_err(database)
     }
 
@@ -326,6 +363,7 @@ impl Files {
             second: self.second.is_some().then(|| "ok".to_owned()),
             ..Checked::default()
         };
+        let mut new_lost = 0;
         for row in rows {
             let hash: String = row.get("hash");
             let (size, was): (i64, bool) = (row.get("size"), row.get("on_disk"));
@@ -357,10 +395,17 @@ impl Files {
                 done.files += 1;
                 done.bytes += size as u64;
             }
-            self.is_on_disk(&hash, one.here).await?;
+            let news = self.is_on_disk(&hash, one.here).await?;
+            new_lost += u32::from(news && !one.here);
         }
         let parts = self.folder.join("parts");
         blocking(move || forget_parts(&parts)).await?;
+        if done.repaired > 0 {
+            self.tell(&taken_back(done.repaired), true).await?;
+        }
+        if new_lost > 0 {
+            self.tell(&lost(new_lost), false).await?;
+        }
         done.at = sqlx::query_scalar("SELECT extract(epoch FROM now())::bigint")
             .fetch_one(self.store.pool())
             .await
@@ -405,6 +450,27 @@ impl Files {
             .ok()??;
         serde_json::from_str(&text).ok()
     }
+}
+
+fn many(files: u32) -> String {
+    match files {
+        1 => "A file was".to_owned(),
+        n => format!("{n} files were"),
+    }
+}
+
+fn taken_back(files: u32) -> String {
+    format!(
+        "{} missing or damaged. Taken from the second place",
+        many(files)
+    )
+}
+
+fn lost(files: u32) -> String {
+    format!(
+        "{} missing or damaged, and not in a second place. A computer that still has it sends it",
+        many(files)
+    )
 }
 
 #[derive(Default)]

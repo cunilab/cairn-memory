@@ -166,6 +166,8 @@ struct Depth {
     pending: usize,
     exact: bool,
     held: Vec<String>,
+    #[serde(default)]
+    oldest: Option<u64>,
 }
 
 /// The installation proof a server accepted from a folder, or may have, by its digest only.
@@ -669,6 +671,7 @@ impl Spool {
                     }
                 });
                 depth.exact &= matches!(result, Ok(true));
+                depth.oldest = depth.oldest.into_iter().chain(oldest).min();
                 if queued_before > 0
                     && state
                         .reason
@@ -695,6 +698,16 @@ impl Spool {
         }
         depth
     }
+}
+
+/// How many events wait for the server, and whether they should be there by now.
+pub(crate) fn waiting(config: &Config) -> io::Result<(usize, bool)> {
+    const ON_ITS_WAY: u64 = 60;
+    let depth = Spool::open(config)?.snapshot();
+    let late = depth
+        .oldest
+        .is_some_and(|at| now().saturating_sub(at) > ON_ITS_WAY);
+    Ok((depth.captures, late || !depth.held.is_empty()))
 }
 
 pub(crate) fn diagnostics(config: &Config) -> io::Result<Vec<String>> {

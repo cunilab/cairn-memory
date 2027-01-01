@@ -45,7 +45,7 @@ These are tests of the plan, on made-up data and drafts of the code. **None of t
 | --- | --- | --- |
 | Does the needed fact arrive, when everything is shown at the start? | 22 of 22, as long as everything fits into 2,000 tokens. Past that 18 or fewer | Then wrong memories come along too: 4 of 4. That is what checks are for |
 | Does a plain notes file do that too? | Yes, 22 of 22, for about 2,220 tokens in each session | It has no checks, and doesn't scale past a small project |
-| Do the database rules hold? | [655 of 655 checks](./technical/sql.mdx) pass. 241 rules were broken on purpose, and each time a check noticed | PostgreSQL 17, made-up data |
+| Do the database rules hold? | [663 of 663 checks](./technical/sql.mdx) pass. 241 rules were broken on purpose, and each time a check noticed | PostgreSQL 17, made-up data |
 | Does code move without changing? | Of 2,154 lines that were gone from their file, 344 (16%) stood unchanged in exactly one other file. [So a check follows its line](./technical/checks.mdx#when-the-code-moved) | Nine public repositories over a year, 0 to 27% each. 2% in a tenth one, rewritten in another language |
 | Can git say which commit took a line out? | For 225 of 230 lines, in 90 ms at the median | Ten public repositories. If agents then correct memories faster isn't measured |
 | Would the database notice a missing filter? | Yes. Every access check runs without any filter in the query. Fourteen holes made on purpose were all found | |

@@ -182,7 +182,8 @@ cairn-at: {"session":"7f3a","project":"prj_shop","branch":"feat/cart","main":"ma
 | `GET /teams` | App | Teams you are in |
 | `GET /projects/{id}/errors` | App | Errors of a project that came back, and what ended them |
 | `POST /projects/{id}/errors/{name}/blank` | App: project owner, or Admin | Blank a secret in one. Body: the characters |
-| `GET /repairs` | Admin | For the page Fixes |
+| `GET /repairs` | Admin | The newest 200, for the page Fixes |
+| `POST /repairs` | Device | What `cairn doctor` repaired on this computer, up to 20 at once |
 
 The app also serves `/install.sh` and `/install.ps1`, with this server’s address in them. 
 

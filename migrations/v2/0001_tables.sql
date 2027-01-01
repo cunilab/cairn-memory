@@ -11,6 +11,7 @@ ALTER TABLE projects ADD COLUMN team_id   text REFERENCES teams;
 ALTER TABLE projects ADD COLUMN closed    boolean NOT NULL DEFAULT false;  -- client work: nothing leaves it
 ALTER TABLE projects ADD COLUMN same_as   text REFERENCES projects,         -- an empty double: the server uses the other one
   ADD CONSTRAINT not_its_own_double CHECK (same_as <> project_id);
+ALTER TABLE projects ADD COLUMN rests_since timestamptz;                    -- empty and quiet: off the lists until the next session
 ALTER TABLE skills ADD COLUMN project_id text REFERENCES projects,           -- empty: for every project
   ADD COLUMN used integer NOT NULL DEFAULT 0, ADD COLUMN used_at timestamptz;
 ALTER TABLE accounts ADD COLUMN closed_at timestamptz;

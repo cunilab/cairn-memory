@@ -158,7 +158,7 @@ DO $$ DECLARE t text; BEGIN
     EXECUTE format('CREATE POLICY jobs ON %I FOR SELECT TO cairn_jobs USING (true)', t);
   END LOOP;
 END $$;
-GRANT SELECT (code, state, answer, topic, more, said, proof, until, counts_to) ON items TO cairn_jobs;
+GRANT SELECT (code, state, answer, topic, more, said, proof, until, counts_to, created_at) ON items TO cairn_jobs;
 GRANT SELECT ON item_vectors TO cairn_jobs;
 GRANT SELECT (at) ON deliveries TO cairn_jobs;
 GRANT SELECT (content, expires_at) ON observations TO cairn_jobs;

@@ -160,22 +160,22 @@ A server works with computers on the same version or an older one. Update the se
 
 ## Repairs [#repairs]
 
-**This list is complete.** `cairn doctor` and the server repair nothing else. Before a change `cairn` copies the file it changes. If the test afterwards fails, it puts the copy back and tells you.
+**This list is complete.** `cairn doctor` and the server repair nothing else. Before a change `cairn` keeps each file it changes. If the test afterwards fails, it puts them back and tells you.
 
 | Fault | Seen by | Repair | Test |
 | --- | --- | --- | --- |
-| An agent's hooks or tools entry is missing or old | `cairn doctor` | Writes it again | Runs the hook once with a test event |
+| An agent's hooks, tools or [text](interfaces.mdx) are missing or old, and another part of Cairn is still there | `cairn doctor` | Writes them again. Everything else in the agent's files stays | Starts a hook as the agent does, with a test event that nobody records |
 | Settings file readable by others | `cairn doctor` | Takes the rights away | Reads them again |
-| Events are stuck in the outbox | `cairn doctor` | Sends them again | The outbox is empty |
-| A memory has no vector, or one of an old model | Server, each night | Makes it again | The vector is there |
-| A job stopped in the middle | Server | Runs it again, up to 5 times, with longer pauses | It ends |
-| A backup failed | Server | Tries again | The restore test |
+| Events wait in the outbox for more than a minute | `cairn doctor` | Sends them again | The outbox is empty |
+| A memory has no vector, or one of an old model | Server, within seconds | Makes it again | The vector is there |
+| An hourly job stopped in the middle | Server | Runs it again, up to 5 times, after 1, 2, 4, 8 and 16 minutes | It ends |
+| A backup failed | The program for backups | Tries again after an hour, 3 times in a night | The restore test |
 | A [file](files.mdx) is missing or damaged | Server, each night, and when it is opened | Takes it from the second place, else from a computer that still has it | Its hash is right |
 | The names and versions a project uses are older than its lock file | `cairn`, at the start of a session | Reads the file again | They match |
-| A project has no memory, and no session for 30 days | Server, each night | [Archives it](spaces.mdx#empty-projects) | It is off the lists, and comes back with the next session |
-| A project is an empty double of another one | Server, each night | Leads it to the other one | A session there gets the memories of the other |
+| A project has no memory, and no session for 30 days | Server, each hour | [Takes it off the lists](spaces.mdx#empty-projects) | It comes back with the next session |
+| A project is an empty double of another one | Server, each hour | Leads it to the other one | A session there gets the memories of the other |
 
-Each repair is written down and shown on the page [Fixes](../app.mdx), with nothing to approve.
+Each repair is written down in the table [`repairs`](data-model.mdx#others) and shown on the page [Fixes](../app.mdx), with nothing to approve. It names projects and agents, and never a memory or a file. What `cairn doctor` did waits on the computer until the server answers. A repair that fails again and again is written down once a day.
 
 These need you: a computer that was switched off, a full disk (the server then [takes no new files](files.mdx#full), and goes on with memories), a wrong address, an agent that must be restarted.
 
