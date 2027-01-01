@@ -87,7 +87,9 @@ async fn a_backup_counts_after_it_came_back() {
         1
     );
     // The whole one does, with its rules for who reads what. What was there is kept under another name.
-    let kept = backups.load(&file).await.unwrap();
+    let loaded = backups.load(&file).await.unwrap();
+    assert_eq!((loaded.memories, loaded.accounts), (200, 1));
+    let kept = loaded.before;
     assert_eq!(
         number(&db, "SELECT count(*) FROM items WHERE state = 'current'").await,
         200

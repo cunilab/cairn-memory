@@ -49,6 +49,22 @@ def call(path, body=None, token=None, at=False, method=None, api=API):
         return error.code, error.read().decode()
 
 
+def app(path, body=None, cookie=None, raw=None, **headers):
+    """Through the app on port 3000, as a browser does it."""
+    data = raw if raw is not None else None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(f"http://localhost:3000/{path}", data=data)
+    request.add_header("content-type", "application/json" if raw is None else "application/octet-stream")
+    for name, value in headers.items():
+        request.add_header(name.replace("_", "-"), value)
+    if cookie:
+        request.add_header("cookie", cookie)
+    try:
+        with urllib.request.urlopen(request, timeout=120) as reply:
+            return reply.status, reply.read(), (reply.headers["set-cookie"] or "").split(";")[0]
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), ""
+
+
 def ok(path, *more, **named):
     status, body = call(path, *more, **named)
     assert status == 200, (path, status, body)
@@ -131,17 +147,19 @@ def new_server(pc):
     first = secret(said)
     status, _ = call("auth/bootstrap", {"email": "eve@example.test", "password": PASSWORD})
     assert status == 403, "a stranger made the first account"
-    with urllib.request.urlopen("http://localhost:3000/", timeout=30) as page:
-        assert page.status == 200
+    status, page, _ = app("start")
+    assert status == 200 and b"<title>Start" in page
     for path in (pc.server, pc.server / ".env", pc.server / "compose.yaml"):
         assert path.stat().st_mode & 0o077 == 0, f"others can read {path}"
 
     step("the same line again: another link, and the older one ends")
     second = secret(pc.up())
     account = {"email": EMAIL, "password": PASSWORD}
-    assert call("v2/start", account | {"secret": first})[0] == 404
-    ok("v2/start", account | {"secret": second})
-    assert call("v2/start", account | {"secret": second})[0] == 404
+    begin = lambda secret: app("api/cairn/v2/start", account | {"secret": secret})
+    assert begin(first)[0] == 404
+    status, _, pc.cookie = begin(second)
+    assert status == 200 and pc.cookie.startswith("cairn_token=")
+    assert begin(second)[0] == 404
 
     step("and it goes on: this computer is connected, and a memory came back")
     said = pc.up()
@@ -210,6 +228,42 @@ def domain(pc, key, code):
         assert line.startswith("cairn-caddy") or "0.0.0.0" not in line and "[::]" not in line, line
     # The other computers' address is the domain. This one was connected before, and stays.
     assert pc.key() == key and has(key, code, "04:00")
+
+
+def other_computer(pc):
+    step("the line of the page Devices: this server's version, and its address")
+    for name, line in (("install.sh", "version='v"), ("install.ps1", "$version = 'v")):
+        status, script, _ = app(name)
+        text = script.decode()
+        assert status == 200 and line in text and "http://127.0.0.1:3111" in text, text[:800]
+
+
+def move(pc, code):
+    step("a backup from the app starts another server, with its accounts and memories")
+    assert app("api/cairn/v2/server/backup", {}, pc.cookie)[0] == 200
+    before, until = None, time.time() + 90
+    while before is None:
+        assert time.time() < until, "no backup after the button was pressed"
+        time.sleep(1)
+        page = json.loads(app("api/cairn/v2/server", cookie=pc.cookie)[1])
+        newest = page["backups"][0]["name"]
+        wanted = docker("exec", "cairn-db-1", "psql", "-U", "cairn", "-Atc", "select count(*) from cairn.server_state where key = 'backup_wanted'")
+        before = newest if wanted == "0" else None
+    status, file, _ = app(f"api/cairn/v2/server/backups/{before}", cookie=pc.cookie)
+    assert status == 200 and file[:5] == b"PGDMP" and len(file) == page["backups"][0]["bytes"]
+    key = pc.key()
+    clean("cairn")
+    shutil.rmtree(pc.server)
+    link = secret(pc.up())
+    assert app("api/cairn/v2/start/backup", raw=b"PGDMP but not really", cairn_start=link)[0] == 400
+    status, said, _ = app("api/cairn/v2/start/backup", raw=file, cairn_start=link)
+    assert status == 200 and json.loads(said)["accounts"] == 1, said
+    until = time.time() + 60
+    while app("api/cairn/auth/login", {"email": EMAIL, "password": PASSWORD})[0] != 200:
+        assert time.time() < until, "nobody can sign in after the backup"
+        time.sleep(1)
+    assert has(key, code, "04:00"), "the key of a computer doesn't work any more"
+    assert "Works: saved a memory" in pc.up()
 
 
 def take_down(pc, key, code):
@@ -335,6 +389,8 @@ def main():
                 pc = Computer(str(new))
                 key = new_server(pc)
                 code = update(pc, key)
+                other_computer(pc)
+                move(pc, code)
                 domain(pc, key, code)
                 take_down(pc, key, code)
         except BaseException:

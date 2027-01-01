@@ -8,7 +8,7 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use cairn_store::backup::Backups;
+use cairn_store::backup::{Backups, Loaded};
 use cairn_store::v2::Link;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -107,7 +107,7 @@ pub async fn backup(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Body,
-) -> ApiResult<Value> {
+) -> ApiResult<Loaded> {
     let secret = headers
         .get(SECRET)
         .and_then(|value| value.to_str().ok())
@@ -122,10 +122,10 @@ pub async fn backup(
         Err(error) => Err(error.to_string()),
     };
     let _ = std::fs::remove_file(&file);
-    loaded.map_err(failed)?;
+    let loaded = loaded.map_err(failed)?;
     // The server starts again and adds the tables of its version to the older ones.
     state.stop.notify_one();
-    Ok(Json(json!({"ok": true})))
+    Ok(Json(loaded))
 }
 
 async fn receive(body: Body, path: &std::path::Path) -> std::io::Result<()> {

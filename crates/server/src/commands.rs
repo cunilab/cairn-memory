@@ -46,10 +46,8 @@ pub async fn run(words: &[&str], url: &str, schema: &str) -> Result<Value, Strin
         }
         ["backup"] => Ok(json!(backups(&store, url)?.make(Kind::Now).await?)),
         ["load-backup", file] => {
-            let before = Backups::new(&store, url, Path::new(".").into(), None)
-                .load(Path::new(file))
-                .await?;
-            Ok(json!({"before": before}))
+            let here = Backups::new(&store, url, Path::new(".").into(), None);
+            Ok(json!(here.load(Path::new(file)).await?))
         }
         // While no server runs.
         ["back-to-0.1"] => Ok(json!(store.move_back().await.map_err(text)?)),

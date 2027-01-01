@@ -1,6 +1,6 @@
 // Pure proxy rules, kept free of Next so node:test can run them.
 /** The first path segment the console may reach; a new top-level route the web needs goes here. */
-export const ALLOWED = ["health", "auth", "devices", "admin", "projects", "memories", "graph", "stats", "forget", "agent-instructions", "skills", "text-review", "suggestions"] as const;
+export const ALLOWED = ["health", "auth", "devices", "admin", "projects", "memories", "graph", "stats", "forget", "agent-instructions", "skills", "text-review", "suggestions", "v2"] as const;
 
 const MAX_COOKIE_SECONDS = 60 * 60 * 24 * 30;
 const NO_BODY_STATUSES = new Set([101, 204, 205, 304]);
@@ -31,6 +31,8 @@ export function isNoBodyStatus(status: number): boolean {
   return NO_BODY_STATUSES.has(status);
 }
 
+/** Their answer carries a session, which becomes the cookie. */
+const SIGN_IN = ["auth/login", "auth/bootstrap", "auth/register", "v2/start"];
 const COOKIE = "cairn_token";
 /** Where the deploy layout (apps/docs/content/v{version}/technical/deployment.md) routes agents on the console's own host. */
 const AGENT_PREFIX = "/agent";
@@ -135,7 +137,11 @@ export async function handleProxy(
   if (token) headers.set("authorization", `Bearer ${token}`);
   const secure = (first(request.headers.get("x-forwarded-proto")) ?? new URL(request.url).protocol.replace(":", "")) === "https";
 
-  const rawBody = readOnly ? undefined : await request.text();
+  // A backup is as large as it is: it goes through part by part, and only it has this header.
+  const start = request.headers.get("cairn-start");
+  const upload = joined === "v2/start/backup" && start !== null;
+  if (upload) headers.set("cairn-start", start);
+  const rawBody = readOnly ? undefined : upload ? request.body : await request.text();
   let upstream: Response;
   try {
     upstream = await fetchImpl(upstreamUrl(apiUrl, target, new URL(request.url).search), {
@@ -143,15 +149,24 @@ export async function handleProxy(
       headers,
       body: rawBody ? rawBody : undefined,
       cache: "no-store",
-    });
+      ...(upload ? { duplex: "half" } : {}),
+    } as RequestInit);
   } catch {
     return Response.json({ error: "Cairn API is unreachable" }, { status: 502 });
+  }
+  if (readOnly && joined.startsWith("v2/server/backups/") && upstream.ok) {
+    const headers = new Headers({ "cache-control": "no-store" });
+    for (const name of ["content-type", "content-length", "content-disposition"]) {
+      const value = upstream.headers.get(name);
+      if (value) headers.set(name, value);
+    }
+    return new Response(upstream.body, { headers });
   }
   const bytes = await upstream.arrayBuffer();
 
   if (
     request.method === "POST" &&
-    (joined === "auth/login" || joined === "auth/bootstrap" || joined === "auth/register") &&
+    SIGN_IN.includes(joined) &&
     upstream.ok
   ) {
     let payload: { token?: unknown; expires_at?: unknown };

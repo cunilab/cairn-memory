@@ -55,6 +55,18 @@ pub struct Last {
     pub tries: u32,
 }
 
+/// What a backup brought.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, rename = "LoadedBackup"))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Loaded {
+    /// The schema that holds what was there before.
+    pub before: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub memories: i64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub accounts: i64,
+}
+
 /// One file in the folder.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, rename = "BackupFile"))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -242,7 +254,7 @@ impl Backups {
 
     /// Puts a backup in the place of the live tables. Those are renamed and not deleted, so a failure changes
     /// nothing. Whoever calls this must restart the server, which then adds the tables of its version.
-    pub async fn load(&self, file: &Path) -> Result<String> {
+    pub async fn load(&self, file: &Path) -> Result<Loaded> {
         let schema = self.store.schema();
         let mut live = self.connect(None).await?;
         let stamp: String =
@@ -273,7 +285,12 @@ impl Backups {
             .await?;
             return Err(problem);
         }
-        Ok(before)
+        let counted = count(&mut live, schema).await?;
+        Ok(Loaded {
+            before,
+            memories: counted[0].max(counted[1]),
+            accounts: counted[2],
+        })
     }
 
     /// Every night at three, and when somebody asks. After a failure again in an hour, three times.
