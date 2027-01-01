@@ -88,6 +88,11 @@ jobs:
         shell: bash
       - run: python3 bench/v0.2.0/messages.py --bin target/debug --others 500 | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+      - run: python3 scripts/download_embedding_model.py "$RUNNER_TEMP/minilm"
+      - run: python3 bench/v0.2.0/tasks.py --bin target/debug --v2 rules --others 500 --model-dir "$RUNNER_TEMP/minilm" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - run: python3 bench/v0.2.0/messages.py --bin target/debug --others 500 --model-dir "$RUNNER_TEMP/minilm" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
 
   scores:
     name: Data tests, rules and clashes

@@ -28,6 +28,12 @@ pub const SHARED_WORDS: usize = 2;
 pub const SHARE: f64 = 0.40;
 /// Or it names the topic of a memory, when at most this many hold the words of that topic.
 pub const TOPIC_HOLDS: usize = 3;
+/// Or it is this near in meaning. A limit of all-MiniLM-L6-v2: another model needs its own.
+pub const NEAR: f64 = 0.43;
+/// A search also lists what is this near, because its words and names say more about it.
+pub const NEAR_ALSO: f64 = 0.35;
+/// So many of the nearest count.
+pub const NEAREST: usize = 20;
 /// A failed command needs this many shared words with its error, when it isn't named.
 pub const ERROR_WORDS: usize = 3;
 

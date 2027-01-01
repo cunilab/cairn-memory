@@ -244,9 +244,8 @@ async fn message(
     meaning: Option<&Meaning>,
     shown: &Shown,
 ) -> Result<Found> {
-    let text = cairn_core::retrieve::prompt::bounded_query(text);
-    let mut parts: Vec<&str> = vec![&text];
-    parts.extend(sentences(&text));
+    let parts = cairn_core::v2::recall::parts(text);
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     let parts = words::words(db, &parts).await?;
     let fits = words::share(db, here, &parts).await?;
     let near = super::meaning::near(db, here, meaning).await?;
@@ -355,25 +354,6 @@ pub(super) fn ranked(points: &BTreeMap<&str, f64>, since: &BTreeMap<String, i64>
             .then(a.0.cmp(b.0))
     });
     codes.into_iter().map(|(code, _)| code.to_owned()).collect()
-}
-
-fn sentences(text: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut from = 0;
-    let bytes = text.as_bytes();
-    for (at, c) in text.char_indices() {
-        let end = c == '\n'
-            || (matches!(c, '.' | '!' | '?' | ':')
-                && bytes.get(at + 1).is_some_and(u8::is_ascii_whitespace));
-        if end {
-            parts.push(text[from..at + c.len_utf8()].trim());
-            from = at + c.len_utf8();
-        }
-    }
-    parts.push(text[from..].trim());
-    parts.retain(|part| !part.is_empty());
-    // One sentence is the whole message.
-    if parts.len() < 2 { Vec::new() } else { parts }
 }
 
 /// Memories that warn of a command that runs here. Before it runs, only a rule with `stop` speaks, and

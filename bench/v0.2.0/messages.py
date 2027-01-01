@@ -54,9 +54,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bin", type=Path, required=True)
     parser.add_argument("--others", type=int, default=500)
+    parser.add_argument("--model-dir", help="the search model. Without it only words count")
     parser.add_argument("--show", action="store_true", help="print each message that went wrong")
     args = parser.parse_args()
-    args.bin, args.v2, args.model_dir = args.bin.resolve(), "lessons", None
+    args.bin, args.v2 = args.bin.resolve(), "lessons"
     with tempfile.TemporaryDirectory(prefix="cairn-messages.") as folder:
         cairn = Cairn(args, Path(folder))
         cairn.accounts()
@@ -72,7 +73,8 @@ def main():
         for key, save in memories(args.others):
             code = call("memories", save, "saves")["code"]
             names[code], texts[code] = key, save["answer"]
-        print(f"| {args.others} other memories | Right one | Wrong one | Nothing |\n| --- | --- | --- | --- |")
+        cairn.settle()
+        print(f"| {args.others} other memories, {'with' if args.model_dir else 'without'} a model | Right one | Wrong one | Nothing |\n| --- | --- | --- | --- |")
         for label, asked in messages().items():
             found = collections.Counter()
             with ThreadPoolExecutor(6) as pool:

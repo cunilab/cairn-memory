@@ -6,6 +6,7 @@ mod checked;
 mod days;
 mod dress;
 mod here;
+mod jobs;
 mod meaning;
 mod memory;
 mod nearest;
@@ -13,6 +14,8 @@ mod recall;
 mod search;
 mod words;
 mod work;
+
+pub use meaning::Unread;
 
 use crate::{Result, Store, StoreError};
 use cairn_core::v2::{At, Origin, Refusal, Why};
@@ -48,17 +51,17 @@ pub struct Asker {
     pub at: At,
 }
 
-/// What the search model makes of a text. Everything also works without one.
+/// What the search model makes of a text, and of each of its sentences. Everything also works without one.
 #[derive(Clone, Debug)]
 pub struct Meaning {
     pub model: String,
-    pub vector: Vec<f32>,
+    pub vectors: Vec<Vec<f32>>,
 }
 
 impl Meaning {
-    fn as_text(&self) -> String {
-        let numbers: Vec<String> = self.vector.iter().map(f32::to_string).collect();
-        format!("[{}]", numbers.join(","))
+    fn as_texts(&self) -> Vec<String> {
+        let text = |vector: &Vec<f32>| crate::embed::vector_text(vector);
+        self.vectors.iter().map(text).collect()
     }
 }
 

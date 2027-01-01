@@ -79,6 +79,7 @@ async fn main() {
             process::exit(1);
         });
     worker::spawn(&state);
+    worker::spawn_v2(&state);
     println!("Cairn REST server listening on http://{address}");
     if let Err(error) = axum::serve(listener, router(state)).await {
         eprintln!("Cairn server stopped: {error}");

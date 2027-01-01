@@ -156,10 +156,13 @@ class Cairn:
         return found
 
     def settle(self):
-        if self.args.v2:
+        if self.args.v2 and not self.args.model_dir:
             return                             # a memory is there when the agent has its code
         for _ in range(1200):
-            if self.sql(self.name, BUSY % ("true" if self.args.model_dir else "false")) == "0":
+            if self.args.v2:
+                if self.sql(self.name, "select (select count(*) from cairn.items where state <> 'replaced') <= (select count(*) from cairn.item_vectors)") == "t":
+                    return
+            elif self.sql(self.name, BUSY % ("true" if self.args.model_dir else "false")) == "0":
                 return
             time.sleep(0.1)
         raise RuntimeError("background jobs didn't finish")
@@ -201,6 +204,7 @@ def background(args, work, project):
             if device == "laptop":
                 saves = [note_v2(args, n, "project") for n in mine] + saves
             cairn.save_v2(cairn.seat(f"fill-{device}", project, device), saves)
+        cairn.settle()
         cairn.stop()
         return cairn
     for device in ("laptop",) if project == "desk" else ("laptop", "budi-pc"):
@@ -227,6 +231,7 @@ def memory(args, work, base, task):
             if older and not own:
                 note["except" if task["id"] == "C6" else "replaces"] = older[-1]
             older += cairn.save_v2(cairn.seat(f"save-{n}", task["project"], save["device"], save.get("files", ())), [note])
+        cairn.settle()
         cairn.stop()
         return cairn
     for n, save in enumerate(task["saves"]):

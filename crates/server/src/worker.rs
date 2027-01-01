@@ -2,12 +2,13 @@
 //! entities, consolidate near-duplicates, and sweep idle sessions and expired rows. One tick drains what is due.
 
 use crate::AppState;
-use cairn_core::process::embed::EMBED_BATCH;
+use cairn_core::process::embed::{EMBED_BATCH, model_label};
 use cairn_core::process::jobs::{
     JOB_POLL_SECONDS, JobEnd, JobKind, embed_job_end, is_empty_session, parse_distill_key,
 };
 use cairn_store::StoreError;
 use cairn_store::jobs::Job;
+use cairn_store::v2::V2;
 use fastembed::{
     AutoDevicePolicy, InitOptionsUserDefined, Pooling, TextEmbedding, TokenizerFiles,
     UserDefinedEmbeddingModel,
@@ -259,6 +260,59 @@ pub fn spawn(state: &AppState) {
             }
         }
     });
+}
+
+/// The jobs of 0.2.0: vectors as soon as a memory needs one, and the rest each hour.
+pub fn spawn_v2(state: &AppState) {
+    let Some(v2) = state.v2.clone() else { return };
+    let hourly = v2.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60 * 60));
+        loop {
+            interval.tick().await;
+            if let Err(error) = hourly.round().await {
+                eprintln!("the hourly jobs failed, and run again in an hour: {error}");
+            }
+        }
+    });
+    let Some(model) = state.embeddings.clone() else {
+        return;
+    };
+    tokio::spawn(async move {
+        const LONGEST: Duration = Duration::from_secs(5 * 60);
+        let first = Duration::from_secs(JOB_POLL_SECONDS);
+        let mut pause = first;
+        loop {
+            match vectors(&v2, &model).await {
+                Ok(0) => pause = first,
+                Ok(_) => continue,
+                Err(error) => {
+                    eprintln!("vectors wait for {} s: {error}", pause.as_secs());
+                    pause = (pause * 2).min(LONGEST);
+                }
+            }
+            tokio::time::sleep(pause).await;
+        }
+    });
+}
+
+/// Gives a few memories their vector. How many it was, so 0 when none is left.
+pub async fn vectors(v2: &V2, model: &LocalEmbeddings) -> Result<usize, String> {
+    let label = model_label();
+    let unread = v2
+        .without_vector(&label, EMBED_BATCH)
+        .await
+        .map_err(|error| error.to_string())?;
+    if unread.is_empty() {
+        return Ok(0);
+    }
+    let texts = unread.iter().map(|one| one.text.clone()).collect();
+    for (one, vector) in unread.iter().zip(model.embed(texts).await?) {
+        v2.keep_vector(one, &label, &vector)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(unread.len())
 }
 
 /// Runs every due job once: distill, then embed, then link, then consolidate.

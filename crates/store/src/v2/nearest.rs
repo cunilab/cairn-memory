@@ -244,10 +244,10 @@ async fn stands_out(
         return Ok(BTreeMap::new());
     };
     let rows: Vec<(String, f64)> = sqlx::query_as(
-        "SELECT v.code, 1 - (v.embedding <=> $1::text::vector) FROM item_vectors v JOIN items i USING (code)
-          WHERE v.model = $2 AND v.source_hash <> '' AND i.space_id = ANY($3) AND i.state = ANY($4)",
+        "SELECT v.code, max(1 - (v.embedding <=> asked::vector)) FROM item_vectors v JOIN items i USING (code), unnest($1::text[]) asked
+          WHERE v.model = $2 AND v.source_hash <> '' AND i.space_id = ANY($3) AND i.state = ANY($4) GROUP BY v.code",
     )
-    .bind(meaning.as_text())
+    .bind(meaning.as_texts())
     .bind(&meaning.model)
     .bind(spaces)
     .bind(STATES)

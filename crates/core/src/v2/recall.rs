@@ -728,5 +728,32 @@ impl Filled {
     }
 }
 
+/// A message as a whole, and each of its sentences. The best one decides what fits.
+pub fn parts(text: &str) -> Vec<String> {
+    let text = crate::retrieve::prompt::bounded_query(text);
+    let mut parts: Vec<String> = sentences(&text).into_iter().map(str::to_owned).collect();
+    parts.insert(0, text.to_string());
+    parts
+}
+
+fn sentences(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut from = 0;
+    let bytes = text.as_bytes();
+    for (at, c) in text.char_indices() {
+        let end = c == '\n'
+            || (matches!(c, '.' | '!' | '?' | ':')
+                && bytes.get(at + 1).is_some_and(u8::is_ascii_whitespace));
+        if end {
+            parts.push(text[from..at + c.len_utf8()].trim());
+            from = at + c.len_utf8();
+        }
+    }
+    parts.push(text[from..].trim());
+    parts.retain(|part| !part.is_empty());
+    // One sentence is the whole message.
+    if parts.len() < 2 { Vec::new() } else { parts }
+}
+
 #[cfg(test)]
 mod tests;

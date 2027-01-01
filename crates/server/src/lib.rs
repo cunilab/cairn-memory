@@ -11,7 +11,8 @@ pub use worker::LocalEmbeddings;
 use axum::Router;
 use axum::http::HeaderMap;
 use cairn_store::Store;
-use cairn_store::v2::V2;
+use cairn_store::v2::{Meaning, V2};
+use std::time::Duration;
 
 /// The server's version, for `GET /health` and for judging a device's client.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -49,6 +50,16 @@ impl AppState {
             .map(|u| u.trim().trim_end_matches('/').to_owned())
             .filter(|u| !u.is_empty());
         self
+    }
+
+    /// What these texts mean, if the search model answers within `wait`. Nothing waits longer for it.
+    pub async fn meaning(&self, texts: &[&str], wait: Duration) -> Option<Meaning> {
+        let model = self.embeddings.as_ref()?;
+        let vectors = tokio::time::timeout(wait, model.queries(texts))
+            .await
+            .ok()??;
+        let model = cairn_core::process::embed::model_label();
+        Some(Meaning { model, vectors })
     }
 
     /// The address to tell agents: `CAIRN_PUBLIC_URL`, else the address this request came to
