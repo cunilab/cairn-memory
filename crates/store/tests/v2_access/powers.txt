@@ -1,7 +1,7 @@
 # The few functions that may do more than a request. Columns and empty lines as in writes.txt.
 
 # Who may call what. Without a name here nobody can
-owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_app', oid, 'EXECUTE') | add_file asker attach_source blank_error blank_file blank_secret blanking can_read ctx does_it_help fails_elsewhere file_arrived fits from_elsewhere is_admin is_quiet lesson_rate link_chat may_blank me move_check my_chats my_files my_projects newer_files place_of readable_spaces runs_here seen_before shaken used without_lesson writable_spaces
+owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_app', oid, 'EXECUTE') | add_file asker attach_source blank_error blank_file blank_secret blanking can_read ctx does_it_help fails_elsewhere file_arrived fits free_code from_elsewhere is_admin is_quiet lesson_rate link_chat may_blank me move_check my_chats my_files my_projects newer_files place_of private_names readable_spaces runs_here seen_before shaken used without_lesson writable_spaces
 owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_jobs', oid, 'EXECUTE') | blank_learned blank_words blanking
 owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prosecdef and prolang = (select oid from pg_language where lanname = 'plpgsql') and not exists (select 1 from unnest(proconfig) c where c like 'search_path=%pg_temp') | -
 
@@ -285,3 +285,10 @@ owner | select string_agg(e.command || ' ' || e.line || ' ' || coalesce(x.comman
 ann alone app | select blank_learned('hunter2x') | refused: permission denied for function blank_learned
 jobs | select blank_learned('hunter2x')::text | 2
 owner | select count(*)::text from errors, project_runs where line || errors.command || project_runs.command like '%hunter2x%' | 0
+
+# A new name is free for everybody, and says nothing about whose the taken one is
+bob alone | select free_code('{mann,shop,k7fq,x2fa}') | k7fq
+bob alone | select coalesce(free_code('{mann,shop}'), 'none') | none
+# What a general lesson may not hold: names of my projects, their people and what I know in private
+bob alone | select string_agg(n, ' ' order by n) from private_names() n | @acme/pay Farm Farmers Shop Tools ann bob cem dee dr-ivan fay gus old
+bob group chat=group | select coalesce(string_agg(n, ' ' order by n), 'none') from private_names() n | none

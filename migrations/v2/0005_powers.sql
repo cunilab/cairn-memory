@@ -143,7 +143,12 @@ CREATE FUNCTION newer_files(project text) RETURNS TABLE (used text, newest text)
    WHERE i.state = 'current' AND m.told_of IS DISTINCT FROM i.code;
 END;
 
--- 3. PLACES AND CHECKS
+-- 3. CODES, PLACES AND CHECKS
+-- The first of these names that no memory and no work has, also of other people. It says nothing about the taken ones
+CREATE FUNCTION free_code(wanted text[]) RETURNS text LANGUAGE sql VOLATILE SECURITY DEFINER
+  RETURN (SELECT c FROM unnest(wanted) WITH ORDINALITY x (c, o)
+           WHERE NOT EXISTS (SELECT 1 FROM items WHERE code = c) AND NOT EXISTS (SELECT 1 FROM works WHERE code = c)
+           ORDER BY o LIMIT 1);
 -- The space of a chat or mail thread, for the account whose agent works there. Another account that names it gets its own
 CREATE FUNCTION place_of(hash text, named text) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
 DECLARE found text;
@@ -181,6 +186,15 @@ BEGIN
     VALUES (which, now_is, now_is, 'code moved', me(), ctx('device'));
   RETURN true;
 END $$;
+
+-- Names that a general lesson may not hold: my projects and their teams, who works in them, and private subjects
+CREATE FUNCTION private_names() RETURNS SETOF text LANGUAGE sql STABLE SECURITY DEFINER BEGIN ATOMIC
+  SELECT name FROM projects WHERE project_id IN (SELECT my_projects())
+  UNION SELECT t.name FROM teams t JOIN projects p USING (team_id) WHERE p.project_id IN (SELECT my_projects())
+  UNION SELECT split_part(email, '@', 1) FROM accounts JOIN project_members m USING (person_id) WHERE m.project_id IN (SELECT my_projects())
+  UNION SELECT subject FROM subjects WHERE shelf IN ('project','person','organisation','thing')
+     AND subject IN (SELECT about FROM items WHERE space_id IN (SELECT readable_spaces()));
+END;
 
 -- 4. REASONS, EXCEPTIONS AND WARNINGS
 -- Which changed reasons does a memory stand on, however far away? Nothing is written, so an undone change heals by itself.
@@ -320,7 +334,7 @@ END;
 -- 7. WHO MAY CALL WHAT. PostgreSQL lets everybody call a new function, so first nobody may
 DO $$ DECLARE f regprocedure; BEGIN
   FOR f IN SELECT p.oid FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.prorettype <> 'trigger'::regtype
-            AND p.proname IN ('can_read','blank_words','may_blank','blank_secret','blank_learned','blank_error','add_file','file_arrived','blank_file',
+            AND p.proname IN ('can_read','free_code','private_names','blank_words','may_blank','blank_secret','blank_learned','blank_error','add_file','file_arrived','blank_file',
               'newer_files','place_of','link_chat','move_check','shaken','is_quiet','fits','does_it_help','without_lesson','lesson_rate','fails_elsewhere',
               'from_elsewhere','used','attach_source','seen_before','runs_here') LOOP
     EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', f);

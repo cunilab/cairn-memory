@@ -27,6 +27,7 @@ pub mod text_review;
 pub mod trace;
 pub mod transfer;
 pub mod usage;
+pub mod v2;
 pub mod view;
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -269,6 +270,8 @@ pub enum StoreError {
     OrderedSessionConflict,
     /// An agent save that is too thin to keep (HTTP 400 `quality`, one line).
     Quality(String),
+    /// What 0.2.0 doesn't do, with a code and what to do next.
+    Refused(cairn_core::v2::Refusal),
     /// D2: `public.cairn_memories` exists. The operator recreates the database.
     LegacyDatabase,
     Database(sqlx::Error),
@@ -288,6 +291,7 @@ impl std::fmt::Display for StoreError {
             Self::OrderedWriterRequired => f.write_str("ordered writer required"),
             Self::OrderedSessionConflict => f.write_str("ordered session writer conflict"),
             Self::Quality(m) => f.write_str(m),
+            Self::Refused(refusal) => refusal.fmt(f),
             Self::LegacyDatabase => f.write_str("pre-0.1.6 database; recreate it"),
             Self::Database(e) => write!(f, "database error: {e}"),
         }
@@ -299,6 +303,12 @@ impl std::error::Error for StoreError {}
 impl From<sqlx::Error> for StoreError {
     fn from(error: sqlx::Error) -> Self {
         Self::Database(error)
+    }
+}
+
+impl From<cairn_core::v2::Refusal> for StoreError {
+    fn from(refusal: cairn_core::v2::Refusal) -> Self {
+        Self::Refused(refusal)
     }
 }
 

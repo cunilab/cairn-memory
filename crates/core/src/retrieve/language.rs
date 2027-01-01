@@ -112,7 +112,8 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-fn is_function_word(word: &str) -> bool {
+/// A word that every Indonesian sentence has.
+pub fn is_function_word(word: &str) -> bool {
     FUNCTION_WORDS
         .binary_search(&word.to_lowercase().as_str())
         .is_ok()

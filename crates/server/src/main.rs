@@ -1,5 +1,6 @@
 use cairn_server::{AppState, LocalEmbeddings, router, worker};
-use cairn_store::Store;
+use cairn_store::v2::{Passwords, V2};
+use cairn_store::{Store, StoreError};
 use std::env;
 use std::net::SocketAddr;
 use std::process;
@@ -44,12 +45,17 @@ async fn main() {
             process::exit(1);
         });
     // 0.2.0 is built step by step on `main`. Nothing of it is reached without this switch.
-    if env::var("CAIRN_V2").as_deref() == Ok("1") {
-        store.migrate_v2().await.unwrap_or_else(|error| {
-            eprintln!("failed to add the tables of Cairn 0.2.0: {error}");
-            process::exit(1);
-        });
-    }
+    let v2 = match env::var("CAIRN_V2").as_deref() {
+        Ok("1") => Some(
+            open_v2(&store, &database_url)
+                .await
+                .unwrap_or_else(|error| {
+                    eprintln!("failed to open the storage of Cairn 0.2.0: {error}");
+                    process::exit(1);
+                }),
+        ),
+        _ => None,
+    };
     let embeddings = match model {
         Some(model) => match model.await {
             Ok(Ok(model)) => Some(model),
@@ -62,8 +68,9 @@ async fn main() {
     };
     // The address agents are given (`cairn setup <url>`); without it the console shows the
     // address it was reached on.
-    let mut state =
-        AppState::new(store, embeddings).with_public_url(env::var("CAIRN_PUBLIC_URL").ok());
+    let mut state = AppState::new(store, embeddings)
+        .with_v2(v2)
+        .with_public_url(env::var("CAIRN_PUBLIC_URL").ok());
     state.debug_scores = env::var("CAIRN_DEBUG_SCORES").as_deref() == Ok("1");
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -77,6 +84,15 @@ async fn main() {
         eprintln!("Cairn server stopped: {error}");
         process::exit(1);
     }
+}
+
+async fn open_v2(store: &Store, database_url: &str) -> Result<V2, StoreError> {
+    store.migrate_v2().await?;
+    let passwords = Passwords {
+        app: env::var("CAIRN_APP_DB_PASSWORD").ok(),
+        jobs: env::var("CAIRN_JOBS_DB_PASSWORD").ok(),
+    };
+    V2::open(store, database_url, &passwords).await
 }
 
 fn option_value(args: &[String], name: &str) -> Option<String> {

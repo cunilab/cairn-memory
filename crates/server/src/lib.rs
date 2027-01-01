@@ -11,6 +11,7 @@ pub use worker::LocalEmbeddings;
 use axum::Router;
 use axum::http::HeaderMap;
 use cairn_store::Store;
+use cairn_store::v2::V2;
 
 /// The server's version, for `GET /health` and for judging a device's client.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -21,6 +22,8 @@ pub struct AppState {
     pub embeddings: Option<LocalEmbeddings>,
     /// Lets `/search` with `debug: true` return the gate inputs; only for score calibration.
     pub debug_scores: bool,
+    /// The routes of 0.2.0 exist only with this, which is only there with `CAIRN_V2=1`.
+    pub v2: Option<V2>,
     /// `CAIRN_PUBLIC_URL`: the address agents are given, no trailing slash.
     public_url: Option<String>,
 }
@@ -31,8 +34,14 @@ impl AppState {
             store,
             embeddings,
             debug_scores: false,
+            v2: None,
             public_url: None,
         }
+    }
+
+    pub fn with_v2(mut self, v2: Option<V2>) -> Self {
+        self.v2 = v2;
+        self
     }
 
     pub fn with_public_url(mut self, url: Option<String>) -> Self {
@@ -76,5 +85,9 @@ impl AppState {
 
 /// Every route. Background work is separate: `worker::spawn` in the server, `worker::tick` in tests.
 pub fn router(state: AppState) -> Router {
-    routes::router().with_state(state)
+    let mut router = routes::router();
+    if state.v2.is_some() {
+        router = router.nest("/cairn-memory/v2", routes::v2::router());
+    }
+    router.with_state(state)
 }

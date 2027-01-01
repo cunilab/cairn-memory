@@ -15,6 +15,7 @@ mod retrieve;
 mod skill;
 mod stats;
 mod text_review;
+pub mod v2;
 
 use crate::AppState;
 use axum::Router;

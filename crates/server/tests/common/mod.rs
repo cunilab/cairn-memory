@@ -1,11 +1,14 @@
 //! Shared helpers: an in-process router on a `TestDb` schema, and JSON requests against it.
 #![allow(dead_code)]
 
+pub mod v2;
+
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use cairn_server::{AppState, LocalEmbeddings, router, worker};
 use cairn_store::testing::TestDb;
+use cairn_store::v2::{Passwords, V2};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -25,6 +28,18 @@ impl App {
     pub async fn with_model(model: Option<LocalEmbeddings>) -> Option<Self> {
         let db = TestDb::new().await?;
         let state = AppState::new(db.store.clone(), model);
+        let router = router(state.clone());
+        Some(Self { db, state, router })
+    }
+
+    /// A server started with `CAIRN_V2=1`.
+    pub async fn new_v2() -> Option<Self> {
+        let db = TestDb::new().await?;
+        db.store.migrate_v2().await.expect("the tables of 0.2.0");
+        let v2 = V2::open(&db.store, db.url(), &Passwords::default())
+            .await
+            .expect("the logins of 0.2.0");
+        let state = AppState::new(db.store.clone(), None).with_v2(Some(v2));
         let router = router(state.clone());
         Some(Self { db, state, router })
     }
