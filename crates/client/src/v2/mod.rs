@@ -11,6 +11,7 @@ pub(crate) mod here;
 pub(crate) mod outside;
 pub(crate) mod ran;
 pub(crate) mod session;
+pub(crate) mod settings;
 pub(crate) mod tools;
 
 /// 0.2.0 is switched on for this process.

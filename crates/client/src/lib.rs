@@ -116,6 +116,10 @@ impl Config {
     }
 
     fn load_from(path: &Path) -> Result<Self, Error> {
+        let moved = (v2::on() && !path.exists())
+            .then(|| v2::settings::instead_of(path))
+            .flatten();
+        let path = moved.as_deref().unwrap_or(path);
         let stored = match fs::read_to_string(path) {
             Ok(raw) => serde_json::from_str::<Value>(&raw)
                 .map_err(|_| Error::Config(format!("{} is not valid JSON", path.display())))?,
@@ -249,6 +253,10 @@ pub fn selected_config_path() -> Result<PathBuf, Error> {
 
 /// `$XDG_CONFIG_HOME/cairn/config.json`, else `~/.config/cairn/config.json`, else `%APPDATA%`.
 pub fn config_path() -> Result<PathBuf, Error> {
+    if v2::on() {
+        return v2::settings::file()
+            .ok_or_else(|| Error::Config("no user config directory (set HOME)".to_owned()));
+    }
     let env = |name: &str| {
         std::env::var_os(name)
             .filter(|value| !value.is_empty())

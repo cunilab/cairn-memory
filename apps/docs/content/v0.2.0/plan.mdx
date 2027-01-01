@@ -38,12 +38,12 @@ The owner said on January 1: build it in **one pull request**, and review it onc
 | **2. Save** | 4 | 7 | An agent saves, reads and settles a memory: the first time that 0.2.0 can be used | Built |
 | | 5 | 8 | Cairn knows if you, a worker or a script speaks | Built |
 | | 6 | 9 | Each save shows the 3 nearest memories | Built |
-| **3. Find** | 7 | 10 | A memory whose line is gone from the code stays quiet | |
-| | 8 | 39 | It is found in other words, and in Indonesian. Reasons and exceptions | |
-| | 9 | 12 | The opening of a session | |
-| | 10 | 13 | The four moments. **Then the 34 tasks, against the released version and a notes file** | |
-| **Look at the numbers** | | | Clearly better than the released version: go on. Else the design changes first, in the same pull request | |
-| **4. Rest of the core, and the move** | | 5, 11, 14 to 19, 40 to 43 | The memories of an older server are in 0.2.0, and there is a way back | |
+| **3. Find** | 7 | 10 | A memory whose line is gone from the code stays quiet | Built |
+| | 8 | 39 | It is found in other words, and in Indonesian. Reasons and exceptions | Built |
+| | 9 | 12 | The opening of a session | Built |
+| | 10 | 13 | The four moments. **Then the 34 tasks, against the released version and a notes file** | Built |
+| **Look at the numbers** | | | Clearly better than the released version: go on. Else the design changes first, in the same pull request | 18, 15 and 17 of 22 against 15, 9 and 10. A notes file brings all 22 |
+| **4. Rest of the core, and the move** | | 5, 11, 14 to 19, 40 to 43 | The memories of an older server are in 0.2.0, and there is a way back | 5, 11, 14 to 16 and 40 to 43 are built |
 | **5. Server, files, people, app** | | 20 to 34, 38, 44 to 46 | A team can install and use it | |
 | **6. Chats and release** | | 35, 36, 47, 37 | Hermes and OpenClaw, then the release test | |
 
@@ -76,7 +76,7 @@ The riskiest parts first. No product code, only scripts in `bench/` and pure fun
 
 | | Builds | Must match | Needs | Pass mark | Status |
 | --- | --- | --- | --- | --- | --- |
-| 5 | One settings folder on Windows, also in Git Bash | [Operations](./technical/operations.mdx#where-the-settings-are) | — | Set up in PowerShell, `cairn doctor` is fine in Git Bash | Not started |
+| 5 | One settings folder on Windows, also in Git Bash | [Operations](./technical/operations.mdx#where-the-settings-are) | — | Set up in PowerShell, `cairn doctor` is fine in Git Bash | **Built.** GitHub's checks run the program in both shells on Windows, also with the older folder |
 | 6 | New tables, `spaces`, two limited logins, access rules in the database and inside each query, the lock on [history](./technical/memory-model.mdx#history) | [Data model](./technical/data-model.mdx), [Spaces](./technical/spaces.mdx) | 1 to 4, [D5](./decisions.mdx#d5), [D8](./decisions.mdx#d8), [D13](./decisions.mdx#d13) | The 395 checks of [the SQL](./technical/sql.mdx) on PostgreSQL 17. 0 memories shown without access, also with a filter left out on purpose. No login can delete or rewrite | **Built**, tested on PostgreSQL 17: the [tables and the lock](./technical/sql.mdx#tables), [who reads](./technical/sql.mdx#reads) and [who changes](./technical/sql.mdx#writes) what, the [functions with more power](./technical/sql.mdx#powers), and the server that says who asks. 635 checks. 241 rules were broken on purpose and noticed. Taking a member out comes with row 29 |
 | 7 | Save, get and the five states, `project` and `for`. `cairn save`, `get`, `settle` | [Memory model](./technical/memory-model.mdx), [Save and find](./save.mdx), [Where a memory goes](./technical/spaces.mdx#another-project) | 6, [D1](./decisions.mdx#d1), [D6](./decisions.mdx#d6) | Each line of “Who may change a state” has a test. From another folder an agent saves into a project of its person, and into no other | **Built.** Tests of the routes, and of the real program against a real server |
 | 8 | Who speaks: you, a worker or a script. `said`: a person's exact words, with waiting messages sent first. A terminal counts as an agent | [You, a worker, or a script](./technical/memory-model.mdx#who-speaks), [A person said it](./technical/memory-model.mdx#said) | 7 | The real first text of an orchestrator is recognized, and a changed one from the fourth session on. What a worker learns is `current`. 0 rules from its messages. Invented words are refused. A true quote right after the message is found, also when the outbox is full. Each case of the table has a test | **Built.** The sentence of the orchestrator was seen on December 23. Known sentences stand in one file |

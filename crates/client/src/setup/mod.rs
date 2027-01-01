@@ -71,7 +71,11 @@ impl Ctx<'_> {
             .and_then(Path::parent)
             .unwrap_or(Path::new("."));
         let mut env = Map::new();
-        env.insert("XDG_CONFIG_HOME".into(), json!(base));
+        if crate::v2::on() {
+            env.insert(crate::CONFIG_ENV.into(), json!(self.config));
+        } else {
+            env.insert("XDG_CONFIG_HOME".into(), json!(base));
+        }
         env.insert(MARKER.into(), json!("1"));
         env
     }

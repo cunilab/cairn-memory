@@ -118,6 +118,25 @@ jobs:
       - run: cargo test --locked -p cairn-client --lib --no-run
       - if: runner.os == 'Windows'
         run: 'cargo test --locked -p cairn-client --lib hook::spool::'
+      - if: runner.os == 'Windows'
+        run: 'cargo test --locked -p cairn-client --lib v2::'
+      - name: Settings made in PowerShell are found in Git Bash, and the other way round
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $home_ = Join-Path $env:RUNNER_TEMP "one folder"
+          $env:USERPROFILE = $home_; $env:APPDATA = "$home_\AppData\Roaming"; $env:CAIRN_V2 = "1"; $env:CAIRN_NO_UPDATE_CHECK = "1"
+          New-Item -ItemType Directory -Force "$home_\.config\cairn", $env:APPDATA | Out-Null
+          $bash = "C:\Program Files\Git\bin\bash.exe"
+          $file = "$env:APPDATA\cairn\config.json"
+          # 0.1 in Git Bash wrote it here.
+          [IO.File]::WriteAllText("$home_\.config\cairn\config.json", '{"url":"http://127.0.0.1:9","token":"cm_test"}')
+          function Selected($out) { if (-not ($out -match "AppData.Roaming.cairn.config\.json")) { throw "another file: $out" } }
+          Selected (& target\debug\cairn.exe doctor | Out-String)
+          if (-not (Test-Path $file) -or (Test-Path "$home_\.config\cairn\config.json")) { throw "the older file wasn't moved" }
+          $env:HOME = $home_
+          Selected (& $bash -c "target/debug/cairn.exe doctor" | Out-String)
+          exit 0
       # --version and update --check of the real binary against a local release listing (no network).
       - if: runner.os == 'Windows'
         run: cargo test --locked -p cairn-client --test update
