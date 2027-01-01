@@ -1,7 +1,7 @@
 # The few functions that may do more than a request. Columns and empty lines as in writes.txt.
 
 # Who may call what. Without a name here nobody can
-owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_app', oid, 'EXECUTE') | add_file asker attach_source blank_error blank_file blank_secret blanking can_read ctx does_it_help fails_elsewhere file_arrived fits free_code from_elsewhere is_admin is_quiet lesson_rate link_chat may_blank me move_check my_chats my_files my_projects newer_files place_of private_names readable_spaces runs_here seen_before shaken still_right used without_lesson writable_spaces
+owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_app', oid, 'EXECUTE') | add_file asker attach_source blank_error blank_file blank_secret blanking can_open can_read ctx does_it_help fails_elsewhere file_arrived file_wants fits free_code from_elsewhere is_admin is_quiet lesson_rate link_chat may_blank me move_check my_chats my_files my_projects newer_files place_of private_names readable_spaces runs_here seen_before shaken still_right used waits_on without_lesson writable_spaces
 owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_jobs', oid, 'EXECUTE') | blank_learned blank_words blanking
 owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prosecdef and prolang = (select oid from pg_language where lanname = 'plpgsql') and not exists (select 1 from unnest(proconfig) c where c like 'search_path=%pg_temp') | -
 
@@ -71,12 +71,20 @@ bob alone | select add_file('mann', 3, repeat('e', 64), 9, 'x', 'C.png', null, n
 bob alone | select add_file('shop', 3, repeat('e', 64), 9, 'x', 'C.png', null, null) | refused: not_found
 bob alone | select add_file('naaa', 4, repeat('e', 64), 9, 'x', 'C.png', '../x', null) | refused: new row for relation "item_files" violates check constraint
 bob alone | select count(*)::text from files where hash in (repeat('a', 64), repeat('9', 64)) | 0
+bob alone | select file_wants('naaa', 1) || ' ' || file_wants('naaa', 3) | send have
+cem alone | select coalesce(file_wants('naaa', 1), 'nothing') || ' ' || coalesce(file_wants('zzzz', 1), 'nothing') | nothing nothing
 bob alone | select file_arrived('naaa', 2, repeat('8', 64), 2048, 'application/pdf') | false
 cem alone | select file_arrived('naaa', 2, repeat('9', 64), 2048, 'application/pdf') | false
 bob alone | select file_arrived('naaa', 2, repeat('9', 64), 2048, 'application/pdf') | true
 bob alone | select size || ' ' || kind from files where hash = repeat('9', 64) | 2048 application/pdf
 cem alone | select count(*)::text from files where hash = repeat('9', 64) | 0
 bob alone | save nbbb in_shop | 1 changed
+# It was here and its bytes are gone: whoever could open it may bring it back, and nobody else
+owner | update files set on_disk = false where hash = repeat('9', 64) | 1 changed
+bob alone | select file_wants('naaa', 2) | send
+cem alone | select coalesce(file_wants('naaa', 2), 'nothing') | nothing
+cem alone | select file_arrived('naaa', 2, repeat('9', 64), 2048, 'application/pdf') | false
+bob alone | select file_arrived('naaa', 2, repeat('9', 64), 2048, 'application/pdf') | true
 bob alone | select add_file('nbbb', 1, repeat('9', 64), 9, 'x', 'B.pdf', null, null) | have
 cem alone | select count(*)::text from files where hash = repeat('9', 64) | 1
 bob alone | update item_files set proven_at = now() | refused: permission denied for table item_files

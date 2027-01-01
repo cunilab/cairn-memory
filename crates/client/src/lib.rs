@@ -31,6 +31,7 @@ const LEGACY_ENVS: [&str; 2] = ["CAIRN_URL", "CAIRN_DEVICE_TOKEN"];
 /// Generous for an export bundle, finite so a hostile server cannot fill memory.
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(3600);
 const ACCOUNT_CLOSED: &str = "this account is closed";
 
 #[derive(Debug)]
@@ -446,6 +447,72 @@ impl Client {
         let unsent = response.as_ref().err().is_some_and(dial::unsent);
         let result = self.read(response, &mut code);
         (result, code, unsent)
+    }
+
+    /// A part of a file, as it is. Gives the server's error code too.
+    pub(crate) fn send_bytes(
+        &self,
+        path: &str,
+        at: &str,
+        body: &[u8],
+    ) -> (Result<Value, Error>, Option<String>) {
+        let mut code = None;
+        let response = self
+            .agent
+            .post(format!("{}{path}", self.base))
+            .header("authorization", self.bearer())
+            .header("content-type", "application/octet-stream")
+            .header(cairn_core::v2::at::HEADER, at)
+            .send(body);
+        (self.read(response, &mut code), code)
+    }
+
+    /// The bytes of a file from a place in it. It may take as long as it takes: whoever reads notices when nothing
+    /// comes any more.
+    pub(crate) fn fetch(
+        &self,
+        path: &str,
+        at: &str,
+        from: u64,
+    ) -> Result<impl std::io::Read + use<>, Error> {
+        let request = self
+            .agent
+            .get(format!("{}{path}", self.base))
+            .config()
+            .timeout_global(None)
+            .timeout_recv_response(Some(REQUEST_TIMEOUT))
+            .timeout_recv_body(Some(FETCH_TIMEOUT))
+            .build()
+            .header("authorization", self.bearer())
+            .header(cairn_core::v2::at::HEADER, at);
+        let request = match from {
+            0 => request,
+            from => request.header("range", format!("bytes={from}-")),
+        };
+        let response = request
+            .call()
+            .map_err(|error| Error::Request(format!("request failed: {error}")))?;
+        match response.status().as_u16() {
+            200 if from == 0 => {}
+            206 => {}
+            // It would begin again and be added behind what is there.
+            200 => {
+                return Err(Error::Request(
+                    "the server doesn't go on with a file".to_owned(),
+                ));
+            }
+            _ => {
+                return Err(self
+                    .read(Ok(response), &mut None)
+                    .err()
+                    .unwrap_or_else(|| Error::Request("the server sent no file".to_owned())));
+            }
+        }
+        Ok(response
+            .into_body()
+            .into_with_config()
+            .limit(u64::MAX)
+            .reader())
     }
 
     fn hook_timeout(&self) -> Result<Duration, Error> {

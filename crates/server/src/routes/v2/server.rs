@@ -11,6 +11,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 
 use cairn_store::backup::{File, Last, is_backup};
+use cairn_store::files::Checked;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::Read;
@@ -28,6 +29,17 @@ pub struct Page {
     /// How the last backup went. Nothing when this server makes none.
     last_backup: Option<Last>,
     backups: Vec<File>,
+    /// Nothing when this server keeps no files.
+    files: Option<FilesPage>,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Serialize)]
+pub struct FilesPage {
+    /// How they stood last night.
+    checked: Option<Checked>,
+    /// The disk is nearly full: new ones wait on the computers of the people.
+    full: bool,
 }
 
 pub async fn page(State(state): State<AppState>, Admin(_): Admin) -> ApiResult<Page> {
@@ -41,6 +53,13 @@ pub async fn page(State(state): State<AppState>, Admin(_): Admin) -> ApiResult<P
             None => None,
         },
         backups: backups.map(|it| it.files()).unwrap_or_default(),
+        files: match &state.files {
+            Some(files) => Some(FilesPage {
+                checked: files.checked().await,
+                full: !files.has_room(0),
+            }),
+            None => None,
+        },
     }))
 }
 

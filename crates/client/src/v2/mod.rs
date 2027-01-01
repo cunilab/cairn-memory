@@ -6,6 +6,7 @@
 pub mod background;
 pub(crate) mod checks;
 pub mod cli;
+pub mod files;
 pub(crate) mod follow;
 pub(crate) mod here;
 pub(crate) mod outside;

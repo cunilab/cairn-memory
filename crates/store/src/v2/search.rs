@@ -137,7 +137,7 @@ impl V2 {
         let here = Here::find(db, who).await?;
         let places = places(db, who, &here, &search.projects).await?;
         let rows = sqlx::query(
-            "SELECT i.code, i.answer || ' ' || i.topic AS text, i.for_role, length(i.words)::float8 AS length,
+            "SELECT i.code, concat_ws(' ', i.answer, i.topic, (SELECT string_agg(f.name, ' ') FROM item_files f WHERE f.code = i.code)) AS text, i.for_role, length(i.words)::float8 AS length,
                     (extract(epoch FROM i.counts_from) * 1e6)::bigint AS since
                FROM items i WHERE i.space_id = ANY($1) AND (i.only_project IS NULL OR i.only_project = $2)
                 AND i.state <> 'retired' AND ($3::float8 IS NULL OR i.created_at >= to_timestamp($3))
@@ -333,7 +333,7 @@ async fn places(
 /// Everything that the filters leave. On an earlier day that is what counted then.
 async fn pool(db: &mut PgConnection, search: &Search, places: &Places) -> Result<Vec<Candidate>> {
     let rows = sqlx::query(
-        "SELECT i.code, i.answer || ' ' || i.topic AS text, i.for_role, length(i.words)::float8 AS length,
+        "SELECT i.code, concat_ws(' ', i.answer, i.topic, (SELECT string_agg(f.name, ' ') FROM item_files f WHERE f.code = i.code)) AS text, i.for_role, length(i.words)::float8 AS length,
                 (extract(epoch FROM i.counts_from) * 1e6)::bigint AS since
            FROM items i
           WHERE (i.space_id = ANY($1) OR ($3 AND i.code IN (SELECT code FROM item_files)))

@@ -450,6 +450,9 @@ fn session(options: &Options) -> Result<(), String> {
     if let Some(spool) = &hook.spool {
         let _ = spool.record_paths();
         spool.kick();
+        if crate::v2::on() {
+            crate::v2::files::Shelf::kick(&hook.config);
+        }
     }
     if printed {
         hook.confirm_brief();

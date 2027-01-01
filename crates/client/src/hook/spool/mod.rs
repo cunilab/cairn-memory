@@ -914,6 +914,11 @@ impl Spool {
     }
 }
 
+/// Somebody else holds it: `None`.
+pub(crate) fn lock(path: &Path) -> std::io::Result<Option<fs::File>> {
+    journal::lock(path)
+}
+
 /// Starts this program once more, for work that nobody waits for. It outlives the caller.
 pub(crate) fn background(config: &Config, args: &[&str]) -> std::io::Result<()> {
     let path = config

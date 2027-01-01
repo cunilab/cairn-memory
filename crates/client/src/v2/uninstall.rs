@@ -56,6 +56,7 @@ fn this_computer() -> Result<(), Error> {
         // On Windows the program itself lies in the same folder.
         let _ = fs::remove_dir_all(state.join("spool"));
         let _ = fs::remove_dir_all(state.join("running"));
+        let _ = fs::remove_dir_all(state.join("files"));
         let _ = fs::remove_dir(&state);
     }
     println!("Settings removed: {}", config.display());

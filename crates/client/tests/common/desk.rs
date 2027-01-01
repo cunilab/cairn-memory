@@ -6,11 +6,14 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
 
 /// One computer with an agent that works in a project.
 pub struct Desk {
     pub agent: Agent,
     pub dir: PathBuf,
+    /// The browser session of its person.
+    web: Rc<cairn_client::Client>,
 }
 
 impl Desk {
@@ -24,9 +27,21 @@ impl Desk {
         let desk = Self {
             agent,
             dir: checkout(name),
+            web: Rc::new(team.owner_web),
         };
         desk.ok(&["init", "Shop", "--yes"]);
         desk
+    }
+
+    /// Another computer of the same person, which reaches the server at `url`.
+    pub fn another(&self, url: &str, name: &str) -> Self {
+        let token = device_token(&self.web, name);
+        super::register_real(url.to_owned());
+        Self {
+            agent: Agent::setup(&format!("{name}-v2"), url, &token),
+            dir: checkout(name),
+            web: self.web.clone(),
+        }
     }
 
     pub fn command(&self, args: &[&str]) -> Command {

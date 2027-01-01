@@ -46,6 +46,8 @@ reasons! {
     NotFound = "not_found", 404;
     AlreadyReplaced = "already_replaced", 409;
     Conflict = "conflict", 409;
+    NotHere = "not_here", 409;
+    NoRoom = "no_room", 507;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

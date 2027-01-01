@@ -1,5 +1,6 @@
 //! What the server answers. Programs read this JSON, agents read it as text (`rows`).
 
+use super::file::FileOf;
 use super::memory::{Check, Space};
 use super::settle::{Choice, Reason, State};
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,9 @@ pub struct Saved {
     /// Why a lesson that was marked `general` stays in its project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept_here: Option<String>,
+    /// Its files, and which of them still have to be sent.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileOf>,
     /// Your project that the words name, when they were saved for you alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub about_project: Option<String>,
@@ -229,6 +233,8 @@ pub struct Memory {
     /// Its ID on an older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileOf>,
 }
 
 impl Space {

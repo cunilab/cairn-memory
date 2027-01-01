@@ -14,6 +14,9 @@ pub async fn save(
     asking: Asking,
     Json(save): Json<Save>,
 ) -> ApiResult<Saved> {
+    if !save.files.is_empty() {
+        state.files()?;
+    }
     // As its own vector is made, so that the nearest ones are compared with it.
     let text = [format!("{}\n{}", save.topic, save.answer)];
     let meaning = meaning(&state, &text, TOOL).await;

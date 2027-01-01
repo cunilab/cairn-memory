@@ -184,12 +184,16 @@ impl Server {
                     return;
                 };
                 let mut state = AppState::new(db.store.clone(), None);
+                let shelf = std::env::temp_dir().join(format!("cairn-files-{}", db.store.schema()));
                 if v2 {
                     db.store.migrate_v2().await.expect("the tables of 0.2.0");
                     let passwords = cairn_store::v2::Passwords::default();
                     let v2 = cairn_store::v2::V2::open(&db.store, db.url(), &passwords).await;
                     state = state.with_v2(Some(v2.expect("the logins of 0.2.0")));
                     state.anybody_first = true;
+                    let files = cairn_store::files::Files::new(&db.store, shelf.clone(), None);
+                    // How full the disk of a test is says nothing.
+                    state.files = Some(files.with_room(|_| None));
                 }
                 let app = router(state.clone())
                     .layer(axum::middleware::from_fn_with_state(stall, stall_after))

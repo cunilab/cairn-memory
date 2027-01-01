@@ -160,6 +160,7 @@ cairn-at: {"session":"7f3a","project":"prj_shop","branch":"feat/cart","main":"ma
 | `POST /memories/{code}/files/{n}` | Device | [`have` or `send`](files.mdx#saving), then one part of the file after the other |
 | `GET /memories/{code}/files/{n}` | Device, App | The file. Asked for by its memory, never by its hash |
 | `POST /memories/{code}/files/{n}/blank` | App | [Blank a file](files.mdx#blank) |
+| `POST /files/lost` | Device | Which of these files the server has lost, so that a computer that still has one sends it again. Names only files that this person can open |
 | `POST /files/used` | Device | A project used this file, or was told of a [newer one](origins.mdx#newer) |
 | `POST /recall` | Device | Memories for one moment, with checks and a `receipt` |
 | `POST /recall/done` | Device | What was shown, held back or used, if the next try worked, how an error ended, commands that worked, results of checks |
@@ -212,7 +213,9 @@ These stand under `/cairn-memory`, without `v2`.
 | 403 | `forbidden`, `needs_person`, `from_outside`, `others_can_read` | Known, and not allowed |
 | 404 | `not_found` | It doesn't exist, or you may not know that it does |
 | 409 | `already_replaced`, `conflict`, `ordered_session_conflict` | Somebody was faster |
+| 409 | `not_here` | The bytes of this file [aren’t on the server](files.mdx#opening) yet, or not any more |
 | 500 | `internal` | A mistake in the server. The log has more |
+| 507 | `no_room` | The disk of the server is [nearly full](files.mdx#full). Memories are still saved |
 
 
 ### `POST /recall`

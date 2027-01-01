@@ -18,7 +18,7 @@ const SAVE: Options = Options {
     one: &[
         "topic", "more", "said", "until", "replaces", "except", "about", "space", "project", "for",
     ],
-    many: &["instead-of", "check", "proof", "asks", "because"],
+    many: &["instead-of", "check", "proof", "asks", "because", "file"],
     flags: &["rule", "stop", "general"],
 };
 const SETTLE: Options = Options {
@@ -39,7 +39,7 @@ const WORK: Options = Options {
 const GET: Options = Options {
     one: &[],
     many: &[],
-    flags: &[],
+    flags: &["open"],
 };
 
 /// `cairn save`, `search`, `get`, `settle`, `work` and `why`, and nothing else.
@@ -106,6 +106,9 @@ fn arguments(
         }
         ("save", [answer]) => {
             args.insert("answer".into(), json!(answer));
+            if let Some(files) = args.remove("file") {
+                args.insert("files".into(), files);
+            }
         }
         ("save", []) => {
             return Err(Error::Input(

@@ -89,6 +89,10 @@ CREATE FUNCTION blank_error(project text, which text, secret text) RETURNS boole
               THEN blank_learned(secret, project, which) > 0 ELSE false END;
 
 -- 2. FILES
+-- The bytes are here, and I could open them through some memory. So nobody has to send them again
+CREATE FUNCTION can_open(content text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
+  RETURN EXISTS (SELECT 1 FROM item_files f JOIN files b USING (hash)
+                  WHERE f.hash = content AND b.on_disk AND f.proven_at IS NOT NULL AND f.blanked_at IS NULL AND can_read(f.code));
 -- Hang a file on a memory. 'have': the bytes are here and the writer could read them. 'send': send them. Whoever only knows
 -- a hash gets 'send', the same answer as for a file that nobody has
 CREATE FUNCTION add_file(which text, nr int, content text, bytes bigint, media text, named text, path text, at_commit text) RETURNS text
@@ -97,19 +101,35 @@ DECLARE have boolean;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM items WHERE code = which AND saved_by = asker() AND space_id IN (SELECT writable_spaces())) THEN
     RAISE EXCEPTION 'not_found'; END IF;
-  have := EXISTS (SELECT 1 FROM item_files f JOIN files b USING (hash)
-    WHERE f.hash = content AND b.on_disk AND f.proven_at IS NOT NULL AND f.blanked_at IS NULL AND can_read(f.code));
+  have := can_open(content);
   INSERT INTO files (hash, size, kind) VALUES (content, bytes, media) ON CONFLICT DO NOTHING;
   INSERT INTO item_files (code, n, hash, name, repo_path, repo_commit, proven_at)
     VALUES (which, nr, content, named, path, at_commit, CASE WHEN have THEN now() END);
   RETURN CASE WHEN have THEN 'have' ELSE 'send' END;
 END $$;
+-- The next part of a file, or not? 'send': mine, and not here yet. Or it was here, I could open it, and the server has lost it.
+-- 'have': nothing to do, also when it came with another memory meanwhile. Nothing at all for somebody else's
+CREATE FUNCTION file_wants(which text, nr int) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
+DECLARE f item_files;
+BEGIN
+  SELECT * INTO f FROM item_files WHERE code = which AND n = nr AND blanked_at IS NULL;
+  IF f.proven_at IS NOT NULL AND can_read(which) THEN
+    RETURN CASE WHEN (SELECT on_disk FROM files WHERE hash = f.hash) THEN 'have' ELSE 'send' END; END IF;
+  IF f.code IS NULL OR NOT EXISTS (SELECT 1 FROM items WHERE code = which AND saved_by = asker()) THEN RETURN NULL; END IF;
+  IF f.proven_at IS NULL AND NOT can_open(f.hash) THEN RETURN 'send'; END IF;
+  UPDATE item_files SET proven_at = coalesce(proven_at, now()) WHERE code = which AND n = nr;
+  RETURN 'have';
+END $$;
+-- The computer from which a file still has to come
+CREATE FUNCTION waits_on(which text) RETURNS text LANGUAGE sql STABLE SECURITY DEFINER
+  RETURN (SELECT d.name FROM items i JOIN devices d USING (device_id) WHERE i.code = which AND can_read(which));
 -- The server has all bytes and has counted the hash itself. Size and kind are what it measured, not what somebody said
 CREATE FUNCTION file_arrived(which text, nr int, content text, bytes bigint, media text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
 BEGIN
   UPDATE item_files f SET proven_at = coalesce(f.proven_at, now()) FROM items i
-   WHERE f.code = which AND f.n = nr AND f.hash = content AND f.blanked_at IS NULL AND i.code = f.code AND i.saved_by = asker();
+   WHERE f.code = which AND f.n = nr AND f.hash = content AND f.blanked_at IS NULL AND i.code = f.code
+     AND (i.saved_by = asker() OR (f.proven_at IS NOT NULL AND can_read(which)));
   IF NOT FOUND THEN RETURN false; END IF;
   UPDATE files SET on_disk = true, size = bytes, kind = media WHERE hash = content;
   RETURN true;
@@ -346,7 +366,7 @@ END;
 -- 7. WHO MAY CALL WHAT. PostgreSQL lets everybody call a new function, so first nobody may
 DO $$ DECLARE f regprocedure; BEGIN
   FOR f IN SELECT p.oid FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.prorettype <> 'trigger'::regtype
-            AND p.proname IN ('can_read','free_code','private_names','blank_words','may_blank','blank_secret','blank_learned','blank_error','add_file','file_arrived','blank_file',
+            AND p.proname IN ('can_read','free_code','private_names','blank_words','may_blank','blank_secret','blank_learned','blank_error','can_open','add_file','file_wants','waits_on','file_arrived','blank_file',
               'newer_files','place_of','link_chat','move_check','still_right','shaken','is_quiet','fits','does_it_help','without_lesson','lesson_rate','fails_elsewhere',
               'from_elsewhere','used','attach_source','seen_before','runs_here') LOOP
     EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', f);

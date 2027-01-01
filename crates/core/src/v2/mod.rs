@@ -9,6 +9,7 @@ pub mod code;
 pub mod command;
 pub mod error;
 pub mod explain;
+pub mod file;
 pub mod memory;
 pub mod moved;
 pub mod nearest;

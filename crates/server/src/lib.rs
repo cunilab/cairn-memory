@@ -14,6 +14,7 @@ use axum::Router;
 use axum::http::HeaderMap;
 use cairn_store::Store;
 use cairn_store::backup::Backups;
+use cairn_store::files::Files;
 use cairn_store::v2::{Meaning, V2};
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,6 +35,8 @@ pub struct AppState {
     public_url: Option<String>,
     /// The folder of the nightly backups, when this server has one.
     pub backups: Option<Backups>,
+    /// The folder with the files that agents keep, when this server has one.
+    pub files: Option<Files>,
     /// Whoever comes first may make the first account, as in 0.1. Only for tests: a server of 0.2.0 wants
     /// the start link.
     pub anybody_first: bool,
@@ -51,6 +54,7 @@ impl AppState {
             v2: None,
             public_url: None,
             backups: None,
+            files: None,
             anybody_first: false,
             stop: Arc::default(),
             sign_in: sign_in::SignIn::default(),

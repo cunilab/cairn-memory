@@ -1,6 +1,6 @@
 //! Save, get and settle. Each runs in one transaction and locks the rows it may change.
 
-use super::{Asker, Meaning, V2, nearest, refused};
+use super::{Asker, Meaning, V2, file, nearest, refused};
 use crate::{Result, StoreError, epoch};
 use cairn_core::v2::memory::{Save, Space};
 use cairn_core::v2::reply::{
@@ -45,6 +45,11 @@ impl V2 {
     ) -> Result<Saved> {
         let mut tx = self.ask(who).await?;
         let db = &mut *tx;
+        let voice = voice(db, who, save.said.as_deref()).await?;
+        let save = &Save {
+            space: file::space(db, who, save, voice).await?,
+            ..save.clone()
+        };
         let goes = where_to(db, who, save).await?;
         let save = &Save {
             topic: nearest::known_topic(db, &goes.space, &save.topic).await?,
@@ -61,7 +66,6 @@ impl V2 {
                 );
             }
         }
-        let voice = voice(db, who, save.said.as_deref()).await?;
         let by_person = matches!(voice, Voice::App | Voice::Said);
         let carries = match &save.replaces {
             Some(code) if save.rule && !by_person => carries_on(db, who, code, save, &goes).await?,
@@ -201,6 +205,7 @@ impl V2 {
             state: Some(state),
             reason,
             kept_here,
+            files: file::add(db, &code, &save.files).await?,
             about_project: match goes.space.starts_with("me_") && save.space.is_none() && !save.rule
             {
                 true => names_project(db, &save.answer).await?,
@@ -521,6 +526,7 @@ async fn same_words(
     }
     add_asks(db, &code, &save.asks).await?;
     Ok(Some(Saved {
+        files: file::same(db, who, &code, &save.files).await?,
         code,
         state: Some(memory.state),
         reason: memory.reason,
@@ -1221,5 +1227,6 @@ async fn read(db: &mut PgConnection, code: &str) -> Result<Memory> {
             })
             .collect(),
         old_id: row.get("old_id"),
+        files: file::of_one(db, code).await?,
     })
 }

@@ -128,6 +128,11 @@ pub(super) async fn items(
         &shown.iter().map(|code| (*code).clone()).collect::<Vec<_>>(),
     )
     .await?;
+    let files = super::file::files_of(
+        db,
+        &shown.iter().map(|code| (*code).clone()).collect::<Vec<_>>(),
+    )
+    .await?;
     let mut items = Vec::new();
     for (code, stands) in leads {
         if shaken.contains(&stands) {
@@ -138,6 +143,11 @@ pub(super) async fn items(
         let mut marks = marks.get(&stands).cloned().unwrap_or_default();
         marks.extend(base.from_before.map(from_before));
         marks.extend(base.outside.then(|| FROM_OUTSIDE.to_owned()));
+        marks.extend(
+            files
+                .get(&stands)
+                .and_then(|files| cairn_core::v2::file::mark(files)),
+        );
         let except = exceptions
             .iter()
             .filter(|(except, main)| *main == stands && counts(except) && !shaken.contains(except));
@@ -192,6 +202,7 @@ pub(super) async fn found(
             .fetch_all(&mut *db)
             .await?;
     let mut checks = checks(db, codes).await?;
+    let files = super::file::files_of(db, codes).await?;
     let mut items: Vec<(String, Item)> = Vec::new();
     for code in codes {
         let Some(base) = all.get(code) else { continue };
@@ -232,6 +243,11 @@ pub(super) async fn found(
         }
         marks.extend(base.outside.then(|| FROM_OUTSIDE.to_owned()));
         marks.extend(base.role.as_ref().map(|role| format!("for {role}")));
+        marks.extend(
+            files
+                .get(code)
+                .and_then(|files| cairn_core::v2::file::mark(files)),
+        );
         let under = exceptions.iter().filter(|(main, ..)| main == code);
         items.push((
             code.clone(),

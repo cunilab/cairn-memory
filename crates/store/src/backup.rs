@@ -5,6 +5,7 @@
 //! backup in its place and keeps what was there under another name.
 
 use crate::Store;
+use crate::files::Files;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::postgres::PgConnectOptions;
@@ -84,18 +85,22 @@ pub struct Backups {
     url: String,
     folder: PathBuf,
     second: Option<PathBuf>,
+    /// They are in no backup. Each night they are looked after one by one.
+    files: Option<Files>,
 }
 
 impl Backups {
     /// `CAIRN_BACKUPS` is the folder, `CAIRN_BACKUP_TO` the second place.
     pub fn from_env(store: &Store, url: &str) -> Option<Self> {
         let folder = |name: &str| std::env::var_os(name).filter(|it| !it.is_empty());
-        Some(Self::new(
+        let mut backups = Self::new(
             store,
             url,
             folder("CAIRN_BACKUPS")?.into(),
             folder("CAIRN_BACKUP_TO").map(Into::into),
-        ))
+        );
+        backups.files = Files::from_env(store);
+        Some(backups)
     }
 
     pub fn new(store: &Store, url: &str, folder: PathBuf, second: Option<PathBuf>) -> Self {
@@ -104,6 +109,7 @@ impl Backups {
             url: url.to_owned(),
             folder,
             second,
+            files: None,
         }
     }
 
@@ -318,6 +324,15 @@ impl Backups {
             }
             if wanted {
                 let _ = self.note(WANTED, None).await;
+            }
+            if due && let Some(files) = &self.files {
+                match files.tend().await {
+                    Ok(done) => println!(
+                        "{} files, {} read again, {} repaired, {} missing",
+                        done.files, done.read, done.repaired, done.lost
+                    ),
+                    Err(problem) => eprintln!("files: {problem}"),
+                }
             }
             let tries = self.last().await.map_or(0, |last| last.tries);
             if made.is_err() && tries <= 3 {

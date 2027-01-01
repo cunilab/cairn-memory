@@ -49,6 +49,12 @@ pub fn run(home: &Path) -> Vec<Check> {
                 Err(error) => check("fail", "worker-state", redact(&error)),
             });
             checks.push(outbox_check(&config));
+            if let Some(waiting) = crate::v2::on()
+                .then(|| crate::v2::files::waiting(&config))
+                .flatten()
+            {
+                checks.push(check("warn", "files", redact(&waiting)));
+            }
             checks.extend(server_checks(config));
         }
         Err(error) => checks.push(check("fail", "server", error.to_string())),

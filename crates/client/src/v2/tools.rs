@@ -1,6 +1,7 @@
 //! The five tools of 0.2.0, for MCP, for Hermes and as commands. An agent gets text, not JSON.
 
 use super::checks;
+use super::files::Shelf;
 use super::here::Here;
 use crate::hook::spool::Spool;
 use crate::tools::Tool;
@@ -52,7 +53,7 @@ const CHECK: &str = "file: exact text of one line that proves it, such as limits
 pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "memory_save",
-        description: "Save one thing a new agent would get wrong: when it applies, what to do, why. Not what the code already says, and not what was done. Send it with your next tool call.",
+        description: "Save one thing a new agent would get wrong: when it applies, what to do, why. Not what the code already says, and not what was done. Unasked, add files the work rests on that git lacks. Send it with your next tool call.",
         cli: "save",
         route: "",
         schema: || {
@@ -75,6 +76,7 @@ pub const TOOLS: [Tool; 5] = [
                     "about": text("one library or tool, such as sqlx"),
                     "general": flag("true in any project that uses about"),
                     "until": text("last day it counts, 2027-01-31"),
+                    "files": list(20, "paths on this computer"),
                     "space": json!({"type": "string", "enum": ["project", "me", "team", "chat"]}),
                     "project": text("another project of the person"),
                 }),
@@ -128,7 +130,12 @@ pub const TOOLS: [Tool; 5] = [
         description: "Read one memory in full, with its proof and history.",
         cli: "get",
         route: "",
-        schema: || object(json!({"code": text("")}), &["code"]),
+        schema: || {
+            object(
+                json!({"code": text(""), "open": flag("bring its files to this computer")}),
+                &["code"],
+            )
+        },
     },
     Tool {
         name: "work_update",
@@ -219,6 +226,11 @@ fn save(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
     for ours in ["held_commit", "outside", "from"] {
         args.remove(ours);
     }
+    let paths: Vec<String> = match args.remove("files") {
+        Some(paths) => serde_json::from_value(paths)
+            .map_err(|_| Error::Input("validation: `files` is a list of paths.".into()))?,
+        None => Vec::new(),
+    };
     let mut save: Save = read::<Save>(args)?.checked().map_err(refused)?;
     let here = link.here;
     checks::must_hold(here.top.as_deref(), &save.check).map_err(refused)?;
@@ -239,7 +251,17 @@ fn save(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
     if let Some(old) = &save.replaces {
         note_broken(link, old);
     }
+    if paths.is_empty() {
+        let saved: Saved = ask(link, MEMORIES, &json!(save))?;
+        return Ok(rows::saved(&saved));
+    }
+    // The name of a file in a message makes it the project's, so the server has to know the message.
+    send_words(link)?;
+    let shelf = Shelf::open(link.config).map_err(|error| Error::Input(error.to_string()))?;
+    let taken = shelf.take(here, &paths)?;
+    save.files = taken.iter().map(|one| one.file.clone()).collect();
     let saved: Saved = ask(link, MEMORIES, &json!(save))?;
+    shelf.keep(taken, &saved.code, &saved.files)?;
     Ok(rows::saved(&saved))
 }
 
@@ -313,11 +335,27 @@ fn settle(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
 
 fn get(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
     let code = code(&mut args)?;
+    let open = args.remove("open") == Some(json!(true));
     let (reply, why) = link
         .client
         .get_from(&format!("{MEMORIES}/{code}"), Some(&link.here.at.header()));
-    let memory: Memory = answer(reply, why)?;
-    Ok(rows::memory(&memory))
+    let mut memory: Memory = answer(reply, why)?;
+    if !open {
+        return Ok(rows::memory(&memory));
+    }
+    if memory.files.is_empty() {
+        return Err(Error::Input(format!(
+            "not_found: {} has no files.",
+            memory.code
+        )));
+    }
+    let shelf = Shelf::open(link.config).map_err(|error| Error::Input(error.to_string()))?;
+    let problems = shelf.bring(link, &mut memory);
+    let mut text = rows::memory(&memory);
+    for problem in problems {
+        text.push_str(&format!("Not opened: {problem}\n"));
+    }
+    Ok(text)
 }
 
 fn work(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {

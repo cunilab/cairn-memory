@@ -1,5 +1,6 @@
 use cairn_server::{AppState, LocalEmbeddings, commands, router, worker};
 use cairn_store::backup::Backups;
+use cairn_store::files::Files;
 use cairn_store::v2::{Passwords, V2};
 use cairn_store::{Store, StoreError};
 use std::env;
@@ -100,6 +101,7 @@ async fn main() {
         .with_v2(v2)
         .with_public_url(env::var("CAIRN_PUBLIC_URL").ok());
     state.backups = backups;
+    state.files = Files::from_env(&state.store).filter(|_| state.v2.is_some());
     state.anybody_first = env::var("CAIRN_FIRST_ACCOUNT").as_deref() == Ok("anybody");
     state.debug_scores = env::var("CAIRN_DEBUG_SCORES").as_deref() == Ok("1");
     let listener = tokio::net::TcpListener::bind(address)

@@ -1,6 +1,7 @@
 //! The text an agent gets. One memory is one line, the count comes first and `end` last, so an agent sees
 //! when something was cut, and nothing in a memory can pretend to be the next one.
 
+use super::file::{FileOf, FileState};
 use super::reply::{Memory, Near, Saved, Settled};
 use super::settle::{Reason, State};
 use std::fmt::Write;
@@ -38,12 +39,30 @@ fn near(memory: &Near) -> String {
     )
 }
 
+/// An agent reads in the answer that it need not wait for a file.
+fn sent(file: &FileOf) -> String {
+    let how = match file.state {
+        FileState::Here => "is on the server",
+        FileState::Blanked => "was blanked by a person and isn't kept",
+        FileState::OnItsWay | FileState::Missing => "is on its way",
+    };
+    format!("{} {how}", one_line(&file.name))
+}
+
 /// The answer to `memory_save`.
 pub fn saved(saved: &Saved) -> String {
     let code = &saved.code;
     let mut out = String::new();
     if saved.same {
         let _ = writeln!(out, "{code} already says this, so nothing new was saved.");
+        // Only when one of them has to be sent: the rest is as it was.
+        for file in saved
+            .files
+            .iter()
+            .filter(|it| it.state == FileState::OnItsWay)
+        {
+            let _ = writeln!(out, "{}.", sent(file));
+        }
         return out;
     }
     let _ = match (saved.reason, &saved.replaced) {
@@ -67,6 +86,10 @@ pub fn saved(saved: &Saved) -> String {
     };
     if let Some(why) = &saved.kept_here {
         let _ = write!(out, " It stays in this project, because {why}.");
+    }
+    if !saved.files.is_empty() {
+        let files: Vec<String> = saved.files.iter().map(sent).collect();
+        let _ = write!(out, " {}.", files.join(", "));
     }
     if let Some(project) = &saved.about_project {
         let _ = write!(
@@ -227,6 +250,19 @@ pub fn memory(memory: &Memory) -> String {
                 "{}{}{result}",
                 check.path,
                 one_line(&has).replacen(" :", ":", 1)
+            ),
+        );
+    }
+    for file in &memory.files {
+        let kind = file.kind.as_deref().map(|kind| format!(", {kind}"));
+        let copy = file.copy.as_deref().map(|path| format!("\n  {path}"));
+        line(
+            "file",
+            &format!(
+                "{}{}{}",
+                file.text(),
+                kind.unwrap_or_default(),
+                copy.unwrap_or_default()
             ),
         );
     }

@@ -4,6 +4,7 @@
 //! so no route can forget to say it.
 
 mod asking;
+mod file;
 mod install;
 mod memory;
 pub mod older;
@@ -26,6 +27,14 @@ pub fn router() -> Router<AppState> {
         .route("/memories/search", post(recall::search))
         .route("/memories/{code}", get(memory::get))
         .route("/memories/{code}/settle", post(memory::settle))
+        .route(
+            "/memories/{code}/files/{n}",
+            post(file::send)
+                .layer(DefaultBodyLimit::max(cairn_core::v2::file::PART + 1024))
+                .get(file::open),
+        )
+        .route("/memories/{code}/files/{n}/blank", post(file::blank))
+        .route("/files/lost", post(file::lost))
         .route("/recall", post(recall::recall))
         .route("/recall/done", post(recall::done))
         .route("/why/{code}", get(why::why))

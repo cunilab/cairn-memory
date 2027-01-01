@@ -9,6 +9,7 @@ pub mod console;
 pub mod consolidate;
 pub mod device;
 pub mod embed;
+pub mod files;
 pub mod fixes;
 pub mod hook_events;
 pub mod instructions;
