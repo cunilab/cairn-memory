@@ -14,6 +14,9 @@ ALTER TABLE projects ADD COLUMN same_as   text REFERENCES projects,         -- a
 ALTER TABLE skills ADD COLUMN project_id text REFERENCES projects,           -- empty: for every project
   ADD COLUMN used integer NOT NULL DEFAULT 0, ADD COLUMN used_at timestamptz;
 ALTER TABLE accounts ADD COLUMN closed_at timestamptz;
+ALTER TABLE sessions ADD COLUMN beginning text,                             -- first 60 characters of its first message
+  ADD COLUMN worker boolean NOT NULL DEFAULT false;                          -- another agent wrote that message
+CREATE INDEX sessions_beginning ON sessions (person_id, beginning, started_at) WHERE beginning IS NOT NULL;
 
 CREATE TABLE project_removed (             -- the project file doesn't let these people back in
   project_id text NOT NULL REFERENCES projects,
@@ -414,3 +417,16 @@ CREATE TABLE start_links (                     -- one use, then worthless
   expires_at timestamptz NOT NULL,
   used_at    timestamptz
 );
+
+-- WHO SPEAKS IN A SESSION. A beginning of 60 characters that three other sessions of 30 days also had is a template, and
+-- people don't type those. So the fourth session of an orchestrator is known as a worker, whatever the text says
+CREATE FUNCTION who_began() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
+DECLARE words text := left(lower(btrim(regexp_replace(NEW.content, '\s+', ' ', 'g'))), 60);
+BEGIN
+  UPDATE sessions s SET beginning = words, worker = s.worker OR (char_length(words) = 60 AND 3 <= (
+           SELECT count(*) FROM sessions o WHERE o.person_id = NEW.person_id AND o.session_id <> NEW.session_id
+              AND o.beginning = words AND o.started_at > now() - interval '30 days'))
+   WHERE s.person_id = NEW.person_id AND s.session_id = NEW.session_id AND s.beginning IS NULL;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER who_began AFTER INSERT ON observations FOR EACH ROW WHEN (NEW.kind = 'prompt') EXECUTE FUNCTION who_began();

@@ -47,9 +47,9 @@ impl FromRequestParts<AppState> for Asking {
         };
         let v2 = state.v2.clone().expect("the routes of 0.2.0 exist");
         Ok(Self {
+            who: v2.recognize(who).await?,
             v2,
             account: caller.account,
-            who,
         })
     }
 }

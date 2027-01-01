@@ -101,6 +101,27 @@ impl V2 {
         Ok(tx)
     }
 
+    /// The same request, as a worker's when this session began like a worker's. `cairn` knows a worker when the
+    /// harness says it, and the server when its first message is a template.
+    pub async fn recognize(&self, mut asker: Asker) -> Result<Asker> {
+        let Some(session) = &asker.at.session else {
+            return Ok(asker);
+        };
+        if asker.at.origin == Origin::Person {
+            let mut tx = self.ask(&asker).await?;
+            let worker: Option<bool> =
+                sqlx::query_scalar("SELECT worker FROM sessions WHERE session_id = $1")
+                    .bind(session)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            tx.commit().await?;
+            if worker == Some(true) {
+                asker.at.origin = Origin::Worker;
+            }
+        }
+        Ok(asker)
+    }
+
     /// For background work: it reads the text it must work on, and not who said it.
     pub fn jobs(&self) -> &PgPool {
         &self.jobs

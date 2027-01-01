@@ -9,6 +9,7 @@ pub mod refusal;
 pub mod reply;
 pub mod settle;
 pub mod shelf;
+pub mod speaker;
 
 pub use at::{At, Audience, Origin, Place, PlaceKind};
 pub use memory::{Check, Save, Space};

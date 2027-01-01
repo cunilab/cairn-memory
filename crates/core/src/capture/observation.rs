@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_OBSERVATION_BYTES: usize = 64 * 1024;
 /// Stored content is clipped to this many bytes (on a character boundary).
 pub const OBSERVATION_CLIP_BYTES: usize = 2 * 1024;
+/// A person's message is kept longer, because a rule may quote any part of it.
+pub const PROMPT_CLIP_BYTES: usize = 8 * 1024;
 pub const OBSERVATION_TTL_SECONDS: i64 = 30 * 86_400;
 
 fn is_zero(value: &u32) -> bool {
@@ -138,13 +140,16 @@ pub fn normalize_observation(input: &ObservationInput) -> Result<Observation, Er
             "content exceeds the {MAX_OBSERVATION_BYTES} byte limit"
         )));
     }
-    let content = clip(
-        &redact_sensitive_content(&input.content),
-        OBSERVATION_CLIP_BYTES,
-    );
+    let content = redact_sensitive_content(&input.content);
+    // Older servers kept 2 KiB of everything, and the same event must still have the same hash.
+    let hashed = clip(&content, OBSERVATION_CLIP_BYTES);
+    let content = match input.kind {
+        CaptureKind::Prompt => clip(&content, PROMPT_CLIP_BYTES),
+        _ => hashed.clone(),
+    };
     let now = now_seconds();
     Ok(Observation {
-        content_hash: sha256_hex(&[&input.session_id, input.kind.as_str(), &content]),
+        content_hash: sha256_hex(&[&input.session_id, input.kind.as_str(), &hashed]),
         event_id: input.event_id.clone(),
         session_id: input.session_id.clone(),
         content,
@@ -216,6 +221,17 @@ mod tests {
         assert_eq!(obs.expires_at - obs.captured_at, OBSERVATION_TTL_SECONDS);
         let other = normalize_observation(&input("different")).expect("valid");
         assert_ne!(obs.content_hash, other.content_hash);
+
+        let mut prompt = input(&"é".repeat(5000));
+        prompt.kind = CaptureKind::Prompt;
+        let long = normalize_observation(&prompt).expect("valid");
+        assert_eq!(long.content.len(), PROMPT_CLIP_BYTES);
+        prompt.content = "é".repeat(1024);
+        let as_before = normalize_observation(&prompt).expect("valid");
+        assert_eq!(
+            long.content_hash, as_before.content_hash,
+            "older servers hashed 2 KiB"
+        );
     }
 
     #[test]
