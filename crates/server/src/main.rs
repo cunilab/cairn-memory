@@ -44,6 +44,17 @@ async fn main() {
             eprintln!("failed to open Cairn PostgreSQL storage: {error}");
             process::exit(1);
         });
+    if args.iter().any(|arg| arg == "--back-to-0.1") {
+        // For `cairn up --back-to-0.1`, while no server runs. One line of JSON says what it did.
+        match store.move_back().await {
+            Ok(done) => println!("{}", serde_json::json!(done)),
+            Err(error) => {
+                eprintln!("nothing changed, 0.1 can't take over the memories: {error}");
+                process::exit(1);
+            }
+        }
+        return;
+    }
     // 0.2.0 is built step by step on `main`. Nothing of it is reached without this switch.
     let v2 = match env::var("CAIRN_V2").as_deref() {
         Ok("1") => Some(
@@ -95,6 +106,9 @@ async fn open_v2(store: &Store, database_url: &str) -> Result<V2, StoreError> {
             "copied {} memories of 0.1, with {} open pairs and {} works that go on",
             moved.memories, moved.pairs, moved.works
         );
+    }
+    if moved.changed > 0 {
+        println!("took over {} changes that were made in 0.1", moved.changed);
     }
     let passwords = Passwords {
         app: env::var("CAIRN_APP_DB_PASSWORD").ok(),

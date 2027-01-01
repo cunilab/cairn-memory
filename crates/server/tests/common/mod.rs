@@ -50,6 +50,14 @@ impl App {
         Some(Self { db, state, router })
     }
 
+    /// A server of 0.1 on the same database, as after the way back.
+    pub fn switched_off(self) -> Self {
+        let Self { db, .. } = self;
+        let state = AppState::new(db.store.clone(), None);
+        let router = router(state.clone());
+        Self { db, state, router }
+    }
+
     /// The same server, started again with `CAIRN_V2=1`.
     pub async fn switched_on(self) -> Self {
         let Self { db, .. } = self;

@@ -2,6 +2,7 @@
 //! and says in every transaction who asks and who sees the answer (`migrations/v2/0003_who_reads.sql`).
 //! Work in the background signs in as `cairn_jobs`. The owner of the tables only migrates.
 
+mod back;
 mod checked;
 mod days;
 mod dress;
@@ -19,6 +20,7 @@ mod search;
 mod words;
 mod work;
 
+pub use back::{Back, Removed};
 pub use meaning::Unread;
 pub use moved::Moved;
 

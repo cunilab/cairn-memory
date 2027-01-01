@@ -2,25 +2,35 @@
 //! as they are, for the way back, and each new one keeps its whole old row in `item_origin`.
 
 use crate::{Result, Store, StoreError};
-use cairn_core::v2::code;
+use cairn_core::v2::memory::{MAX_MORE, answer_hash};
 use cairn_core::v2::moved::{self, Beside, New, Old, WORK_DAYS};
+use cairn_core::v2::{Reason, State, back, code};
 use serde_json::{Value, json};
 use sqlx::postgres::PgRow;
 use sqlx::{Connection, PgConnection, Row};
 use std::collections::HashMap;
 
 /// One move at a time on a database.
-const LOCK: i64 = 0x6361_6972_6e20;
+pub(super) const LOCK: i64 = 0x6361_6972_6e20;
 const GROUP: i64 = 200;
 /// A memory that isn't copied yet. What the way back wrote into the old table is no old one.
 const LEFT: &str = "NOT starts_with(m.memory_id, 'mem_v2_')
     AND NOT EXISTS (SELECT 1 FROM items i WHERE i.old_id = m.memory_id)";
 /// All columns of an old row but the two that are made again from its text.
-const WHOLE: &str = "- 'embedding' - 'search_tsv'";
+pub(super) const WHOLE: &str = "- 'embedding' - 'search_tsv'";
+/// What `derive` needs of an old row.
+const READ: &str = "SELECT to_jsonb(m) - 'embedding' - 'search_tsv' AS record, m.owner_id,
+            coalesce(u.fetched, 0) + coalesce(u.shown, 0) + coalesce(u.seen, 0) > 0 AS seen,
+            coalesce(u.wrong, 0) > 0 OR EXISTS (SELECT 1 FROM usage_votes v WHERE v.memory_id = m.memory_id AND v.vote = 'wrong') AS wrong,
+            ARRAY(SELECT e.kind FROM entities e WHERE e.memory_id = m.memory_id ORDER BY e.kind, e.name) AS kinds,
+            ARRAY(SELECT e.name FROM entities e WHERE e.memory_id = m.memory_id ORDER BY e.kind, e.name) AS names
+       FROM memories m LEFT JOIN usage u USING (memory_id)";
 /// Where the move stands, in `server_state`: `began` or `done`, and since when.
-const STATE: &str = "v2_move";
+pub(super) const STATE: &str = "v2_move";
+/// Since when 0.1 runs again, until the next move took over what it changed.
+pub(super) const BACK: &str = "v2_back";
 
-/// What one move did. All are 0 when nothing was left to copy.
+/// What one move did. All are 0 when nothing was left to copy or to take over.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Moved {
     pub memories: usize,
@@ -28,6 +38,8 @@ pub struct Moved {
     pub works: usize,
     /// Two that disagreed in 0.1 already, or the same words twice.
     pub pairs: usize,
+    /// What somebody settled or wrote again in 0.1, after the way back.
+    pub changed: usize,
 }
 
 impl Store {
@@ -58,8 +70,12 @@ async fn all(db: &mut PgConnection) -> Result<Moved> {
             .bind(STATE)
             .fetch_optional(&mut *db)
             .await?;
+    let back: Option<String> = sqlx::query_scalar("SELECT value FROM server_state WHERE key = $1")
+        .bind(BACK)
+        .fetch_optional(&mut *db)
+        .await?;
     let done = |stands: &Option<String>| stands.as_deref().is_none_or(|it| it.starts_with("done"));
-    if !left && stands.is_some() && done(&stands) {
+    if !left && back.is_none() && stands.is_some() && done(&stands) {
         return Ok(Moved::default());
     }
     if done(&stands) {
@@ -76,11 +92,16 @@ async fn all(db: &mut PgConnection) -> Result<Moved> {
     // These need both memories of a pair, so they come last, and once.
     let mut tx = db.begin().await?;
     follow(&mut tx).await?;
+    if let Some(back) = &back {
+        moved.changed = again(&mut tx, back, &projects).await?;
+    }
     moved.pairs = pairs(&mut tx).await?;
     moved.works = works(&mut tx).await?;
     complete(&mut tx).await?;
-    sqlx::query("UPDATE server_state SET value = 'done ' || now() WHERE key = $1")
+    // Its own changes of older memories have this time too, and the way back has to write them.
+    sqlx::query("WITH gone AS (DELETE FROM server_state WHERE key = $2) UPDATE server_state SET value = 'done ' || now() WHERE key = $1")
         .bind(STATE)
+        .bind(BACK)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -144,13 +165,7 @@ async fn group(
 ) -> Result<usize> {
     let mut tx = db.begin().await?;
     let rows = sqlx::query(&format!(
-        "SELECT to_jsonb(m) {WHOLE} AS record, m.owner_id,
-                coalesce(u.fetched, 0) + coalesce(u.shown, 0) + coalesce(u.seen, 0) > 0 AS seen,
-                coalesce(u.wrong, 0) > 0 OR EXISTS (SELECT 1 FROM usage_votes v WHERE v.memory_id = m.memory_id AND v.vote = 'wrong') AS wrong,
-                ARRAY(SELECT e.kind FROM entities e WHERE e.memory_id = m.memory_id ORDER BY e.kind, e.name) AS kinds,
-                ARRAY(SELECT e.name FROM entities e WHERE e.memory_id = m.memory_id ORDER BY e.kind, e.name) AS names
-           FROM memories m LEFT JOIN usage u USING (memory_id) WHERE {LEFT}
-          ORDER BY m.created_at, m.memory_id LIMIT {GROUP}"
+        "{READ} WHERE {LEFT} ORDER BY m.created_at, m.memory_id LIMIT {GROUP}"
     ))
     .fetch_all(&mut *tx)
     .await?;
@@ -171,25 +186,7 @@ async fn group(
         items.push(item);
     }
     let items = Value::Array(items);
-    sqlx::query(
-        "INSERT INTO items (code, old_id, space_id, only_project, born_in, rule, for_role, answer, topic, more, instead_of,
-                            proof, said_by, heard_from, state, state_reason, counts_from, counts_to, saved_by, device_id,
-                            agent, answer_hash, created_at)
-         SELECT n.code, m.memory_id,
-                CASE WHEN m.chat_id_hash IS NOT NULL THEN (SELECT space_id FROM spaces WHERE chat_account = m.owner_id AND chat_hash = m.chat_id_hash)
-                     WHEN m.scope = 'project' THEN 'in_' || m.project_id WHEN m.scope = 'global' THEN 'library' ELSE 'me_' || m.owner_id END,
-                n.only_project, coalesce(m.project_id, n.only_project), n.rule, n.for_role, n.answer, n.topic, n.more, n.instead_of, n.proof,
-                CASE WHEN n.rule THEN m.owner_id END, CASE WHEN n.rule THEN 'person' ELSE 'work' END, n.state, n.state_reason,
-                m.created_at, CASE WHEN m.status IN ('superseded', 'forgotten') THEN greatest(m.status_changed_at, m.created_at)
-                                   WHEN n.state = 'retired' THEN now() END,
-                m.owner_id, m.device_id, m.save_agent, n.answer_hash, m.created_at
-           FROM jsonb_to_recordset($1) AS n (code text, old_id text, only_project text, rule boolean, for_role text, answer text,
-                                             topic text, more text, instead_of text[], proof text[], state text, state_reason text, answer_hash text)
-           JOIN memories m ON m.memory_id = n.old_id",
-    )
-    .bind(&items)
-    .execute(&mut *tx)
-    .await?;
+    insert(&mut tx, &items).await?;
     sqlx::query(
         "INSERT INTO item_names (code, kind, name) SELECT * FROM jsonb_to_recordset($1) AS n (code text, kind text, name text)",
     )
@@ -239,6 +236,35 @@ async fn group(
     }
     tx.commit().await?;
     Ok(rows.len())
+}
+
+/// The new rows of these old ones. With `before`, somebody changed the text in 0.1 after the way back: that is
+/// a new memory, which takes the place of the one with this code and has no more weight than it.
+async fn insert(db: &mut PgConnection, items: &Value) -> Result<()> {
+    sqlx::query(
+        "WITH n AS (SELECT * FROM jsonb_to_recordset($1) AS n (code text, old_id text, only_project text, rule boolean, for_role text, answer text,
+                      topic text, more text, instead_of text[], proof text[], state text, state_reason text, answer_hash text, before text)),
+              gone AS (UPDATE items i SET state = 'replaced', state_reason = NULL, replaced_by = n.code, counts_to = now()
+                         FROM n WHERE i.code = n.before RETURNING i.*)
+         INSERT INTO items (code, old_id, space_id, only_project, born_in, rule, for_role, answer, topic, more, instead_of,
+                            proof, said_by, heard_from, other_speaker, state, state_reason, counts_from, counts_to, saved_by, device_id,
+                            agent, answer_hash, created_at)
+         SELECT n.code, CASE WHEN b.code IS NULL THEN m.memory_id END,
+                CASE WHEN b.code IS NOT NULL THEN b.space_id
+                     WHEN m.chat_id_hash IS NOT NULL THEN (SELECT space_id FROM spaces WHERE chat_account = m.owner_id AND chat_hash = m.chat_id_hash)
+                     WHEN m.scope = 'project' THEN 'in_' || m.project_id WHEN m.scope = 'global' THEN 'library' ELSE 'me_' || m.owner_id END,
+                n.only_project, coalesce(m.project_id, n.only_project), n.rule, n.for_role, n.answer, n.topic, n.more, n.instead_of, n.proof,
+                CASE WHEN n.rule THEN m.owner_id END, CASE WHEN b.code IS NOT NULL THEN b.heard_from WHEN n.rule THEN 'person' ELSE 'work' END,
+                b.other_speaker, n.state, n.state_reason, CASE WHEN b.code IS NULL THEN m.created_at ELSE now() END,
+                CASE WHEN m.status IN ('superseded', 'forgotten') THEN greatest(m.status_changed_at, m.created_at)
+                     WHEN n.state = 'retired' THEN now() END,
+                m.owner_id, m.device_id, m.save_agent, n.answer_hash, CASE WHEN b.code IS NULL THEN m.created_at ELSE now() END
+           FROM n JOIN memories m ON m.memory_id = n.old_id LEFT JOIN gone b ON b.code = n.before",
+    )
+    .bind(items)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 fn derive(row: &PgRow, projects: &HashMap<String, Vec<(String, String)>>) -> Result<New> {
@@ -306,6 +332,82 @@ async fn follow(db: &mut PgConnection) -> Result<()> {
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// What changed in 0.1 since the way back: somebody settled it, or wrote other words.
+async fn again(
+    db: &mut PgConnection,
+    since: &str,
+    projects: &HashMap<String, Vec<(String, String)>>,
+) -> Result<usize> {
+    // Other words first, so that the older ones are replaced and not only different. 0.1 changes a row itself only
+    // when somebody adds a detail or it finds a secret: a correction is a new memory there too.
+    let texts = ["kind", "title", "summary", "reason", "detail", "fields"]
+        .map(|name| format!("to_jsonb(m.{name}) IS DISTINCT FROM o.record->'{name}'"))
+        .join(" OR ");
+    let rows = sqlx::query(&format!(
+        "SELECT old.*, i.code AS before, i.rule, i.for_role FROM ({READ}) old JOIN items i ON coalesce(i.old_id, 'mem_v2_' || i.code) = old.record->>'memory_id'
+           JOIN item_origin o ON o.code = i.code JOIN memories m ON m.memory_id = old.record->>'memory_id'
+          WHERE i.state IN ('current', 'waiting', 'disputed') AND m.status = 'active' AND ({texts}) ORDER BY i.code"
+    ))
+    .fetch_all(&mut *db)
+    .await?;
+    let codes = free_codes(db, rows.len()).await?;
+    let mut items = Vec::new();
+    for (row, code) in rows.iter().zip(codes) {
+        let mut new = derive(row, projects)?;
+        (new.rule, new.for_role) = (row.get("rule"), row.get("for_role"));
+        new.answer_hash = answer_hash(&new.answer, new.rule);
+        // A new memory holds less than a copied one. The old row stays and has the whole text.
+        new.more = new.more.chars().take(MAX_MORE).collect();
+        let mut item = serde_json::to_value(&new).expect("the columns of a memory");
+        item["code"] = code.into();
+        item["before"] = row.get::<&str, _>("before").into();
+        items.push(item);
+    }
+    let items = Value::Array(items);
+    insert(db, &items).await?;
+    let settled = sqlx::query(
+        "SELECT i.code, i.state, i.state_reason, m.status, m.stale_cause, m.status_changed_at::text AS at,
+                (SELECT n.code FROM links l JOIN items n ON coalesce(n.old_id, 'mem_v2_' || n.code) = l.source_id
+                  WHERE l.target_id = m.memory_id AND l.relation = 'supersedes' AND n.space_id = i.space_id AND n.code <> i.code
+                    AND n.replaced_by IS DISTINCT FROM i.code ORDER BY l.created_at DESC, n.code LIMIT 1) AS newer
+           FROM items i JOIN memories m ON m.memory_id = coalesce(i.old_id, 'mem_v2_' || i.code)
+          WHERE m.status_changed_at > $1::timestamptz AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($2) AS n (before text) WHERE n.before = i.code)",
+    )
+    .bind(since)
+    .bind(&items)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut all = Vec::new();
+    for row in &settled {
+        let (status, cause): (&str, Option<&str>) = (row.get("status"), row.get("stale_cause"));
+        let newer: Option<&str> = row.get("newer");
+        let (state, reason) = back::again(status, cause, newer.is_some());
+        let now = (
+            State::parse(row.get("state")),
+            row.get::<Option<&str>, _>("state_reason")
+                .and_then(Reason::parse),
+        );
+        // The same standing in the words of 0.1 is no change.
+        if now.0.and_then(|state| back::standing(state, now.1)) == back::standing(state, reason) {
+            continue;
+        }
+        all.push(json!({
+            "code": row.get::<&str, _>("code"), "state": state.as_str(), "reason": reason.map(Reason::as_str),
+            "newer": newer.filter(|_| state == State::Replaced), "at": row.get::<&str, _>("at"),
+        }));
+    }
+    let changed = items.as_array().map_or(0, Vec::len) + all.len();
+    sqlx::query(
+        "UPDATE items i SET state = n.state, state_reason = n.reason, replaced_by = n.newer,
+                counts_to = CASE WHEN n.state IN ('replaced', 'retired') THEN n.at END
+           FROM jsonb_to_recordset($1) AS n (code text, state text, reason text, newer text, at timestamptz) WHERE i.code = n.code",
+    )
+    .bind(Value::Array(all))
+    .execute(db)
+    .await?;
+    Ok(changed)
 }
 
 /// Only what somebody said in 0.1, and the same words twice. Near memories are never compared here.

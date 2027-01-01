@@ -105,18 +105,26 @@ Server: 0.1.24 is running
 
 | Memories | After the way back |
 | --- | --- |
-| From 0.1, not changed in 0.2 | Exactly as they were |
-| Corrected in 0.2 | The new answer is added. The old one is marked `superseded`, as 0.1 does with a correction |
-| New in 0.2 | Added with their dates and owners. Rule → `rule`, lesson → `fact`, or `gotcha` with `instead_of` |
+| From 0.1, not changed in 0.2 | Exactly as they were. They aren’t written at all |
+| Corrected in 0.2 | The new answer is added. The old one is marked `superseded` and leads to it, as 0.1 does with a correction |
+| New in 0.2 | Added with their dates and owners, as `mem_v2_` and the code. Rule → `rule`, lesson → `fact`, or `gotcha` with `instead_of`. What a 0.1 program saved here comes back as it sent it |
+| Waiting, in doubt | `held`, and `active` with the label that it is doubted |
 | Forgotten in 0.2 | Forgotten in 0.1 too |
+| Only in one project, in a chat, of a team | Personal and only there. Personal and only in that chat. One in each project of the team, or personal when the team has none. Nobody can read more than before |
 | A blanked secret | Blanked in 0.1 too |
-| Work, teams, pairs, reasons, search words, files, origins, who a rule is for | Stay in the 0.2 tables, and the files in their folder. 0.1 doesn't show them. Search words of the agent become `aliases` again |
+| Who a rule is for | An agent becomes `applies_when`. A role stands before its text, because 0.1 knows no roles: “Only for reviewer: …” |
+| Search words of the agent | `aliases` again |
+| Work, teams, pairs, reasons, files, origins | Stay in the 0.2 tables, and the files in their folder. 0.1 doesn’t show them |
 
-**One thing 0.1 can't keep:** it doesn't know that somebody was removed from a project. Anyone removed in 0.2 could come back by working there with their account. So the command names these people, and you can close their accounts first.
+It is one transaction: either all of it is there, or nothing changed.
+
+**People who left stay out.** A closed account is closed in 0.1 too: its password and its keys open nothing. Somebody who was removed from a project doesn’t get back in by working there, because the database itself refuses it, also for 0.1. But 0.1 can’t show who was removed, and can’t let them in again. So the command names these people.
+
+**Forward again:** start 0.2 once more. It copies what is new in 0.1 and takes over what you corrected, forgot or confirmed there. Codes stay the same, and nothing is there twice.
 
 It works because 0.1.24 starts on a database with newer migrations: it runs only the ones it knows. A 0.1 server never sees the 0.2 tables. The one rule of an old table that got wider, the names of agents, only matters when a new computer is added.
 
-This return must pass its test before 0.2.0 is released: [pass marks](../passmarks.mdx).
+**Tested with the real server of 0.1.24**, in GitHub’s checks: it makes the memories, 0.2 takes them over and adds its own, and 0.1.24 goes on with all of them (`scripts/smoke_back.py`).
 
 ## Programs from 0.1
 

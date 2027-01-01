@@ -1,7 +1,7 @@
 //! The move from 0.1, on a made-up store with the worst that 0.1 allows: `v2_moved/world.sql`.
 
 use cairn_store::testing::TestDb;
-use cairn_store::v2::Moved;
+use cairn_store::v2::{Back, Moved};
 
 struct World(TestDb);
 
@@ -241,4 +241,107 @@ async fn a_new_server_has_nothing_to_move() {
     for _ in 0..2 {
         assert_eq!(db.store.move_from_old().await.unwrap(), Moved::default());
     }
+}
+
+const ROWS: &str = "SELECT md5(string_agg((to_jsonb(m) - 'embedding' - 'search_tsv')::text, '' ORDER BY memory_id)) FROM memories m";
+
+/// With every kind of place, and the worst store of 0.1 under it.
+#[tokio::test]
+async fn the_way_back_adds_and_never_touches_the_rest() {
+    let Some(world) = World::moved().await else {
+        return;
+    };
+    let store = &world.0.store;
+    let before = world.text(ROWS).await;
+    let links = "SELECT count(*) FROM links";
+    let linked = world.text(links).await;
+    assert_eq!(store.move_back().await.unwrap(), Back::default());
+    assert_eq!(world.text(ROWS).await, before);
+    assert_eq!(world.text(links).await, linked);
+
+    sqlx::raw_sql(
+        "INSERT INTO teams (team_id, name, created_by) VALUES ('t', 'Web', 'ann');
+         UPDATE projects SET team_id = 't' WHERE project_id IN ('A', 'B');
+         INSERT INTO teams (team_id, name, created_by) VALUES ('u', 'Nobody', 'ann');
+         INSERT INTO spaces (space_id, kind, chat_hash, chat_account, place_kind) VALUES ('mail', 'chat', 'a thread', 'sari', 'mail');
+         INSERT INTO items (code, space_id, only_project, rule, answer, said_by, state, state_reason, saved_by, answer_hash, until, counts_to, heard_from) VALUES
+           ('teaa', 'team_t', NULL, true, 'Ask before a release.', 'ann', 'current', NULL, 'ann', 'h1', NULL, NULL, 'person'),
+           ('tebb', 'team_u', NULL, false, 'Nobody works there.', NULL, 'current', NULL, 'ann', 'h2', NULL, NULL, 'work'),
+           ('maaa', 'mail', NULL, false, 'The order comes on Friday.', NULL, 'waiting', 'unsure', 'sari', 'h3', NULL, NULL, 'outside'),
+           ('onaa', 'me_ann', 'B', false, 'I test Beta on Mondays.', NULL, 'current', NULL, 'ann', 'h4', NULL, NULL, 'work'),
+           ('unaa', 'in_B', NULL, false, 'The office is closed.', NULL, 'retired', 'until', 'ann', 'h5', current_date - 3, now(), 'work'),
+           ('saaa', 'in_B', NULL, false, 'The same words.', NULL, 'current', NULL, 'ann', 'h6', NULL, NULL, 'work'),
+           ('sbbb', 'in_B', NULL, false, 'The same words.', NULL, 'disputed', 'check', 'ann', 'h6', NULL, NULL, 'work');
+         INSERT INTO item_asks (code, kind, ask) VALUES ('saaa', 'saved', 'which words'), ('saaa', 'learned', 'what words');
+         INSERT INTO item_names (code, kind, name) VALUES ('saaa', 'error', 'E0425'), ('saaa', 'file', 'src/a.rs')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let done = store.move_back().await.unwrap();
+    assert_eq!(
+        (done.new, done.corrected, done.forgotten, done.other),
+        (7, 0, 0, 0)
+    );
+    let old = format!("{ROWS} WHERE NOT starts_with(memory_id, 'mem_v2_')");
+    assert_eq!(world.text(&old).await, before);
+    for (memory, what, expected) in [
+        // Each project of the team, and nobody else.
+        (
+            "mem_v2_teaa",
+            "scope || ' ' || project_id || ' ' || kind || ' ' || status",
+            "project A rule active",
+        ),
+        ("mem_v2_teaa_2", "scope || ' ' || project_id", "project B"),
+        (
+            "mem_v2_tebb",
+            "scope || ' ' || owner_id || ' ' || coalesce(project_id, '-')",
+            "personal ann -",
+        ),
+        (
+            "mem_v2_maaa",
+            "scope || ' ' || owner_id || ' ' || status || ' ' || (chat_id_hash ~ '^[0-9a-f]{64}$')",
+            "personal sari held true",
+        ),
+        (
+            "mem_v2_onaa",
+            "scope || ' ' || project_id || ' ' || applies_here",
+            "personal B true",
+        ),
+        (
+            "mem_v2_unaa",
+            "status || ' ' || (expires_at < now())",
+            "active true",
+        ),
+        (
+            "mem_v2_sbbb",
+            "status || ' ' || stale_cause",
+            "active missing",
+        ),
+        (
+            "mem_v2_saaa",
+            "(SELECT string_agg(text, ', ' ORDER BY ord) FROM memory_aliases a WHERE a.memory_id = m.memory_id)",
+            "which words, what words, The same words",
+        ),
+        (
+            "mem_v2_saaa",
+            "(SELECT string_agg(kind || ' ' || name, ', ' ORDER BY kind) FROM entities e WHERE e.memory_id = m.memory_id)",
+            "file src/a.rs, term E0425",
+        ),
+    ] {
+        let sql = format!("SELECT {what} FROM memories m WHERE memory_id = '{memory}'");
+        assert_eq!(world.text(&sql).await, expected, "{memory}: {what}");
+    }
+
+    // Forward again: nothing changed in 0.1, so nothing changes here.
+    let states = "SELECT string_agg(code || state || coalesce(state_reason, '') || space_id, ' ' ORDER BY code) FROM items";
+    let stood = world.text(states).await;
+    assert_eq!(store.move_from_old().await.unwrap(), Moved::default());
+    assert_eq!(world.text(states).await, stood);
+    assert_eq!(
+        world
+            .text("SELECT count(*) FROM server_state WHERE key = 'v2_back'")
+            .await,
+        "0"
+    );
 }
