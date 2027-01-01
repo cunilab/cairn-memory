@@ -391,7 +391,7 @@ fn quoted(text: &str) -> String {
     format!("\"{}\"", text.trim_end_matches('\\'))
 }
 
-/// Starts without a window, and again after a minute when it ended. `always`: with the computer. Else when this
+/// Starts without a window, and again after a minute when `cairn` itself ended. `always`: with the computer. Else when this
 /// user signs in.
 fn task(start: &Start, name: &str, user: &str, always: bool) -> String {
     let user = xml(user);

@@ -113,27 +113,32 @@ pub fn launch(words: &[String]) -> Result<(), Error> {
         // It takes the place of this program, so the system watches the right one.
         Err(fail(format!("cannot start {name}: {}", command.exec())))
     }
+    // The Task Scheduler hears nothing of a program that ended, so this one stays and starts it again.
     #[cfg(not(unix))]
     {
-        let file = services::logs()?.join(format!("{name}.log"));
-        // One older file is enough to see what happened.
-        if fs::metadata(&file).is_ok_and(|meta| meta.len() > 10 << 20) {
-            let _ = fs::rename(&file, file.with_extension("old.log"));
+        use std::io::Write;
+        loop {
+            let file = services::logs()?.join(format!("{name}.log"));
+            // One older file is enough to see what happened.
+            if fs::metadata(&file).is_ok_and(|meta| meta.len() > 10 << 20) {
+                let _ = fs::rename(&file, file.with_extension("old.log"));
+            }
+            let open = || fs::OpenOptions::new().create(true).append(true).open(&file);
+            let (Ok(mut log), Ok(out), Ok(err)) = (open(), open(), open()) else {
+                return Err(fail(format!("cannot write {}", file.display())));
+            };
+            let ended = command
+                .stdin(Stdio::null())
+                .stdout(out)
+                .stderr(err)
+                .status();
+            let said = match ended {
+                Ok(status) => format!("{name} ended: {status}"),
+                Err(error) => format!("cannot start {name}: {error}"),
+            };
+            let _ = writeln!(log, "{said}. It starts again");
+            std::thread::sleep(std::time::Duration::from_secs(2));
         }
-        let open = || fs::OpenOptions::new().create(true).append(true).open(&file);
-        let (Ok(out), Ok(err)) = (open(), open()) else {
-            return Err(fail(format!("cannot write {}", file.display())));
-        };
-        let ended = command
-            .stdin(Stdio::null())
-            .stdout(out)
-            .stderr(err)
-            .status();
-        // Never well, so that the Task Scheduler starts it again.
-        Err(fail(match ended {
-            Ok(status) => format!("{name} ended: {status}"),
-            Err(error) => format!("cannot start {name}: {error}"),
-        }))
     }
 }
 

@@ -147,7 +147,7 @@ class Computer(smoke_up.Computer):
         for file in sorted(logs.glob("*.log")):
             print(f"--- {file}\n" + "\n".join(file.read_text(errors="replace").splitlines()[-25:]))
         if WINDOWS:
-            asks = ["schtasks /Query /V /FO LIST /TN \\Cairn\\server", "schtasks /Query /XML /TN \\Cairn\\server", "query session", "whoami /groups"]
+            asks = ["schtasks /Query /V /FO LIST /TN \\Cairn\\server", "schtasks /Query /XML /TN \\Cairn\\server", "query session", "C:\\Windows\\System32\\whoami.exe /groups"]
         elif MAC:
             asks = ["launchctl print gui/$(id -u)/cairn.server || launchctl print user/$(id -u)/cairn.server"]
         else:
@@ -167,6 +167,20 @@ def missing(pc):
     assert not pc.server.exists() and not pc.programs.exists()
 
 
+def as_a_person(pc, given):
+    """The line. When it may not make the database, it names a file, and an administrator runs that once."""
+    done = subprocess.run([CAIRN, "up", "--direct", *given], env=pc.env, capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+    said = done.stdout + done.stderr
+    print("   ", said.strip().replace("\n", "\n    "))
+    if "Read this file, run it once" not in said:
+        assert done.returncode == 0, said
+        return said
+    line = said.strip().splitlines()[-1]
+    print(f"    $ {line}")
+    subprocess.run(line, shell=True, check=True)
+    return pc.up("--direct", *given)
+
+
 def install(pc):
     given = ["--database-url", DATABASE] if DATABASE else []
     step("no Node.js: nothing was changed")
@@ -180,17 +194,7 @@ def install(pc):
 
     step("the first line")
     begun = time.time()
-    done = subprocess.run([CAIRN, "up", "--direct", *given], env=pc.env, capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
-    said = done.stdout + done.stderr
-    if "Read this file, run it once" in said:
-        print("   ", said.strip().replace("\n", "\n    "))
-        line = said.strip().splitlines()[-1]
-        print(f"    $ {line}")
-        subprocess.run(line, shell=True, check=True)
-        said = pc.up("--direct", *given)
-    else:
-        print("   ", said.strip().replace("\n", "\n    "))
-        assert done.returncode == 0, said
+    said = as_a_person(pc, given)
     assert "Started: server, web, backup" in said
     assert not (pc.server / "first-time.sql").exists(), "the file with the passwords is still there"
     print(f"    {time.time() - begun:.0f} s")
@@ -206,11 +210,10 @@ def install(pc):
 def crash(pc):
     step("a program that ends comes back")
     if WINDOWS:
-        # The Task Scheduler waits a minute.
         subprocess.run(["taskkill", "/F", "/IM", "cairn-server.exe"], check=True, capture_output=True)
     else:
         subprocess.run(["pkill", "-9", "-f", "cairn-server --bind"], check=True)
-    until = time.time() + 120
+    until = time.time() + 60
     while answers():
         assert time.time() < until
         time.sleep(0.2)
@@ -277,7 +280,7 @@ def take_down(pc, code):
     assert has(pc.key(), code, "04:00")
     step("somebody lost the settings: the three logins get new passwords")
     (pc.server / ".env").unlink()
-    pc.up("--direct", *(["--database-url", DATABASE] if DATABASE else []))
+    as_a_person(pc, ["--database-url", DATABASE] if DATABASE else [])
     assert has(pc.key(), code, "04:00")
 
 
