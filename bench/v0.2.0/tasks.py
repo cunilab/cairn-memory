@@ -98,7 +98,8 @@ class Cairn:
         for path in (*DATA["projects"][project], *files):
             (folder / path).parent.mkdir(parents=True, exist_ok=True)
             (folder / path).write_text("\n")
-        env = {"PATH": os.environ["PATH"], "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "CAIRN_NO_UPDATE_CHECK": "1",
+        # What is found, not how fast: a debug build on a busy computer may wait longer than a hook does.
+        env = {"PATH": os.environ["PATH"], "HOME": str(home), "CAIRN_TEST_RECALL_TIMEOUT_MS": "10000", "XDG_CONFIG_HOME": str(home / ".config"), "CAIRN_NO_UPDATE_CHECK": "1",
                **self.v2, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CEILING_DIRECTORIES": str(root)}
         cairn = str(self.args.bin / "cairn")
         subprocess.run([cairn, "setup", self.url], input=self.tokens[device] + "\n", text=True, env=env, check=True, capture_output=True)

@@ -82,6 +82,10 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --locked -p cairn-client -p cairn-server
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r bench/v0.2.0/requirements.txt
       - run: python3 bench/v0.2.0/tasks.py --bin target/debug --v2 rules --others 0 | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - run: python3 bench/v0.2.0/tasks.py --bin target/debug --v2 rules --others 500 | tee -a "$GITHUB_STEP_SUMMARY"
