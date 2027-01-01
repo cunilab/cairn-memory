@@ -8,6 +8,8 @@ const nextConfig: NextConfig = {
   env: { NEXT_PUBLIC_CAIRN_VERSION: version },
   /* config options here */
   output: "standalone",
+  // No page changes the size of a picture. Without these the build runs on every system, also where a release unpacks it.
+  outputFileTracingExcludes: { "*": ["node_modules/@img/**", "node_modules/sharp/**"] },
   cacheComponents: true,
   partialPrefetching: true,
   // The old per-feature pages now live in tabs of Activity and Settings.

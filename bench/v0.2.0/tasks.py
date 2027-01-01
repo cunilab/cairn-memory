@@ -52,7 +52,7 @@ class Cairn:
             Cairn.made += 1
             self.name = f"cairn_tasks_{os.getpid()}_{Cairn.made}"
         self.args, self.dir = args, work / self.name
-        self.v2 = {"CAIRN_V2": "1"} if args.v2 else {}
+        self.v2 = {"CAIRN_V2": "1", "CAIRN_FIRST_ACCOUNT": "anybody"} if args.v2 else {}
         self.dir.mkdir()
         self.sql("postgres", f"create database {self.name}" + (f" template {copy_of.name}" if copy_of else ""))
         self.tokens = dict(copy_of.tokens) if copy_of else {}

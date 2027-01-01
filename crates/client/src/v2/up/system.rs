@@ -1,6 +1,7 @@
 //! Small questions to this computer. Each uses a program that the system has.
 
-use std::net::TcpListener;
+use std::io::ErrorKind;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -17,7 +18,14 @@ pub fn output(program: &str, words: &[&str]) -> Option<String> {
 }
 
 pub fn is_free(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
+    match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(_) => true,
+        // Linux lets only root listen on 80 and 443. Docker may, so what counts is whether somebody answers there.
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+            TcpStream::connect(("127.0.0.1", port)).is_err()
+        }
+        Err(_) => false,
+    }
 }
 
 /// The program that listens there, as far as this user may see it.

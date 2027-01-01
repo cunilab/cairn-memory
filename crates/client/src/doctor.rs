@@ -53,6 +53,11 @@ pub fn run(home: &Path) -> Vec<Check> {
         }
         Err(error) => checks.push(check("fail", "server", error.to_string())),
     }
+    if crate::v2::on()
+        && let Some((runs, text)) = crate::v2::up::look()
+    {
+        checks.push(check(if runs { "ok" } else { "fail" }, "this-server", text));
+    }
     checks.push(match env::var_os("CAIRN_SESSION_ORIGIN") {
         Some(mark) if mark == "automation" => {
             check("ok", "automation", "worker launcher mark is set")

@@ -111,22 +111,25 @@ $ curl -fsSL https://cunilab.github.io/cairn-memory/install.sh \
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 Checksum matches
-PostgreSQL 17.6 with pgvector 0.8.1: found
+PostgreSQL 17: found
 Node.js 26: found
-Database cairn and its two logins: made
-Services: server, web, backup. They start with this computer
+Loading the server, the app and the search model
+Checksum matches
+Database cairn and its logins: made
+Started: server, web, backup
+Cairn is running, only for this computer
 Go on in the app:
 http://localhost:3000/start#9f2c…
 ```
 
 If one of the three is missing, it says which, shows the line that installs it on your system, and changes nothing.
 
-**When PostgreSQL doesn't let your user make a database,** as on Debian and Ubuntu, it writes a short file that makes the database, its two logins and pgvector, and shows the line that runs it. That is the only step with `sudo`, and you run it yourself:
+**When PostgreSQL doesn't let your user make a database,** as on Debian and Ubuntu, it writes a short file that makes the database, its logins and pgvector, and shows the line that runs it. That is the only step with `sudo`, and you run it yourself:
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 PostgreSQL doesn't let you make a database. Read this file, run it once,
 then paste the install line again:
-sudo -u postgres psql -f ~/.config/cairn/server/first-time.sql
+sudo -u postgres psql < '/home/sam/.config/cairn/server/first-time.sql'
 ```
 
 ### 3. What starts it from now on
@@ -149,7 +152,7 @@ $ curl -fsSL https://cunilab.github.io/cairn-memory/install.sh \
 Password: ••••••••
 ```
 
-Cairn uses this login once, to make two weaker ones, and doesn't keep it. If it may not make them, it writes the same short file for your administrator.
+Cairn uses this login once, to make a database and three logins that can do nothing else there, and doesn't keep it. If it may not make them, it writes the same short file for your administrator.
 
 ## With a domain, for a team [#domain]
 
@@ -220,11 +223,14 @@ Now tell your agent: [“Use Cairn in this project.”](./start.mdx#three-steps)
 
 ## Change from one way to the other [#change]
 
-1. In the app: **Settings, Server, Download a backup**.
-2. Tell your agent on that computer: “take the Cairn server down”. The data stays.
-3. Paste the line of the other way. On its first page, choose **Use a backup**.
+Paste the line of the other way. That is all.
 
-Computers and accounts come along, so no client has to be set up again when the address stays the same.
+- **From Docker to direct:** the install line with `--direct`, after the [three programs are there](#direct).
+- **From direct to Docker:** the install line with `--docker`.
+
+Cairn makes a backup, tests it, stops the old way and starts the new one from it. Then it counts the memories and accounts on both sides. If something fails, the old way runs again. All memories, files, accounts and computers come along, and the address stays the same, so no client has to be set up again.
+
+**To another computer:** in the app, **Settings, Server, Download a backup**. Then [install the new server](#docker) and choose **Use a backup** on its first page.
 
 <div className="next not-prose"><Go className="btn go" href="./start-client.mdx">Install the client</Go><Go className="btn" href="./backup.mdx">Update and back up</Go><Go className="btn" href="./options.mdx">All settings</Go></div>
 

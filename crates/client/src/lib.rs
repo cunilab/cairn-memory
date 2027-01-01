@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod present;
 pub mod project;
 pub mod setup;
+pub mod terminal;
 pub mod tools;
 pub mod update;
 pub mod v2;

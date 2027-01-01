@@ -22,7 +22,7 @@ import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CAIRN = os.environ.get("CAIRN_BINARY", str(ROOT / "target/debug/cairn"))
-IMAGE, WEB = os.environ["CAIRN_SERVER_IMAGE"], os.environ["CAIRN_WEB_IMAGE"]
+IMAGE, WEB = os.environ.get("CAIRN_SERVER_IMAGE", ""), os.environ.get("CAIRN_WEB_IMAGE", "")
 OLDER, OLDER_WEB = os.environ.get("CAIRN_OLDER_SERVER_IMAGE"), os.environ.get("CAIRN_OLDER_WEB_IMAGE")
 REAL = "ghcr.io/cunilab/cairn-memory-server:v0.1.24", "ghcr.io/cunilab/cairn-memory-web:v0.1.24"
 EMAIL, PASSWORD = "sam@example.test", "correct horse battery staple"
@@ -91,6 +91,8 @@ class Computer:
             if found := shutil.which(name):
                 (tools / name).symlink_to(found)
         self.env["PATH"] = str(tools)
+        # A version that never starts is waited for, and nothing here needs two minutes.
+        self.env["CAIRN_TEST_PATIENCE"] = "60"
 
     def up(self, *words, fails=False, **env):
         done = subprocess.run([CAIRN, "up", *words], env=self.env | env, capture_output=True, text=True, timeout=400)
@@ -273,6 +275,10 @@ def take_down(pc, key, code):
     assert done.returncode == 0 and not answers()
     assert docker("volume", "ls", "-q", "--filter", "name=^cairn_db$") == "cairn_db"
     pc.up(SSL_CERT_FILE=str(pc.home / "root.crt"))
+    assert has(key, code, "04:00")
+    step("somebody lost the settings: the database gets a new password from inside")
+    (pc.server / ".env").unlink()
+    pc.up()
     assert has(key, code, "04:00")
 
 

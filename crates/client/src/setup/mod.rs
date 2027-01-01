@@ -567,7 +567,7 @@ fn instruction_file(path: PathBuf, remove: bool) -> R<(PathBuf, String)> {
 }
 
 /// The executable of a native agent CLI on `PATH`.
-fn which(name: &str) -> Option<PathBuf> {
+pub(crate) fn which(name: &str) -> Option<PathBuf> {
     // Windows runs `codex` as `codex.exe` or `codex.cmd`; a bare `codex` there is a shell script.
     let extensions = cfg!(windows)
         .then(|| env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned()));

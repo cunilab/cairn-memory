@@ -1,8 +1,9 @@
 //! Cairn in containers, started by Docker Compose.
 
 use super::compose::{self, Images, SERVER, WEB};
+use super::database::{self, Tools};
 use super::settings::{FILE, Folder, Settings};
-use super::{Options, Way, system};
+use super::{Options, Way, computer, system};
 use crate::{Error, create_private_dir};
 use serde_json::Value;
 use std::path::Path;
@@ -11,8 +12,6 @@ use std::time::{Duration, Instant};
 
 const COMPOSE: &str = "compose.yaml";
 const CADDYFILE: &str = "Caddyfile";
-/// Of a container that should answer.
-const PATIENCE: Duration = Duration::from_secs(120);
 
 pub struct Docker {
     pub folder: Folder,
@@ -339,6 +338,22 @@ impl Docker {
         }
     }
 
+    /// A database keeps the password of its first start. When the settings were lost since then, it gets the
+    /// new one from inside, where no password is asked for.
+    fn give_password(&self, settings: &Settings) -> Result<(), Error> {
+        if docker(&["volume", "inspect", "cairn_db"]).is_err() {
+            return Ok(());
+        }
+        let wait = ["up", "-d", "--no-build", "--wait", "db"];
+        self.run(settings, &self.folder, &wait)?;
+        let password = settings.get("POSTGRES_PASSWORD").unwrap_or_default();
+        let set = format!("ALTER ROLE cairn PASSWORD '{password}'");
+        let psql = [
+            "exec", "-T", "db", "psql", "-U", "cairn", "-d", "cairn", "-q", "-c", &set,
+        ];
+        self.run(settings, &self.folder, &psql).map(drop)
+    }
+
     fn write_files(
         &self,
         settings: &Settings,
@@ -409,7 +424,13 @@ impl Way for Docker {
     }
 
     /// Everything that the new version needs, while the old one still runs.
-    fn load(&self, settings: &Settings, to: &Folder) -> Result<(), Error> {
+    fn is_ours(&self, port: u16) -> bool {
+        let port = format!("publish={port}");
+        let ours = "label=com.docker.compose.project=cairn";
+        docker(&["ps", "-q", "--filter", ours, "--filter", &port]).is_ok_and(|ids| !ids.is_empty())
+    }
+
+    fn load(&self, settings: &mut Settings, options: &Options, to: &Folder) -> Result<(), Error> {
         let images = Images::of_this_version();
         for image in images.all(settings) {
             if docker(&["image", "inspect", "--format", "{{.Id}}", &image]).is_ok() {
@@ -429,6 +450,16 @@ impl Way for Docker {
                 )));
             }
         }
+        super::passwords(settings)?;
+        let other = options.database_url.is_some()
+            || settings.get("CAIRN_DATABASE_URL").is_some()
+                && settings.get("CAIRN_BESIDE").is_none();
+        if other {
+            let tools = Tools::Image(images.server.clone());
+            database::prepare(&tools, &self.folder, settings, options)?;
+        } else if settings.get("CAIRN_DATABASE_URL").is_none() {
+            super::secret(settings, "POSTGRES_PASSWORD")?;
+        }
         let networks = settings.get("CAIRN_BESIDE_NETWORKS").unwrap_or_default();
         let networks: Vec<String> = networks
             .split(',')
@@ -443,6 +474,9 @@ impl Way for Docker {
         // In somebody's own file there may be more than it names.
         if settings.get("CAIRN_BESIDE").is_none() {
             words.push("--remove-orphans");
+        }
+        if settings.get("CAIRN_DATABASE_URL").is_none() {
+            self.give_password(settings)?;
         }
         self.run(settings, &self.folder, &words)?;
         let begun = Instant::now();
@@ -464,8 +498,8 @@ impl Way for Docker {
                     Some("exited" | "dead") if since.elapsed() > Duration::from_secs(5) => {
                         return Err(fail(format!("{service} ended right after its start")));
                     }
-                    _ if begun.elapsed() > PATIENCE => {
-                        return Err(fail(format!("{service} doesn't answer after two minutes")));
+                    _ if begun.elapsed() > computer::patience() => {
+                        return Err(fail(format!("{service} doesn't answer")));
                     }
                     _ => std::thread::sleep(Duration::from_millis(500)),
                 }
@@ -491,6 +525,8 @@ impl Way for Docker {
         // Never with `-v`: the volume is the database.
         self.run(settings, &self.folder, &["down"]).map(drop)
     }
+
+    fn settled(&self, _settings: &Settings, _was: Option<&str>) {}
 
     fn leave(&self, settings: &Settings) -> Result<(), Error> {
         if settings.get("CAIRN_BESIDE").is_none() {
@@ -530,6 +566,14 @@ impl Way for Docker {
             server,
         ];
         self.run(settings, &self.folder, &words).unwrap_or_default()
+    }
+
+    fn logs_are(&self, settings: &Settings) -> String {
+        let project = settings.get("CAIRN_BESIDE").unwrap_or("cairn");
+        format!(
+            "docker logs {project}-{}-1",
+            Self::service(settings, "server")
+        )
     }
 
     fn door_log(&self, settings: &Settings) -> String {

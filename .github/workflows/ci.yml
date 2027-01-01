@@ -125,6 +125,66 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then binary="$(cygpath -w "$binary.exe")"; fi
           CAIRN_BINARY="$binary" python3 scripts/test_install.py
 
+  install-direct:
+    name: Install without Docker on ${{ matrix.os }}
+    needs: web-console
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The same build everywhere, as in a release.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+          path: apps/web/.next
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p cairn-client -p cairn-server
+      - name: PostgreSQL 17 isn't here yet, and it says so
+        if: runner.os == 'Linux'
+        run: python3 scripts/smoke_direct.py missing
+      - name: PostgreSQL 17 and pgvector, with the lines of the docs
+        if: runner.os == 'Linux'
+        run: |
+          # The one of the runner would keep the port.
+          sudo pg_dropcluster 16 main --stop || true
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-17 postgresql-17-pgvector
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          ./scripts/test_images.sh ci
+          echo "CAIRN_SERVER_IMAGE=cairn-test-server:ci" >> "$GITHUB_ENV"
+          echo "CAIRN_WEB_IMAGE=cairn-test-web:ci" >> "$GITHUB_ENV"
+      - name: PostgreSQL 17 and pgvector, with the lines of the docs
+        if: runner.os == 'macOS'
+        run: |
+          brew install postgresql@17 pgvector
+          brew services start postgresql@17
+      - name: PostgreSQL 17 of this runner, and pgvector built for it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $pg = "C:\Program Files\PostgreSQL\17"
+          if (-not (Test-Path "$pg\bin\psql.exe")) { Get-ChildItem "C:\Program Files\PostgreSQL"; throw "no PostgreSQL 17 on this runner" }
+          git clone --quiet --depth 1 --branch v0.8.1 https://github.com/pgvector/pgvector.git "$env:RUNNER_TEMP\pgvector"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cd /d `"$env:RUNNER_TEMP\pgvector`" && set `"PGROOT=$pg`" && nmake /nologo /F Makefile.win && nmake /nologo /F Makefile.win install"
+          if ($LASTEXITCODE) { exit 1 }
+          $service = (Get-Service postgresql*17*).Name
+          Set-Service $service -StartupType Manual; Start-Service $service
+          # As a database on another computer: its administrator has a password.
+          "PGPASSWORD=root" >> $env:GITHUB_ENV
+          "CAIRN_SMOKE_DATABASE_URL=postgres://postgres@127.0.0.1:5432/cairn" >> $env:GITHUB_ENV
+      - name: Install, crash, update, back, take down
+        shell: bash
+        run: python3 scripts/smoke_direct.py
+
   build-other-platforms:
     name: Build on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -477,6 +537,14 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: |
+            apps/web/.next/standalone
+            apps/web/.next/static
+          include-hidden-files: true
+          retention-days: 3
 
   acceptance-smokes:
     name: Acceptance smokes

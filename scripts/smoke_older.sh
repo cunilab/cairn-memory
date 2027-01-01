@@ -24,5 +24,6 @@ cat >"$work/path/cargo" <<SH
 exit 0
 SH
 chmod +x "$work/path/cargo" "$work/scripts/smoke_mcp.sh"
-CAIRN_V2=1 PATH="$work/path:$PATH" sh "$work/scripts/smoke_mcp.sh"
+# It makes its first account as 0.1 did, without the start link.
+CAIRN_V2=1 CAIRN_FIRST_ACCOUNT=anybody PATH="$work/path:$PATH" sh "$work/scripts/smoke_mcp.sh"
 echo "$older works with this server"

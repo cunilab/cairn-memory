@@ -11,8 +11,13 @@ use std::time::{Duration, Instant};
 const ANSWER: Duration = Duration::from_secs(20);
 /// As long as the link works.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-/// Certificates come within seconds when the domain points here.
-const CERTIFICATE: Duration = Duration::from_secs(120);
+
+/// A server that starts, and a certificate: both are there within seconds when nothing is wrong.
+pub fn patience() -> Duration {
+    let given = std::env::var("CAIRN_TEST_PATIENCE").ok();
+    let given = given.filter(|_| cfg!(debug_assertions));
+    Duration::from_secs(given.and_then(|it| it.parse().ok()).unwrap_or(120))
+}
 
 fn answer(
     reply: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
@@ -27,6 +32,12 @@ fn post(server: &str, path: &str, body: &Value) -> Result<(u16, Value), Error> {
     answer(agent(server, ANSWER).post(&url).send_json(body))
 }
 
+pub fn answers(server: &str) -> bool {
+    let url = format!("{server}/cairn-memory/health");
+    answer(agent(server, Duration::from_secs(5)).get(&url).call())
+        .is_ok_and(|(status, _)| status == 200)
+}
+
 /// Until the server answers under this address.
 pub fn wait_for(server: &str) -> Result<(), Error> {
     let begun = Instant::now();
@@ -37,10 +48,26 @@ pub fn wait_for(server: &str) -> Result<(), Error> {
             Ok((status, _)) => Error::Request(format!("the address answers with {status}")),
             Err(error) => error,
         };
-        if begun.elapsed() > CERTIFICATE {
+        if begun.elapsed() > patience() {
             return Err(why);
         }
         std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// Until the app shows something under this address.
+pub fn wait_for_page(url: &str) -> Result<(), Error> {
+    let begun = Instant::now();
+    loop {
+        let why = match agent(url, ANSWER).get(url).call() {
+            Ok(reply) if reply.status().as_u16() < 500 => return Ok(()),
+            Ok(reply) => Error::Request(format!("the app answers with {}", reply.status())),
+            Err(error) => Error::Request(format!("the app doesn't answer: {error}")),
+        };
+        if begun.elapsed() > patience() {
+            return Err(why);
+        }
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 

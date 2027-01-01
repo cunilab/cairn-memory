@@ -5,7 +5,8 @@ use crate::Error;
 /// Each of them is kept in `.env`, so an update needs none of them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
-    pub direct: bool,
+    /// The other way to run than before. Nothing keeps the one that is there.
+    pub way: Option<Runs>,
     pub domain: Option<String>,
     pub public_url: Option<String>,
     pub database_url: Option<String>,
@@ -14,6 +15,12 @@ pub struct Options {
     pub backup_to: Option<String>,
     /// Not kept: what this one call is for.
     pub call: Call,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Runs {
+    Docker,
+    Direct,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,7 +40,9 @@ pub const HELP: &str = "cairn up [options]
 Starts the server of Cairn on this computer with Docker, goes on after an error, and updates it. The
 install line runs it. Once given, an option is kept for updates.
 
-  --direct                Without Docker. Needs PostgreSQL 17 with pgvector, and Node.js 24
+  --direct                Without Docker. Needs PostgreSQL 17 with pgvector, and Node.js 24. A server
+                          that runs in Docker moves, with everything
+  --docker                From --direct back to Docker, with everything
   --domain <name>         HTTPS for this domain, with Caddy. Not with --direct
   --public-url <url>      The address that people and agents use, behind your own proxy
   --database-url <url>    A PostgreSQL 17 that is already there. Its password is asked for,
@@ -75,14 +84,15 @@ impl Options {
                 "--port-server" => options.port_server = port(value()?)?,
                 "--backup-to" => options.backup_to = Some(value()?),
                 _ if given.is_some() => return Err(bad(format!("unexpected option {name:?}"))),
-                "--direct" => options.direct = true,
+                "--direct" => options.way = Some(Runs::Direct),
+                "--docker" => options.way = Some(Runs::Docker),
                 "--update" => options.call = Call::Update,
                 "--new-password" => options.call = Call::NewPassword,
                 "--back-to-0.1" => options.call = Call::BackTo01,
                 _ => return Err(bad(format!("unexpected option {name:?}"))),
             }
         }
-        if options.direct && options.domain.is_some() {
+        if options.way == Some(Runs::Direct) && options.domain.is_some() {
             return Err(bad(
                 "--domain works only with Docker. With --direct your own proxy does HTTPS: \
                  name its address with --public-url"

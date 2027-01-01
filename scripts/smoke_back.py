@@ -113,7 +113,7 @@ def main():
     assert len(before) >= 30, len(before)
 
     at = {"session": "ann-1", "project": shop, "agent": "claude"}
-    with Server(str(newer), CAIRN_V2="1") as new:
+    with Server(str(newer), CAIRN_V2="1", CAIRN_FIRST_ACCOUNT="anybody") as new:
         save = lambda **save: new.post("v2/memories", {"topic": "Shop", **save}, ann, at)["code"]
         moved = save(answer="Part 2 of the shop listens on port 5102.", replaces=made[2])
         hangs = save(answer="npm test hangs in CI. Use npm run test:ci.", instead_of=["npm test"])
@@ -161,7 +161,7 @@ def main():
         login = {"email": "cat@example.test", "password": PASSWORD}
         assert old.ask("POST", "auth/login", login)[0] in (401, 403)
 
-    with Server(str(newer), CAIRN_V2="1") as new:
+    with Server(str(newer), CAIRN_V2="1", CAIRN_FIRST_ACCOUNT="anybody") as new:
         status, memory = new.ask("GET", f"v2/memories/{moved}", None, ann, at)
         assert (status, memory["state"]) == (200, "replaced"), memory
         status, memory = new.ask("GET", f"v2/memories/{newest}", None, ann, at)

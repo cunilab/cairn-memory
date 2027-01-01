@@ -6,16 +6,20 @@
 
 mod compose;
 mod computer;
+mod database;
+mod direct;
 mod docker;
 mod options;
+mod services;
 mod settings;
 mod system;
 
+pub use direct::launch;
 pub use options::{HELP, Options};
 
 use crate::Error;
 use crate::update::{VERSION, parse_version};
-use options::Call;
+use options::{Call, Runs};
 use serde_json::{Value, json};
 use settings::{Folder, Settings};
 
@@ -27,8 +31,11 @@ trait Way {
     fn check(&self, settings: &mut Settings, options: &Options, new: bool) -> Result<(), Error>;
     /// Those that must be free, with the option that chooses another.
     fn ports(&self, settings: &Settings) -> Vec<(u16, &'static str)>;
+    /// Cairn itself runs there already, also when its settings were lost.
+    fn is_ours(&self, port: u16) -> bool;
     /// Loads the programs of this version and writes its files to a folder. The old version runs on.
-    fn load(&self, settings: &Settings, to: &Folder) -> Result<(), Error>;
+    /// It may make a database, and says then in `settings` where it is.
+    fn load(&self, settings: &mut Settings, options: &Options, to: &Folder) -> Result<(), Error>;
     /// Starts what the files say, and waits until it answers.
     fn start(&self, settings: &Settings) -> Result<(), Error>;
     fn stop(&self, settings: &Settings) -> Result<(), Error>;
@@ -36,12 +43,16 @@ trait Way {
     fn take_down(&self, settings: &Settings) -> Result<(), Error>;
     /// Takes away what the old version doesn't know.
     fn leave(&self, settings: &Settings) -> Result<(), Error>;
+    /// The new version runs and was tried. `was` is the one before.
+    fn settled(&self, settings: &Settings, was: Option<&str>);
     /// Runs one command of `cairn-server` with the files of a folder.
     fn command(&self, settings: &Settings, from: &Folder, words: &[&str]) -> Result<Value, Error>;
     /// Where a command finds a backup.
     fn backup_at(&self, name: &str) -> String;
     /// The last 30 lines of the server.
     fn log(&self, settings: &Settings) -> String;
+    /// Where a person finds all of them.
+    fn logs_are(&self, settings: &Settings) -> String;
     /// Why there is no certificate.
     fn door_log(&self, settings: &Settings) -> String;
     /// What runs now.
@@ -72,11 +83,11 @@ pub fn run(words: &[String]) -> Result<(), Error> {
              the newest version"
         )));
     }
-    let way = docker::Docker {
-        folder: folder.clone(),
-    };
+    let runs = options.way.unwrap_or_else(|| runs(kept.as_ref()));
+    let way = way(runs, &folder);
     let up = Up {
-        way: &way,
+        way: &*way,
+        runs,
         folder,
         kept,
     };
@@ -91,13 +102,33 @@ pub fn run(words: &[String]) -> Result<(), Error> {
     }
 }
 
+/// For `cairn doctor`: how the server on this computer is. Nothing when none was started here.
+pub fn look() -> Option<(bool, String)> {
+    let folder = Folder::find().ok()?;
+    let settings = Settings::read(&folder).ok()??;
+    let version = settings.get("CAIRN_VERSION")?;
+    let runs = runs(Some(&settings));
+    let logs = way(runs, &folder).logs_are(&settings);
+    let how = match runs {
+        Runs::Docker => "in Docker",
+        Runs::Direct => "without Docker",
+    };
+    Some(match computer::answers(&local(&settings)) {
+        true => (true, format!("{version} runs here {how}. Logs: {logs}")),
+        false => (
+            false,
+            format!(
+                "{version} is installed here {how} and doesn't answer. `cairn up` starts it. Logs: {logs}"
+            ),
+        ),
+    })
+}
+
 /// `cairn uninstall --server`. Nothing here can delete the database.
 pub fn take_down() -> Result<(), Error> {
     let folder = Folder::find()?;
     let settings = Settings::read(&folder)?.ok_or_else(missing)?;
-    let way = docker::Docker {
-        folder: folder.clone(),
-    };
+    let way = way(runs(Some(&settings)), &folder);
     // A backup needs the database, also when somebody had stopped it.
     way.start(&settings)?;
     let made = way.command(&settings, &folder, &["backup"])?;
@@ -117,25 +148,143 @@ pub fn take_down() -> Result<(), Error> {
     Ok(())
 }
 
+/// How it ran before. Docker is the usual way.
+fn runs(kept: Option<&Settings>) -> Runs {
+    match kept.and_then(|kept| kept.get("CAIRN_RUNS")) {
+        Some("direct") => Runs::Direct,
+        _ => Runs::Docker,
+    }
+}
+
+fn way(runs: Runs, folder: &Folder) -> Box<dyn Way> {
+    let folder = folder.clone();
+    match runs {
+        Runs::Docker => Box::new(docker::Docker { folder }),
+        Runs::Direct => Box::new(direct::Direct { folder }),
+    }
+}
+
 struct Up<'a> {
     way: &'a dyn Way,
+    runs: Runs,
     folder: Folder,
     kept: Option<Settings>,
 }
 
 impl Up<'_> {
     fn up(&self, options: &Options) -> Result<(), Error> {
-        let new = self.kept.is_none();
+        let ran = self
+            .kept
+            .as_ref()
+            .filter(|kept| kept.get("CAIRN_VERSION").is_some());
+        if let Some(kept) = ran
+            && runs(Some(kept)) != self.runs
+        {
+            return self.change(kept, options);
+        }
+        self.install(options)
+    }
+
+    /// From Docker to a direct server or back, with everything. The old way runs again when the new one fails.
+    fn change(&self, kept: &Settings, options: &Options) -> Result<(), Error> {
+        if kept.get("CAIRN_BESIDE").is_some() {
+            return Err(Error::Input(
+                "this server runs from a file of your own. Take it down and start a new one with a backup of it"
+                    .to_owned(),
+            ));
+        }
+        let old = way(runs(Some(kept)), &self.folder);
+        let mut settings = kept.clone();
+        // The address of a database of the other way means nothing here.
+        for name in ["CAIRN_DATABASE_URL", "CAIRN_VERSION"] {
+            settings.0.remove(name);
+        }
+        if self.runs == Runs::Direct && settings.get("CAIRN_DOMAIN").is_some() {
+            return Err(Error::Input(
+                "--domain works only with Docker. Name the address of your own proxy with --public-url".to_owned(),
+            ));
+        }
+        // First everything that can be missing, while the old one runs.
+        self.way.check(&mut settings.clone(), options, true)?;
+        old.start(kept)?;
+        let made = old.command(kept, &self.folder, &["backup"])?;
+        let backup = made["name"].as_str().unwrap_or_default().to_owned();
+        println!("Backup made and tested");
+        old.take_down(kept)?;
+        let before = self.folder.before();
+        before.take(&self.folder, old.files())?;
+        let went = (|| {
+            settings.write(&self.folder)?;
+            let new = Up {
+                way: self.way,
+                runs: self.runs,
+                folder: self.folder.clone(),
+                kept: Some(settings),
+            };
+            let settings = new.begin(options)?;
+            self.way.stop(&settings)?;
+            let load = ["load-backup", &self.way.backup_at(&backup)];
+            self.way.command(&settings, &self.folder, &load)?;
+            self.way.start(&settings)?;
+            new.try_it(&settings)?;
+            Ok(settings)
+        })();
+        match went {
+            Ok(settings) => {
+                before.clear(old.files())?;
+                println!(
+                    "Moved, with {} memories and {} accounts",
+                    made["memories"], made["accounts"]
+                );
+                self.way.settled(&settings, None);
+                self.open_door(&settings)?;
+                self.people(&settings).map(drop)
+            }
+            Err(problem) => {
+                let problem: Error = problem;
+                let _ = self
+                    .way
+                    .take_down(&Settings::read(&self.folder)?.unwrap_or_default());
+                self.folder.take(&before, old.files())?;
+                before.clear(old.files())?;
+                old.start(kept)?;
+                Err(Error::Config(format!(
+                    "{problem}\nIt runs as before, with everything it had"
+                )))
+            }
+        }
+    }
+
+    /// The first start of a way that wasn't used here, without anybody in it.
+    fn begin(&self, options: &Options) -> Result<Settings, Error> {
         let mut settings = self.kept.clone().unwrap_or_default();
         keep(&mut settings, options)?;
+        settings.set("CAIRN_RUNS", self.name());
+        self.way.check(&mut settings, options, true)?;
+        settings.set("CAIRN_VERSION", VERSION);
+        let next = self.folder.next();
+        self.way.load(&mut settings, options, &next)?;
+        self.folder.take(&next, self.way.files())?;
+        self.clear(&next)?;
+        self.way.start(&settings)?;
+        Ok(settings)
+    }
+
+    fn name(&self) -> &'static str {
+        match self.runs {
+            Runs::Docker => "docker",
+            Runs::Direct => "direct",
+        }
+    }
+
+    fn install(&self, options: &Options) -> Result<(), Error> {
+        let mut settings = self.kept.clone().unwrap_or_default();
+        // An administrator may have to do something before the first start. Then there are only passwords here.
+        let new = settings.get("CAIRN_VERSION").is_none();
+        keep(&mut settings, options)?;
+        settings.set("CAIRN_RUNS", self.name());
         self.way.check(&mut settings, options, new)?;
         self.free_ports(&settings)?;
-        for name in ["CAIRN_APP_DB_PASSWORD", "CAIRN_JOBS_DB_PASSWORD"] {
-            secret(&mut settings, name)?;
-        }
-        if settings.get("CAIRN_DATABASE_URL").is_none() {
-            secret(&mut settings, "POSTGRES_PASSWORD")?;
-        }
         // The server of 0.1 that somebody started with an own file.
         let older = new && settings.get("CAIRN_BESIDE").is_some();
         let begun = Begun::read(&self.folder.before());
@@ -147,7 +296,7 @@ impl Up<'_> {
         let update = older || was.as_deref().is_some_and(|was| was != VERSION) || unfinished;
         settings.set("CAIRN_VERSION", VERSION);
         let (next, before) = (self.folder.next(), self.folder.before());
-        self.way.load(&settings, &next)?;
+        self.way.load(&mut settings, options, &next)?;
         if update && !unfinished {
             let old = self.kept.as_ref().unwrap_or(&settings);
             // The database has to run for a backup, also when somebody had stopped it.
@@ -184,11 +333,12 @@ impl Up<'_> {
         }
         self.clear(&next)?;
         self.clear(&before)?;
-        match (update, was) {
+        match (update, &was) {
             (true, Some(was)) => println!("Server and app: {was} to {VERSION}"),
             (true, None) => println!("Server and app: 0.1 to {VERSION}"),
             _ => println!("Started: {}", self.way.names(&settings)),
         }
+        self.way.settled(&settings, was.as_deref());
         self.open_door(&settings)?;
         if !self.people(&settings)? && update {
             println!("Works: saved a memory, found it again");
@@ -251,7 +401,7 @@ impl Up<'_> {
             .map(|(port, _)| port)
             .collect();
         for (port, option) in of(settings) {
-            if had.contains(&port) || system::is_free(port) {
+            if had.contains(&port) || system::is_free(port) || self.way.is_ours(port) {
                 continue;
             }
             let who = system::who_listens(port).unwrap_or_else(|| "another program".to_owned());
@@ -422,6 +572,18 @@ fn keep(settings: &mut Settings, options: &Options) -> Result<(), Error> {
     if settings.get("CAIRN_BESIDE").is_none() {
         let url = agents(settings);
         settings.set("CAIRN_PUBLIC_URL", url);
+    }
+    Ok(())
+}
+
+/// The three logins of the database: one that owns it, and the two that may do less.
+fn passwords(settings: &mut Settings) -> Result<(), Error> {
+    for name in [
+        "CAIRN_APP_DB_PASSWORD",
+        "CAIRN_JOBS_DB_PASSWORD",
+        "CAIRN_OWNER_PASSWORD",
+    ] {
+        secret(settings, name)?;
     }
     Ok(())
 }

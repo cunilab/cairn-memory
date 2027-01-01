@@ -69,7 +69,7 @@ flowchart TD
 | --- | --- | --- |
 | 1 | Looks for PostgreSQL 17, pgvector 0.8.0 or newer, Node.js 24 or newer, and free ports 3000 and 3111 | Says which is missing and the line that installs it here. Nothing was changed |
 | 2 | Loads `cairn-server`, the built app and the search model of this release, and compares each with `SHA256SUMS` | Nothing is installed |
-| 3 | Makes the database `cairn`, pgvector in it, and [two logins](data-model.mdx#logins-of-the-database) with new passwords | If it may not: writes `server/first-time.sql`, says the line that runs it, and stops. The same install line goes on |
+| 3 | Makes the database `cairn`, pgvector in it, and [its logins](data-model.mdx#logins-of-the-database) with new passwords | If it may not: writes `server/first-time.sql`, says the line that runs it, and stops. The same install line goes on |
 | 4 | Runs the migrations | Stops. The old state is there |
 | 5 | Writes the services and starts them. Waits up to 2 minutes for `/health` | Shows the last 30 lines of the log, and takes the services away |
 | 6 | Like steps 5 to 7 above: start link, this computer, one memory as a test | The same |
@@ -77,10 +77,12 @@ flowchart TD
 | | Linux | macOS | Windows |
 | --- | --- | --- | --- |
 | Programs in | `~/.local/share/cairn/<version>/` | `~/Library/Application Support/Cairn/<version>/` | `%LOCALAPPDATA%\cairn\server\<version>\` |
-| Services | `systemctl --user`: `cairn-server`, `cairn-web`, `cairn-backup.timer`. `loginctl enable-linger` keeps them on without a signed-in user | launchd, `~/Library/LaunchAgents/`: `cairn.server`, `cairn.web`, `cairn.backup` | Task Scheduler, folder Cairn: the same three |
+| Services | `systemctl --user`: `cairn-server`, `cairn-web`, `cairn-backup`. `loginctl enable-linger` keeps them on without a signed-in user | launchd, `~/Library/LaunchAgents/`: `cairn.server`, `cairn.web`, `cairn.backup` | Task Scheduler, folder Cairn: the same three |
 | Logs | `journalctl --user -u cairn-server` | `~/Library/Logs/Cairn/` | `%LOCALAPPDATA%\cairn\logs\` |
 | Settings | `server/.env` in the settings folder | The same | The same |
 
+- Each service runs `cairn launch`, which reads the settings and becomes the program. So no password stands in the file of a service, and an update changes no service.
+- A program that ends is started again. The backup sleeps until 03:00 by itself, as in Docker.
 - **It never uses `sudo`.** On Linux, lingering may need the administrator once. Then it shows the line, and Cairn runs only while you are signed in until somebody runs it.
 - On macOS the services start when you sign in. A Mac that must serve without anybody signed in should use Docker or Linux.
 - Both listen on `127.0.0.1` only. A proxy on the same computer opens them to others.
@@ -92,12 +94,15 @@ flowchart TD
 
 | Option | Meaning | Kept for updates |
 | --- | --- | --- |
-| `--direct` | Without Docker | Yes |
+| `--direct` | Without Docker. A server in Docker [moves](../start-server.mdx#change), with everything | Yes |
+| `--docker` | From `--direct` back to Docker, with everything | Yes |
 | `--domain <name>` | HTTPS with Caddy, in a container. Not with `--direct` | Yes |
 | `--public-url <url>` | The address that people and agents use, behind your own proxy | Yes |
-| `--database-url <url>` | A PostgreSQL that is already there. Its password is asked for, or read from `PGPASSWORD`, so it isn't in the shell's history. It is used once | The address, not the login |
+| `--database-url <url>` | A PostgreSQL that is already there. Its password is asked for, or read from `PGPASSWORD`, so it isn't in the shell's history. It is used once. With Docker, `localhost` means this computer, not the container | The address, not the login |
 | `--port-app`, `--port-server` | Other ports than 3000 and 3111 | Yes |
 | `--backup-to <folder>` | A second place for each backup | Yes |
+| `--new-password` | Shows a link with which the administrator sets a new password, when nobody can sign in any more | No |
+| `--back-to-0.1` | Goes back to 0.1, [with everything that was saved since](../from01.mdx) | No |
 
 ## Connecting a computer [#connecting]
 

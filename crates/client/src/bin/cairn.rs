@@ -3,7 +3,7 @@
 
 use cairn_client::tools::{self, Tool};
 use cairn_client::{
-    Client, Config, Error, claude_memory, doctor, fixes, hook, mcp, project, update, v2,
+    Client, Config, Error, claude_memory, doctor, fixes, hook, mcp, project, terminal, update, v2,
 };
 use serde_json::{Map, Value, json};
 use std::env;
@@ -71,7 +71,7 @@ fn check_arguments(args: &[String]) -> Result<Option<String>, Error> {
     }
     match words.first() {
         // `hook` parses its own options (they come from the host config); so does `search`.
-        Some(&("hook" | "search")) => return Ok(None),
+        Some(&("hook" | "search" | "launch")) => return Ok(None),
         Some(name) if v2::on() && v2::cli::is_command(name) => return Ok(None),
         Some(name) if v2::on() && v2::help(name).is_some() => return Ok(None),
         Some(&"setup") => {
@@ -142,6 +142,7 @@ fn main() {
         },
         Some("setup") => setup_cli::run(&args[1..]),
         Some("up") if v2::on() => v2::up::run(&args[1..]),
+        Some("launch") if v2::on() => v2::up::launch(&args[1..]),
         Some("uninstall") if v2::on() => v2::uninstall::run(&args[1..]),
         Some("init") => init(&args[1..]),
         Some("import") => match &args[1..] {
@@ -207,6 +208,7 @@ fn main() {
                 | "outbox"
                 | "checks"
                 | "up"
+                | "launch"
                 | "uninstall"
         )
     ) {
@@ -335,7 +337,7 @@ fn read_token() -> Result<String, Error> {
     let stdin = io::stdin();
     let mut shown = None;
     let mode = token_input(stdin.is_terminal(), || {
-        shown = hide_input();
+        shown = terminal::hide_input();
         shown.is_some()
     });
     match mode {
@@ -350,8 +352,8 @@ fn read_token() -> Result<String, Error> {
     }
     let failed = |error: io::Error| Error::Input(format!("cannot read the device token: {error}"));
     if let Some(shown) = shown {
-        let typed = read_hidden(stdin.lock());
-        stty(&[&shown]);
+        let typed = terminal::read_hidden(stdin.lock());
+        terminal::stty(&[&shown]);
         eprintln!();
         return typed.map_err(failed)?.ok_or_else(|| {
             Error::Input("cancelled at the token prompt; nothing was saved".to_owned())
@@ -360,53 +362,6 @@ fn read_token() -> Result<String, Error> {
     let mut line = String::new();
     stdin.lock().read_line(&mut line).map_err(failed)?;
     Ok(line)
-}
-
-/// One line typed with echo off, or `None` when it was cancelled: Ctrl-C, end of input, or any
-/// other control character, which would otherwise be saved as part of the token.
-fn read_hidden(input: impl BufRead) -> io::Result<Option<String>> {
-    let mut line = Vec::new();
-    // Byte by byte: Ctrl-C ends the terminal's line without a newline to wait for.
-    for byte in input.bytes() {
-        match byte? {
-            b'\n' => {
-                let token = String::from_utf8(line).ok();
-                return Ok(token
-                    .map(|token| token.trim().to_owned())
-                    .filter(|token| !token.chars().any(char::is_control)));
-            }
-            3 => break,
-            byte => line.push(byte),
-        }
-    }
-    Ok(None)
-}
-
-/// Turns echo off and returns what `stty -g` printed before, to put back exactly.
-fn hide_input() -> Option<String> {
-    let shown = stty(&["-g"])?;
-    // `-isig`: Ctrl-C, Ctrl-Z and Ctrl-\ arrive as characters instead of ending or stopping the
-    // program with echo off. `eol ^C`: Ctrl-C ends the line, so the read returns.
-    if stty(&["-echo", "-isig", "eol", "^C"]).is_none() {
-        stty(&[&shown]);
-        return None;
-    }
-    Some(shown)
-}
-
-/// shortcut: `stty` is unix only and may be missing; the caller falls back to visible input.
-fn stty(args: &[&str]) -> Option<String> {
-    if !cfg!(unix) {
-        return None;
-    }
-    let output = process::Command::new("stty")
-        .args(args)
-        // `output` would give it no terminal to work on.
-        .stdin(process::Stdio::inherit())
-        .output()
-        .ok()?;
-    let printed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    output.status.success().then_some(printed)
 }
 
 fn doctor_command() -> Result<(), Error> {
