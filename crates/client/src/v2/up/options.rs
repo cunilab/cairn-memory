@@ -40,13 +40,13 @@ pub const HELP: &str = "cairn up [options]
 Starts the server of Cairn on this computer with Docker, goes on after an error, and updates it. The
 install line runs it. Once given, an option is kept for updates.
 
-  --direct                Without Docker. Needs PostgreSQL 17 with pgvector, and Node.js 24. A server
-                          that runs in Docker moves, with everything
+  --direct                Without Docker. Needs PostgreSQL 17 or 18 with pgvector, and Node.js 24.
+                          A server that runs in Docker moves, with everything
   --docker                From --direct back to Docker, with everything
   --domain <name>         HTTPS for this domain, with Caddy. Not with --direct
   --public-url <url>      The address that people and agents use, behind your own proxy
-  --database-url <url>    A PostgreSQL 17 that is already there. Its password is asked for,
-                          or read from PGPASSWORD
+  --database-url <url>    A PostgreSQL that is already there: 17, or also 18 with --direct. Its
+                          password is asked for, or read from PGPASSWORD
   --port-app <port>       Another port than 3000 for the app
   --port-server <port>    Another port than 3111 for the server
   --backup-to <folder>    A second place for each backup

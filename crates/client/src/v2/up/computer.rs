@@ -46,7 +46,7 @@ pub fn wait_for(server: &str) -> Result<(), Error> {
         let why = match answer(agent(server, ANSWER).get(&url).call()) {
             Ok((200, _)) => return Ok(()),
             Ok((status, _)) => Error::Request(format!("the address answers with {status}")),
-            Err(error) => error,
+            Err(error) => Error::Request(format!("the server doesn't answer: {error}")),
         };
         if begun.elapsed() > patience() {
             return Err(why);

@@ -25,9 +25,14 @@ fn exe(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// The folder of one version: `cairn-server`, `web` and `model`.
+/// The folder of one version: `cairn-server`, `web` and `model`. A service doesn't see what your terminal sets,
+/// such as `XDG_DATA_HOME`, so the settings say where it was.
 fn programs(settings: &Settings) -> Result<PathBuf, Error> {
-    Ok(services::programs()?.join(settings.get("CAIRN_VERSION").unwrap_or_default()))
+    let all = match settings.get("CAIRN_PROGRAMS") {
+        Some(folder) => folder.into(),
+        None => services::programs()?,
+    };
+    Ok(all.join(settings.get("CAIRN_VERSION").unwrap_or_default()))
 }
 
 fn start_of(folder: &Folder) -> Result<Start, Error> {
@@ -237,13 +242,15 @@ impl Way for Direct {
     }
 
     fn check(&self, settings: &mut Settings, options: &Options, _new: bool) -> Result<(), Error> {
-        let folder = database::find_here()?;
-        // Where one is known already, asking it says more.
-        if options.database_url.is_none() && settings.get("CAIRN_DATABASE_URL").is_none() {
-            database::runs(&folder)?;
+        // Where a database is known already, asking it says more.
+        let here = options.database_url.is_none() && settings.get("CAIRN_DATABASE_URL").is_none();
+        let programs = database::find_here(here)?;
+        if here {
+            database::runs(&programs)?;
         }
-        println!("PostgreSQL 17: found");
-        settings.set("CAIRN_PG_FOLDER", folder.display());
+        println!("PostgreSQL {}: found", programs.major);
+        settings.set("CAIRN_PG_FOLDER", programs.folder.display());
+        settings.set("CAIRN_PROGRAMS", services::programs()?.display());
         settings.set("CAIRN_NODE", node()?);
         services::are_possible()?;
         for folder in ["backups", "files"] {
@@ -263,9 +270,9 @@ impl Way for Direct {
     }
 
     fn load(&self, settings: &mut Settings, options: &Options, to: &Folder) -> Result<(), Error> {
-        self.load_programs(settings)?;
         let tools = Tools::Here(settings.get("CAIRN_PG_FOLDER").unwrap_or_default().into());
         database::prepare(&tools, &self.folder, settings, options)?;
+        self.load_programs(settings)?;
         settings.write(to)
     }
 

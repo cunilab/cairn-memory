@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`cairn up --direct` with real services: install, go on, update, go back, move to Docker and back, take down.
 
-Runs on Linux, macOS and Windows. Needs PostgreSQL 17 with pgvector and Node.js 24. CAIRN_BINARY and
+Runs on Linux, macOS and Windows. Needs PostgreSQL 17 or 18 with pgvector and Node.js 24. CAIRN_BINARY and
 CAIRN_SERVER_BINARY name debug builds of this checkout, and the app must be built (apps/web). A made-up release on
 this computer serves them. CAIRN_SMOKE_DATABASE_URL is a database elsewhere, its password in PGPASSWORD; without it the
 one on this computer is used. Where systemd isn't there, a stand-in starts the programs.
@@ -141,6 +141,21 @@ class Computer(smoke_up.Computer):
         assert (done.returncode != 0) == fails, said
         return said
 
+    def tell(self):
+        """What the system says about the services, after something failed."""
+        logs = self.programs.parent / "logs" if WINDOWS else self.home / "Library/Logs/Cairn"
+        for file in sorted(logs.glob("*.log")):
+            print(f"--- {file}\n" + "\n".join(file.read_text(errors="replace").splitlines()[-25:]))
+        if WINDOWS:
+            asks = ["schtasks /Query /V /FO LIST /TN \\Cairn\\server", "schtasks /Query /XML /TN \\Cairn\\server", "query session", "whoami /groups"]
+        elif MAC:
+            asks = ["launchctl print gui/$(id -u)/cairn.server || launchctl print user/$(id -u)/cairn.server"]
+        else:
+            asks = [f"systemctl --user status --no-pager cairn-{name}; journalctl --user -u cairn-{name} -n 25 --no-pager" for name in ("server", "web")]
+        for ask in asks:
+            said = subprocess.run(ask, shell=True, env=self.env, capture_output=True, text=True, errors="replace")
+            print(f"--- {ask}\n{(said.stdout + said.stderr).strip()[-4000:]}", flush=True)
+
     def key(self):
         return json.loads((self.server.parent / "config.json").read_text())["token"]
 
@@ -148,7 +163,7 @@ class Computer(smoke_up.Computer):
 def missing(pc):
     step("something is missing: it says which, and nothing was changed")
     said = pc.up("--direct", fails=True)
-    assert "PostgreSQL 17 is missing" in said and "Nothing was changed" in said, said
+    assert "PostgreSQL 17 or 18 is missing" in said and "Nothing was changed" in said, said
     assert not pc.server.exists() and not pc.programs.exists()
 
 
@@ -282,6 +297,9 @@ def main():
             if IMAGES:
                 to_docker_and_back(pc, code)
             take_down(pc, code)
+        except BaseException:
+            pc.tell()
+            raise
         finally:
             subprocess.run([CAIRN, "uninstall", "--server"], env=pc.env, capture_output=True)
             if IMAGES:

@@ -2317,7 +2317,8 @@ fn scanned_rows(plan: &serde_json::Value, out: &mut Vec<u64>) {
         && kind.ends_with("Scan")
         && plan["Relation Name"] == "memories"
     {
-        out.push(plan["Actual Rows"].as_u64().unwrap() * plan["Actual Loops"].as_u64().unwrap());
+        let of = |name: &str| plan[name].as_f64().unwrap() as u64;
+        out.push(of("Actual Rows") * of("Actual Loops"));
     }
     for child in plan["Plans"].as_array().into_iter().flatten() {
         scanned_rows(child, out);

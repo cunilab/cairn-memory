@@ -72,25 +72,32 @@ pub fn are_there() -> bool {
     folder.is_ok_and(|folder| folder.join(name).exists())
 }
 
+fn add_task(name: &str, start: &Start, text: &str) -> Result<(), Error> {
+    let file = start.folder.join(format!("{name}.xml"));
+    // The Task Scheduler wants UTF-16.
+    let bytes: Vec<u8> = format!("\u{feff}{text}")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    write(&file, &bytes)?;
+    let (task, path) = (format!("\\Cairn\\{name}"), file.to_string_lossy());
+    let added = run("schtasks", &["/Create", "/F", "/TN", &task, "/XML", &path]);
+    let _ = fs::remove_file(&file);
+    added.map(drop)
+}
+
 /// Writes them and starts them again, with what the settings say now.
 pub fn start(start: &Start) -> Result<(), Error> {
     create_private_dir(&start.logs)
         .map_err(|error| fail(format!("cannot make {}: {error}", start.logs.display())))?;
     if cfg!(windows) {
         stop(start)?;
+        let user = who_am_i();
         for name in NAMES {
-            let file = start.folder.join(format!("{name}.xml"));
-            // The Task Scheduler wants UTF-16.
-            let text = format!("\u{feff}{}", task(start, name, &who_am_i()));
-            let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-            write(&file, &bytes)?;
-            let (task, file) = (
-                format!("\\Cairn\\{name}"),
-                file.to_string_lossy().into_owned(),
-            );
-            run("schtasks", &["/Create", "/F", "/TN", &task, "/XML", &file])?;
-            let _ = fs::remove_file(&file);
-            run("schtasks", &["/Run", "/TN", &task])?;
+            // Only an administrator may keep it on without anybody signed in.
+            add_task(name, start, &task(start, name, &user, true))
+                .or_else(|_| add_task(name, start, &task(start, name, &user, false)))?;
+            run("schtasks", &["/Run", "/TN", &format!("\\Cairn\\{name}")])?;
         }
     } else if cfg!(target_os = "macos") {
         for name in NAMES {
@@ -384,8 +391,20 @@ fn quoted(text: &str) -> String {
     format!("\"{}\"", text.trim_end_matches('\\'))
 }
 
-/// Starts when this user signs in, without a window, and again after a minute when it ended.
-fn task(start: &Start, name: &str, user: &str) -> String {
+/// Starts without a window, and again after a minute when it ended. `always`: with the computer. Else when this
+/// user signs in.
+fn task(start: &Start, name: &str, user: &str, always: bool) -> String {
+    let user = xml(user);
+    let (trigger, token) = match always {
+        true => (
+            "<BootTrigger><Enabled>true</Enabled></BootTrigger>".to_owned(),
+            "S4U",
+        ),
+        false => (
+            format!("<LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>"),
+            "InteractiveToken",
+        ),
+    };
     let words = format!(
         "--headless {} launch --folder {} {name}",
         quoted(&start.program.to_string_lossy()),
@@ -395,8 +414,8 @@ fn task(start: &Start, name: &str, user: &str) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-16\"?>
 <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">
   <RegistrationInfo><Description>Cairn, {name}. Written by cairn up --direct</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
-  <Principals><Principal id=\"me\"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Triggers>{trigger}</Triggers>
+  <Principals><Principal id=\"me\"><UserId>{user}</UserId><LogonType>{token}</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
@@ -409,7 +428,6 @@ fn task(start: &Start, name: &str, user: &str) -> String {
 </Task>
 ",
         xml(&words),
-        user = xml(user),
     )
 }
 
@@ -442,7 +460,9 @@ mod tests {
             folder: "C:\\Users\\A & B\\server".into(),
             logs: "C:\\x".into(),
         };
-        let task = task(&windows, "server", "PC\\a");
+        let always = task(&windows, "server", "PC\\a", true);
+        assert!(always.contains("BootTrigger") && always.contains(">S4U<"));
+        let task = task(&windows, "server", "PC\\a", false);
         assert!(task.contains(
             "<Arguments>--headless &quot;C:\\Users\\A &amp; B\\cairn.exe&quot; launch --folder &quot;C:\\Users\\A &amp; B\\server&quot; server</Arguments>"
         ), "{task}");

@@ -61,15 +61,15 @@ flowchart TD
   PX[Your proxy, if you have one] --> WE[App :3000, Node.js]
   PX --> SE[cairn-server :3111]
   WE --> SE
-  SE --> DB[(Your PostgreSQL 17)]
+  SE --> DB[(Your PostgreSQL)]
   BK[Backup, every night] --> DB
 ```
 
 | Step | Does | If it fails |
 | --- | --- | --- |
-| 1 | Looks for PostgreSQL 17, pgvector 0.8.0 or newer, Node.js 24 or newer, and free ports 3000 and 3111 | Says which is missing and the line that installs it here. Nothing was changed |
-| 2 | Loads `cairn-server`, the built app and the search model of this release, and compares each with `SHA256SUMS` | Nothing is installed |
-| 3 | Makes the database `cairn`, pgvector in it, and [its logins](data-model.mdx#logins-of-the-database) with new passwords | If it may not: writes `server/first-time.sql`, says the line that runs it, and stops. The same install line goes on |
+| 1 | Looks for PostgreSQL 17 or 18, pgvector 0.8.0 or newer, Node.js 24 or newer, and free ports 3000 and 3111 | Says which is missing and the line that installs it here. Nothing was changed |
+| 2 | Makes the database `cairn`, pgvector in it, and [its logins](data-model.mdx#logins-of-the-database) with new passwords | If it may not: writes `server/first-time.sql`, says the line that runs it, and stops. The same install line goes on |
+| 3 | Loads `cairn-server`, the built app and the search model of this release, and compares each with `SHA256SUMS` | Nothing is installed |
 | 4 | Runs the migrations | Stops. The old state is there |
 | 5 | Writes the services and starts them. Waits up to 2 minutes for `/health` | Shows the last 30 lines of the log, and takes the services away |
 | 6 | Like steps 5 to 7 above: start link, this computer, one memory as a test | The same |
@@ -84,11 +84,12 @@ flowchart TD
 - Each service runs `cairn launch`, which reads the settings and becomes the program. So no password stands in the file of a service, and an update changes no service.
 - A program that ends is started again. The backup sleeps until 03:00 by itself, as in Docker.
 - **It never uses `sudo`.** On Linux, lingering may need the administrator once. Then it shows the line, and Cairn runs only while you are signed in until somebody runs it.
+- On Windows it runs while you are signed in. When an administrator runs the line, it starts with the computer.
 - On macOS the services start when you sign in. A Mac that must serve without anybody signed in should use Docker or Linux.
 - Both listen on `127.0.0.1` only. A proxy on the same computer opens them to others.
 - **Update:** the new version goes into its own folder beside the old one. Backup, stop, migrate, start, test. If the test fails, the services go back to the old folder and the backup. [The same steps as in Docker](#update-and-back).
 - **PostgreSQL stays yours.** Cairn doesn't update it, change its settings or stop it. `cairn doctor` says when it is too old.
-- `pg_dump` for the backup must be of the same main version as the database. It comes with PostgreSQL.
+- `pg_dump` for the backup must be at least as new as the database. It comes with PostgreSQL, and Cairn takes the one of the same version when there are several.
 
 ### Options of the install line [#options]
 
@@ -191,7 +192,7 @@ These need you: a computer that was switched off, a full disk (the server then [
 
 | Need | Value |
 | --- | --- |
-| Database | PostgreSQL 17 with pgvector 0.8.0 or newer |
+| Database | PostgreSQL 17, and with `--direct` also 18, with pgvector 0.8.0 or newer |
 | `/agent/` | To the server, port 3111, with `/agent` cut off. Files come in parts of 8 MB. If the proxy refuses that size, `cairn` sends smaller ones |
 | Everything else | To the app, port 3000 |
 | Settings | [All names](../options.mdx) |

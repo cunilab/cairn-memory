@@ -9,8 +9,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// What backups and migrations were tested with. `pg_dump` must be of the same one.
-const MAJOR: u32 = 17;
+/// What backups and migrations were tested with. `pg_dump` must be at least as new as the database.
+const MAJORS: [u32; 2] = [18, 17];
+/// The one in the images.
+const IMAGE: u32 = 17;
 /// pgvector with the index that searches use.
 const VECTOR: (u32, u32) = (0, 8);
 const FILE: &str = "first-time.sql";
@@ -19,40 +21,81 @@ fn fail(text: impl Into<String>) -> Error {
     Error::Config(text.into())
 }
 
+/// The programs of one PostgreSQL on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Programs {
+    pub folder: PathBuf,
+    pub major: u32,
+    /// pgvector lies beside it. Unknown when it can't be asked where it has its parts.
+    vector: Option<bool>,
+}
+
+/// Where the packages of each system put it. Some put only an older one on the path.
+fn programs_here() -> Vec<Programs> {
+    let known = MAJORS.iter().flat_map(|major| {
+        [
+            format!("/usr/lib/postgresql/{major}/bin"),
+            format!("/usr/pgsql-{major}/bin"),
+            format!("/opt/homebrew/opt/postgresql@{major}/bin"),
+            format!("/usr/local/opt/postgresql@{major}/bin"),
+            format!("C:\\Program Files\\PostgreSQL\\{major}\\bin"),
+        ]
+    });
+    let on_path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::var_os("CAIRN_PG_TOOLS")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(std::env::split_paths(&on_path))
+        .chain(known.map(PathBuf::from))
+        .filter_map(|folder| {
+            let of = |name: &str| {
+                let program = folder.join(name);
+                major(&system::output(&program.to_string_lossy(), &["--version"])?)
+            };
+            let major = of("psql")
+                .filter(|major| MAJORS.contains(major) && of("pg_dump") == Some(*major))?;
+            let share =
+                system::output(&folder.join("pg_config").to_string_lossy(), &["--sharedir"]);
+            let vector =
+                share.map(|share| Path::new(&share).join("extension/vector.control").exists());
+            Some(Programs {
+                folder,
+                major,
+                vector,
+            })
+        })
+        .collect()
+}
+
+/// The ones that Cairn uses from now on. `here`: the database is on this computer too, so pgvector must be.
+pub fn find_here(here: bool) -> Result<Programs, Error> {
+    let mut all = programs_here();
+    let Some(any) = all.first().cloned() else {
+        return Err(fail(format!(
+            "PostgreSQL 17 or 18 is missing. {} Nothing was changed",
+            install_line("postgresql")
+        )));
+    };
+    all.retain(|one| !here || one.vector != Some(false));
+    all.into_iter().next().ok_or_else(|| {
+        fail(format!(
+            "pgvector is missing for PostgreSQL {}. {} Nothing was changed",
+            any.major,
+            install_line("pgvector")
+        ))
+    })
+}
+
 /// How `psql` is started.
 #[derive(Clone, Debug)]
 pub enum Tools {
-    /// The folder of PostgreSQL 17 on this computer.
+    /// The folder of its programs on this computer.
     Here(PathBuf),
     /// The ones in the image of the server.
     Image(String),
 }
 
 impl Tools {
-    /// Where the packages of each system put PostgreSQL 17. Some put only an older one on the path.
-    pub fn find() -> Option<PathBuf> {
-        let known = [
-            "/usr/lib/postgresql/17/bin",
-            "/usr/pgsql-17/bin",
-            "/opt/homebrew/opt/postgresql@17/bin",
-            "/usr/local/opt/postgresql@17/bin",
-            "C:\\Program Files\\PostgreSQL\\17\\bin",
-        ];
-        let on_path = std::env::var_os("PATH").unwrap_or_default();
-        let given = std::env::var_os("CAIRN_PG_TOOLS").map(PathBuf::from);
-        given
-            .into_iter()
-            .chain(std::env::split_paths(&on_path))
-            .chain(known.iter().map(PathBuf::from))
-            .find(|folder| {
-                ["psql", "pg_dump"].iter().all(|name| {
-                    let program = folder.join(name);
-                    system::output(&program.to_string_lossy(), &["--version"])
-                        .is_some_and(|said| major(&said) == Some(MAJOR))
-                })
-            })
-    }
-
     fn command(&self, program: &str) -> Command {
         match self {
             Self::Here(folder) => Command::new(folder.join(program)),
@@ -227,7 +270,8 @@ pub fn prepare(
     if given.is_none()
         && let Some(url) = settings.get("CAIRN_DATABASE_URL")
     {
-        return fits(tools, &login_of(url)?);
+        let major = fits(tools, &login_of(url)?)?;
+        return use_programs_for(major, tools, settings);
     }
     let port = std::env::var("PGPORT").unwrap_or_else(|_| "5432".to_owned());
     let local = given.is_none();
@@ -272,7 +316,8 @@ pub fn prepare(
             return Err(by_hand(folder, &text, local, &at, &error));
         }
     }
-    fits(tools, &own)?;
+    let major = fits(tools, &own)?;
+    use_programs_for(major, tools, settings)?;
     println!("Database {} and its logins: made", at.name);
     settings.set("CAIRN_DATABASE_URL", url);
     folder.drop(FILE)
@@ -298,20 +343,27 @@ fn password_of_admin(at: &Address) -> Result<String, Error> {
     })
 }
 
-/// The version of the database, and of pgvector in it.
-fn fits(tools: &Tools, login: &Login) -> Result<(), Error> {
+/// The version of the database, and of pgvector in it. Gives the first.
+fn fits(tools: &Tools, login: &Login) -> Result<u32, Error> {
     let said = tools.psql(
         login,
         "SELECT current_setting('server_version_num')::int / 10000, coalesce((SELECT default_version FROM pg_available_extensions WHERE name = 'vector'), '')",
     )?;
     let (version, vector) = said.split_once('|').unwrap_or((&said, ""));
-    if version != MAJOR.to_string() {
+    let major: u32 = version.parse().unwrap_or(0);
+    let needs = match tools {
+        Tools::Image(_) if major == IMAGE => None,
+        Tools::Image(_) => Some("With Docker Cairn needs 17, and with --direct 17 or 18"),
+        Tools::Here(_) if MAJORS.contains(&major) => None,
+        Tools::Here(_) => Some("Cairn needs 17 or 18"),
+    };
+    if let Some(needs) = needs {
         return Err(fail(format!(
-            "this database is PostgreSQL {version}, and Cairn needs {MAJOR}. Nothing was changed"
+            "this database is PostgreSQL {version}. {needs}. Nothing was changed"
         )));
     }
     if is_new_enough(vector) {
-        return Ok(());
+        return Ok(major);
     }
     Err(fail(match vector {
         "" => format!(
@@ -322,6 +374,25 @@ fn fits(tools: &Tools, login: &Login) -> Result<(), Error> {
             format!("pgvector {old} is too old, Cairn needs 0.8.0 or newer. Nothing was changed")
         }
     }))
+}
+
+/// A backup needs programs that are as new as the database. The same version is best.
+fn use_programs_for(major: u32, tools: &Tools, settings: &mut Settings) -> Result<(), Error> {
+    if matches!(tools, Tools::Image(_)) {
+        return Ok(());
+    }
+    let all = programs_here();
+    let best = all
+        .iter()
+        .find(|one| one.major == major)
+        .or(all.iter().find(|one| one.major > major))
+        .ok_or_else(|| {
+            fail(format!(
+                "the database is PostgreSQL {major}, and the programs on this computer are older, so they can't make a backup of it. Install those of {major}"
+            ))
+        })?;
+    settings.set("CAIRN_PG_FOLDER", best.folder.display());
+    Ok(())
 }
 
 fn is_new_enough(version: &str) -> bool {
@@ -406,20 +477,9 @@ fn by_hand(folder: &Folder, text: &str, local: bool, at: &Address, error: &Error
     ))
 }
 
-/// PostgreSQL 17 with pgvector on this computer, before anything is loaded.
-pub fn find_here() -> Result<PathBuf, Error> {
-    let Some(folder) = Tools::find() else {
-        return Err(fail(format!(
-            "PostgreSQL 17 is missing. {} Nothing was changed",
-            install_line("postgresql")
-        )));
-    };
-    Ok(folder)
-}
-
 /// Only for a database on this computer.
-pub fn runs(folder: &Path) -> Result<(), Error> {
-    let program = folder.join("pg_isready");
+pub fn runs(programs: &Programs) -> Result<(), Error> {
+    let program = programs.folder.join("pg_isready");
     let ready = Command::new(program)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -429,15 +489,16 @@ pub fn runs(folder: &Path) -> Result<(), Error> {
     if ready {
         return Ok(());
     }
+    let major = programs.major;
     let start = if cfg!(target_os = "macos") {
-        "brew services start postgresql@17"
+        format!("brew services start postgresql@{major}")
     } else if cfg!(windows) {
-        "Start-Service postgresql-x64-17"
+        format!("Start-Service postgresql-x64-{major}")
     } else {
-        "sudo systemctl start postgresql"
+        "sudo systemctl start postgresql".to_owned()
     };
     Err(fail(format!(
-        "PostgreSQL 17 is here and doesn't run. Start it: {start}. Nothing was changed"
+        "PostgreSQL {major} is here and doesn't run. Start it: {start}. Nothing was changed"
     )))
 }
 
@@ -447,7 +508,7 @@ pub fn install_line(what: &str) -> String {
     let line = if cfg!(target_os = "macos") {
         match what {
             "node" => "brew install node",
-            _ => "brew install postgresql@17 pgvector && brew services start postgresql@17",
+            _ => "brew install postgresql@18 pgvector && brew services start postgresql@18",
         }
     } else if cfg!(windows) {
         match what {

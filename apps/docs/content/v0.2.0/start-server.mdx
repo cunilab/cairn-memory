@@ -14,7 +14,7 @@ You do this **once**, on one computer. It keeps all memories and serves the app.
 | | **Docker** (start with this) | **Direct** |
 | --- | --- | --- |
 | What runs | Containers: database, server, app, backup | The same programs, started by your system |
-| You need before | Docker with Compose 2 | PostgreSQL 17 with pgvector, and Node.js 24 or newer |
+| You need before | Docker with Compose 2 | PostgreSQL 17 or 18 with pgvector, and Node.js 24 or newer |
 | Cairn brings | Everything else, the database too | The server and the app |
 | HTTPS with a domain | Built in | With the proxy you already have |
 | Updates of the database program | Come with Cairn | Come with your system |
@@ -66,15 +66,15 @@ Then [make your account](#account).
 
 ## Direct, without Docker [#direct]
 
-### 1. Have PostgreSQL 17, pgvector and Node.js
+### 1. Have PostgreSQL, pgvector and Node.js
 
-These lines install them. They are the usual ones of each system and work today.
+These lines install them. They are the usual ones of each system and work today. Cairn takes PostgreSQL 17 and 18.
 
 **macOS, Apple silicon**, with [Homebrew](https://brew.sh):
 
 ```console title="Works today"
-$ brew install postgresql@17 pgvector node
-$ brew services start postgresql@17
+$ brew install postgresql@18 pgvector node
+$ brew services start postgresql@18
 ```
 
 **Debian and Ubuntu**, after adding the [package source of PostgreSQL](https://www.postgresql.org/download/linux/ubuntu/):
@@ -111,11 +111,11 @@ $ curl -fsSL https://cunilab.github.io/cairn-memory/install.sh \
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 Checksum matches
-PostgreSQL 17: found
+PostgreSQL 18: found
 Node.js 26: found
+Database cairn and its logins: made
 Loading the server, the app and the search model
 Checksum matches
-Database cairn and its logins: made
 Started: server, web, backup
 Cairn is running, only for this computer
 Go on in the app:
@@ -138,13 +138,13 @@ sudo -u postgres psql < '/home/sam/.config/cairn/server/first-time.sql'
 | --- | --- | --- |
 | macOS | launchd, for your user | `cairn doctor` |
 | Linux | systemd, for your user. It also runs when nobody is signed in | `cairn doctor` |
-| Windows | Task Scheduler, for your user | `cairn doctor` |
+| Windows | Task Scheduler, for your user. It runs while you are signed in. Run the line in a terminal of an administrator, and it also runs when nobody is | `cairn doctor` |
 
 `cairn doctor` also shows where the logs are.
 
 ## A database you already have [#database]
 
-Works with both ways. It must be PostgreSQL 17 with pgvector 0.8.0 or newer.
+Works with both ways. It must be PostgreSQL 17 with pgvector 0.8.0 or newer. With `--direct` it may also be 18: then the programs on your computer make the backups, and not those in the image.
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 $ curl -fsSL https://cunilab.github.io/cairn-memory/install.sh \

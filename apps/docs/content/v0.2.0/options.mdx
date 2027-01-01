@@ -28,7 +28,7 @@ flowchart LR
 | `CAIRN_FILES` | The folder for [files](./files.mdx). `cairn up` sets it |
 | `CAIRN_BACKUPS`, `CAIRN_BACKUP_TO` | The folder for backups, and [the second place](./backup.mdx). Empty: the server makes none |
 | `CAIRN_TIME_ZONE` | In which the nightly backup starts at 03:00, such as `Europe/Berlin`. `cairn up` takes the one of the computer. Empty: UTC |
-| `CAIRN_PG_TOOLS` | The folder with `pg_dump` and `pg_restore` of PostgreSQL 17, when they aren't on the path |
+| `CAIRN_PG_TOOLS` | The folder with `pg_dump` and `pg_restore`, at least as new as the database, when they aren't on the path |
 | `CAIRN_APP_DB_PASSWORD`, `CAIRN_JOBS_DB_PASSWORD` | The passwords of the two [limited logins](./technical/data-model.mdx#logins-of-the-database). `cairn up` makes them. Empty: the server signs in as the owner and gives its rights away, so the same rules hold |
 
 ## Each computer

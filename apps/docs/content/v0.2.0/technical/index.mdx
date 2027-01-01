@@ -36,7 +36,7 @@ How the parts work together, in pictures: [Architecture](../architecture.mdx). T
 | Store | `crates/store` | All SQL and migrations | Decide what a memory means |
 | Core | `crates/core` | Pure logic: limits, packing, matching, redaction | Network or disk |
 | App | `apps/web` | Shows what happened. The few things a person does: accounts, computers, projects, backups | Give you a list to work through |
-| Database | PostgreSQL 17, pgvector 0.8.0 or newer | The only place where memories live. Guards access and history itself | Delete or rewrite a memory |
+| Database | PostgreSQL 17, or 18 without Docker, and pgvector 0.8.0 or newer | The only place where memories live. Guards access and history itself | Delete or rewrite a memory |
 
 ## The path of a memory
 
