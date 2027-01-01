@@ -38,7 +38,11 @@ pub struct ProjectRef {
 pub struct SessionState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub account_closed_warned: bool,
+    /// What 0.2.0 has told this session.
+    #[serde(default, skip_serializing_if = "crate::v2::session::Session::is_new")]
+    pub v2: crate::v2::session::Session,
     /// Meaningful work since the last stored checkpoint.
+    #[serde(default)]
     pub dirty: bool,
     /// Meaningful work at any point in the session.
     pub worked: bool,

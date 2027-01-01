@@ -1,8 +1,14 @@
 //! A check names a file and a text in one line of it. It is read in this checkout, just before the memory
 //! is shown. The content never leaves the computer.
 
+use super::background::{Cache, Job, One};
+use super::here::Here;
+use crate::Config;
+use cairn_core::v2::recall::{Item, Tested};
+use cairn_core::v2::reply::CheckShown;
 use cairn_core::v2::{Check, Refusal, Why};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Larger files aren't read.
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -83,6 +89,87 @@ pub(crate) fn must_hold(top: Option<&Path>, checks: &[Check]) -> Result<(), Refu
         return Err(Refusal::new(Why::CheckFails, text));
     }
     Ok(())
+}
+
+/// Tests the memories of one answer, as long as there is time, and notes what git should look at later.
+pub(crate) struct Tester {
+    time: Duration,
+    cache: Option<Cache>,
+    pub job: Job,
+}
+
+impl Tester {
+    pub fn new(time: Duration) -> Self {
+        Self {
+            time,
+            cache: None,
+            job: Job::default(),
+        }
+    }
+
+    pub fn test(&mut self, config: &Config, here: &Here, item: &Item) -> Tested {
+        let mut tested = Tested::Holds;
+        for check in &item.checks {
+            if self.time.is_zero() {
+                return Tested::Unknown;
+            }
+            let began = Instant::now();
+            let now = self.one(config, here, item, check);
+            self.time = self.time.saturating_sub(began.elapsed());
+            match now {
+                Tested::Holds => {}
+                Tested::Broken { .. } => return now,
+                _ if tested == Tested::Holds => tested = now,
+                _ => {}
+            }
+        }
+        tested
+    }
+
+    fn one(&mut self, config: &Config, here: &Here, item: &Item, check: &CheckShown) -> Tested {
+        let (top, has) = (here.top.as_deref(), check.has.as_deref());
+        let one = || One {
+            code: item.code.clone(),
+            check: check.clone(),
+        };
+        // A checkout that is older than a move still has the line in the old place.
+        let here_or_before = std::iter::once(&check.path)
+            .chain(&check.was_at)
+            .map(|path| look(top, path, has));
+        let mut unknown = false;
+        for found in here_or_before {
+            match found {
+                Found::Holds => {
+                    self.job.held.push(one());
+                    return Tested::Holds;
+                }
+                Found::Unknown => unknown = true,
+                Found::Broken => {}
+            }
+        }
+        if unknown || top.is_none() {
+            return Tested::Unknown;
+        }
+        let top = top.expect("the folder of a project");
+        self.job.broken.push(one());
+        let cache = self.cache.get_or_insert_with(|| Cache::read(config, top));
+        let known = cache.of(&check.path, has);
+        if let Some(to) = known.and_then(|known| known.to.as_deref())
+            && look(Some(top), to, has) == Found::Holds
+        {
+            let name = check.path.rsplit('/').next().unwrap_or(&check.path);
+            // Only words that name the old file need the new one.
+            return match item.answer.contains(name) && !item.answer.contains(to) {
+                true => Tested::Moved { to: to.to_owned() },
+                false => Tested::Holds,
+            };
+        }
+        Tested::Broken {
+            path: check.path.clone(),
+            has: check.has.clone(),
+            gone: known.and_then(|known| known.gone.clone()),
+        }
+    }
 }
 
 /// The file is as in the newest commit.

@@ -427,9 +427,9 @@ fn pre_tool_hook(ctx: &Ctx, timeout: u32) -> Value {
         "claude" if !ctx.keep_native_memory => format!(
             "Bash|{}|{}",
             crate::claude_memory::WRITE_TOOLS,
-            claude::SAVE_TOOL
+            claude::session_tools()
         ),
-        "claude" => format!("Bash|{}", claude::SAVE_TOOL),
+        "claude" => format!("Bash|{}", claude::session_tools()),
         _ => "Bash".to_owned(),
     };
     json!({

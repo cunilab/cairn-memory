@@ -913,5 +913,24 @@ impl Spool {
     }
 }
 
+/// Starts this program once more, for work that nobody waits for. It outlives the caller.
+pub(crate) fn background(config: &Config, args: &[&str]) -> std::io::Result<()> {
+    let path = config
+        .path()
+        .ok_or_else(|| std::io::Error::other("no settings file"))?;
+    let full = std::path::absolute(path)?;
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut child, 0);
+    child
+        .args(args)
+        .env("CAIRN_CONFIG", &full)
+        .current_dir(full.parent().unwrap_or(Path::new("/")))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    detach::start(&mut child)
+}
+
 #[cfg(test)]
 mod tests;

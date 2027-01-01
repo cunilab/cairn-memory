@@ -152,6 +152,9 @@ fn main() {
             ["drain", "--scheduled"] => hook::drain_outbox(true),
             _ => usage(),
         },
+        Some("checks") if args.len() == 3 && args[1] == "run" && cairn_client::v2::on() => {
+            cairn_client::v2::background::run(std::path::Path::new(&args[2]))
+        }
         Some("hook") => match hook::run(&args[1..]) {
             Ok(code) => process::exit(code),
             Err(error) => Err(error),
@@ -182,7 +185,17 @@ fn main() {
     // Keep protocol, diagnostic and import commands free of background update requests.
     if !matches!(
         args.first().map(String::as_str),
-        Some("mcp" | "update" | "version" | "--version" | "doctor" | "hook" | "import" | "outbox")
+        Some(
+            "mcp"
+                | "update"
+                | "version"
+                | "--version"
+                | "doctor"
+                | "hook"
+                | "import"
+                | "outbox"
+                | "checks"
+        )
     ) {
         update::notify();
     }

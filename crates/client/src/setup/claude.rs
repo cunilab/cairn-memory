@@ -10,6 +10,15 @@ use std::path::Path;
 
 pub(crate) const SAVE_TOOL: &str = "mcp__cairn__memory_save";
 
+/// Tools that have to know for which session they are called. Claude Code tells only its hooks.
+pub(super) fn session_tools() -> &'static str {
+    if crate::v2::on() {
+        "mcp__cairn__memory_save|mcp__cairn__memory_search|mcp__cairn__memory_settle|mcp__cairn__memory_get|mcp__cairn__work_update"
+    } else {
+        SAVE_TOOL
+    }
+}
+
 pub(crate) fn has_question_hook(text: &str) -> bool {
     jsonc::read(text).is_ok_and(|root| {
         root.value["hooks"]["PostToolUse"]

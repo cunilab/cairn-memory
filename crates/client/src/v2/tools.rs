@@ -5,6 +5,8 @@ use super::here::Here;
 use crate::hook::spool::Spool;
 use crate::tools::Tool;
 use crate::{Client, Config, Error};
+use cairn_core::v2::checked::{CheckResult, Checks};
+use cairn_core::v2::recall::{self, Done, Moment, Search, Told};
 use cairn_core::v2::reply::{Memory, Saved, Settle, Settled};
 use cairn_core::v2::{At, Check, Refusal, Save, rows};
 use serde::de::DeserializeOwned;
@@ -12,6 +14,9 @@ use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
 
 const MEMORIES: &str = "/cairn-memory/v2/memories";
+const RECALLED: &str = "/cairn-memory/v2/recall/done";
+/// For the checks of one search. Nobody waits for a command here, so it is more than a hook has.
+const CHECKS: Duration = Duration::from_secs(1);
 /// A person's words are on their way while an agent quotes them. This long a save waits for them.
 const WAIT_FOR_WORDS: Duration = Duration::from_secs(2);
 
@@ -41,7 +46,7 @@ fn object(properties: Value, required: &[&str]) -> Value {
 /// `file: text` or `{"path", "has"}`.
 const CHECK: &str = "file: exact text of one line that proves it, such as limits.toml: max_mb = 50";
 
-pub const TOOLS: [Tool; 3] = [
+pub const TOOLS: [Tool; 4] = [
     Tool {
         name: "memory_save",
         description: "Save one thing a new agent would get wrong: when it applies, what to do, why. Not what the code already says, and not what was done. Send it with your next tool call.",
@@ -71,6 +76,26 @@ pub const TOOLS: [Tool; 3] = [
                     "project": text("another project of the person"),
                 }),
                 &["answer", "topic"],
+            )
+        },
+    },
+    Tool {
+        name: "memory_search",
+        description: "Search before work that is new to you, before a decision, and after an error. Name a file, a command or the error itself.",
+        cli: "search",
+        route: "",
+        schema: || {
+            object(
+                json!({
+                    "query": text("what you need to know, in a few words"),
+                    "topic": text("only this topic"),
+                    "about": text("only this library or tool"),
+                    "rules_only": flag("all rules, also those for others"),
+                    "as_of": text("what counted on that day, 2026-11-30"),
+                    "projects": list(5, "other projects of the person by ID or name, or all"),
+                    "limit": json!({"type": "integer", "minimum": 1, "maximum": 20}),
+                }),
+                &[],
             )
         },
     },
@@ -114,6 +139,7 @@ pub fn find(name: &str) -> Option<&'static Tool> {
 pub(crate) fn call(link: &Link, name: &str, args: Map<String, Value>) -> Result<String, Error> {
     match name {
         "memory_save" => save(link, args),
+        "memory_search" => search(link, args),
         "memory_settle" => settle(link, args),
         "memory_get" => get(link, args),
         _ => Err(Error::Input(format!("there is no tool {name}"))),
@@ -123,7 +149,15 @@ pub(crate) fn call(link: &Link, name: &str, args: Map<String, Value>) -> Result<
 /// What an agent often sends instead: one text for a list, and a check as `file: text`.
 fn tidy(args: &mut Map<String, Value>) {
     args.retain(|_, value| !value.is_null());
-    for key in ["asks", "instead_of", "proof", "because", "check", "files"] {
+    for key in [
+        "asks",
+        "instead_of",
+        "proof",
+        "because",
+        "check",
+        "files",
+        "projects",
+    ] {
         if let Some(value) = args.get_mut(key)
             && matches!(value, Value::String(_) | Value::Object(_))
         {
@@ -164,8 +198,33 @@ fn save(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
     if save.said.is_some() {
         send_words(link)?;
     }
+    if let Some(old) = &save.replaces {
+        note_broken(link, old);
+    }
     let saved: Saved = ask(link, MEMORIES, &json!(save))?;
     Ok(rows::saved(&saved))
+}
+
+fn search(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
+    tidy(&mut args);
+    args.remove("since");
+    let search: Search = read(args)?;
+    let told: Told = ask(link, &format!("{MEMORIES}/search"), &json!(search))?;
+    let mut tester = checks::Tester::new(CHECKS);
+    let filled = recall::fill(Moment::Search, &told, None, |item| {
+        tester.test(link.config, link.here, item)
+    });
+    tester.job.start(link.config, link.here);
+    let text = filled.parts.concat();
+    let done = Done {
+        receipt: told.receipt,
+        moment: Some(Moment::Search),
+        shown: filled.shown,
+        left_out: filled.left_out,
+    };
+    // The agent has its answer, whatever becomes of the report.
+    let _ = ask::<Value>(link, RECALLED, &json!(done));
+    Ok(text)
 }
 
 fn settle(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
@@ -192,6 +251,39 @@ fn get(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
         .get_from(&format!("{MEMORIES}/{code}"), Some(&link.here.at.header()));
     let memory: Memory = answer(reply, why)?;
     Ok(rows::memory(&memory))
+}
+
+/// The file of the old answer may have changed here. An agent may carry a rule on only then, so the server
+/// has to know it first.
+fn note_broken(link: &Link, old: &str) {
+    let (reply, why) = link
+        .client
+        .get_from(&format!("{MEMORIES}/{old}"), Some(&link.here.at.header()));
+    let Ok(memory) = answer::<Memory>(reply, why) else {
+        return;
+    };
+    let top = link.here.top.as_deref();
+    let results = memory.checks.iter().filter_map(|check| {
+        let holds = match checks::look(top, &check.path, check.has.as_deref()) {
+            checks::Found::Holds => true,
+            checks::Found::Broken => false,
+            checks::Found::Unknown => return None,
+        };
+        Some(CheckResult {
+            code: memory.code.clone(),
+            n: check.n,
+            holds,
+            everyone: false,
+            held: None,
+        })
+    });
+    let report = Checks {
+        results: results.collect(),
+        ..Checks::default()
+    };
+    if !report.results.is_empty() {
+        let _ = ask::<Value>(link, "/cairn-memory/v2/checks", &json!(report));
+    }
 }
 
 /// Only letters and digits reach the address of the request.

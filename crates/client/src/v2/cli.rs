@@ -26,13 +26,18 @@ const SETTLE: Options = Options {
     many: &["check"],
     flags: &[],
 };
+const SEARCH: Options = Options {
+    one: &["topic", "about", "as-of", "limit"],
+    many: &["projects"],
+    flags: &["rules-only"],
+};
 const GET: Options = Options {
     one: &[],
     many: &[],
     flags: &[],
 };
 
-/// `cairn save`, `get` and `settle`, and nothing else.
+/// `cairn save`, `search`, `get` and `settle`, and nothing else.
 pub fn is_command(name: &str) -> bool {
     tools::TOOLS.iter().any(|tool| tool.cli == name)
 }
@@ -74,6 +79,7 @@ fn arguments(
     let options = match name {
         "save" => &SAVE,
         "settle" => &SETTLE,
+        "search" => &SEARCH,
         _ => &GET,
     };
     let (mut args, rest) = parse(options, words)?;
@@ -98,6 +104,15 @@ fn arguments(
             return Err(Error::Input(
                 "put the answer in quotes, so that it is one word for the shell".into(),
             ));
+        }
+        ("search", words) => {
+            if !words.is_empty() {
+                args.insert("query".into(), json!(words.join(" ")));
+            }
+            if let Some(limit) = args.get_mut("limit") {
+                let number = limit.as_str().and_then(|text| text.parse::<u32>().ok());
+                *limit = json!(number.ok_or_else(|| Error::Input("--limit is a number".into()))?);
+            }
         }
         ("settle", [code, choice, other @ ..]) if other.len() < 2 => {
             args.insert("code".into(), json!(code));
