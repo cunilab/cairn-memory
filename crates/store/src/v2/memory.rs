@@ -75,6 +75,10 @@ impl V2 {
             return Ok(answer);
         }
 
+        let mut because = Vec::new();
+        for reason in &save.because {
+            because.push(real_code(db, reason).await?);
+        }
         let other_speaker = who.at.place.as_ref().filter(|place| !place.owner);
         let speaker =
             other_speaker.map(|place| place.speaker.clone().unwrap_or_else(|| "unknown".into()));
@@ -162,10 +166,17 @@ impl V2 {
         add_checks(db, &code, &save.check, save.held_commit.as_deref()).await?;
         add_names(db, &code, save).await?;
         add_asks(db, &code, &save.asks).await?;
-        for reason in &save.because {
-            let reason = real_code(db, reason).await?;
-            rest_on(db, &code, &reason, "because").await?;
+        for reason in &because {
+            rest_on(db, &code, reason, "because").await?;
         }
+        if !save.check.is_empty() {
+            proven(db, &code).await?;
+        }
+        // The command that failed and the one that worked, as this session recorded them.
+        sqlx::query("SELECT attach_source($1)")
+            .bind(&code)
+            .execute(&mut *db)
+            .await?;
         if let Some(main) = &save.except {
             let main = real_code(db, main).await?;
             rest_on(db, &code, &main, "except").await?;
@@ -889,7 +900,18 @@ async fn later_checks(db: &mut PgConnection, code: &str, settle: &Settle) -> Res
         .cloned()
         .map(cairn_core::v2::Check::checked);
     let checks = checks.collect::<std::result::Result<Vec<_>, _>>()?;
-    add_checks(db, code, &checks, settle.held_commit.as_deref()).await
+    add_checks(db, code, &checks, settle.held_commit.as_deref()).await?;
+    proven(db, code).await
+}
+
+/// A line of a real file is more certain than where the words came from. Words of another speaker stay theirs.
+async fn proven(db: &mut PgConnection, code: &str) -> Result<()> {
+    sqlx::query("UPDATE items SET heard_from = 'work' WHERE code = $1 AND heard_from = 'outside' AND other_speaker IS NULL")
+        .bind(code)
+        .execute(db)
+        .await
+        .map_err(refused)?;
+    Ok(())
 }
 
 async fn change_role(

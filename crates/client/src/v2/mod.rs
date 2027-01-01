@@ -8,6 +8,8 @@ pub(crate) mod checks;
 pub mod cli;
 pub(crate) mod follow;
 pub(crate) mod here;
+pub(crate) mod outside;
+pub(crate) mod ran;
 pub(crate) mod session;
 pub(crate) mod tools;
 

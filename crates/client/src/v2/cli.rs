@@ -42,9 +42,9 @@ const GET: Options = Options {
     flags: &[],
 };
 
-/// `cairn save`, `search`, `get`, `settle` and `work`, and nothing else.
+/// `cairn save`, `search`, `get`, `settle`, `work` and `why`, and nothing else.
 pub fn is_command(name: &str) -> bool {
-    tools::TOOLS.iter().any(|tool| tool.cli == name)
+    name == "why" || tools::TOOLS.iter().any(|tool| tool.cli == name)
 }
 
 /// Runs a command and gives the text it prints.
@@ -70,6 +70,9 @@ pub fn run(name: &str, words: &[String]) -> Result<String, Error> {
         config: &config,
         here: &here,
     };
+    if name == "why" {
+        return tools::why(&link, args["code"].as_str().unwrap_or_default());
+    }
     let tool =
         tools::find(name).ok_or_else(|| Error::Input(format!("there is no command {name}")))?;
     if name == "work" && args.remove("all").is_some() {

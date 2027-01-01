@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 
 use super::App;
+use cairn_core::v2::ran::{Heard, Ran};
+use cairn_core::v2::recall::{Done, Filled, Left, Moment, Tested, Told, fill, open};
 use serde_json::{Value, json};
 
 /// An agent of somebody in one place, or a person in the app.
@@ -132,7 +134,10 @@ pub struct World {
 }
 
 pub async fn world() -> Option<World> {
-    let app = App::new_v2().await?;
+    world_of(App::new_v2().await?).await
+}
+
+pub async fn world_of(app: App) -> Option<World> {
     let ann_web = app.admin("ann").await;
     let bob_web = app.member(&ann_web, "bob").await;
     let (ann, bob) = (
@@ -164,4 +169,142 @@ pub async fn world() -> Option<World> {
         shop,
         farm,
     })
+}
+
+/// A session of an agent, with its own copy of what `cairn` does on the computer.
+pub struct Session<'a> {
+    pub w: &'a World,
+    pub who: Who,
+    /// Codes whose check is broken in this checkout.
+    pub broken: Vec<String>,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(w: &'a World, who: &Who, session: &str) -> Self {
+        Self {
+            w,
+            who: who.with(json!({"session": session})),
+            broken: Vec::new(),
+        }
+    }
+
+    pub async fn told(&self, ask: Value) -> Told {
+        serde_json::from_value(self.w.app.v2(&self.who, "POST", "recall", ask).await).unwrap()
+    }
+
+    /// The text that the agent gets, and the report goes back.
+    pub async fn gets(&self, ask: Value) -> Filled {
+        let moment: Moment = serde_json::from_value(ask["moment"].clone()).unwrap();
+        let told = self.told(ask.clone()).await;
+        let test = |item: &cairn_core::v2::recall::Item| match self.broken.contains(&item.code) {
+            true => Tested::Broken {
+                path: item.checks[0].path.clone(),
+                has: item.checks[0].has.clone(),
+                gone: None,
+            },
+            false => Tested::Holds,
+        };
+        let filled = match moment {
+            Moment::Opening => open(&told, &[], test),
+            _ => fill(moment, &told, ask["file"].as_str(), test),
+        };
+        let done = Done {
+            receipt: told.receipt,
+            moment: Some(moment),
+            shown: filled.shown.clone(),
+            left_out: filled.left_out.clone(),
+            query: ask["query"].as_str().map(str::to_owned),
+            ..Done::default()
+        };
+        for _ in 0..2 {
+            self.w
+                .app
+                .v2(&self.who, "POST", "recall/done", json!(done))
+                .await;
+        }
+        filled
+    }
+
+    pub async fn codes(&self, ask: Value) -> Vec<String> {
+        self.gets(ask).await.codes()
+    }
+
+    pub async fn says(&self, text: &str) -> Vec<String> {
+        self.codes(json!({"moment": "message", "text": text})).await
+    }
+
+    pub async fn runs(&self, command: &str) -> Vec<String> {
+        self.codes(json!({"moment": "mistake", "command": command}))
+            .await
+    }
+
+    pub async fn search(&self, search: Value) -> Told {
+        serde_json::from_value(
+            self.w
+                .app
+                .v2(&self.who, "POST", "memories/search", search)
+                .await,
+        )
+        .unwrap()
+    }
+
+    /// A search as an agent does it: it gets the text, and the report goes back.
+    pub async fn searches(&self, search: Value) -> String {
+        let told = self.search(search.clone()).await;
+        let filled = fill(Moment::Search, &told, None, |_| Tested::Holds);
+        let done = Done {
+            receipt: told.receipt,
+            moment: Some(Moment::Search),
+            query: search["query"].as_str().map(str::to_owned),
+            shown: filled.shown.clone(),
+            left_out: filled.left_out.clone(),
+            ..Done::default()
+        };
+        self.w
+            .app
+            .v2(&self.who, "POST", "recall/done", json!(done))
+            .await;
+        filled.parts.concat()
+    }
+
+    /// What became of commands.
+    pub async fn reports(&self, ran: Ran) -> Heard {
+        let done = Done {
+            ran: Some(ran),
+            ..Done::default()
+        };
+        serde_json::from_value(
+            self.w
+                .app
+                .v2(&self.who, "POST", "recall/done", json!(done))
+                .await,
+        )
+        .unwrap()
+    }
+
+    pub async fn finds(&self, query: &str) -> Vec<String> {
+        codes(&self.search(json!({"query": query})).await)
+    }
+}
+
+pub fn codes(told: &Told) -> Vec<String> {
+    told.items.iter().map(|item| item.code.clone()).collect()
+}
+
+pub fn why(filled: &Filled, code: &str) -> Option<Left> {
+    filled
+        .left_out
+        .iter()
+        .find(|left| left.code == code)
+        .map(|left| left.why)
+}
+
+/// A rule in the words of the person who just wrote it.
+pub async fn rule(w: &World, who: &Who, answer: &str, more: Value) -> String {
+    w.app.says(who, &format!("From now on: {answer}")).await;
+    let mut body = json!({"rule": true, "said": answer});
+    body.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    w.app.keep(who, answer, body).await
 }

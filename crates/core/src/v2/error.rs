@@ -27,11 +27,11 @@ pattern!(
 pattern!(FAILS, r"(?i)fail|error:");
 pattern!(
     CODE,
-    r#"^\s*(\d+\s*\||\||>\s|\^|~|throw\b|raise\b|at\s|File "|-->|#\d)"#
+    r#"^\s*(\d+\s*\||\||>\s{2,}|>\s*\d+\s*\||\^|~|throw\b|raise\b|at\s|File "|-->|#\d)"#
 );
 pattern!(
     SUMMARY,
-    r"(?i)(could not compile|aborting due|previous error|exit (status|code)|non-zero|\*\*\*.*Error \d|to rerun|For more information|^\W*\d+ (error|problem|failed)|=====|!!!!!|A complete log|^FAIL(ED)?\b|^ERROR \S+$|Traceback|Unhandled .error. event|error generated)"
+    r"(?i)(could not compile|aborting due|previous error|exit (status|code)|non-zero|\*\*\*.*Error \d|to rerun|For more information|^\W*\d+ (error|problem|failed)|=====|!!!!!|A complete log|^FAIL(ED)?\b|^ERROR \S+$|Traceback|Unhandled .error. event|error generated|failed to push some refs)"
 );
 pattern!(
     NAMES_ONE,
@@ -39,7 +39,17 @@ pattern!(
 );
 pattern!(
     SAYS_WHY,
-    r"(?i)(cannot|can't|could not|not found|no such|undefined|undeclared|unresolved|denied|refused|unexpected|does not|doesn't|missing|no rule|in use|timed? ?out|invalid|expected|\bgot\b.*\bwant\b|failed to|unknown|unable|not (allowed|defined|a)\b)"
+    r"(?i)(cannot|can't|could not|not found|no such|undefined|undeclared|unresolved|denied|refused|unexpected|does not|doesn't|missing|no rule|in use|timed? ?out|invalid|expected|\bgot\b.*\bwant\b|failed to|unknown|unable|not (allowed|defined|supported|recogni[sz]ed|valid|in|a)\b|conflict\b|\brejected\b|mismatch|no cached|violates)"
+);
+// `ledger.tar: FAILED`, and a patch that doesn't fit.
+pattern!(
+    NAMED_FIRST,
+    r"^\S+: FAILED\b|^Hunk #\d+ FAILED|\bhunks? FAILED\b"
+);
+// A group of Python exceptions stands behind a frame.
+pattern!(
+    FRAME,
+    r"^\s+(?:[|+] ?)+(\s*[\w.]*(?:Error|Exception|Timeout)\b[^:]*(?:: .*)?)$"
 );
 pattern!(
     PLACED,
@@ -56,6 +66,7 @@ fn points(line: &str) -> i32 {
         (&NAMES_ONE, 5),
         (&SAYS_WHY, 3),
         (&PLACED, 3),
+        (&NAMED_FIRST, 5),
         (&CODE, -4),
         (&SUMMARY, -5),
     ] {
@@ -88,11 +99,15 @@ impl Output {
                 .find(|part| !part.trim().is_empty())
                 .map(str::to_owned)
         };
+        let bare = |line: String| match FRAME.captures(&line) {
+            Some(found) => found[1].trim().to_owned(),
+            None => line.trim_end().to_owned(),
+        };
         Self(
             COLOR
                 .replace_all(&both, "")
                 .lines()
-                .map(|line| seen(line).unwrap_or_default().trim_end().to_owned())
+                .map(|line| bare(seen(line).unwrap_or_default()))
                 .collect(),
         )
     }
@@ -109,6 +124,17 @@ impl Output {
         if points < ENOUGH {
             return None;
         }
+        // Of a chain of causes the last one is the reason. Gradle writes each one with an arrow.
+        let at = ["Caused by: ", "> "]
+            .iter()
+            .find(|cause| self.0[at].trim_start().starts_with(**cause))
+            .and_then(|cause| {
+                let is_one = |line: &String| {
+                    line.trim_start().starts_with(cause) && self::points(line) >= ENOUGH
+                };
+                self.0.iter().rposition(is_one)
+            })
+            .unwrap_or(at);
         let line = self.0[at].trim();
         let mut text = PYTEST.replace(line, "").into_owned();
         // “panicked at a.rs:4:20:” says why on the next line.
@@ -121,11 +147,19 @@ impl Output {
                 next.trim()
             );
         }
-        Some((text.chars().take(LINE).collect(), at))
+        Some((text, at))
     }
 
     /// The test that failed.
     fn test(&self) -> &str {
+        // Go names a test that hangs on the line after.
+        let hangs = self
+            .0
+            .iter()
+            .position(|line| line.trim() == "running tests:");
+        if let Some(name) = hangs.and_then(|at| self.0.get(at + 1)?.split_whitespace().next()) {
+            return name;
+        }
         self.0
             .iter()
             .find_map(|line| {
@@ -203,16 +237,22 @@ pub fn without_places(text: &str) -> String {
 /// itself never leaves the computer. `None` when no line says that something is wrong: `grep` without a
 /// hit ends like a failure too.
 pub fn seen(
-    command: &str,
+    line: &str,
     output: &str,
     mut read: impl FnMut(&str, usize) -> Option<String>,
 ) -> Option<SeenError> {
     let output = Output::read(output);
-    let (line, at) = output.why()?;
-    let program = program(command);
+    let (text, at) = output.why()?;
+    let command = super::ran::whose(line, &text);
+    // Without a certain command the error is only counted, and then its name needs one that stays the same.
+    let named = command
+        .clone()
+        .or_else(|| super::command::commands(line).into_iter().next())
+        .unwrap_or_default();
+    let program = program(&named);
     let parts = [
         program.as_str(),
-        &without_places(&line),
+        &without_places(&text),
         &output.code(at, &mut read),
         &without_places(output.test()),
     ]
@@ -220,7 +260,9 @@ pub fn seen(
     let name = crate::id::sha256_hex(&[&parts])[..16].to_owned();
     Some(SeenError {
         name: Some(name),
-        line,
+        command,
+        // The name comes from the whole line, so a long path in it makes no difference.
+        line: text.chars().take(LINE).collect(),
     })
 }
 

@@ -1797,6 +1797,11 @@ impl Hook<'_> {
                 DEFAULT_STOP_NUDGE
             };
             let template = s.stop_nudge.as_deref().unwrap_or(built_in);
+            let worth = s.v2.ran.worth.take_if(|_| !s.nudged && !s.saved);
+            if let Some(line) = worth {
+                s.nudged = true;
+                return Some(cairn_core::v2::ran::worth_saving(&line));
+            }
             let correction = s.correction.as_deref().filter(|line| !line.is_empty());
             if s.nudged
                 || s.saved
@@ -1876,6 +1881,9 @@ impl Hook<'_> {
         if crate::v2::on() && tool.name.starts_with("mcp__cairn__") {
             if tool.saved_v2() {
                 self.with_state(|s| s.saved = true);
+            }
+            if tool.name.ends_with("memory_search") || tool.name.ends_with("memory_get") {
+                self.searched(&tool);
             }
             return Ok(None);
         }

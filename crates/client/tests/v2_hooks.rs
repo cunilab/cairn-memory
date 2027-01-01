@@ -3,7 +3,7 @@
 mod common;
 
 use common::Server;
-use common::desk::{Claude, Desk, code};
+use common::desk::{Claude, Desk};
 use serde_json::{Value, json};
 
 const SHOWN: &str =
@@ -15,59 +15,6 @@ fn count(server: &Server, session: &str, moment: &str) -> i64 {
     server
         .block_on(query.fetch_one(server.store.pool()))
         .unwrap()
-}
-
-impl Desk {
-    fn keep(&self, answer: &str, more: &[&str]) -> String {
-        let mut words = vec!["save", answer, "--topic", "Shop"];
-        words.extend(more);
-        code(&self.ok(&words))
-    }
-
-    fn starts(&self, agent: &str, session: &str, source: &str) -> String {
-        self.gets(
-            agent,
-            "SessionStart",
-            json!({"session_id": session, "source": source}),
-        )
-    }
-
-    fn message(&self, agent: &str, session: &str, text: &str) -> String {
-        self.gets(
-            agent,
-            "UserPromptSubmit",
-            json!({"session_id": session, "prompt": text}),
-        )
-    }
-
-    fn runs(&self, agent: &str, session: &str, command: &str, result: Value) -> String {
-        let body = json!({"session_id": session, "tool_name": "Bash", "tool_input": {"command": command}, "tool_response": result,
-                          "inject_result": true});
-        self.gets(agent, "PostToolUse", body)
-    }
-
-    fn wants(&self, agent: &str, session: &str, command: &str) -> String {
-        let body =
-            json!({"session_id": session, "tool_name": "Bash", "tool_input": {"command": command}});
-        self.gets(agent, "PreToolUse", body)
-    }
-
-    fn reads(&self, session: &str, path: &str) -> String {
-        let body = json!({"session_id": session, "tool_name": "Read", "tool_input": {"file_path": self.dir.join(path)}});
-        self.gets("claude", "PostToolUse", body)
-    }
-
-    /// A rule in the person's own words.
-    fn rule(&self, session: &str, answer: &str, more: Value) -> String {
-        self.says(session, answer);
-        let mut body = json!({"answer": answer, "topic": "Rules", "rule": true, "said": answer});
-        body.as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
-        let (text, refused) = Claude::start(self, session).tool("memory_save", body);
-        assert!(!refused, "{text}");
-        code(&text)
-    }
 }
 
 #[test]
@@ -316,7 +263,7 @@ fn a_failed_command_and_an_answer_bring_what_fits() {
     );
     assert!(
         desk.ok(&["search", "kubernetes"])
-            .starts_with("cairn 0. Nobody saved this")
+            .starts_with("cairn 0 of 41. Nobody saved this")
     );
 }
 

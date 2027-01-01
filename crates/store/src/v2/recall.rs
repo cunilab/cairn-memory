@@ -1,14 +1,16 @@
 //! What a session gets by itself. The server picks by space, state and words, and sends each memory with its
 //! checks. `cairn` tests them and shows what fits (`cairn_core::v2::recall`).
 
-use super::{Asker, Meaning, V2, days, dress, here, words};
+use super::{Asker, Meaning, V2, days, dress, here, ran, words};
 use crate::Result;
 use cairn_core::v2::budget;
+use cairn_core::v2::ran::Heard;
 use cairn_core::v2::recall::{Ask, Done, Item, Left, LeftOut, Moment, Opening, Told};
 use cairn_core::v2::{Refusal, Why, command};
 use here::Here;
 use sqlx::{PgConnection, Row};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 /// How many candidates go to `cairn` for each one that may be shown. A check can break in the checkout.
 const SPARE: usize = 4;
@@ -31,7 +33,7 @@ pub(super) struct Found {
 }
 
 impl Found {
-    fn leave(&mut self, code: &str, why: Left) {
+    pub(super) fn leave(&mut self, code: &str, why: Left) {
         if self.out.len() < CLOSE && !self.out.iter().any(|left| left.code == code) {
             self.out.push(LeftOut {
                 code: code.to_owned(),
@@ -42,6 +44,7 @@ impl Found {
 }
 
 /// What this session has seen since its text was last shortened.
+#[derive(Default)]
 pub(super) struct Shown {
     codes: BTreeSet<String>,
     /// Warnings, by memory and command.
@@ -52,6 +55,7 @@ pub(super) struct Shown {
 
 impl V2 {
     pub async fn recall(&self, who: &Asker, ask: &Ask, meaning: Option<&Meaning>) -> Result<Told> {
+        let began = Instant::now();
         let mut tx = self.ask(who).await?;
         let db = &mut *tx;
         let here = Here::find(db, who).await?;
@@ -95,7 +99,19 @@ impl V2 {
                 .await?
             }
             Moment::File => file(db, &here, needed(&ask.file, "file")?, &shown).await?,
-            Moment::Failed => failed(db, &here, ask, meaning, &shown).await?,
+            Moment::Failed => {
+                let mut found = failed(db, &here, ask, meaning, &shown).await?;
+                if at_home(who)
+                    && let (Some(project), Some(line), Some(error)) =
+                        (&here.project, &ask.command, &ask.error)
+                {
+                    found
+                        .lines
+                        .extend(ran::met(db, who, project, line, error).await?);
+                }
+                told.held = ran::hold_back(db, who, ask, &mut found).await?;
+                found
+            }
             Moment::Opening | Moment::Search => {
                 return Err(Refusal::new(Why::Validation, "A search has its own route.").into());
             }
@@ -127,54 +143,91 @@ impl V2 {
         told.lines = found.lines;
         told.warns = found.warns;
         tx.commit().await?;
+        if began.elapsed() > self.in_time {
+            return self.too_late(who, ask.moment, told).await;
+        }
         Ok(told)
     }
 
-    /// What `cairn` showed and what it left out. Kept for 7 days, and the same receipt twice counts once.
-    pub async fn recalled(&self, who: &Asker, done: &Done) -> Result<()> {
-        let mut tx = self.ask(who).await?;
-        let db = &mut *tx;
-        let Some(moment) = done.moment else {
-            return Ok(());
+    /// Nobody waits for this answer any more. `cairn why` says so.
+    async fn too_late(&self, who: &Asker, moment: Moment, told: Told) -> Result<Told> {
+        let late = told.items.into_iter().map(|item| LeftOut {
+            code: item.code,
+            why: Left::TooLate,
+        });
+        let done = Done {
+            receipt: told.receipt.clone(),
+            moment: Some(moment),
+            left_out: late.chain(told.left_out).collect(),
+            ..Done::default()
         };
-        let wrong = done.receipt.is_empty()
-            || done.receipt.len() > 64
-            || done.shown.len() > 400
-            || done.left_out.len() > 400;
-        if wrong || who.at.session.is_none() {
-            return Ok(());
-        }
-        let (mut codes, mut shown, mut why, mut commands, mut moments) =
-            (vec![], vec![], vec![], vec![], vec![]);
-        for it in &done.shown {
-            codes.push(it.code.as_str());
-            shown.push(true);
-            why.push(None);
-            commands.push(it.command.as_deref());
-            moments.push(
-                if it.command.is_some() {
-                    Moment::Mistake
-                } else {
-                    moment
-                }
-                .as_str(),
-            );
-        }
-        for left in done.left_out.iter().take(if moment == Moment::Opening {
-            usize::MAX
-        } else {
-            2 * CLOSE
-        }) {
-            if !codes.contains(&left.code.as_str()) {
-                codes.push(&left.code);
-                shown.push(false);
-                why.push(Some(left.why.as_str()));
-                commands.push(None);
-                moments.push(moment.as_str());
+        self.recalled(who, &done).await?;
+        Ok(Told {
+            receipt: told.receipt,
+            ..Told::default()
+        })
+    }
+
+    /// What `cairn` showed and what it left out. Kept for 7 days, and the same receipt twice counts once.
+    pub async fn recalled(&self, who: &Asker, done: &Done) -> Result<Heard> {
+        let mut tx = self.ask(who).await?;
+        let heard = match &done.ran {
+            Some(ran) => {
+                let here = Here::find(&mut tx, who).await?;
+                ran::note(&mut tx, who, &here, ran).await?
             }
+            None => Heard::default(),
+        };
+        shown_now(&mut tx, who, done).await?;
+        tx.commit().await?;
+        Ok(heard)
+    }
+}
+
+async fn shown_now(db: &mut PgConnection, who: &Asker, done: &Done) -> Result<()> {
+    let Some(moment) = done.moment else {
+        return Ok(());
+    };
+    let query = done.query.as_ref().filter(|_| moment == Moment::Search);
+    let query: Option<String> = query.map(|query| query.chars().take(300).collect());
+    let wrong = done.receipt.is_empty()
+        || done.receipt.len() > 64
+        || done.shown.len() > 400
+        || done.left_out.len() > 400;
+    if wrong || who.at.session.is_none() {
+        return Ok(());
+    }
+    let (mut codes, mut shown, mut why, mut commands, mut moments) =
+        (vec![], vec![], vec![], vec![], vec![]);
+    for it in &done.shown {
+        codes.push(it.code.as_str());
+        shown.push(true);
+        why.push(None);
+        commands.push(it.command.as_deref().or(query.as_deref()));
+        moments.push(
+            if it.command.is_some() {
+                Moment::Mistake
+            } else {
+                moment
+            }
+            .as_str(),
+        );
+    }
+    for left in done.left_out.iter().take(if moment == Moment::Opening {
+        usize::MAX
+    } else {
+        2 * CLOSE
+    }) {
+        if !codes.contains(&left.code.as_str()) {
+            codes.push(&left.code);
+            shown.push(false);
+            why.push(Some(left.why.as_str()));
+            commands.push(None);
+            moments.push(moment.as_str());
         }
-        // A code that this person can't read is left out, whatever the request says.
-        let new: Vec<(String, bool)> = sqlx::query_as(
+    }
+    // A code that this person can't read is left out, whatever the request says.
+    let new: Vec<(String, bool)> = sqlx::query_as(
             "INSERT INTO deliveries (receipt, person_id, session_id, code, moment, shown, reason, command)
              SELECT $1, $2, ctx('session'), x.code, x.moment, x.shown, x.why, x.command
                FROM unnest($3::text[], $4::bool[], $5::text[], $6::text[], $7::text[]) x (code, shown, why, command, moment)
@@ -189,17 +242,17 @@ impl V2 {
         .bind(&moments)
         .fetch_all(&mut *db)
         .await?;
-        if who.at.private() {
-            let warned = new
-                .iter()
-                .filter(|(moment, shown)| *shown && moment == "mistake")
-                .count();
-            let shown = new.iter().filter(|(_, shown)| *shown).count();
-            days::add(db, &who.account, &[("shown", shown), ("warned", warned)]).await?;
-        }
-        tx.commit().await?;
-        Ok(())
+    if who.at.private() {
+        let warned = new
+            .iter()
+            .filter(|(moment, shown)| *shown && moment == "mistake")
+            .count();
+        let shown = new.iter().filter(|(_, shown)| *shown).count();
+        // A mistake counts as avoided until the same command runs again.
+        let counts = [("shown", shown), ("warned", warned), ("avoided", warned)];
+        days::add(db, &who.account, &counts).await?;
     }
+    Ok(())
 }
 
 fn needed<'a>(text: &'a Option<String>, name: &str) -> Result<&'a str> {
@@ -210,13 +263,18 @@ fn needed<'a>(text: &'a Option<String>, name: &str) -> Result<&'a str> {
     Ok(text.ok_or_else(|| Refusal::new(Why::Validation, format!("This moment needs `{name}`.")))?)
 }
 
+/// What was shown in the second in which the text was shortened counts as lost. Twice is better than never.
+pub(super) fn after(since: Option<i64>) -> f64 {
+    since.map_or(0.0, |since| since as f64 + 1.0)
+}
+
 async fn shown(db: &mut PgConnection, who: &Asker, since: Option<i64>) -> Result<Shown> {
     let rows: Vec<(String, String, Option<String>, i32)> = sqlx::query_as(
         "SELECT d.code, d.moment, d.command, octet_length(i.answer) + 6 FROM deliveries d JOIN items i USING (code)
-          WHERE d.person_id = $1 AND d.session_id = ctx('session') AND d.shown AND d.moment <> 'search' AND d.at > to_timestamp($2)",
+          WHERE d.person_id = $1 AND d.session_id = ctx('session') AND d.shown AND d.moment <> 'search' AND d.at >= to_timestamp($2)",
     )
     .bind(&who.account)
-    .bind(since.unwrap_or_default() as f64)
+    .bind(after(since))
     .fetch_all(db)
     .await?;
     let mut shown = Shown {
@@ -560,6 +618,31 @@ async fn failed(
     Ok(found)
 }
 
+/// A memory would come at this error, whoever meets it.
+pub(super) async fn knows_error(
+    db: &mut PgConnection,
+    here: &Here,
+    line: &str,
+    error: &str,
+) -> Result<bool> {
+    let ask = Ask {
+        moment: Moment::Failed,
+        text: None,
+        command: Some(line.to_owned()),
+        before: false,
+        file: None,
+        error: Some(cairn_core::v2::recall::SeenError {
+            name: None,
+            command: None,
+            line: error.to_owned(),
+        }),
+        since: None,
+        opened: None,
+    };
+    let found = failed(db, here, &ask, None, &Shown::default()).await?;
+    Ok(!found.codes.is_empty())
+}
+
 /// `cargo test -p x` is also `cargo test` and `cargo`.
 fn command_heads(command: &str) -> Vec<String> {
     let words: Vec<&str> = command.split_whitespace().take(4).collect();
@@ -644,6 +727,9 @@ async fn opening(db: &mut PgConnection, who: &Asker, here: &Here, told: &mut Tol
             .into_iter()
             .collect();
     opening.in_doubt.extend(rules);
+    if let Some(project) = here.project.as_ref().filter(|_| at_home(who)) {
+        opening.lines.extend(ran::jobs_line(db, project).await?);
+    }
     super::work::opening(db, who, here, &mut opening).await?;
     opening.look = super::checked::looks(db, who, here).await?;
     told.opening = Some(opening);

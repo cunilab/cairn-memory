@@ -647,6 +647,24 @@ impl Tool<'_> {
         texts.join("\n")
     }
 
+    /// Every text of the result, however the host wraps it. None when it passes on nothing.
+    pub(super) fn whole_response(&self) -> Option<String> {
+        fn gather(value: &Value, into: &mut String) {
+            match value {
+                Value::String(text) => {
+                    into.push_str(text);
+                    into.push('\n');
+                }
+                Value::Array(values) => values.iter().for_each(|value| gather(value, into)),
+                Value::Object(fields) => fields.values().for_each(|value| gather(value, into)),
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        gather(self.response?, &mut text);
+        (!text.trim().is_empty()).then_some(text)
+    }
+
     /// The reply of `memory_save` begins with this when something was saved.
     pub(super) fn saved_v2(&self) -> bool {
         fn says(value: &Value) -> bool {

@@ -27,6 +27,9 @@ pub struct Session {
     /// Lines that are no memory, such as the name of another project. Each comes once.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<String>,
+    /// Commands that failed, and what became of them.
+    #[serde(skip_serializing_if = "super::ran::Running::is_nothing")]
+    pub ran: super::ran::Running,
 }
 
 /// A text for the agent, and the report that goes out once it was printed.
@@ -46,6 +49,7 @@ impl Session {
         *self = Self {
             since: Some(now),
             calm: std::mem::take(&mut self.calm),
+            ran: std::mem::take(&mut self.ran),
             ..Self::default()
         };
     }
@@ -70,6 +74,7 @@ pub fn pieces(moment: Moment, told: &Told, filled: Filled) -> Vec<Piece> {
         moment: Some(moment),
         shown,
         left_out,
+        ..Done::default()
     };
     let Filled {
         parts,

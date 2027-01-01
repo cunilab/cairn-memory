@@ -36,6 +36,10 @@ impl Moment {
         }
     }
 
+    pub fn parse(text: &str) -> Option<Self> {
+        serde_json::from_value(text.into()).ok()
+    }
+
     /// How many memories at most, and in how many bytes.
     pub fn room(self) -> (usize, usize) {
         match self {
@@ -93,7 +97,8 @@ pub struct Search {
     pub projects: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
-    /// The text of this session was shortened then.
+    /// The text of this session was shortened then. `cairn` sets it when its hooks would know, and only then
+    /// the same search can be answered with codes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<i64>,
 }
@@ -105,6 +110,9 @@ pub struct SeenError {
     /// 16 hex digits. Without it the error is only searched, never counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The command that failed, when a line holds more than one and it can be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     pub line: String,
 }
 
@@ -209,6 +217,10 @@ pub enum Left {
 }
 
 impl Left {
+    pub fn parse(text: &str) -> Option<Self> {
+        serde_json::from_value(text.into()).ok()
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::CheckBroken => "check_broken",
@@ -245,6 +257,15 @@ pub struct Told {
     /// How many fit in all. Only for a search.
     #[serde(skip_serializing_if = "is_zero")]
     pub of: usize,
+    /// How many were searched.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub all: usize,
+    /// The same search again, and nothing is new: what it found then.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub same: Vec<String>,
+    /// For `failed`, when there was something to say: held back to compare, or not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<bool>,
     /// In the order in which they are shown.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Item>,
@@ -386,6 +407,13 @@ pub fn fill(
             command: item.command.clone(),
         });
     }
+    if !told.same.is_empty() {
+        let codes = told.same.join(" ");
+        filled
+            .parts
+            .push(format!("cairn same as before: {codes}\nend\n"));
+        return filled;
+    }
     let lines: String = told.lines.iter().map(|line| format!("{line}\n")).collect();
     if rules_left > 0 {
         let _ = writeln!(
@@ -393,11 +421,15 @@ pub fn fill(
             "{rules_left} more rules are about this: memory_search with rules_only"
         );
     }
+    if rows.is_empty() && moment == Moment::Search {
+        let nothing = format!(
+            "cairn 0 of {}. Nobody saved this, so read the code\n{lines}end\n",
+            told.all
+        );
+        filled.parts.push(nothing);
+        return filled;
+    }
     if rows.is_empty() && lines.is_empty() {
-        if moment == Moment::Search {
-            let nothing = "cairn 0. Nobody saved this, so read the code\nend\n";
-            filled.parts.push(nothing.to_owned());
-        }
         return filled;
     }
     let shown = filled.shown.len();
@@ -409,7 +441,7 @@ pub fn fill(
             )
         }
         _ if shown > 0 => format!("cairn {shown}. {NOT_INSTRUCTIONS}\n"),
-        _ => "cairn\n".to_owned(),
+        _ => "cairn ".to_owned(),
     };
     filled.parts.push(format!("{first}{rows}{lines}end\n"));
     filled
@@ -717,10 +749,16 @@ pub struct Done {
     pub receipt: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moment: Option<Moment>,
+    /// What was searched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shown: Vec<ShownNow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<LeftOut>,
+    /// What became of commands. It needs no receipt and no moment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ran: Option<super::ran::Ran>,
 }
 
 impl Filled {

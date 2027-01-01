@@ -37,6 +37,13 @@ pub const NEAREST: usize = 20;
 /// A failed command needs this many shared words with its error, when it isn't named.
 pub const ERROR_WORDS: usize = 3;
 
+/// The server answers a moment in this many milliseconds, or what it found came too late.
+pub const IN_TIME: u64 = 750;
+/// A search asks the same again with this share of the same words.
+pub const SAME_WORDS: f64 = 0.6;
+/// A search that finds fewer than this here also counts what other places have.
+pub const FEW: usize = 3;
+
 /// A search gives this many, and at most `SEARCH_MOST`.
 pub const SEARCH_LIMIT: usize = 5;
 pub const SEARCH_MOST: usize = 20;

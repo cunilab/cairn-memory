@@ -5,11 +5,13 @@
 mod checked;
 mod days;
 mod dress;
+mod explain;
 mod here;
 mod jobs;
 mod meaning;
 mod memory;
 mod nearest;
+mod ran;
 mod recall;
 mod search;
 mod words;
@@ -22,6 +24,7 @@ use cairn_core::v2::{At, Origin, Refusal, Why};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{Executor, Postgres, Transaction};
 use std::str::FromStr;
+use std::time::Duration;
 
 const APP: &str = "cairn_app";
 const JOBS: &str = "cairn_jobs";
@@ -38,6 +41,8 @@ pub struct Passwords {
 pub struct V2 {
     app: PgPool,
     jobs: PgPool,
+    /// An answer to one moment that takes longer comes too late.
+    in_time: Duration,
 }
 
 /// Who asks. There is no default: each request says it.
@@ -71,7 +76,18 @@ impl V2 {
     pub async fn open(store: &Store, database_url: &str, passwords: &Passwords) -> Result<Self> {
         let app = login(store, database_url, APP, passwords.app.as_deref(), 8).await?;
         let jobs = login(store, database_url, JOBS, passwords.jobs.as_deref(), 2).await?;
-        Ok(Self { app, jobs })
+        // As for the routes of 0.1: only a debug build can be told to be patient.
+        let patient = cfg!(debug_assertions)
+            .then(|| std::env::var("CAIRN_TEST_RECALL_TIMEOUT_MS").ok())
+            .flatten()
+            .and_then(|ms| ms.parse().ok());
+        let in_time = Duration::from_millis(patient.unwrap_or(cairn_core::v2::budget::IN_TIME));
+        Ok(Self { app, jobs, in_time })
+    }
+
+    /// For tests: another time than the one that an agent waits.
+    pub fn answering_in(self, in_time: Duration) -> Self {
+        Self { in_time, ..self }
     }
 
     /// A transaction in which the database knows who asks. What it says is gone with the transaction.

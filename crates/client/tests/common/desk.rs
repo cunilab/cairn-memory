@@ -1,4 +1,5 @@
 //! A computer with an agent, for the tests of 0.2.0.
+#![allow(dead_code)]
 
 use super::{Agent, Server, checkout, device_token, with_stdin};
 use serde_json::{Value, json};
@@ -32,6 +33,8 @@ impl Desk {
         let mut command = super::command(&self.agent.home);
         command
             .env("CAIRN_V2", "1")
+            // A test on a busy computer doesn't measure how fast it is.
+            .env("CAIRN_TEST_RECALL_TIMEOUT_MS", "30000")
             .current_dir(&self.dir)
             .args(args);
         command
@@ -200,5 +203,59 @@ impl Drop for Claude<'_> {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// What happens at a desk, in the words of a test.
+impl Desk {
+    pub fn keep(&self, answer: &str, more: &[&str]) -> String {
+        let mut words = vec!["save", answer, "--topic", "Shop"];
+        words.extend(more);
+        code(&self.ok(&words))
+    }
+
+    pub fn starts(&self, agent: &str, session: &str, source: &str) -> String {
+        self.gets(
+            agent,
+            "SessionStart",
+            json!({"session_id": session, "source": source}),
+        )
+    }
+
+    pub fn message(&self, agent: &str, session: &str, text: &str) -> String {
+        self.gets(
+            agent,
+            "UserPromptSubmit",
+            json!({"session_id": session, "prompt": text}),
+        )
+    }
+
+    pub fn runs(&self, agent: &str, session: &str, command: &str, result: Value) -> String {
+        let body = json!({"session_id": session, "tool_name": "Bash", "tool_input": {"command": command}, "tool_response": result,
+                          "inject_result": true});
+        self.gets(agent, "PostToolUse", body)
+    }
+
+    pub fn wants(&self, agent: &str, session: &str, command: &str) -> String {
+        let body =
+            json!({"session_id": session, "tool_name": "Bash", "tool_input": {"command": command}});
+        self.gets(agent, "PreToolUse", body)
+    }
+
+    pub fn reads(&self, session: &str, path: &str) -> String {
+        let body = json!({"session_id": session, "tool_name": "Read", "tool_input": {"file_path": self.dir.join(path)}});
+        self.gets("claude", "PostToolUse", body)
+    }
+
+    /// A rule in the person's own words.
+    pub fn rule(&self, session: &str, answer: &str, more: Value) -> String {
+        self.says(session, answer);
+        let mut body = json!({"answer": answer, "topic": "Rules", "rule": true, "said": answer});
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let (text, refused) = Claude::start(self, session).tool("memory_save", body);
+        assert!(!refused, "{text}");
+        code(&text)
     }
 }

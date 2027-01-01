@@ -6,6 +6,7 @@ use crate::error::ApiResult;
 use axum::Json;
 use axum::extract::State;
 use cairn_core::v2::checked::Checks;
+use cairn_core::v2::ran::Heard;
 use cairn_core::v2::recall::{Ask, Done, HOW, Moment, Search, Told, parts};
 use cairn_store::instructions::{InstructionField, InstructionSource};
 use cairn_store::v2::Meaning;
@@ -80,7 +81,6 @@ pub async fn search(
     ))
 }
 
-pub async fn done(asking: Asking, Json(done): Json<Done>) -> ApiResult<()> {
-    asking.v2.recalled(&asking.who, &done).await?;
-    Ok(Json(()))
+pub async fn done(asking: Asking, Json(done): Json<Done>) -> ApiResult<Heard> {
+    Ok(Json(asking.v2.recalled(&asking.who, &done).await?))
 }

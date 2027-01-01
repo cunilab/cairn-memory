@@ -175,7 +175,9 @@ A changed main memory asks for a look at its exceptions, in the same way.
 | May replace a person's words | Yes | Only with a check that holds | Never |
 | Is shown | Yes | Yes | Yes, marked `[from outside]` |
 
-- `cairn` keeps the rare words of outside text, only on this computer and only for the session. When half of the rare words of a new answer are among them, it is from outside. When a host doesn't pass on what its tools read, everything saved after such a tool ran counts as outside. Both are starting values for row 40.
+- `cairn` keeps the rare words of outside text, only on this computer, only for the session, and as numbers that nobody can read back. When half of the rare words of a new answer are among them, it is from outside. Words that you said yourself don't count. When a host doesn't pass on what its tools read, everything saved after such a tool ran counts as outside.
+- Outside text comes from web tools, from tools of other MCP servers, and from commands such as `curl` and `gh issue view`. A server on `localhost` is your own.
+- A word is rare when it isn't one of about 1,200 that any text about software has. So a long page can make a memory of your own project look like outside text. Then it only loses its power, and [a check](checks.mdx) gives it back.
 - A memory that rests on outside text is outside text too, however it is worded.
 - A check that holds in a real file makes it work. Words of another speaker stay outside.
 - Text in a [file](files.mdx) that somebody sent you is from outside too, and so is every copy of it.

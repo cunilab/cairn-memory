@@ -75,3 +75,25 @@ fn a_long_output_with_colors_is_read_from_both_ends() {
     assert_eq!(found.line, "error: no such table: orders");
     assert_eq!(found.name.unwrap().len(), 16);
 }
+
+/// 25 failures of other programs. Somebody made and labelled them who hadn't seen this code. At first it
+/// had 18 lines right, knew 19 again and mixed 3 up, and then it was corrected with them.
+#[test]
+fn twenty_five_failures_of_other_programs() {
+    let runs: Vec<[Run; 3]> = serde_json::from_str(include_str!("new-failures.json")).unwrap();
+    for [a, b, c] in &runs {
+        let (seen_a, seen_b, seen_c) = (
+            seen_in(a).unwrap(),
+            seen_in(b).unwrap(),
+            seen_in(c).unwrap(),
+        );
+        assert!(
+            a.says.iter().any(|says| seen_a.line.contains(says)),
+            "{}: {}",
+            a.command,
+            seen_a.line
+        );
+        assert_eq!(seen_a.name, seen_b.name, "{}", a.command);
+        assert_ne!(seen_a.name, seen_c.name, "{}", a.command);
+    }
+}

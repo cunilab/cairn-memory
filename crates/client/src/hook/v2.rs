@@ -5,12 +5,16 @@ use super::{Hook, LATE_CALL_MIN, RECALL_TIMEOUT, budget, deadline, deny_tool, ev
 use crate::Client;
 use crate::v2::checks::Tester;
 use crate::v2::here::Here;
+use crate::v2::outside;
+use crate::v2::ran::Advice;
 use crate::v2::session::{Piece, first_time, pieces};
 use cairn_core::account::ClientKind;
 use cairn_core::capture::redact_sensitive_content;
 use cairn_core::id::{now_seconds, sha256_hex};
 use cairn_core::retrieve::prompt::bounded_query;
-use cairn_core::v2::recall::{self, Ask, Item, Moment, Tested, Told};
+use cairn_core::v2::outside::{is_outside_command, is_outside_tool};
+use cairn_core::v2::ran::{self, Heard, Ran};
+use cairn_core::v2::recall::{self, Ask, Done, Item, Moment, Tested, Told};
 use cairn_core::v2::{command, error};
 use serde_json::json;
 use std::cell::{OnceCell, RefCell};
@@ -119,8 +123,12 @@ impl Hook<'_> {
 
     /// One moment as text. `before` is what this agent gets too, and the server doesn't know of yet.
     fn moment(&self, ask: &Ask, before: &[Piece]) -> Vec<Piece> {
+        self.moment_and_told(ask, before).0
+    }
+
+    fn moment_and_told(&self, ask: &Ask, before: &[Piece]) -> (Vec<Piece>, Told) {
         let Some(mut told) = self.told(ask) else {
-            return Vec::new();
+            return Default::default();
         };
         if !told.lines.is_empty() {
             self.with_state(|state| {
@@ -139,7 +147,7 @@ impl Hook<'_> {
         let filled = recall::fill(ask.moment, &told, ask.file.as_deref(), |item| {
             self.test(item)
         });
-        pieces(ask.moment, &told, filled)
+        (pieces(ask.moment, &told, filled), told)
     }
 
     /// The opening, once, at the first event of this agent that carries text.
@@ -265,30 +273,71 @@ impl Hook<'_> {
         (!line.is_empty()).then_some(line)
     }
 
-    /// After a command: what it does wrong, and what helps when it failed.
+    /// After a command: what it does wrong, what helps when it failed, and what became of earlier ones.
     fn command(&self, before: &[Piece]) -> Vec<Piece> {
-        let Some(line) = self.command_line() else {
+        let (Some(line), Some(tool)) = (self.command_line(), self.payload.tool()) else {
             return Vec::new();
         };
-        let failure = self.payload.tool().and_then(|tool| {
-            tool.failure_text(self.event == "PostToolUseFailure")
-                .map(|_| tool.all_output())
-        });
-        if let Some(output) = failure {
+        let output = tool
+            .failure_text(self.event == "PostToolUseFailure")
+            .map(|_| tool.all_output());
+        let error = output.as_ref().and_then(|output| {
             let top = self.top.as_deref().unwrap_or(&self.cwd);
-            let seen = error::seen(&line, &output, |file, number| {
+            error::seen(&line, output, |file, number| {
                 line_of(top, &self.cwd, file, number)
+            })
+        });
+        let error = error.map(|mut error| {
+            error.line = redact_sensitive_content(&error.line);
+            error
+        });
+        // A host that says nothing about the result gives nothing to learn from.
+        let worked = match output {
+            Some(_) => Some(false),
+            None => tool.ok().filter(|ok| *ok),
+        };
+        let mut all = Vec::new();
+        if let Some(worked) = worked {
+            let at_top = self.top.as_deref() == Some(self.cwd.as_path());
+            let bytes = tool.all_output().len();
+            let report = self.with_state(|state| {
+                state
+                    .v2
+                    .ran
+                    .command(&line, worked, error.as_ref(), bytes, at_top)
             });
-            let error = seen.map(|mut seen| {
-                seen.line = redact_sensitive_content(&seen.line);
-                seen
-            });
+            all.extend(report.filter(|report| !report.is_empty()).map(ran_piece));
+        }
+        if output.is_some() {
             let ask = Ask {
-                command: Some(line),
-                error,
+                command: Some(line.clone()),
+                error: error.clone(),
                 ..self.ask(Moment::Failed)
             };
-            return self.moment(&ask, before);
+            let (pieces, told) = self.moment_and_told(&ask, before);
+            if let Some(error) = &error {
+                let has = |code: &str| {
+                    let mut shown = pieces.iter().flat_map(|piece| &piece.done.shown);
+                    shown.any(|shown| shown.code == code && shown.command.is_none())
+                };
+                let advice = told
+                    .items
+                    .iter()
+                    .filter(|item| has(&item.code))
+                    .map(|item| Advice {
+                        code: item.code.clone(),
+                        names: ran::advice(&item.answer, &line),
+                        followed: false,
+                    });
+                let advice: Vec<Advice> =
+                    advice.filter(|advice| !advice.names.is_empty()).collect();
+                // What a broken check took away was no help.
+                let helped = pieces.iter().any(|piece| !piece.text.is_empty());
+                let held = told.held.filter(|held| *held || helped);
+                self.with_state(|state| state.v2.ran.failed(error, held, advice));
+            }
+            all.extend(pieces);
+            return all;
         }
         // The hook before the command asked already.
         let calm = calm(&line);
@@ -296,13 +345,34 @@ impl Hook<'_> {
             .with_state(|state| state.v2.calm.contains(&calm))
             .unwrap_or(false)
         {
-            return Vec::new();
+            return all;
         }
         let ask = Ask {
             command: Some(line),
             ..self.ask(Moment::Mistake)
         };
-        self.moment(&ask, before)
+        all.extend(self.moment(&ask, before));
+        all
+    }
+
+    /// The agent read memories that it asked for.
+    pub(super) fn searched(&self, tool: &event::Tool) {
+        if let Some(text) = tool.whole_response() {
+            self.with_state(|state| state.v2.ran.searched(&text));
+        }
+    }
+
+    /// Words of a page, a mail or a foreign tool. What is saved with them later has no power.
+    fn outside(&self) {
+        let Some(tool) = self.payload.tool() else {
+            return;
+        };
+        let brings =
+            is_outside_tool(&tool.name) || tool.shell_command().is_some_and(is_outside_command);
+        if brings {
+            let text = tool.whole_response();
+            outside::note(&self.config, self.agent, &self.session_id, text.as_deref());
+        }
     }
 
     /// Files that this event read or changed, seen from the top of the checkout.
@@ -339,6 +409,9 @@ impl Hook<'_> {
                     )
                 })
                 .unwrap_or(false);
+            if tool.is_file_tool() && tool.ok() != Some(false) {
+                self.with_state(|session| session.v2.ran.edited(std::slice::from_ref(&path)));
+            }
             if new && !files.contains(&path) {
                 files.push(path);
             }
@@ -368,6 +441,7 @@ impl Hook<'_> {
                 }
             }
             "PostToolUse" | "PostToolUseFailure" => {
+                self.outside();
                 let answer = self
                     .payload
                     .tool()
@@ -452,18 +526,47 @@ impl Hook<'_> {
             self.with_state(|state| state.v2.opened = Some(now_seconds()));
         }
         drop(opening);
+        let warned = all.iter().flat_map(|piece| &piece.done.shown);
+        let warned: Vec<(&str, &str)> = warned
+            .filter_map(|shown| Some((shown.code.as_str(), shown.command.as_deref()?)))
+            .collect();
+        if !warned.is_empty() {
+            self.with_state(|state| {
+                for (code, command) in &warned {
+                    state.v2.ran.warned(code, command);
+                }
+            });
+        }
         let at = self.here().at.header();
         for piece in all {
             if !budget::fits(LATE_CALL_MIN) {
                 break;
             }
             let path = format!("{RECALL}/done");
-            let _ = self
+            let (reply, _, _) = self
                 .client_v2()
                 .post_from(&path, &json!(piece.done), Some(&at));
+            let heard: Heard = reply
+                .ok()
+                .and_then(|reply| serde_json::from_value(reply).ok())
+                .unwrap_or_default();
+            if heard != Heard::default() {
+                self.with_state(|state| state.v2.ran.heard(&heard));
+            }
         }
         let job = std::mem::take(&mut self.saying.tester.borrow_mut().job);
         job.start(&self.config, self.here());
+    }
+}
+
+/// A report without a text for the agent.
+fn ran_piece(ran: Ran) -> Piece {
+    Piece {
+        text: String::new(),
+        done: Done {
+            ran: Some(ran),
+            ..Done::default()
+        },
     }
 }
 

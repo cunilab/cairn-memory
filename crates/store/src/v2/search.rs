@@ -95,6 +95,7 @@ impl V2 {
             },
             ..Told::default()
         };
+        told.all = pool.len();
         if search.rules_only && search.limit.is_none() {
             told.most = usize::MAX;
         }
@@ -102,9 +103,126 @@ impl V2 {
         let items: Vec<(String, Item)> =
             dress::found(db, &here, &codes, search.as_of.is_some()).await?;
         told.items = items.into_iter().map(|(_, item)| item).collect();
+        // Nothing but words was asked for, in this place.
+        let plain = !query.is_empty()
+            && !search.rules_only
+            && search.as_of.is_none()
+            && search.projects.is_empty()
+            && search.topic.is_none()
+            && search.about.is_none();
+        if plain && who.at.private() {
+            told.same = same_again(db, who, &places, query, search.since, &told.items).await?;
+            let codes: Vec<&str> = pool.iter().map(|it| it.code.as_str()).collect();
+            if told.same.is_empty() && strong(db, query, &codes).await?.len() < budget::FEW {
+                told.lines
+                    .extend(elsewhere(db, who, &here, &pool, query).await?);
+            }
+        }
         tx.commit().await?;
         Ok(told)
     }
+}
+
+/// The same words again in this session, nothing new since then, and no memory that the agent hasn't got.
+async fn same_again(
+    db: &mut PgConnection,
+    who: &Asker,
+    places: &Places,
+    query: &str,
+    since: Option<i64>,
+    items: &[Item],
+) -> Result<Vec<String>> {
+    let Some(since) = since.filter(|_| !items.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let before: Vec<(String, Vec<String>, bool)> = sqlx::query_as(
+        "SELECT d.command, array_agg(d.code), EXISTS (SELECT 1 FROM items i LEFT JOIN item_log l ON l.code = i.code AND l.at > min(d.at)
+                   WHERE i.space_id = ANY($3) AND (i.created_at > min(d.at) OR l.code IS NOT NULL))
+           FROM deliveries d WHERE d.person_id = $1 AND d.session_id = ctx('session') AND d.moment = 'search' AND d.shown
+            AND d.command IS NOT NULL AND d.at >= to_timestamp($2) GROUP BY d.receipt, d.command ORDER BY max(d.at) DESC LIMIT 20",
+    )
+    .bind(&who.account)
+    .bind(super::recall::after(Some(since)))
+    .bind(&places.spaces)
+    .fetch_all(&mut *db)
+    .await?;
+    let texts: Vec<&str> = std::iter::once(query)
+        .chain(before.iter().map(|(query, ..)| query.as_str()))
+        .collect();
+    let mut words = words::words(db, &texts).await?.into_iter();
+    let now = words.next().unwrap_or_default();
+    for ((_, codes, news), then) in before.iter().zip(words) {
+        let shared = now.iter().filter(|word| then.contains(word)).count() as f64;
+        let most = now.len().max(then.len()) as f64;
+        if !news
+            && shared > 0.0
+            && shared >= budget::SAME_WORDS * most
+            && items.iter().all(|item| codes.contains(&item.code))
+        {
+            return Ok(items.iter().map(|item| item.code.clone()).collect());
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// Memories that are about the same, and don't only share a word with it.
+async fn strong(db: &mut PgConnection, query: &str, codes: &[&str]) -> Result<Vec<String>> {
+    let words = words::words(db, &[query]).await?.remove(0);
+    if words.is_empty() || codes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let hits = words::hits_in(db, codes, &words).await?;
+    let all: f64 = (0..words.len()).map(|word| hits.weight(word)).sum();
+    let needs = budget::SHARED_WORDS.min(words.len());
+    Ok(hits
+        .by_code
+        .iter()
+        .filter(|(_, held)| {
+            let shared: f64 = held.iter().map(|word| hits.weight(*word)).sum();
+            held.len() >= needs && shared + 1e-9 >= budget::SHARE * all
+        })
+        .map(|(code, _)| code.clone())
+        .collect())
+}
+
+/// What the other places of this person have about it, as a number for each. The agent asks for it or not.
+async fn elsewhere(
+    db: &mut PgConnection,
+    who: &Asker,
+    here: &Here,
+    pool: &[Candidate],
+    query: &str,
+) -> Result<Option<String>> {
+    let all = places(db, who, here, &["all".to_owned()]).await?;
+    let others: Vec<String> = self::pool(db, &Search::default(), &all)
+        .await?
+        .into_iter()
+        .map(|it| it.code)
+        .filter(|code| !pool.iter().any(|it| it.code == *code))
+        .collect();
+    let codes: Vec<&str> = others.iter().map(String::as_str).collect();
+    let found = strong(db, query, &codes).await?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let places: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT coalesce(p.name, CASE s.kind WHEN 'library' THEN 'the library' WHEN 'me' THEN 'for you alone' ELSE s.place_kind END), count(*)
+           FROM items i JOIN spaces s USING (space_id) LEFT JOIN projects p USING (project_id)
+          WHERE i.code = ANY($1) GROUP BY 1 ORDER BY 2 DESC, 1",
+    )
+    .bind(&found)
+    .fetch_all(db)
+    .await?;
+    let named: Vec<String> = places
+        .iter()
+        .take(5)
+        .map(|(name, n)| format!("{} {n}", cairn_core::v2::rows::one_line(name)))
+        .collect();
+    Ok(Some(format!(
+        "{} more in your other places: {}. Ask with projects: all",
+        found.len(),
+        named.join(", ")
+    )))
 }
 
 struct Candidate {

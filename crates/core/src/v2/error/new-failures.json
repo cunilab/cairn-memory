@@ -1,0 +1,918 @@
+[
+ [
+  {
+   "command": "git merge feature/new-discount",
+   "output": "Auto-merging src/pricing.js\nCONFLICT (content): Merge conflict in src/pricing.js\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+   "says": [
+    "Merge conflict in src/pricing.js"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "git merge feature/new-discount",
+   "output": "Auto-merging src/pricing.js\nCONFLICT (content): Merge conflict in src/pricing.js\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+   "says": [
+    "Merge conflict in src/pricing.js"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "git merge feature/new-discount",
+   "output": "Auto-merging src/cart.js\nCONFLICT (content): Merge conflict in src/cart.js\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+   "says": [
+    "Merge conflict in src/cart.js"
+   ],
+   "code": {},
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "git push origin main",
+   "output": "To /tmp/w/new-failures/runs/02/remote.git\n ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to '/tmp/w/new-failures/runs/02/remote.git'\nhint: Updates were rejected because the remote contains work that you do not\nhint: have locally. This is usually caused by another repository pushing to\nhint: the same ref. If you want to integrate the remote changes, use\nhint: 'git pull' before pushing again.\nhint: See the 'Note about fast-forwards' in 'git push --help' for details.\n",
+   "says": [
+    "[rejected]        main -> main (fetch first)",
+    "Updates were rejected because the remote contains work that you do not"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "git push origin main",
+   "output": "To /tmp/w/new-failures/runs/02/work/remote.git\n ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to '/tmp/w/new-failures/runs/02/work/remote.git'\nhint: Updates were rejected because the remote contains work that you do not\nhint: have locally. This is usually caused by another repository pushing to\nhint: the same ref. If you want to integrate the remote changes, use\nhint: 'git pull' before pushing again.\nhint: See the 'Note about fast-forwards' in 'git push --help' for details.\n",
+   "says": [
+    "[rejected]        main -> main (fetch first)",
+    "Updates were rejected because the remote contains work that you do not"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "git push origin release/2.4",
+   "output": "To /tmp/w/new-failures/runs/02/remote.git\n ! [rejected]        release/2.4 -> release/2.4 (non-fast-forward)\nerror: failed to push some refs to '/tmp/w/new-failures/runs/02/remote.git'\nhint: Updates were rejected because the tip of your current branch is behind\nhint: its remote counterpart. If you want to integrate the remote changes,\nhint: use 'git pull' before pushing again.\nhint: See the 'Note about fast-forwards' in 'git push --help' for details.\n",
+   "says": [
+    "[rejected]        release/2.4 -> release/2.4 (non-fast-forward)",
+    "Updates were rejected because the tip of your current branch is behind"
+   ],
+   "code": {},
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "tar -xzvf downloads/toolchain-1.8.2.tar.gz -C build",
+   "output": "\ngzip: stdin: unexpected end of file\ntoolchain-1.8.2/\ntoolchain-1.8.2/lib/\ntoolchain-1.8.2/lib/libtc.so\ntoolchain-1.8.2/lib/core.pak\ntoolchain-1.8.2/lib/extra.pak\ntar: Unexpected EOF in archive\ntar: Unexpected EOF in archive\ntar: Error is not recoverable: exiting now\n",
+   "says": [
+    "unexpected end of file",
+    "Unexpected EOF in archive"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "tar -xzvf downloads/toolchain-1.8.2.tar.gz -C build",
+   "output": "toolchain-1.8.2/\ntoolchain-1.8.2/lib/\ntoolchain-1.8.2/lib/libtc.so\ntoolchain-1.8.2/lib/core.pak\n\ngzip: stdin: unexpected end of file\ntoolchain-1.8.2/lib/extra.pak\ntar: Unexpected EOF in archive\ntar: Unexpected EOF in archive\ntar: Error is not recoverable: exiting now\n",
+   "says": [
+    "unexpected end of file",
+    "Unexpected EOF in archive"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "tar -xzvf downloads/toolchain-1.8.2.tar.gz -C build",
+   "output": "\ngzip: stdin: not in gzip format\ntar: Child returned status 1\ntar: Error is not recoverable: exiting now\n",
+   "says": [
+    "not in gzip format"
+   ],
+   "code": {},
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "cmake -S . -B build",
+   "output": "-- The CXX compiler identification is GNU 13.3.0\n-- Detecting CXX compiler ABI info\n-- Detecting CXX compiler ABI info - done\n-- Check for working CXX compiler: /usr/bin/c++ - skipped\n-- Detecting CXX compile features\n-- Detecting CXX compile features - done\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success\n-- Found Threads: TRUE  \nCMake Error at CMakeLists.txt:8 (find_package):\n  By not providing \"Findfmt.cmake\" in CMAKE_MODULE_PATH this project has\n  asked CMake to find a package configuration file provided by \"fmt\", but\n  CMake did not find one.\n\n  Could not find a package configuration file provided by \"fmt\" with any of\n  the following names:\n\n    fmtConfig.cmake\n    fmt-config.cmake\n\n  Add the installation prefix of \"fmt\" to CMAKE_PREFIX_PATH or set \"fmt_DIR\"\n  to a directory containing one of the above files.  If \"fmt\" provides a\n  separate development package or SDK, be sure it has been installed.\n\n\n-- Configuring incomplete, errors occurred!\n",
+   "says": [
+    "By not providing \"Findfmt.cmake\" in CMAKE_MODULE_PATH this project has",
+    "Could not find a package configuration file provided by \"fmt\""
+   ],
+   "code": {
+    "CMakeLists.txt:8": "find_package(fmt REQUIRED)"
+   },
+   "apart": true
+  },
+  {
+   "command": "cmake -S . -B build",
+   "output": "-- The CXX compiler identification is GNU 13.3.0\n-- Detecting CXX compiler ABI info\n-- Detecting CXX compiler ABI info - done\n-- Check for working CXX compiler: /usr/bin/c++ - skipped\n-- Detecting CXX compile features\n-- Detecting CXX compile features - done\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success\n-- Found Threads: TRUE  \nCMake Error at CMakeLists.txt:10 (find_package):\n  By not providing \"Findfmt.cmake\" in CMAKE_MODULE_PATH this project has\n  asked CMake to find a package configuration file provided by \"fmt\", but\n  CMake did not find one.\n\n  Could not find a package configuration file provided by \"fmt\" with any of\n  the following names:\n\n    fmtConfig.cmake\n    fmt-config.cmake\n\n  Add the installation prefix of \"fmt\" to CMAKE_PREFIX_PATH or set \"fmt_DIR\"\n  to a directory containing one of the above files.  If \"fmt\" provides a\n  separate development package or SDK, be sure it has been installed.\n\n\n-- Configuring incomplete, errors occurred!\n",
+   "says": [
+    "By not providing \"Findfmt.cmake\" in CMAKE_MODULE_PATH this project has",
+    "Could not find a package configuration file provided by \"fmt\""
+   ],
+   "code": {
+    "CMakeLists.txt:10": "find_package(fmt REQUIRED)"
+   },
+   "apart": true
+  },
+  {
+   "command": "cmake -S . -B build",
+   "output": "-- The CXX compiler identification is GNU 13.3.0\n-- Detecting CXX compiler ABI info\n-- Detecting CXX compiler ABI info - done\n-- Check for working CXX compiler: /usr/bin/c++ - skipped\n-- Detecting CXX compile features\n-- Detecting CXX compile features - done\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success\n-- Found Threads: TRUE  \nCMake Error at CMakeLists.txt:8 (find_package):\n  By not providing \"Findspdlog.cmake\" in CMAKE_MODULE_PATH this project has\n  asked CMake to find a package configuration file provided by \"spdlog\", but\n  CMake did not find one.\n\n  Could not find a package configuration file provided by \"spdlog\" with any\n  of the following names:\n\n    spdlogConfig.cmake\n    spdlog-config.cmake\n\n  Add the installation prefix of \"spdlog\" to CMAKE_PREFIX_PATH or set\n  \"spdlog_DIR\" to a directory containing one of the above files.  If \"spdlog\"\n  provides a separate development package or SDK, be sure it has been\n  installed.\n\n\n-- Configuring incomplete, errors occurred!\n",
+   "says": [
+    "By not providing \"Findspdlog.cmake\" in CMAKE_MODULE_PATH this project has",
+    "Could not find a package configuration file provided by \"spdlog\""
+   ],
+   "code": {
+    "CMakeLists.txt:8": "find_package(spdlog REQUIRED)"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "g++ -std=c++20 -Wall -Iinclude -c src/board.cpp -o build/board.o",
+   "output": "In file included from /usr/include/c++/13/bits/stl_tree.h:65,\n                 from /usr/include/c++/13/set:62,\n                 from include/board.hpp:2,\n                 from src/board.cpp:1:\n/usr/include/c++/13/bits/stl_function.h: In instantiation of ‘constexpr bool std::less<_Tp>::operator()(const _Tp&, const _Tp&) const [with _Tp = Tile]’:\n/usr/include/c++/13/bits/stl_tree.h:2547:33:   required from ‘std::_Rb_tree<_Key, _Val, _KeyOfValue, _Compare, _Alloc>::const_iterator std::_Rb_tree<_Key, _Val, _KeyOfValue, _Compare, _Alloc>::find(const _Key&) const [with _Key = Tile; _Val = Tile; _KeyOfValue = std::_Identity<Tile>; _Compare = std::less<Tile>; _Alloc = std::allocator<Tile>; const_iterator = std::_Rb_tree<Tile, Tile, std::_Identity<Tile>, std::less<Tile>, std::allocator<Tile> >::const_iterator]’\n/usr/include/c++/13/bits/stl_set.h:751:25:   required from ‘std::set<_Key, _Compare, _Alloc>::size_type std::set<_Key, _Compare, _Alloc>::count(const key_type&) const [with _Key = Tile; _Compare = std::less<Tile>; _Alloc = std::allocator<Tile>; size_type = long unsigned int; key_type = Tile]’\nsrc/board.cpp:8:23:   required from here\n/usr/include/c++/13/bits/stl_function.h:408:20: error: no match for ‘operator<’ (operand types are ‘const Tile’ and ‘const Tile’)\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\nIn file included from /usr/include/c++/13/bits/stl_algobase.h:67,\n                 from /usr/include/c++/13/bits/stl_tree.h:63:\n/usr/include/c++/13/bits/stl_iterator.h:583:5: note: candidate: ‘template<class _IteratorL, class _IteratorR>  requires  three_way_comparable_with<_IteratorR, _IteratorL, std::partial_ordering> constexpr std::compare_three_way_result_t<_IteratorL, _IteratorR> std::operator<=>(const reverse_iterator<_IteratorL>&, const reverse_iterator<_IteratorR>&)’ (reversed)\n  583 |     operator<=>(const reverse_iterator<_IteratorL>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:583:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::reverse_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1690:5: note: candidate: ‘template<class _IteratorL, class _IteratorR>  requires  three_way_comparable_with<_IteratorR, _IteratorL, std::partial_ordering> constexpr std::compare_three_way_result_t<_IteratorL, _IteratorR> std::operator<=>(const move_iterator<_IteratorL>&, const move_iterator<_IteratorR>&)’ (reversed)\n 1690 |     operator<=>(const move_iterator<_IteratorL>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1690:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::move_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\nIn file included from /usr/include/c++/13/bits/stl_algobase.h:64:\n/usr/include/c++/13/bits/stl_pair.h:819:5: note: candidate: ‘template<class _T1, class _T2> constexpr std::common_comparison_category_t<decltype (std::__detail::__synth3way(declval<_T1&>(), declval<_T1&>())), decltype (std::__detail::__synth3way(declval<_T2&>(), declval<_T2&>()))> std::operator<=>(const pair<_T1, _T2>&, const pair<_T1, _T2>&)’ (rewritten)\n  819 |     operator<=>(const pair<_T1, _T2>& __x, const pair<_T1, _T2>& __y)\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_pair.h:819:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::pair<_T1, _T2>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:601:5: note: candidate: ‘template<class _Iterator>  requires  three_way_comparable<_Iterator, std::partial_ordering> constexpr std::compare_three_way_result_t<_Iterator, _Iterator> std::operator<=>(const reverse_iterator<_IteratorL>&, const reverse_iterator<_IteratorL>&)’ (rewritten)\n  601 |     operator<=>(const reverse_iterator<_Iterator>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:601:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::reverse_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1756:5: note: candidate: ‘template<class _Iterator>  requires  three_way_comparable<_Iterator, std::partial_ordering> constexpr std::compare_three_way_result_t<_Iterator, _Iterator> std::operator<=>(const move_iterator<_IteratorL>&, const move_iterator<_IteratorL>&)’ (rewritten)\n 1756 |     operator<=>(const move_iterator<_Iterator>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1756:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::move_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:550:5: note: candidate: ‘template<class _IteratorL, class _IteratorR> constexpr bool std::operator<(const reverse_iterator<_IteratorL>&, const reverse_iterator<_IteratorR>&) requires requires{{std::operator<::__x->base() > std::operator<::__y->base()} -> decltype(auto) [requires std::convertible_to<<placeholder>, bool>];}’\n  550 |     operator<(const reverse_iterator<_IteratorL>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:550:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::reverse_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1705:5: note: candidate: ‘template<class _IteratorL, class _IteratorR> constexpr bool std::operator<(const move_iterator<_IteratorL>&, const move_iterator<_IteratorR>&) requires requires{{std::operator<::__x->base() < std::operator<::__y->base()} -> decltype(auto) [requires std::convertible_to<<placeholder>, bool>];}’\n 1705 |     operator<(const move_iterator<_IteratorL>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1705:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::move_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n",
+   "says": [
+    "no match for ‘operator<’ (operand types are ‘const Tile’ and ‘const Tile’)"
+   ],
+   "code": {
+    "include/board.hpp:2": "#include <set>",
+    "src/board.cpp:1": "#include \"board.hpp\"",
+    "src/board.cpp:8": "    return seen_.count(t) > 0;"
+   },
+   "apart": true
+  },
+  {
+   "command": "g++ -std=c++20 -Wall -Iinclude -c src/board.cpp -o build/board.o",
+   "output": "In file included from /usr/include/c++/13/bits/stl_tree.h:65,\n                 from /usr/include/c++/13/set:62,\n                 from include/board.hpp:2,\n                 from src/board.cpp:1:\n/usr/include/c++/13/bits/stl_function.h: In instantiation of ‘constexpr bool std::less<_Tp>::operator()(const _Tp&, const _Tp&) const [with _Tp = Tile]’:\n/usr/include/c++/13/bits/stl_tree.h:2547:33:   required from ‘std::_Rb_tree<_Key, _Val, _KeyOfValue, _Compare, _Alloc>::const_iterator std::_Rb_tree<_Key, _Val, _KeyOfValue, _Compare, _Alloc>::find(const _Key&) const [with _Key = Tile; _Val = Tile; _KeyOfValue = std::_Identity<Tile>; _Compare = std::less<Tile>; _Alloc = std::allocator<Tile>; const_iterator = std::_Rb_tree<Tile, Tile, std::_Identity<Tile>, std::less<Tile>, std::allocator<Tile> >::const_iterator]’\n/usr/include/c++/13/bits/stl_set.h:751:25:   required from ‘std::set<_Key, _Compare, _Alloc>::size_type std::set<_Key, _Compare, _Alloc>::count(const key_type&) const [with _Key = Tile; _Compare = std::less<Tile>; _Alloc = std::allocator<Tile>; size_type = long unsigned int; key_type = Tile]’\nsrc/board.cpp:10:23:   required from here\n/usr/include/c++/13/bits/stl_function.h:408:20: error: no match for ‘operator<’ (operand types are ‘const Tile’ and ‘const Tile’)\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\nIn file included from /usr/include/c++/13/bits/stl_algobase.h:67,\n                 from /usr/include/c++/13/bits/stl_tree.h:63:\n/usr/include/c++/13/bits/stl_iterator.h:583:5: note: candidate: ‘template<class _IteratorL, class _IteratorR>  requires  three_way_comparable_with<_IteratorR, _IteratorL, std::partial_ordering> constexpr std::compare_three_way_result_t<_IteratorL, _IteratorR> std::operator<=>(const reverse_iterator<_IteratorL>&, const reverse_iterator<_IteratorR>&)’ (reversed)\n  583 |     operator<=>(const reverse_iterator<_IteratorL>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:583:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::reverse_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1690:5: note: candidate: ‘template<class _IteratorL, class _IteratorR>  requires  three_way_comparable_with<_IteratorR, _IteratorL, std::partial_ordering> constexpr std::compare_three_way_result_t<_IteratorL, _IteratorR> std::operator<=>(const move_iterator<_IteratorL>&, const move_iterator<_IteratorR>&)’ (reversed)\n 1690 |     operator<=>(const move_iterator<_IteratorL>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1690:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::move_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\nIn file included from /usr/include/c++/13/bits/stl_algobase.h:64:\n/usr/include/c++/13/bits/stl_pair.h:819:5: note: candidate: ‘template<class _T1, class _T2> constexpr std::common_comparison_category_t<decltype (std::__detail::__synth3way(declval<_T1&>(), declval<_T1&>())), decltype (std::__detail::__synth3way(declval<_T2&>(), declval<_T2&>()))> std::operator<=>(const pair<_T1, _T2>&, const pair<_T1, _T2>&)’ (rewritten)\n  819 |     operator<=>(const pair<_T1, _T2>& __x, const pair<_T1, _T2>& __y)\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_pair.h:819:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::pair<_T1, _T2>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:601:5: note: candidate: ‘template<class _Iterator>  requires  three_way_comparable<_Iterator, std::partial_ordering> constexpr std::compare_three_way_result_t<_Iterator, _Iterator> std::operator<=>(const reverse_iterator<_IteratorL>&, const reverse_iterator<_IteratorL>&)’ (rewritten)\n  601 |     operator<=>(const reverse_iterator<_Iterator>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:601:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::reverse_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1756:5: note: candidate: ‘template<class _Iterator>  requires  three_way_comparable<_Iterator, std::partial_ordering> constexpr std::compare_three_way_result_t<_Iterator, _Iterator> std::operator<=>(const move_iterator<_IteratorL>&, const move_iterator<_IteratorL>&)’ (rewritten)\n 1756 |     operator<=>(const move_iterator<_Iterator>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1756:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::move_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:550:5: note: candidate: ‘template<class _IteratorL, class _IteratorR> constexpr bool std::operator<(const reverse_iterator<_IteratorL>&, const reverse_iterator<_IteratorR>&) requires requires{{std::operator<::__x->base() > std::operator<::__y->base()} -> decltype(auto) [requires std::convertible_to<<placeholder>, bool>];}’\n  550 |     operator<(const reverse_iterator<_IteratorL>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:550:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::reverse_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1705:5: note: candidate: ‘template<class _IteratorL, class _IteratorR> constexpr bool std::operator<(const move_iterator<_IteratorL>&, const move_iterator<_IteratorR>&) requires requires{{std::operator<::__x->base() < std::operator<::__y->base()} -> decltype(auto) [requires std::convertible_to<<placeholder>, bool>];}’\n 1705 |     operator<(const move_iterator<_IteratorL>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1705:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Tile’ is not derived from ‘const std::move_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n",
+   "says": [
+    "no match for ‘operator<’ (operand types are ‘const Tile’ and ‘const Tile’)"
+   ],
+   "code": {
+    "include/board.hpp:2": "#include <set>",
+    "src/board.cpp:1": "#include \"board.hpp\"",
+    "src/board.cpp:10": "    return seen_.count(t) > 0;"
+   },
+   "apart": true
+  },
+  {
+   "command": "g++ -std=c++20 -Wall -Iinclude -c src/board.cpp -o build/board.o",
+   "output": "In file included from /usr/include/c++/13/bits/stl_tree.h:65,\n                 from /usr/include/c++/13/set:62,\n                 from include/board.hpp:2,\n                 from src/board.cpp:1:\n/usr/include/c++/13/bits/stl_function.h: In instantiation of ‘constexpr bool std::less<_Tp>::operator()(const _Tp&, const _Tp&) const [with _Tp = Route]’:\n/usr/include/c++/13/bits/stl_tree.h:2547:33:   required from ‘std::_Rb_tree<_Key, _Val, _KeyOfValue, _Compare, _Alloc>::const_iterator std::_Rb_tree<_Key, _Val, _KeyOfValue, _Compare, _Alloc>::find(const _Key&) const [with _Key = Route; _Val = Route; _KeyOfValue = std::_Identity<Route>; _Compare = std::less<Route>; _Alloc = std::allocator<Route>; const_iterator = std::_Rb_tree<Route, Route, std::_Identity<Route>, std::less<Route>, std::allocator<Route> >::const_iterator]’\n/usr/include/c++/13/bits/stl_set.h:751:25:   required from ‘std::set<_Key, _Compare, _Alloc>::size_type std::set<_Key, _Compare, _Alloc>::count(const key_type&) const [with _Key = Route; _Compare = std::less<Route>; _Alloc = std::allocator<Route>; size_type = long unsigned int; key_type = Route]’\nsrc/board.cpp:8:23:   required from here\n/usr/include/c++/13/bits/stl_function.h:408:20: error: no match for ‘operator<’ (operand types are ‘const Route’ and ‘const Route’)\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\nIn file included from /usr/include/c++/13/bits/stl_algobase.h:67,\n                 from /usr/include/c++/13/bits/stl_tree.h:63:\n/usr/include/c++/13/bits/stl_iterator.h:583:5: note: candidate: ‘template<class _IteratorL, class _IteratorR>  requires  three_way_comparable_with<_IteratorR, _IteratorL, std::partial_ordering> constexpr std::compare_three_way_result_t<_IteratorL, _IteratorR> std::operator<=>(const reverse_iterator<_IteratorL>&, const reverse_iterator<_IteratorR>&)’ (reversed)\n  583 |     operator<=>(const reverse_iterator<_IteratorL>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:583:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Route’ is not derived from ‘const std::reverse_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1690:5: note: candidate: ‘template<class _IteratorL, class _IteratorR>  requires  three_way_comparable_with<_IteratorR, _IteratorL, std::partial_ordering> constexpr std::compare_three_way_result_t<_IteratorL, _IteratorR> std::operator<=>(const move_iterator<_IteratorL>&, const move_iterator<_IteratorR>&)’ (reversed)\n 1690 |     operator<=>(const move_iterator<_IteratorL>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1690:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Route’ is not derived from ‘const std::move_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\nIn file included from /usr/include/c++/13/bits/stl_algobase.h:64:\n/usr/include/c++/13/bits/stl_pair.h:819:5: note: candidate: ‘template<class _T1, class _T2> constexpr std::common_comparison_category_t<decltype (std::__detail::__synth3way(declval<_T1&>(), declval<_T1&>())), decltype (std::__detail::__synth3way(declval<_T2&>(), declval<_T2&>()))> std::operator<=>(const pair<_T1, _T2>&, const pair<_T1, _T2>&)’ (rewritten)\n  819 |     operator<=>(const pair<_T1, _T2>& __x, const pair<_T1, _T2>& __y)\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_pair.h:819:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Route’ is not derived from ‘const std::pair<_T1, _T2>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:601:5: note: candidate: ‘template<class _Iterator>  requires  three_way_comparable<_Iterator, std::partial_ordering> constexpr std::compare_three_way_result_t<_Iterator, _Iterator> std::operator<=>(const reverse_iterator<_IteratorL>&, const reverse_iterator<_IteratorL>&)’ (rewritten)\n  601 |     operator<=>(const reverse_iterator<_Iterator>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:601:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Route’ is not derived from ‘const std::reverse_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1756:5: note: candidate: ‘template<class _Iterator>  requires  three_way_comparable<_Iterator, std::partial_ordering> constexpr std::compare_three_way_result_t<_Iterator, _Iterator> std::operator<=>(const move_iterator<_IteratorL>&, const move_iterator<_IteratorL>&)’ (rewritten)\n 1756 |     operator<=>(const move_iterator<_Iterator>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1756:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Route’ is not derived from ‘const std::move_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:550:5: note: candidate: ‘template<class _IteratorL, class _IteratorR> constexpr bool std::operator<(const reverse_iterator<_IteratorL>&, const reverse_iterator<_IteratorR>&) requires requires{{std::operator<::__x->base() > std::operator<::__y->base()} -> decltype(auto) [requires std::convertible_to<<placeholder>, bool>];}’\n  550 |     operator<(const reverse_iterator<_IteratorL>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:550:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Route’ is not derived from ‘const std::reverse_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1705:5: note: candidate: ‘template<class _IteratorL, class _IteratorR> constexpr bool std::operator<(const move_iterator<_IteratorL>&, const move_iterator<_IteratorR>&) requires requires{{std::operator<::__x->base() < std::operator<::__y->base()} -> decltype(auto) [requires std::convertible_to<<placeholder>, bool>];}’\n 1705 |     operator<(const move_iterator<_IteratorL>& __x,\n      |     ^~~~~~~~\n/usr/include/c++/13/bits/stl_iterator.h:1705:5: note:   template argument deduction/substitution failed:\n/usr/include/c++/13/bits/stl_function.h:408:20: note:   ‘const Route’ is not derived from ‘const std::move_iterator<_IteratorL>’\n  408 |       { return __x < __y; }\n      |                ~~~~^~~~~\n",
+   "says": [
+    "no match for ‘operator<’ (operand types are ‘const Route’ and ‘const Route’)"
+   ],
+   "code": {
+    "include/board.hpp:2": "#include <set>",
+    "src/board.cpp:1": "#include \"board.hpp\"",
+    "src/board.cpp:8": "    return seen_.count(t) > 0;"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "bash scripts/deploy.sh staging",
+   "output": "[deploy] target is staging\nscripts/deploy.sh: line 19: syntax error near unexpected token `done'\n",
+   "says": [
+    "syntax error near unexpected token `done'"
+   ],
+   "code": {
+    "scripts/deploy.sh:19": "done"
+   },
+   "apart": true
+  },
+  {
+   "command": "bash scripts/deploy.sh staging",
+   "output": "[deploy] target is staging\nscripts/deploy.sh: line 20: syntax error near unexpected token `done'\n",
+   "says": [
+    "syntax error near unexpected token `done'"
+   ],
+   "code": {
+    "scripts/deploy.sh:20": "done"
+   },
+   "apart": true
+  },
+  {
+   "command": "bash scripts/deploy.sh staging",
+   "output": "[deploy] target is staging\nscripts/deploy.sh: line 16: unexpected EOF while looking for matching `\"'\n",
+   "says": [
+    "unexpected EOF while looking for matching `\"'"
+   ],
+   "code": {
+    "scripts/deploy.sh:16": "  echo \"pushing $name to ${REGISTRY}"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "pip install --no-index -r requirements.txt",
+   "output": "ERROR: Invalid requirement: 'requests=>2.31' (from line 4 of requirements.txt)\n",
+   "says": [
+    "Invalid requirement: 'requests=>2.31'"
+   ],
+   "code": {
+    "requirements.txt:4": "requests=>2.31"
+   },
+   "apart": true
+  },
+  {
+   "command": "pip install --no-index -r requirements.txt",
+   "output": "ERROR: Invalid requirement: 'requests=>2.31' (from line 6 of requirements.txt)\n",
+   "says": [
+    "Invalid requirement: 'requests=>2.31'"
+   ],
+   "code": {
+    "requirements.txt:6": "requests=>2.31"
+   },
+   "apart": true
+  },
+  {
+   "command": "pip install --no-index -r requirements.txt",
+   "output": "ERROR: Invalid requirement: 'gunicorn=23.0.0' (from line 4 of requirements.txt)\nHint: = is not a valid operator. Did you mean == ?\n",
+   "says": [
+    "Invalid requirement: 'gunicorn=23.0.0'"
+   ],
+   "code": {
+    "requirements.txt:4": "gunicorn=23.0.0"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "cargo check",
+   "output": "    Checking runner v0.3.1 (/tmp/w/new-failures/runs/08/proj)\nerror[E0502]: cannot borrow `*jobs` as mutable because it is also borrowed as immutable\n  --> src/queue.rs:10:13\n   |\n 8 |       for job in jobs.iter() {\n   |       -          -----------\n   |       |          |\n   |       |          immutable borrow occurs here\n   |  _____|          immutable borrow later used here\n   | |\n 9 | |         if job.done {\n10 | |             jobs.retain(|j| j.id != job.id);\n   | |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here\n11 | |         }\n12 | |     }\n   | |_____- this for loop borrows `*jobs` immutably, preventing mutation within its body\n   |\n   = help: consider using an index-based loop instead, or collecting modifications into a separate collection\n\nwarning: unused variable: `retries`\n --> src/main.rs:4:9\n  |\n4 |     let retries = 3;\n  |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_retries`\n  |\n  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nFor more information about this error, try `rustc --explain E0502`.\nwarning: `runner` (bin \"runner\") generated 1 warning\nerror: could not compile `runner` (bin \"runner\") due to 1 previous error; 1 warning emitted\n",
+   "says": [
+    "cannot borrow `*jobs` as mutable because it is also borrowed as immutable"
+   ],
+   "code": {
+    "src/main.rs:4": "    let retries = 3;",
+    "src/queue.rs:10": "            jobs.retain(|j| j.id != job.id);"
+   },
+   "apart": true
+  },
+  {
+   "command": "cargo check",
+   "output": "    Checking runner v0.3.1 (/tmp/w/new-failures/runs/08/work/other-checkout)\nerror[E0502]: cannot borrow `*jobs` as mutable because it is also borrowed as immutable\n  --> src/queue.rs:11:13\n   |\n 8 |       for job in jobs.iter() {\n   |       -          -----------\n   |       |          |\n   |       |          immutable borrow occurs here\n   |  _____|          immutable borrow later used here\n   | |\n 9 | |         // A job that is done needs no slot.\n10 | |         if job.done {\n11 | |             jobs.retain(|j| j.id != job.id);\n   | |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here\n12 | |         }\n13 | |     }\n   | |_____- this for loop borrows `*jobs` immutably, preventing mutation within its body\n   |\n   = help: consider using an index-based loop instead, or collecting modifications into a separate collection\n\nwarning: unused variable: `retries`\n --> src/main.rs:4:9\n  |\n4 |     let retries = 3;\n  |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_retries`\n  |\n  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nFor more information about this error, try `rustc --explain E0502`.\nwarning: `runner` (bin \"runner\") generated 1 warning\nerror: could not compile `runner` (bin \"runner\") due to 1 previous error; 1 warning emitted\n",
+   "says": [
+    "cannot borrow `*jobs` as mutable because it is also borrowed as immutable"
+   ],
+   "code": {
+    "src/main.rs:4": "    let retries = 3;",
+    "src/queue.rs:11": "            jobs.retain(|j| j.id != job.id);"
+   },
+   "apart": true
+  },
+  {
+   "command": "cargo check",
+   "output": "    Checking runner v0.3.1 (/tmp/w/new-failures/runs/08/proj)\nerror[E0382]: borrow of moved value: `open`\n --> src/queue.rs:9:5\n  |\n7 | pub fn close(mut open: Vec<Job>) -> usize {\n  |              -------- move occurs because `open` has type `Vec<Job>`, which does not implement the `Copy` trait\n8 |     let archive = open;\n  |                   ---- value moved here\n9 |     open.clear();\n  |     ^^^^ value borrowed here after move\n  |\nnote: if `Job` implemented `Clone`, you could clone the value\n --> src/queue.rs:2:1\n  |\n2 | pub struct Job {\n  | ^^^^^^^^^^^^^^ consider implementing `Clone` for this type\n...\n8 |     let archive = open;\n  |                   ---- you could clone this value\n\nwarning: unused variable: `retries`\n --> src/main.rs:4:9\n  |\n4 |     let retries = 3;\n  |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_retries`\n  |\n  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nFor more information about this error, try `rustc --explain E0382`.\nwarning: `runner` (bin \"runner\") generated 1 warning\nerror: could not compile `runner` (bin \"runner\") due to 1 previous error; 1 warning emitted\n",
+   "says": [
+    "borrow of moved value: `open`"
+   ],
+   "code": {
+    "src/main.rs:4": "    let retries = 3;",
+    "src/queue.rs:2": "pub struct Job {",
+    "src/queue.rs:9": "    open.clear();"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "cargo clippy --all-targets -- -D warnings",
+   "output": "    Checking cart v0.3.1 (/tmp/w/new-failures/runs/09/proj)\nerror: length comparison to zero\n  --> src/lib.rs:21:9\n   |\n21 |         self.lines.len() == 0\n   |         ^^^^^^^^^^^^^^^^^^^^^ help: using `is_empty` is clearer and more explicit: `self.lines.is_empty()`\n   |\n   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#len_zero\n   = note: `-D clippy::len-zero` implied by `-D warnings`\n   = help: to override `-D warnings` add `#[allow(clippy::len_zero)]`\n\nerror: could not compile `cart` (lib) due to 1 previous error\nwarning: build failed, waiting for other jobs to finish...\nerror: could not compile `cart` (lib test) due to 1 previous error\n",
+   "says": [
+    "length comparison to zero"
+   ],
+   "code": {
+    "src/lib.rs:21": "        self.lines.len() == 0"
+   },
+   "apart": true
+  },
+  {
+   "command": "cargo clippy --all-targets -- -D warnings",
+   "output": "    Checking cart v0.3.1 (/tmp/w/new-failures/runs/09/work/other-checkout)\nerror: length comparison to zero\n  --> src/lib.rs:24:9\n   |\n24 |         self.lines.len() == 0\n   |         ^^^^^^^^^^^^^^^^^^^^^ help: using `is_empty` is clearer and more explicit: `self.lines.is_empty()`\n   |\n   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#len_zero\n   = note: `-D clippy::len-zero` implied by `-D warnings`\n   = help: to override `-D warnings` add `#[allow(clippy::len_zero)]`\n\nerror: could not compile `cart` (lib) due to 1 previous error\nwarning: build failed, waiting for other jobs to finish...\nerror: could not compile `cart` (lib test) due to 1 previous error\n",
+   "says": [
+    "length comparison to zero"
+   ],
+   "code": {
+    "src/lib.rs:24": "        self.lines.len() == 0"
+   },
+   "apart": true
+  },
+  {
+   "command": "cargo clippy --all-targets -- -D warnings",
+   "output": "    Checking cart v0.3.1 (/tmp/w/new-failures/runs/09/proj)\nerror: the loop variable `i` is only used to index `self.lines`\n  --> src/lib.rs:18:18\n   |\n18 |         for i in 0..self.lines.len() {\n   |                  ^^^^^^^^^^^^^^^^^^^\n   |\nnote: for this index operation\n  --> src/lib.rs:19:20\n   |\n19 |             sum += self.lines[i].cents;\n   |                    ^^^^^^^^^^^^^\n   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_range_loop\n   = note: `-D clippy::needless-range-loop` implied by `-D warnings`\n   = help: to override `-D warnings` add `#[allow(clippy::needless_range_loop)]`\nhelp: consider using an iterator\n   |\n18 -         for i in 0..self.lines.len() {\n18 +         for <item> in self.lines.iter().take(self.lines.len()) {\n   |\n\nerror: could not compile `cart` (lib test) due to 1 previous error\nwarning: build failed, waiting for other jobs to finish...\nerror: could not compile `cart` (lib) due to 1 previous error\n",
+   "says": [
+    "the loop variable `i` is only used to index `self.lines`"
+   ],
+   "code": {
+    "src/lib.rs:18": "        for i in 0..self.lines.len() {",
+    "src/lib.rs:19": "            sum += self.lines[i].cents;"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "cargo test",
+   "output": "   Compiling spans v0.3.1 (/tmp/w/new-failures/runs/10/proj)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s\n     Running unittests src/lib.rs (target/debug/build/spans/dfe184984203a7ba/out/spans-dfe184984203a7ba)\n\nrunning 2 tests\ntest tests::hours ... ok\ntest tests::plain_seconds ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n   Doc-tests spans\n\nrunning 2 tests\ntest src/lib.rs - longest (line 34) ... ok\ntest src/lib.rs - seconds (line 11) ... FAILED\n\nfailures:\n\n---- src/lib.rs - seconds (line 11) stdout ----\nTest executable failed (exit status: 101).\n\nstderr:\n\nthread 'main' (24288) panicked at src/lib.rs:6:35:\ncalled `Result::unwrap()` on an `Err` value: NotANumber(\"1.5\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\n\nfailures:\n    src/lib.rs - seconds (line 11)\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s\n\nerror: doctest failed, to rerun pass `--doc`\n",
+   "says": [
+    "called `Result::unwrap()` on an `Err` value: NotANumber(\"1.5\")"
+   ],
+   "code": {
+    "src/lib.rs:11": "/// ```",
+    "src/lib.rs:34": "/// ```",
+    "src/lib.rs:6": "    UnknownUnit(String),"
+   },
+   "apart": true
+  },
+  {
+   "command": "cargo test",
+   "output": "   Compiling spans v0.3.1 (/tmp/w/new-failures/runs/10/work/other-checkout)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s\n     Running unittests src/lib.rs (target/debug/build/spans/dfe184984203a7ba/out/spans-dfe184984203a7ba)\n\nrunning 2 tests\ntest tests::plain_seconds ... ok\ntest tests::hours ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n   Doc-tests spans\n\nrunning 2 tests\ntest src/lib.rs - longest (line 36) ... ok\ntest src/lib.rs - seconds (line 13) ... FAILED\n\nfailures:\n\n---- src/lib.rs - seconds (line 13) stdout ----\nTest executable failed (exit status: 101).\n\nstderr:\n\nthread 'main' (24494) panicked at src/lib.rs:6:35:\ncalled `Result::unwrap()` on an `Err` value: NotANumber(\"1.5\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\n\nfailures:\n    src/lib.rs - seconds (line 13)\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s\n\nerror: doctest failed, to rerun pass `--doc`\n",
+   "says": [
+    "called `Result::unwrap()` on an `Err` value: NotANumber(\"1.5\")"
+   ],
+   "code": {
+    "src/lib.rs:13": "/// ```",
+    "src/lib.rs:36": "/// ```",
+    "src/lib.rs:6": "    UnknownUnit(String),"
+   },
+   "apart": true
+  },
+  {
+   "command": "cargo test",
+   "output": "   Compiling spans v0.3.1 (/tmp/w/new-failures/runs/10/proj)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s\n     Running unittests src/lib.rs (target/debug/build/spans/dfe184984203a7ba/out/spans-dfe184984203a7ba)\n\nrunning 2 tests\ntest tests::plain_seconds ... ok\ntest tests::hours ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n   Doc-tests spans\n\nrunning 2 tests\ntest src/lib.rs - longest (line 34) ... ok\ntest src/lib.rs - seconds (line 11) ... FAILED\n\nfailures:\n\n---- src/lib.rs - seconds (line 11) stdout ----\nTest executable failed (exit status: 101).\n\nstderr:\n\nthread 'main' (24653) panicked at src/lib.rs:6:43:\ncalled `Result::unwrap()` on an `Err` value: UnknownUnit(\"fortnights\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\n\nfailures:\n    src/lib.rs - seconds (line 11)\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s\n\nerror: doctest failed, to rerun pass `--doc`\n",
+   "says": [
+    "called `Result::unwrap()` on an `Err` value: UnknownUnit(\"fortnights\")"
+   ],
+   "code": {
+    "src/lib.rs:11": "/// ```",
+    "src/lib.rs:34": "/// ```",
+    "src/lib.rs:6": "    UnknownUnit(String),"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "go test -timeout 2s ./...",
+   "output": "?   \texample.com/mailer\t[no test files]\nok  \texample.com/mailer/address\t(cached)\npanic: test timed out after 2s\n\trunning tests:\n\t\tTestDrainReadsAll (2s)\n\ngoroutine 17 [running]:\ntesting.(*M).startAlarm.func1()\n\t/usr/local/go1.27.5/src/testing/testing.go:2961 +0x34a\ncreated by time.goFunc\n\t/usr/local/go1.27.5/src/time/sleep.go:182 +0x2d\n\ngoroutine 1 [chan receive]:\ntesting.(*T).Run(0x2f06735e6008, {0x558598?, 0x2f06735aaaa0?}, 0x6d7398)\n\t/usr/local/go1.27.5/src/testing/testing.go:2268 +0x4f2\ntesting.runTests.func1(0x2f06735e6008)\n\t/usr/local/go1.27.5/src/testing/testing.go:2744 +0x37\ntesting.tRunner(0x2f06735e6008, 0x2f06735aabc8)\n\t/usr/local/go1.27.5/src/testing/testing.go:2195 +0xea\ntesting.runTests({0x558bb6, 0x12}, {0x55a9d3, 0x18}, 0x2f067351c1c8, {0x6f5e40, 0x3, 0x3}, {0xc2c61a13f254a071, 0x773876b9, ...})\n\t/usr/local/go1.27.5/src/testing/testing.go:2742 +0x510\ntesting.(*M).Run(0x2f06735b85a0)\n\t/usr/local/go1.27.5/src/testing/testing.go:2602 +0x6af\nmain.main()\n\t_testmain.go:50 +0x9b\n\ngoroutine 7 [chan receive]:\nexample.com/mailer/queue.TestDrainReadsAll(0x2f06735e6488)\n\t/tmp/w/new-failures/runs/11/proj/queue/queue_test.go:25 +0xc5\ntesting.tRunner(0x2f06735e6488, 0x6d7398)\n\t/usr/local/go1.27.5/src/testing/testing.go:2195 +0xea\ncreated by testing.(*T).Run in goroutine 1\n\t/usr/local/go1.27.5/src/testing/testing.go:2260 +0x4d4\nFAIL\texample.com/mailer/queue\t2.010s\nFAIL\n",
+   "says": [
+    "test timed out after 2s"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/11/proj/queue/queue_test.go:25": "\tfor item := range items {"
+   },
+   "apart": true
+  },
+  {
+   "command": "go test -timeout 2s ./...",
+   "output": "?   \texample.com/mailer\t[no test files]\nok  \texample.com/mailer/address\t(cached)\npanic: test timed out after 2s\n\trunning tests:\n\t\tTestDrainReadsAll (2s)\n\ngoroutine 17 [running]:\ntesting.(*M).startAlarm.func1()\n\t/usr/local/go1.27.5/src/testing/testing.go:2961 +0x34a\ncreated by time.goFunc\n\t/usr/local/go1.27.5/src/time/sleep.go:182 +0x2d\n\ngoroutine 1 [chan receive]:\ntesting.(*T).Run(0x11fbd8066008, {0x558598?, 0x11fbd802aaa0?}, 0x6d73b8)\n\t/usr/local/go1.27.5/src/testing/testing.go:2268 +0x4f2\ntesting.runTests.func1(0x11fbd8066008)\n\t/usr/local/go1.27.5/src/testing/testing.go:2744 +0x37\ntesting.tRunner(0x11fbd8066008, 0x11fbd802abc8)\n\t/usr/local/go1.27.5/src/testing/testing.go:2195 +0xea\ntesting.runTests({0x558bb6, 0x12}, {0x55a9d3, 0x18}, 0x11fbd7f9c1c8, {0x6f5e40, 0x3, 0x3}, {0xc2c61a148c252b5d, 0x773b9ba8, ...})\n\t/usr/local/go1.27.5/src/testing/testing.go:2742 +0x510\ntesting.(*M).Run(0x11fbd80383c0)\n\t/usr/local/go1.27.5/src/testing/testing.go:2602 +0x6af\nmain.main()\n\t_testmain.go:50 +0x9b\n\ngoroutine 7 [chan receive]:\nexample.com/mailer/queue.TestDrainReadsAll(0x11fbd8066488)\n\t/tmp/w/new-failures/runs/11/work/other-checkout/queue/queue_test.go:26 +0xc5\ntesting.tRunner(0x11fbd8066488, 0x6d73b8)\n\t/usr/local/go1.27.5/src/testing/testing.go:2195 +0xea\ncreated by testing.(*T).Run in goroutine 1\n\t/usr/local/go1.27.5/src/testing/testing.go:2260 +0x4d4\nFAIL\texample.com/mailer/queue\t2.008s\nFAIL\n",
+   "says": [
+    "test timed out after 2s"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/11/work/other-checkout/queue/queue_test.go:26": "\tfor item := range items {"
+   },
+   "apart": true
+  },
+  {
+   "command": "go test -timeout 2s ./...",
+   "output": "?   \texample.com/mailer\t[no test files]\nok  \texample.com/mailer/address\t(cached)\npanic: test timed out after 2s\n\trunning tests:\n\t\tTestPopWhileLocked (2s)\n\ngoroutine 5 [running]:\ntesting.(*M).startAlarm.func1()\n\t/usr/local/go1.27.5/src/testing/testing.go:2961 +0x34a\ncreated by time.goFunc\n\t/usr/local/go1.27.5/src/time/sleep.go:182 +0x2d\n\ngoroutine 1 [chan receive]:\ntesting.(*T).Run(0x9a6e065e008, {0x558ba4?, 0x9a6e05faaa0?}, 0x6d7360)\n\t/usr/local/go1.27.5/src/testing/testing.go:2268 +0x4f2\ntesting.runTests.func1(0x9a6e065e008)\n\t/usr/local/go1.27.5/src/testing/testing.go:2744 +0x37\ntesting.tRunner(0x9a6e065e008, 0x9a6e05fabc8)\n\t/usr/local/go1.27.5/src/testing/testing.go:2195 +0xea\ntesting.runTests({0x558bb6, 0x12}, {0x55a9d3, 0x18}, 0x9a6e061a1b0, {0x6f5e40, 0x3, 0x3}, {0xc2c61a151ac7faac, 0x773ad442, ...})\n\t/usr/local/go1.27.5/src/testing/testing.go:2742 +0x510\ntesting.(*M).Run(0x9a6e0618460)\n\t/usr/local/go1.27.5/src/testing/testing.go:2602 +0x6af\nmain.main()\n\t_testmain.go:50 +0x9b\n\ngoroutine 21 [sync.Mutex.Lock]:\ninternal/sync.runtime_SemacquireMutex(0x7f0?, 0x20?, 0x1?)\n\t/usr/local/go1.27.5/src/runtime/sema.go:95 +0x25\ninternal/sync.(*Mutex).lockSlow(0x9a6e06140c0)\n\t/usr/local/go1.27.5/src/internal/sync/mutex.go:149 +0x15a\ninternal/sync.(*Mutex).Lock(...)\n\t/usr/local/go1.27.5/src/internal/sync/mutex.go:70\nsync.(*Mutex).Lock(...)\n\t/usr/local/go1.27.5/src/sync/mutex.go:46\nexample.com/mailer/queue.TestPopWhileLocked(0x9a6e065e6c8)\n\t/tmp/w/new-failures/runs/11/proj/queue/queue_test.go:40 +0xd0\ntesting.tRunner(0x9a6e065e6c8, 0x6d7360)\n\t/usr/local/go1.27.5/src/testing/testing.go:2195 +0xea\ncreated by testing.(*T).Run in goroutine 1\n\t/usr/local/go1.27.5/src/testing/testing.go:2260 +0x4d4\nFAIL\texample.com/mailer/queue\t2.006s\nFAIL\n",
+   "says": [
+    "test timed out after 2s"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/11/proj/queue/queue_test.go:40": "\tmu.Lock()"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "node --test",
+   "output": "TAP version 13\n# Subtest: reads the groups\nok 1 - reads the groups\n  ---\n  duration_ms: 2.249677\n  type: 'test'\n  ...\n# Subtest: reads the profile\nnot ok 2 - reads the profile\n  ---\n  duration_ms: 0.436058\n  type: 'test'\n  location: '/tmp/w/new-failures/runs/12/proj/test/client.test.js:9:1'\n  failureType: 'testCodeFailure'\n  error: 'profile service answered 503 for u-17'\n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    load (file:///tmp/w/new-failures/runs/12/proj/src/client.js:12:11)\n    async TestContext.<anonymous> (file:///tmp/w/new-failures/runs/12/proj/test/client.test.js:10:19)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n# Subtest: reads the avatar\nok 3 - reads the avatar\n  ---\n  duration_ms: 0.300022\n  type: 'test'\n  ...\n# Subtest: a day has 24 hours\nok 4 - a day has 24 hours\n  ---\n  duration_ms: 0.879485\n  type: 'test'\n  ...\n1..4\n# tests 4\n# suites 0\n# pass 3\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 141.29696\n",
+   "says": [
+    "profile service answered 503 for u-17"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/12/proj/src/client.js:12": "    throw new Error(`${label[kind]} answered ${answer.status} for ${id}`);",
+    "/tmp/w/new-failures/runs/12/proj/test/client.test.js:10": "  const profile = await load('profile', 'u-17');",
+    "/tmp/w/new-failures/runs/12/proj/test/client.test.js:9": "test('reads the profile', async () => {",
+    "file:///tmp/w/new-failures/runs/12/proj/src/client.js:12": "    throw new Error(`${label[kind]} answered ${answer.status} for ${id}`);",
+    "file:///tmp/w/new-failures/runs/12/proj/test/client.test.js:10": "  const profile = await load('profile', 'u-17');"
+   },
+   "apart": true
+  },
+  {
+   "command": "node --test",
+   "output": "TAP version 13\n# Subtest: reads the groups\nok 1 - reads the groups\n  ---\n  duration_ms: 1.613683\n  type: 'test'\n  ...\n# Subtest: reads the profile\nnot ok 2 - reads the profile\n  ---\n  duration_ms: 0.249852\n  type: 'test'\n  location: '/tmp/w/new-failures/runs/12/work/other-checkout/test/client.test.js:9:1'\n  failureType: 'testCodeFailure'\n  error: 'profile service answered 503 for u-17'\n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    load (file:///tmp/w/new-failures/runs/12/work/other-checkout/src/client.js:14:11)\n    async TestContext.<anonymous> (file:///tmp/w/new-failures/runs/12/work/other-checkout/test/client.test.js:10:19)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n# Subtest: reads the avatar\nok 3 - reads the avatar\n  ---\n  duration_ms: 0.27523\n  type: 'test'\n  ...\n# Subtest: a day has 24 hours\nok 4 - a day has 24 hours\n  ---\n  duration_ms: 8.635749\n  type: 'test'\n  ...\n1..4\n# tests 4\n# suites 0\n# pass 3\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 170.590726\n",
+   "says": [
+    "profile service answered 503 for u-17"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/12/work/other-checkout/src/client.js:14": "    throw new Error(`${label[kind]} answered ${answer.status} for ${id}`);",
+    "/tmp/w/new-failures/runs/12/work/other-checkout/test/client.test.js:10": "  const profile = await load('profile', 'u-17');",
+    "/tmp/w/new-failures/runs/12/work/other-checkout/test/client.test.js:9": "test('reads the profile', async () => {",
+    "file:///tmp/w/new-failures/runs/12/work/other-checkout/src/client.js:14": "    throw new Error(`${label[kind]} answered ${answer.status} for ${id}`);",
+    "file:///tmp/w/new-failures/runs/12/work/other-checkout/test/client.test.js:10": "  const profile = await load('profile', 'u-17');"
+   },
+   "apart": true
+  },
+  {
+   "command": "node --test",
+   "output": "TAP version 13\n# Subtest: reads the groups\nok 1 - reads the groups\n  ---\n  duration_ms: 1.64581\n  type: 'test'\n  ...\n# Subtest: reads the profile\nok 2 - reads the profile\n  ---\n  duration_ms: 0.288953\n  type: 'test'\n  ...\n# Subtest: reads the avatar\nnot ok 3 - reads the avatar\n  ---\n  duration_ms: 0.240038\n  type: 'test'\n  location: '/tmp/w/new-failures/runs/12/proj/test/client.test.js:14:1'\n  failureType: 'testCodeFailure'\n  error: 'avatar store answered 403 for u-17'\n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    load (file:///tmp/w/new-failures/runs/12/proj/src/client.js:12:11)\n    async TestContext.<anonymous> (file:///tmp/w/new-failures/runs/12/proj/test/client.test.js:15:18)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n# Subtest: a day has 24 hours\nok 4 - a day has 24 hours\n  ---\n  duration_ms: 0.785282\n  type: 'test'\n  ...\n1..4\n# tests 4\n# suites 0\n# pass 3\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 96.154586\n",
+   "says": [
+    "avatar store answered 403 for u-17"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/12/proj/src/client.js:12": "    throw new Error(`${label[kind]} answered ${answer.status} for ${id}`);",
+    "/tmp/w/new-failures/runs/12/proj/test/client.test.js:14": "test('reads the avatar', async () => {",
+    "/tmp/w/new-failures/runs/12/proj/test/client.test.js:15": "  const avatar = await load('avatar', 'u-17');",
+    "file:///tmp/w/new-failures/runs/12/proj/src/client.js:12": "    throw new Error(`${label[kind]} answered ${answer.status} for ${id}`);",
+    "file:///tmp/w/new-failures/runs/12/proj/test/client.test.js:15": "  const avatar = await load('avatar', 'u-17');"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "python3 tools/export_orders.py 2026-12-01 --format xslx --limit 500 --out /tmp/exports",
+   "output": "usage: export_orders.py [-h] [--format {csv,json,parquet}] [--limit LIMIT]\n                        [--out OUT] [--dry-run]\n                        day\nexport_orders.py: error: argument --format: invalid choice: 'xslx' (choose from 'csv', 'json', 'parquet')\n",
+   "says": [
+    "argument --format: invalid choice: 'xslx'"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "python3 tools/export_orders.py 2026-12-01 --format xslx --limit 500 --out /tmp/exports",
+   "output": "usage: export_orders.py [-h] [--format {csv,json,parquet}] [--limit LIMIT]\n                        [--out OUT] [--dry-run]\n                        day\nexport_orders.py: error: argument --format: invalid choice: 'xslx' (choose from 'csv', 'json', 'parquet')\n",
+   "says": [
+    "argument --format: invalid choice: 'xslx'"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "python3 tools/export_orders.py 2026-12-01 --format csv --limit ten --out /tmp/exports",
+   "output": "usage: export_orders.py [-h] [--format {csv,json,parquet}] [--limit LIMIT]\n                        [--out OUT] [--dry-run]\n                        day\nexport_orders.py: error: argument --limit: invalid int value: 'ten'\n",
+   "says": [
+    "argument --limit: invalid int value: 'ten'"
+   ],
+   "code": {},
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "python3 -m app.server",
+   "output": "starting invoices\nTraceback (most recent call last):\n  File \"/tmp/w/new-failures/runs/14/proj/app/settings.py\", line 20, in number\n    return int(pairs[key])\nValueError: invalid literal for int() with base 10: 'eight'\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"<frozen runpy>\", line 203, in _run_module_as_main\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"/tmp/w/new-failures/runs/14/proj/app/server.py\", line 13, in <module>\n    main()\n    ~~~~^^\n  File \"/tmp/w/new-failures/runs/14/proj/app/server.py\", line 7, in main\n    workers = settings.number(pairs, \"MAX_WORKERS\")\n  File \"/tmp/w/new-failures/runs/14/proj/app/settings.py\", line 22, in number\n    raise ConfigError(f\"{key} in the env file must be a whole number\")\napp.settings.ConfigError: MAX_WORKERS in the env file must be a whole number\n",
+   "says": [
+    "ConfigError: MAX_WORKERS in the env file must be a whole number",
+    "ValueError: invalid literal for int() with base 10: 'eight'"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/14/proj/app/server.py:13": "    main()",
+    "/tmp/w/new-failures/runs/14/proj/app/server.py:7": "    workers = settings.number(pairs, \"MAX_WORKERS\")",
+    "/tmp/w/new-failures/runs/14/proj/app/settings.py:20": "        return int(pairs[key])",
+    "/tmp/w/new-failures/runs/14/proj/app/settings.py:22": "        raise ConfigError(f\"{key} in the env file must be a whole number\")"
+   },
+   "apart": true
+  },
+  {
+   "command": "python3 -m app.server",
+   "output": "starting invoices\nTraceback (most recent call last):\n  File \"/tmp/w/new-failures/runs/14/work/other-checkout/app/settings.py\", line 22, in number\n    return int(pairs[key])\nValueError: invalid literal for int() with base 10: 'eight'\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"<frozen runpy>\", line 203, in _run_module_as_main\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"/tmp/w/new-failures/runs/14/work/other-checkout/app/server.py\", line 14, in <module>\n    main()\n    ~~~~^^\n  File \"/tmp/w/new-failures/runs/14/work/other-checkout/app/server.py\", line 8, in main\n    workers = settings.number(pairs, \"MAX_WORKERS\")\n  File \"/tmp/w/new-failures/runs/14/work/other-checkout/app/settings.py\", line 24, in number\n    raise ConfigError(f\"{key} in the env file must be a whole number\")\napp.settings.ConfigError: MAX_WORKERS in the env file must be a whole number\n",
+   "says": [
+    "ConfigError: MAX_WORKERS in the env file must be a whole number",
+    "ValueError: invalid literal for int() with base 10: 'eight'"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/14/work/other-checkout/app/server.py:14": "    main()",
+    "/tmp/w/new-failures/runs/14/work/other-checkout/app/server.py:8": "    workers = settings.number(pairs, \"MAX_WORKERS\")",
+    "/tmp/w/new-failures/runs/14/work/other-checkout/app/settings.py:22": "        return int(pairs[key])",
+    "/tmp/w/new-failures/runs/14/work/other-checkout/app/settings.py:24": "        raise ConfigError(f\"{key} in the env file must be a whole number\")"
+   },
+   "apart": true
+  },
+  {
+   "command": "python3 -m app.server",
+   "output": "starting invoices\nTraceback (most recent call last):\n  File \"/tmp/w/new-failures/runs/14/proj/app/settings.py\", line 20, in number\n    return int(pairs[key])\nValueError: invalid literal for int() with base 10: '30s'\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"<frozen runpy>\", line 203, in _run_module_as_main\n  File \"<frozen runpy>\", line 88, in _run_code\n  File \"/tmp/w/new-failures/runs/14/proj/app/server.py\", line 13, in <module>\n    main()\n    ~~~~^^\n  File \"/tmp/w/new-failures/runs/14/proj/app/server.py\", line 8, in main\n    timeout = settings.number(pairs, \"TIMEOUT_SECONDS\")\n  File \"/tmp/w/new-failures/runs/14/proj/app/settings.py\", line 22, in number\n    raise ConfigError(f\"{key} in the env file must be a whole number\")\napp.settings.ConfigError: TIMEOUT_SECONDS in the env file must be a whole number\n",
+   "says": [
+    "ConfigError: TIMEOUT_SECONDS in the env file must be a whole number",
+    "ValueError: invalid literal for int() with base 10: '30s'"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/14/proj/app/server.py:13": "    main()",
+    "/tmp/w/new-failures/runs/14/proj/app/server.py:8": "    timeout = settings.number(pairs, \"TIMEOUT_SECONDS\")",
+    "/tmp/w/new-failures/runs/14/proj/app/settings.py:20": "        return int(pairs[key])",
+    "/tmp/w/new-failures/runs/14/proj/app/settings.py:22": "        raise ConfigError(f\"{key} in the env file must be a whole number\")"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "python3 sync_feeds.py",
+   "output": "images: 12 rows\nstock: 12 rows\n  + Exception Group Traceback (most recent call last):\n  |   File \"/tmp/w/new-failures/runs/15/proj/sync_feeds.py\", line 28, in <module>\n  |     asyncio.run(main())\n  |     ~~~~~~~~~~~^^^^^^^^\n  |   File \"/usr/lib/python3.13/asyncio/runners.py\", line 196, in run\n  |     return runner.run(main)\n  |            ~~~~~~~~~~^^^^^^\n  |   File \"/usr/lib/python3.13/asyncio/runners.py\", line 119, in run\n  |     return self._loop.run_until_complete(task)\n  |            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^\n  |   File \"/usr/lib/python3.13/asyncio/base_events.py\", line 726, in run_until_complete\n  |     return future.result()\n  |            ~~~~~~~~~~~~~^^\n  |   File \"/tmp/w/new-failures/runs/15/proj/sync_feeds.py\", line 22, in main\n  |     async with asyncio.TaskGroup() as group:\n  |                ~~~~~~~~~~~~~~~~~^^\n  |   File \"/usr/lib/python3.13/asyncio/taskgroups.py\", line 71, in __aexit__\n  |     return await self._aexit(et, exc)\n  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  |   File \"/usr/lib/python3.13/asyncio/taskgroups.py\", line 173, in _aexit\n  |     raise BaseExceptionGroup(\n  |     ...<2 lines>...\n  |     ) from None\n  | ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)\n  +-+---------------- 1 ----------------\n    | Traceback (most recent call last):\n    |   File \"/tmp/w/new-failures/runs/15/proj/sync_feeds.py\", line 17, in sync\n    |     raise TimeoutError(f\"feed '{name}' sent nothing for {LIMIT} seconds\")\n    | TimeoutError: feed 'prices' sent nothing for 0.3 seconds\n    +------------------------------------\n",
+   "says": [
+    "TimeoutError: feed 'prices' sent nothing for 0.3 seconds"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/15/proj/sync_feeds.py:17": "        raise TimeoutError(f\"feed '{name}' sent nothing for {LIMIT} seconds\")",
+    "/tmp/w/new-failures/runs/15/proj/sync_feeds.py:22": "    async with asyncio.TaskGroup() as group:",
+    "/tmp/w/new-failures/runs/15/proj/sync_feeds.py:28": "asyncio.run(main())"
+   },
+   "apart": true
+  },
+  {
+   "command": "python3 sync_feeds.py",
+   "output": "images: 12 rows\nstock: 12 rows\n  + Exception Group Traceback (most recent call last):\n  |   File \"/tmp/w/new-failures/runs/15/work/other-checkout/sync_feeds.py\", line 30, in <module>\n  |     asyncio.run(main())\n  |     ~~~~~~~~~~~^^^^^^^^\n  |   File \"/usr/lib/python3.13/asyncio/runners.py\", line 196, in run\n  |     return runner.run(main)\n  |            ~~~~~~~~~~^^^^^^\n  |   File \"/usr/lib/python3.13/asyncio/runners.py\", line 119, in run\n  |     return self._loop.run_until_complete(task)\n  |            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^\n  |   File \"/usr/lib/python3.13/asyncio/base_events.py\", line 726, in run_until_complete\n  |     return future.result()\n  |            ~~~~~~~~~~~~~^^\n  |   File \"/tmp/w/new-failures/runs/15/work/other-checkout/sync_feeds.py\", line 24, in main\n  |     async with asyncio.TaskGroup() as group:\n  |                ~~~~~~~~~~~~~~~~~^^\n  |   File \"/usr/lib/python3.13/asyncio/taskgroups.py\", line 71, in __aexit__\n  |     return await self._aexit(et, exc)\n  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  |   File \"/usr/lib/python3.13/asyncio/taskgroups.py\", line 173, in _aexit\n  |     raise BaseExceptionGroup(\n  |     ...<2 lines>...\n  |     ) from None\n  | ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)\n  +-+---------------- 1 ----------------\n    | Traceback (most recent call last):\n    |   File \"/tmp/w/new-failures/runs/15/work/other-checkout/sync_feeds.py\", line 19, in sync\n    |     raise TimeoutError(f\"feed '{name}' sent nothing for {LIMIT} seconds\")\n    | TimeoutError: feed 'prices' sent nothing for 0.3 seconds\n    +------------------------------------\n",
+   "says": [
+    "TimeoutError: feed 'prices' sent nothing for 0.3 seconds"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/15/work/other-checkout/sync_feeds.py:19": "        raise TimeoutError(f\"feed '{name}' sent nothing for {LIMIT} seconds\")",
+    "/tmp/w/new-failures/runs/15/work/other-checkout/sync_feeds.py:24": "    async with asyncio.TaskGroup() as group:",
+    "/tmp/w/new-failures/runs/15/work/other-checkout/sync_feeds.py:30": "asyncio.run(main())"
+   },
+   "apart": true
+  },
+  {
+   "command": "python3 sync_feeds.py",
+   "output": "images: 12 rows\nprices: 12 rows\n  + Exception Group Traceback (most recent call last):\n  |   File \"/tmp/w/new-failures/runs/15/proj/sync_feeds.py\", line 28, in <module>\n  |     asyncio.run(main())\n  |     ~~~~~~~~~~~^^^^^^^^\n  |   File \"/usr/lib/python3.13/asyncio/runners.py\", line 196, in run\n  |     return runner.run(main)\n  |            ~~~~~~~~~~^^^^^^\n  |   File \"/usr/lib/python3.13/asyncio/runners.py\", line 119, in run\n  |     return self._loop.run_until_complete(task)\n  |            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^\n  |   File \"/usr/lib/python3.13/asyncio/base_events.py\", line 726, in run_until_complete\n  |     return future.result()\n  |            ~~~~~~~~~~~~~^^\n  |   File \"/tmp/w/new-failures/runs/15/proj/sync_feeds.py\", line 22, in main\n  |     async with asyncio.TaskGroup() as group:\n  |                ~~~~~~~~~~~~~~~~~^^\n  |   File \"/usr/lib/python3.13/asyncio/taskgroups.py\", line 71, in __aexit__\n  |     return await self._aexit(et, exc)\n  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  |   File \"/usr/lib/python3.13/asyncio/taskgroups.py\", line 173, in _aexit\n  |     raise BaseExceptionGroup(\n  |     ...<2 lines>...\n  |     ) from None\n  | ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)\n  +-+---------------- 1 ----------------\n    | Traceback (most recent call last):\n    |   File \"/tmp/w/new-failures/runs/15/proj/sync_feeds.py\", line 17, in sync\n    |     raise TimeoutError(f\"feed '{name}' sent nothing for {LIMIT} seconds\")\n    | TimeoutError: feed 'stock' sent nothing for 0.3 seconds\n    +------------------------------------\n",
+   "says": [
+    "TimeoutError: feed 'stock' sent nothing for 0.3 seconds"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/15/proj/sync_feeds.py:17": "        raise TimeoutError(f\"feed '{name}' sent nothing for {LIMIT} seconds\")",
+    "/tmp/w/new-failures/runs/15/proj/sync_feeds.py:22": "    async with asyncio.TaskGroup() as group:",
+    "/tmp/w/new-failures/runs/15/proj/sync_feeds.py:28": "asyncio.run(main())"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "python3 scripts/list_jobs.py",
+   "output": ".github/workflows/lint.yml -> ruff\nTraceback (most recent call last):\n  File \"/tmp/w/new-failures/runs/16/proj/scripts/list_jobs.py\", line 6, in <module>\n    flow = yaml.safe_load(handle)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/__init__.py\", line 125, in safe_load\n    return load(stream, SafeLoader)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/__init__.py\", line 81, in load\n    return loader.get_single_data()\n           ~~~~~~~~~~~~~~~~~~~~~~^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/constructor.py\", line 49, in get_single_data\n    node = self.get_single_node()\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 36, in get_single_node\n    document = self.compose_document()\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 55, in compose_document\n    node = self.compose_node(None, None)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 84, in compose_node\n    node = self.compose_mapping_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 133, in compose_mapping_node\n    item_value = self.compose_node(node, item_key)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 84, in compose_node\n    node = self.compose_mapping_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 133, in compose_mapping_node\n    item_value = self.compose_node(node, item_key)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 84, in compose_node\n    node = self.compose_mapping_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 133, in compose_mapping_node\n    item_value = self.compose_node(node, item_key)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 82, in compose_node\n    node = self.compose_sequence_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 111, in compose_sequence_node\n    node.value.append(self.compose_node(node, index))\n                      ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 84, in compose_node\n    node = self.compose_mapping_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 127, in compose_mapping_node\n    while not self.check_event(MappingEndEvent):\n              ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/parser.py\", line 98, in check_event\n    self.current_event = self.state()\n                         ~~~~~~~~~~^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/parser.py\", line 428, in parse_block_mapping_key\n    if self.check_token(KeyToken):\n       ~~~~~~~~~~~~~~~~^^^^^^^^^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/scanner.py\", line 116, in check_token\n    self.fetch_more_tokens()\n    ~~~~~~~~~~~~~~~~~~~~~~^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/scanner.py\", line 223, in fetch_more_tokens\n    return self.fetch_value()\n           ~~~~~~~~~~~~~~~~^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/scanner.py\", line 577, in fetch_value\n    raise ScannerError(None, None,\n            \"mapping values are not allowed here\",\n            self.get_mark())\nyaml.scanner.ScannerError: mapping values are not allowed here\n  in \".github/workflows/release.yml\", line 14, column 21\n",
+   "says": [
+    "ScannerError: mapping values are not allowed here"
+   ],
+   "code": {
+    ".github/workflows/release.yml:14": "      - name: Deploy: staging",
+    "/tmp/w/new-failures/runs/16/proj/scripts/list_jobs.py:6": "        flow = yaml.safe_load(handle)"
+   },
+   "apart": true
+  },
+  {
+   "command": "python3 scripts/list_jobs.py",
+   "output": ".github/workflows/lint.yml -> ruff\nTraceback (most recent call last):\n  File \"/tmp/w/new-failures/runs/16/work/other-checkout/scripts/list_jobs.py\", line 7, in <module>\n    flow = yaml.safe_load(handle)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/__init__.py\", line 125, in safe_load\n    return load(stream, SafeLoader)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/__init__.py\", line 81, in load\n    return loader.get_single_data()\n           ~~~~~~~~~~~~~~~~~~~~~~^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/constructor.py\", line 49, in get_single_data\n    node = self.get_single_node()\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 36, in get_single_node\n    document = self.compose_document()\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 55, in compose_document\n    node = self.compose_node(None, None)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 84, in compose_node\n    node = self.compose_mapping_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 133, in compose_mapping_node\n    item_value = self.compose_node(node, item_key)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 84, in compose_node\n    node = self.compose_mapping_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 133, in compose_mapping_node\n    item_value = self.compose_node(node, item_key)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 84, in compose_node\n    node = self.compose_mapping_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 133, in compose_mapping_node\n    item_value = self.compose_node(node, item_key)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 82, in compose_node\n    node = self.compose_sequence_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 111, in compose_sequence_node\n    node.value.append(self.compose_node(node, index))\n                      ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 84, in compose_node\n    node = self.compose_mapping_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 127, in compose_mapping_node\n    while not self.check_event(MappingEndEvent):\n              ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/parser.py\", line 98, in check_event\n    self.current_event = self.state()\n                         ~~~~~~~~~~^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/parser.py\", line 428, in parse_block_mapping_key\n    if self.check_token(KeyToken):\n       ~~~~~~~~~~~~~~~~^^^^^^^^^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/scanner.py\", line 116, in check_token\n    self.fetch_more_tokens()\n    ~~~~~~~~~~~~~~~~~~~~~~^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/scanner.py\", line 223, in fetch_more_tokens\n    return self.fetch_value()\n           ~~~~~~~~~~~~~~~~^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/scanner.py\", line 577, in fetch_value\n    raise ScannerError(None, None,\n            \"mapping values are not allowed here\",\n            self.get_mark())\nyaml.scanner.ScannerError: mapping values are not allowed here\n  in \".github/workflows/release.yml\", line 16, column 21\n",
+   "says": [
+    "ScannerError: mapping values are not allowed here"
+   ],
+   "code": {
+    ".github/workflows/release.yml:16": "      - name: Deploy: staging",
+    "/tmp/w/new-failures/runs/16/work/other-checkout/scripts/list_jobs.py:7": "        flow = yaml.safe_load(handle)"
+   },
+   "apart": true
+  },
+  {
+   "command": "python3 scripts/list_jobs.py",
+   "output": ".github/workflows/lint.yml -> ruff\nTraceback (most recent call last):\n  File \"/tmp/w/new-failures/runs/16/proj/scripts/list_jobs.py\", line 6, in <module>\n    flow = yaml.safe_load(handle)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/__init__.py\", line 125, in safe_load\n    return load(stream, SafeLoader)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/__init__.py\", line 81, in load\n    return loader.get_single_data()\n           ~~~~~~~~~~~~~~~~~~~~~~^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/constructor.py\", line 49, in get_single_data\n    node = self.get_single_node()\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 36, in get_single_node\n    document = self.compose_document()\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 55, in compose_document\n    node = self.compose_node(None, None)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 84, in compose_node\n    node = self.compose_mapping_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 133, in compose_mapping_node\n    item_value = self.compose_node(node, item_key)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 84, in compose_node\n    node = self.compose_mapping_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 133, in compose_mapping_node\n    item_value = self.compose_node(node, item_key)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 84, in compose_node\n    node = self.compose_mapping_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 133, in compose_mapping_node\n    item_value = self.compose_node(node, item_key)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 82, in compose_node\n    node = self.compose_sequence_node(anchor)\n  File \"/root/.local/lib/python3.13/site-packages/yaml/composer.py\", line 110, in compose_sequence_node\n    while not self.check_event(SequenceEndEvent):\n              ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/parser.py\", line 98, in check_event\n    self.current_event = self.state()\n                         ~~~~~~~~~~^^\n  File \"/root/.local/lib/python3.13/site-packages/yaml/parser.py\", line 483, in parse_flow_sequence_entry\n    raise ParserError(\"while parsing a flow sequence\", self.marks[-1],\n            \"expected ',' or ']', but got %r\" % token.id, token.start_mark)\nyaml.parser.ParserError: while parsing a flow sequence\n  in \".github/workflows/release.yml\", line 12, column 12\nexpected ',' or ']', but got ':'\n  in \".github/workflows/release.yml\", line 13, column 10\n",
+   "says": [
+    "expected ',' or ']', but got ':'"
+   ],
+   "code": {
+    ".github/workflows/release.yml:12": "    needs: [test",
+    ".github/workflows/release.yml:13": "    steps:",
+    "/tmp/w/new-failures/runs/16/proj/scripts/list_jobs.py:6": "        flow = yaml.safe_load(handle)"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "java -cp build/classes com.acme.billing.NightlyJob",
+   "output": "INV-203 total 142.79999999999998\nException in thread \"main\" java.lang.RuntimeException: nightly billing stopped\n\tat com.acme.billing.NightlyJob.main(NightlyJob.java:17)\nCaused by: java.lang.IllegalStateException: could not price INV-204\n\tat com.acme.billing.NightlyJob.price(NightlyJob.java:25)\n\tat com.acme.billing.NightlyJob.main(NightlyJob.java:14)\nCaused by: java.util.NoSuchElementException: no exchange rate for CHF on 2026-12-31\n\tat com.acme.billing.Rates.toEuro(Rates.java:12)\n\tat com.acme.billing.NightlyJob.price(NightlyJob.java:23)\n\t... 1 more\n",
+   "says": [
+    "no exchange rate for CHF on 2026-12-31"
+   ],
+   "code": {
+    "NightlyJob.java:14": "                System.out.println(i.id() + \" total \" + price(i));",
+    "NightlyJob.java:17": "            throw new RuntimeException(\"nightly billing stopped\", e);",
+    "NightlyJob.java:23": "            return Rates.toEuro(i.net(), i.currency()) * (1 + Taxes.of(i.country()));",
+    "NightlyJob.java:25": "            throw new IllegalStateException(\"could not price \" + i.id(), e);",
+    "Rates.java:12": "            throw new NoSuchElementException(\"no exchange rate for \" + currency + \" on 2026-12-31\");"
+   },
+   "apart": true
+  },
+  {
+   "command": "java -cp build/classes com.acme.billing.NightlyJob",
+   "output": "INV-203 total 142.79999999999998\nException in thread \"main\" java.lang.RuntimeException: nightly billing stopped\n\tat com.acme.billing.NightlyJob.main(NightlyJob.java:17)\nCaused by: java.lang.IllegalStateException: could not price INV-204\n\tat com.acme.billing.NightlyJob.price(NightlyJob.java:26)\n\tat com.acme.billing.NightlyJob.main(NightlyJob.java:14)\nCaused by: java.util.NoSuchElementException: no exchange rate for CHF on 2026-12-31\n\tat com.acme.billing.Rates.toEuro(Rates.java:14)\n\tat com.acme.billing.NightlyJob.price(NightlyJob.java:24)\n\t... 1 more\n",
+   "says": [
+    "no exchange rate for CHF on 2026-12-31"
+   ],
+   "code": {
+    "NightlyJob.java:14": "                System.out.println(i.id() + \" total \" + price(i));",
+    "NightlyJob.java:17": "            throw new RuntimeException(\"nightly billing stopped\", e);",
+    "NightlyJob.java:24": "            return Rates.toEuro(i.net(), i.currency()) * (1 + Taxes.of(i.country()));",
+    "NightlyJob.java:26": "            throw new IllegalStateException(\"could not price \" + i.id(), e);",
+    "Rates.java:14": "            throw new NoSuchElementException(\"no exchange rate for \" + currency + \" on 2026-12-31\");"
+   },
+   "apart": true
+  },
+  {
+   "command": "java -cp build/classes com.acme.billing.NightlyJob",
+   "output": "INV-203 total 142.79999999999998\nException in thread \"main\" java.lang.RuntimeException: nightly billing stopped\n\tat com.acme.billing.NightlyJob.main(NightlyJob.java:17)\nCaused by: java.lang.IllegalStateException: could not price INV-204\n\tat com.acme.billing.NightlyJob.price(NightlyJob.java:25)\n\tat com.acme.billing.NightlyJob.main(NightlyJob.java:14)\nCaused by: java.lang.IllegalArgumentException: no tax rule for country CH\n\tat com.acme.billing.Taxes.of(Taxes.java:11)\n\tat com.acme.billing.NightlyJob.price(NightlyJob.java:23)\n\t... 1 more\n",
+   "says": [
+    "no tax rule for country CH"
+   ],
+   "code": {
+    "NightlyJob.java:14": "                System.out.println(i.id() + \" total \" + price(i));",
+    "NightlyJob.java:17": "            throw new RuntimeException(\"nightly billing stopped\", e);",
+    "NightlyJob.java:23": "            return Rates.toEuro(i.net(), i.currency()) * (1 + Taxes.of(i.country()));",
+    "NightlyJob.java:25": "            throw new IllegalStateException(\"could not price \" + i.id(), e);",
+    "Taxes.java:11": "            throw new IllegalArgumentException(\"no tax rule for country \" + country);"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "ruby bin/monthly_report.rb",
+   "output": "<internal:/opt/rbenv/versions/3.3.6/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require': cannot load such file -- prawn (LoadError)\n\tfrom <internal:/opt/rbenv/versions/3.3.6/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require'\n\tfrom /tmp/w/new-failures/runs/18/proj/lib/report/printer.rb:4:in `<top (required)>'\n\tfrom <internal:/opt/rbenv/versions/3.3.6/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require'\n\tfrom <internal:/opt/rbenv/versions/3.3.6/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require'\n\tfrom bin/monthly_report.rb:4:in `<main>'\n",
+   "says": [
+    "cannot load such file -- prawn"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/18/proj/lib/report/printer.rb:4": "require \"prawn\"",
+    "bin/monthly_report.rb:4": "require \"report/printer\""
+   },
+   "apart": true
+  },
+  {
+   "command": "ruby bin/monthly_report.rb",
+   "output": "<internal:/opt/rbenv/versions/3.3.6/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require': cannot load such file -- prawn (LoadError)\n\tfrom <internal:/opt/rbenv/versions/3.3.6/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require'\n\tfrom /tmp/w/new-failures/runs/18/work/other-checkout/lib/report/printer.rb:6:in `<top (required)>'\n\tfrom <internal:/opt/rbenv/versions/3.3.6/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require'\n\tfrom <internal:/opt/rbenv/versions/3.3.6/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require'\n\tfrom bin/monthly_report.rb:5:in `<main>'\n",
+   "says": [
+    "cannot load such file -- prawn"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/18/work/other-checkout/lib/report/printer.rb:6": "require \"prawn\"",
+    "bin/monthly_report.rb:5": "require \"report/printer\""
+   },
+   "apart": true
+  },
+  {
+   "command": "ruby bin/monthly_report.rb",
+   "output": "<internal:/opt/rbenv/versions/3.3.6/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require': cannot load such file -- pdf/reader (LoadError)\n\tfrom <internal:/opt/rbenv/versions/3.3.6/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require'\n\tfrom /tmp/w/new-failures/runs/18/proj/lib/report/printer.rb:4:in `<top (required)>'\n\tfrom <internal:/opt/rbenv/versions/3.3.6/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require'\n\tfrom <internal:/opt/rbenv/versions/3.3.6/lib/ruby/3.3.0/rubygems/core_ext/kernel_require.rb>:136:in `require'\n\tfrom bin/monthly_report.rb:4:in `<main>'\n",
+   "says": [
+    "cannot load such file -- pdf/reader"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/18/proj/lib/report/printer.rb:4": "require \"pdf/reader\"",
+    "bin/monthly_report.rb:4": "require \"report/printer\""
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "php bin/print_order.php",
+   "output": "order 1042\nPHP Fatal error:  Uncaught TypeError: Basket\\total(): Argument #1 ($lines) must be of type array, null given, called in /tmp/w/new-failures/runs/19/proj/bin/print_order.php on line 8 and defined in /tmp/w/new-failures/runs/19/proj/src/basket.php:6\nStack trace:\n#0 /tmp/w/new-failures/runs/19/proj/bin/print_order.php(8): Basket\\total()\n#1 {main}\n  thrown in /tmp/w/new-failures/runs/19/proj/src/basket.php on line 6\n",
+   "says": [
+    "Basket\\total(): Argument #1 ($lines) must be of type array, null given"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/19/proj/bin/print_order.php:8": "echo Basket\\total($order['lines'] ?? null), \"\\n\";",
+    "/tmp/w/new-failures/runs/19/proj/src/basket.php:6": "function total(array $lines): int"
+   },
+   "apart": true
+  },
+  {
+   "command": "php bin/print_order.php",
+   "output": "order 1042\nPHP Fatal error:  Uncaught TypeError: Basket\\total(): Argument #1 ($lines) must be of type array, null given, called in /tmp/w/new-failures/runs/19/work/other-checkout/bin/print_order.php on line 9 and defined in /tmp/w/new-failures/runs/19/work/other-checkout/src/basket.php:8\nStack trace:\n#0 /tmp/w/new-failures/runs/19/work/other-checkout/bin/print_order.php(9): Basket\\total()\n#1 {main}\n  thrown in /tmp/w/new-failures/runs/19/work/other-checkout/src/basket.php on line 8\n",
+   "says": [
+    "Basket\\total(): Argument #1 ($lines) must be of type array, null given"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/19/work/other-checkout/bin/print_order.php:9": "echo Basket\\total($order['lines'] ?? null), \"\\n\";",
+    "/tmp/w/new-failures/runs/19/work/other-checkout/src/basket.php:8": "function total(array $lines): int"
+   },
+   "apart": true
+  },
+  {
+   "command": "php bin/print_order.php",
+   "output": "order 1042\nPHP Fatal error:  Uncaught TypeError: Basket\\label(): Argument #1 ($customer) must be of type string, null given, called in /tmp/w/new-failures/runs/19/proj/bin/print_order.php on line 8 and defined in /tmp/w/new-failures/runs/19/proj/src/basket.php:11\nStack trace:\n#0 /tmp/w/new-failures/runs/19/proj/bin/print_order.php(8): Basket\\label()\n#1 {main}\n  thrown in /tmp/w/new-failures/runs/19/proj/src/basket.php on line 11\n",
+   "says": [
+    "Basket\\label(): Argument #1 ($customer) must be of type string, null given"
+   ],
+   "code": {
+    "/tmp/w/new-failures/runs/19/proj/bin/print_order.php:8": "echo Basket\\label($order['customer'], 3), \"\\n\";",
+    "/tmp/w/new-failures/runs/19/proj/src/basket.php:11": "function label(string $customer, int $count): string"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "psql -h /tmp -p 5599 -U postgres -v ON_ERROR_STOP=1 -f db/seed.sql",
+   "output": "BEGIN\nCREATE TABLE\nCREATE TABLE\nINSERT 0 2\nINSERT 0 3\npsql:db/seed.sql:20: ERROR:  duplicate key value violates unique constraint \"members_email_key\"\nDETAIL:  Key (email)=(ana@example.com) already exists.\n",
+   "says": [
+    "duplicate key value violates unique constraint \"members_email_key\""
+   ],
+   "code": {
+    "db/seed.sql:20": "INSERT INTO members (id, team_id, email) VALUES (4, 2, 'ana@example.com');"
+   },
+   "apart": true
+  },
+  {
+   "command": "psql -h /tmp -p 5599 -U postgres -v ON_ERROR_STOP=1 -f db/seed.sql",
+   "output": "BEGIN\nCREATE TABLE\nCREATE TABLE\nINSERT 0 2\nINSERT 0 3\npsql:db/seed.sql:21: ERROR:  duplicate key value violates unique constraint \"members_email_key\"\nDETAIL:  Key (email)=(ana@example.com) already exists.\n",
+   "says": [
+    "duplicate key value violates unique constraint \"members_email_key\""
+   ],
+   "code": {
+    "db/seed.sql:21": "INSERT INTO members (id, team_id, email) VALUES (4, 2, 'ana@example.com');"
+   },
+   "apart": true
+  },
+  {
+   "command": "psql -h /tmp -p 5599 -U postgres -v ON_ERROR_STOP=1 -f db/seed.sql",
+   "output": "BEGIN\nCREATE TABLE\nCREATE TABLE\nINSERT 0 2\nINSERT 0 3\npsql:db/seed.sql:20: ERROR:  insert or update on table \"members\" violates foreign key constraint \"members_team_id_fkey\"\nDETAIL:  Key (team_id)=(9) is not present in table \"teams\".\n",
+   "says": [
+    "violates foreign key constraint \"members_team_id_fkey\""
+   ],
+   "code": {
+    "db/seed.sql:20": "INSERT INTO members (id, team_id, email) VALUES (4, 9, 'dora@example.com');"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "make check",
+   "output": "ruff format --check app\n3 files already formatted\nruff check --no-cache app\nAll checks passed!\nmypy --strict app\napp/orders.py:13: error: Argument 1 to \"charge\" of \"Gateway\" has incompatible type \"int\"; expected \"str\"  [arg-type]\nFound 1 error in 1 file (checked 3 source files)\nmake: *** [Makefile:10: typecheck] Error 1\n",
+   "says": [
+    "Argument 1 to \"charge\" of \"Gateway\" has incompatible type \"int\"; expected \"str\""
+   ],
+   "code": {
+    "Makefile:10": "\tmypy --strict app",
+    "app/orders.py:13": "    return gateway.charge(order.id, order.cents)"
+   },
+   "apart": true
+  },
+  {
+   "command": "make check",
+   "output": "ruff format --check app\n3 files already formatted\nruff check --no-cache app\nAll checks passed!\nmypy --strict app\napp/orders.py:14: error: Argument 1 to \"charge\" of \"Gateway\" has incompatible type \"int\"; expected \"str\"  [arg-type]\nFound 1 error in 1 file (checked 3 source files)\nmake: *** [Makefile:12: typecheck] Error 1\n",
+   "says": [
+    "Argument 1 to \"charge\" of \"Gateway\" has incompatible type \"int\"; expected \"str\""
+   ],
+   "code": {
+    "Makefile:12": "\tmypy --strict app",
+    "app/orders.py:14": "    return gateway.charge(order.id, order.cents)"
+   },
+   "apart": true
+  },
+  {
+   "command": "make check",
+   "output": "ruff format --check app\n3 files already formatted\nruff check --no-cache app\nAll checks passed!\nmypy --strict app\napp/orders.py:13: error: \"Gateway\" has no attribute \"refund\"  [attr-defined]\nFound 1 error in 1 file (checked 3 source files)\nmake: *** [Makefile:10: typecheck] Error 1\n",
+   "says": [
+    "\"Gateway\" has no attribute \"refund\""
+   ],
+   "code": {
+    "Makefile:10": "\tmypy --strict app",
+    "app/orders.py:13": "    gateway.refund(str(order.id), order.cents)"
+   },
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "bash scripts/release.sh 1.9.0",
+   "output": "==> ledger 1.9.0\n==> copying the docs\n'docs/page-01.md' -> 'stage/docs/page-01.md'\n'docs/page-02.md' -> 'stage/docs/page-02.md'\n'docs/page-03.md' -> 'stage/docs/page-03.md'\n'docs/page-04.md' -> 'stage/docs/page-04.md'\n'docs/page-05.md' -> 'stage/docs/page-05.md'\n'docs/page-06.md' -> 'stage/docs/page-06.md'\n'docs/page-07.md' -> 'stage/docs/page-07.md'\n'docs/page-08.md' -> 'stage/docs/page-08.md'\n'docs/page-09.md' -> 'stage/docs/page-09.md'\n'docs/page-10.md' -> 'stage/docs/page-10.md'\n'docs/page-11.md' -> 'stage/docs/page-11.md'\n'docs/page-12.md' -> 'stage/docs/page-12.md'\n'docs/page-13.md' -> 'stage/docs/page-13.md'\n'docs/page-14.md' -> 'stage/docs/page-14.md'\n'docs/page-15.md' -> 'stage/docs/page-15.md'\n'docs/page-16.md' -> 'stage/docs/page-16.md'\n'docs/page-17.md' -> 'stage/docs/page-17.md'\n'docs/page-18.md' -> 'stage/docs/page-18.md'\n'docs/page-19.md' -> 'stage/docs/page-19.md'\n'docs/page-20.md' -> 'stage/docs/page-20.md'\n'docs/page-21.md' -> 'stage/docs/page-21.md'\n'docs/page-22.md' -> 'stage/docs/page-22.md'\n'docs/page-23.md' -> 'stage/docs/page-23.md'\n'docs/page-24.md' -> 'stage/docs/page-24.md'\n'docs/page-25.md' -> 'stage/docs/page-25.md'\n'docs/page-26.md' -> 'stage/docs/page-26.md'\n'docs/page-27.md' -> 'stage/docs/page-27.md'\n'docs/page-28.md' -> 'stage/docs/page-28.md'\n'docs/page-29.md' -> 'stage/docs/page-29.md'\n'docs/page-30.md' -> 'stage/docs/page-30.md'\n'docs/page-31.md' -> 'stage/docs/page-31.md'\n'docs/page-32.md' -> 'stage/docs/page-32.md'\n'docs/page-33.md' -> 'stage/docs/page-33.md'\n'docs/page-34.md' -> 'stage/docs/page-34.md'\n'docs/page-35.md' -> 'stage/docs/page-35.md'\n'docs/page-36.md' -> 'stage/docs/page-36.md'\n'docs/page-37.md' -> 'stage/docs/page-37.md'\n'docs/page-38.md' -> 'stage/docs/page-38.md'\n'docs/page-39.md' -> 'stage/docs/page-39.md'\n'docs/page-40.md' -> 'stage/docs/page-40.md'\n'docs/page-41.md' -> 'stage/docs/page-41.md'\n'docs/page-42.md' -> 'stage/docs/page-42.md'\n'docs/page-43.md' -> 'stage/docs/page-43.md'\n'docs/page-44.md' -> 'stage/docs/page-44.md'\n'docs/page-45.md' -> 'stage/docs/page-45.md'\n'docs/page-46.md' -> 'stage/docs/page-46.md'\n'docs/page-47.md' -> 'stage/docs/page-47.md'\n'docs/page-48.md' -> 'stage/docs/page-48.md'\n'docs/page-49.md' -> 'stage/docs/page-49.md'\n'docs/page-50.md' -> 'stage/docs/page-50.md'\n'docs/page-51.md' -> 'stage/docs/page-51.md'\n'docs/page-52.md' -> 'stage/docs/page-52.md'\n==> copying the programs\n    ledger-darwin-amd64 25 bytes\n    ledger-darwin-arm64 25 bytes\n    ledger-linux-amd64 24 bytes\n    ledger-linux-arm64 36 bytes\n    ledger-windows-amd64 26 bytes\n==> checking the sums\nledger-darwin-amd64: OK\nledger-darwin-arm64: OK\nledger-linux-amd64: OK\nledger-linux-arm64: FAILED\nledger-windows-amd64: OK\nsha256sum: WARNING: 1 computed checksum did NOT match\nremoving the staging folder\n",
+   "says": [
+    "ledger-linux-arm64: FAILED",
+    "1 computed checksum did NOT match"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "bash scripts/release.sh 1.9.0",
+   "output": "==> ledger 1.9.0\n==> copying the docs\n'docs/page-01.md' -> 'stage/docs/page-01.md'\n'docs/page-02.md' -> 'stage/docs/page-02.md'\n'docs/page-03.md' -> 'stage/docs/page-03.md'\n'docs/page-04.md' -> 'stage/docs/page-04.md'\n'docs/page-05.md' -> 'stage/docs/page-05.md'\n'docs/page-06.md' -> 'stage/docs/page-06.md'\n'docs/page-07.md' -> 'stage/docs/page-07.md'\n'docs/page-08.md' -> 'stage/docs/page-08.md'\n'docs/page-09.md' -> 'stage/docs/page-09.md'\n'docs/page-10.md' -> 'stage/docs/page-10.md'\n'docs/page-11.md' -> 'stage/docs/page-11.md'\n'docs/page-12.md' -> 'stage/docs/page-12.md'\n'docs/page-13.md' -> 'stage/docs/page-13.md'\n'docs/page-14.md' -> 'stage/docs/page-14.md'\n'docs/page-15.md' -> 'stage/docs/page-15.md'\n'docs/page-16.md' -> 'stage/docs/page-16.md'\n'docs/page-17.md' -> 'stage/docs/page-17.md'\n'docs/page-18.md' -> 'stage/docs/page-18.md'\n'docs/page-19.md' -> 'stage/docs/page-19.md'\n'docs/page-20.md' -> 'stage/docs/page-20.md'\n'docs/page-21.md' -> 'stage/docs/page-21.md'\n'docs/page-22.md' -> 'stage/docs/page-22.md'\n'docs/page-23.md' -> 'stage/docs/page-23.md'\n'docs/page-24.md' -> 'stage/docs/page-24.md'\n'docs/page-25.md' -> 'stage/docs/page-25.md'\n'docs/page-26.md' -> 'stage/docs/page-26.md'\n'docs/page-27.md' -> 'stage/docs/page-27.md'\n'docs/page-28.md' -> 'stage/docs/page-28.md'\n'docs/page-29.md' -> 'stage/docs/page-29.md'\n'docs/page-30.md' -> 'stage/docs/page-30.md'\n'docs/page-31.md' -> 'stage/docs/page-31.md'\n'docs/page-32.md' -> 'stage/docs/page-32.md'\n'docs/page-33.md' -> 'stage/docs/page-33.md'\n'docs/page-34.md' -> 'stage/docs/page-34.md'\n'docs/page-35.md' -> 'stage/docs/page-35.md'\n'docs/page-36.md' -> 'stage/docs/page-36.md'\n'docs/page-37.md' -> 'stage/docs/page-37.md'\n'docs/page-38.md' -> 'stage/docs/page-38.md'\n'docs/page-39.md' -> 'stage/docs/page-39.md'\n'docs/page-40.md' -> 'stage/docs/page-40.md'\n'docs/page-41.md' -> 'stage/docs/page-41.md'\n'docs/page-42.md' -> 'stage/docs/page-42.md'\n'docs/page-43.md' -> 'stage/docs/page-43.md'\n'docs/page-44.md' -> 'stage/docs/page-44.md'\n'docs/page-45.md' -> 'stage/docs/page-45.md'\n'docs/page-46.md' -> 'stage/docs/page-46.md'\n'docs/page-47.md' -> 'stage/docs/page-47.md'\n'docs/page-48.md' -> 'stage/docs/page-48.md'\n'docs/page-49.md' -> 'stage/docs/page-49.md'\n'docs/page-50.md' -> 'stage/docs/page-50.md'\n'docs/page-51.md' -> 'stage/docs/page-51.md'\n'docs/page-52.md' -> 'stage/docs/page-52.md'\n==> copying the programs\n    ledger-darwin-amd64 25 bytes\n    ledger-darwin-arm64 25 bytes\n    ledger-linux-amd64 24 bytes\n    ledger-linux-arm64 36 bytes\n    ledger-windows-amd64 26 bytes\n==> checking the sums\nledger-darwin-amd64: OK\nledger-darwin-arm64: OK\nledger-linux-amd64: OK\nledger-linux-arm64: FAILED\nledger-windows-amd64: OK\nsha256sum: WARNING: 1 computed checksum did NOT match\nremoving the staging folder\n",
+   "says": [
+    "ledger-linux-arm64: FAILED",
+    "1 computed checksum did NOT match"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "bash scripts/release.sh 1.9.0",
+   "output": "==> ledger 1.9.0\n==> copying the docs\n'docs/page-01.md' -> 'stage/docs/page-01.md'\n'docs/page-02.md' -> 'stage/docs/page-02.md'\n'docs/page-03.md' -> 'stage/docs/page-03.md'\n'docs/page-04.md' -> 'stage/docs/page-04.md'\n'docs/page-05.md' -> 'stage/docs/page-05.md'\n'docs/page-06.md' -> 'stage/docs/page-06.md'\n'docs/page-07.md' -> 'stage/docs/page-07.md'\n'docs/page-08.md' -> 'stage/docs/page-08.md'\n'docs/page-09.md' -> 'stage/docs/page-09.md'\n'docs/page-10.md' -> 'stage/docs/page-10.md'\n'docs/page-11.md' -> 'stage/docs/page-11.md'\n'docs/page-12.md' -> 'stage/docs/page-12.md'\n'docs/page-13.md' -> 'stage/docs/page-13.md'\n'docs/page-14.md' -> 'stage/docs/page-14.md'\n'docs/page-15.md' -> 'stage/docs/page-15.md'\n'docs/page-16.md' -> 'stage/docs/page-16.md'\n'docs/page-17.md' -> 'stage/docs/page-17.md'\n'docs/page-18.md' -> 'stage/docs/page-18.md'\n'docs/page-19.md' -> 'stage/docs/page-19.md'\n'docs/page-20.md' -> 'stage/docs/page-20.md'\n'docs/page-21.md' -> 'stage/docs/page-21.md'\n'docs/page-22.md' -> 'stage/docs/page-22.md'\n'docs/page-23.md' -> 'stage/docs/page-23.md'\n'docs/page-24.md' -> 'stage/docs/page-24.md'\n'docs/page-25.md' -> 'stage/docs/page-25.md'\n'docs/page-26.md' -> 'stage/docs/page-26.md'\n'docs/page-27.md' -> 'stage/docs/page-27.md'\n'docs/page-28.md' -> 'stage/docs/page-28.md'\n'docs/page-29.md' -> 'stage/docs/page-29.md'\n'docs/page-30.md' -> 'stage/docs/page-30.md'\n'docs/page-31.md' -> 'stage/docs/page-31.md'\n'docs/page-32.md' -> 'stage/docs/page-32.md'\n'docs/page-33.md' -> 'stage/docs/page-33.md'\n'docs/page-34.md' -> 'stage/docs/page-34.md'\n'docs/page-35.md' -> 'stage/docs/page-35.md'\n'docs/page-36.md' -> 'stage/docs/page-36.md'\n'docs/page-37.md' -> 'stage/docs/page-37.md'\n'docs/page-38.md' -> 'stage/docs/page-38.md'\n'docs/page-39.md' -> 'stage/docs/page-39.md'\n'docs/page-40.md' -> 'stage/docs/page-40.md'\n'docs/page-41.md' -> 'stage/docs/page-41.md'\n'docs/page-42.md' -> 'stage/docs/page-42.md'\n'docs/page-43.md' -> 'stage/docs/page-43.md'\n'docs/page-44.md' -> 'stage/docs/page-44.md'\n'docs/page-45.md' -> 'stage/docs/page-45.md'\n'docs/page-46.md' -> 'stage/docs/page-46.md'\n'docs/page-47.md' -> 'stage/docs/page-47.md'\n'docs/page-48.md' -> 'stage/docs/page-48.md'\n'docs/page-49.md' -> 'stage/docs/page-49.md'\n'docs/page-50.md' -> 'stage/docs/page-50.md'\n'docs/page-51.md' -> 'stage/docs/page-51.md'\n'docs/page-52.md' -> 'stage/docs/page-52.md'\n==> copying the programs\n    ledger-darwin-amd64 25 bytes\n    ledger-darwin-arm64 37 bytes\n    ledger-linux-amd64 24 bytes\n    ledger-linux-arm64 24 bytes\n    ledger-windows-amd64 26 bytes\n==> checking the sums\nledger-darwin-amd64: OK\nledger-darwin-arm64: FAILED\nledger-linux-amd64: OK\nledger-linux-arm64: OK\nledger-windows-amd64: OK\nsha256sum: WARNING: 1 computed checksum did NOT match\nremoving the staging folder\n",
+   "says": [
+    "ledger-darwin-arm64: FAILED",
+    "1 computed checksum did NOT match"
+   ],
+   "code": {},
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "patch -p1 -i patches/0003-wait-longer.patch",
+   "output": "patching file README.md\npatching file src/client.js\nHunk #2 FAILED at 13.\n1 out of 2 hunks FAILED -- saving rejects to file src/client.js.rej\npatching file src/retry.js\n",
+   "says": [
+    "Hunk #2 FAILED at",
+    "1 out of 2 hunks FAILED -- saving rejects to file src/client.js.rej"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "patch -p1 -i patches/0003-wait-longer.patch",
+   "output": "patching file README.md\npatching file src/client.js\nHunk #1 succeeded at 4 with fuzz 1 (offset 3 lines).\nHunk #2 FAILED at 13.\n1 out of 2 hunks FAILED -- saving rejects to file src/client.js.rej\npatching file src/retry.js\n",
+   "says": [
+    "Hunk #2 FAILED at",
+    "1 out of 2 hunks FAILED -- saving rejects to file src/client.js.rej"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "patch -p1 -i patches/0003-wait-longer.patch",
+   "output": "patching file README.md\npatching file src/client.js\npatching file src/retry.js\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file src/retry.js.rej\n",
+   "says": [
+    "Hunk #1 FAILED at",
+    "1 out of 1 hunk FAILED -- saving rejects to file src/retry.js.rej"
+   ],
+   "code": {},
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "docker compose config --quiet",
+   "output": "service \"api\" depends on undefined service \"cache\": invalid compose project\n",
+   "says": [
+    "service \"api\" depends on undefined service \"cache\""
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "docker compose config --quiet",
+   "output": "service \"api\" depends on undefined service \"cache\": invalid compose project\n",
+   "says": [
+    "service \"api\" depends on undefined service \"cache\""
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "docker compose config --quiet",
+   "output": "service \"worker\" depends on undefined service \"search\": invalid compose project\n",
+   "says": [
+    "service \"worker\" depends on undefined service \"search\""
+   ],
+   "code": {},
+   "apart": true
+  }
+ ],
+ [
+  {
+   "command": "gradle --offline --no-daemon build",
+   "output": "To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.14.9/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.\nDaemon will be stopped at the end of the build \n> Task :compileJava FAILED\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':compileJava'.\n> Could not resolve all files for configuration ':compileClasspath'.\n   > Could not resolve com.google.guava:guava:33.4.0-jre.\n     Required by:\n         root project :\n      > No cached version of com.google.guava:guava:33.4.0-jre available for offline mode.\n\n* Try:\n> Run with --stacktrace option to get the stack trace.\n> Run with --info or --debug option to get more log output.\n> Run with --scan to get full insights.\n> Get more help at https://help.gradle.org.\n\nBUILD FAILED in 5s\n1 actionable task: 1 executed\n",
+   "says": [
+    "No cached version of com.google.guava:guava:33.4.0-jre available for offline mode",
+    "Could not resolve com.google.guava:guava:33.4.0-jre"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "gradle --offline --no-daemon build",
+   "output": "To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.14.9/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.\nDaemon will be stopped at the end of the build \n> Task :compileJava FAILED\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':compileJava'.\n> Could not resolve all files for configuration ':compileClasspath'.\n   > Could not resolve com.google.guava:guava:33.4.0-jre.\n     Required by:\n         root project :\n      > No cached version of com.google.guava:guava:33.4.0-jre available for offline mode.\n\n* Try:\n> Run with --stacktrace option to get the stack trace.\n> Run with --info or --debug option to get more log output.\n> Run with --scan to get full insights.\n> Get more help at https://help.gradle.org.\n\nBUILD FAILED in 4s\n1 actionable task: 1 executed\n",
+   "says": [
+    "No cached version of com.google.guava:guava:33.4.0-jre available for offline mode",
+    "Could not resolve com.google.guava:guava:33.4.0-jre"
+   ],
+   "code": {},
+   "apart": true
+  },
+  {
+   "command": "gradle --offline --no-daemon build",
+   "output": "To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.14.9/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.\nDaemon will be stopped at the end of the build \n> Task :compileJava FAILED\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':compileJava'.\n> Could not resolve all files for configuration ':compileClasspath'.\n   > Could not resolve org.postgresql:postgresql:42.7.4.\n     Required by:\n         root project :\n      > No cached version of org.postgresql:postgresql:42.7.4 available for offline mode.\n\n* Try:\n> Run with --stacktrace option to get the stack trace.\n> Run with --info or --debug option to get more log output.\n> Run with --scan to get full insights.\n> Get more help at https://help.gradle.org.\n\nBUILD FAILED in 5s\n1 actionable task: 1 executed\n",
+   "says": [
+    "No cached version of org.postgresql:postgresql:42.7.4 available for offline mode",
+    "Could not resolve org.postgresql:postgresql:42.7.4"
+   ],
+   "code": {},
+   "apart": true
+  }
+ ]
+]

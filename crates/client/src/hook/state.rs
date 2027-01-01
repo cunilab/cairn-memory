@@ -232,8 +232,25 @@ fn state_dir(config: &Config) -> Option<PathBuf> {
     Some(config.path()?.parent()?.join("hook-state"))
 }
 
+/// What the hooks of this session know. None without hooks, or when they haven't run yet.
+pub(crate) fn of(config: &Config, agent: &str, session_id: &str) -> Option<SessionState> {
+    let body = fs::read(beside(config, agent, session_id, "json")?).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+/// A file of this session, next to its state. `sweep` removes it like that one.
+pub(crate) fn beside(
+    config: &Config,
+    agent: &str,
+    session_id: &str,
+    ends: &str,
+) -> Option<PathBuf> {
+    let key = key(&config.url, &config.token, agent, session_id);
+    Some(state_dir(config)?.join(format!("{key}.{ends}")))
+}
+
 /// Opens `path` private (mode 0600), creating its folder (0700) when it is missing.
-fn private_open(path: &Path, options: &mut OpenOptions) -> std::io::Result<File> {
+pub(crate) fn private_open(path: &Path, options: &mut OpenOptions) -> std::io::Result<File> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     match options.open(path) {

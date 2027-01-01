@@ -321,11 +321,13 @@ RETURNS TABLE (what text, kind text, times bigint, sessions bigint, last_at time
   SELECT x.what, x.kind, count(*), n.sessions, n.last_at FROM x, n GROUP BY 1, 2, 4, 5
    ORDER BY 3 DESC, kind = 'file', max(x.at) DESC LIMIT 3;
 END;
--- One command for each job: it worked in two sessions, it is still in use, no memory warns of it, and it prints the least
+-- One command for each job: it worked in two sessions, and in a third as many as the most used one, it is still in use, no
+-- memory warns of it, and it prints the least. So a narrow test that prints little doesn't take the place of all tests
 CREATE FUNCTION runs_here(project text) RETURNS TABLE (job text, command text) LANGUAGE sql STABLE BEGIN ATOMIC
   SELECT DISTINCT ON (r.job) r.job, r.command
-    FROM (SELECT *, max(p.last_at) OVER (PARTITION BY p.job) AS newest FROM project_runs p WHERE p.project_id = project AND p.sessions >= 2) r
-   WHERE r.last_at > r.newest - interval '14 days'
+    FROM (SELECT *, max(p.last_at) OVER w AS newest, max(p.sessions) OVER w AS most FROM project_runs p WHERE p.project_id = project AND p.sessions >= 2
+            WINDOW w AS (PARTITION BY p.job)) r
+   WHERE 3 * r.sessions >= r.most AND r.last_at > r.newest - interval '14 days'
      AND NOT EXISTS (SELECT 1 FROM items i, unnest(i.instead_of) bad
                       WHERE i.state = 'current' AND (r.command = bad OR starts_with(r.command, bad || ' ')))
    ORDER BY r.job, r.bytes, r.last_at DESC;

@@ -34,11 +34,17 @@ impl App {
 
     /// A server started with `CAIRN_V2=1`.
     pub async fn new_v2() -> Option<Self> {
+        // A test on a busy computer doesn't measure how fast it is.
+        Self::new_v2_answering_in(std::time::Duration::from_secs(60)).await
+    }
+
+    pub async fn new_v2_answering_in(time: std::time::Duration) -> Option<Self> {
         let db = TestDb::new().await?;
         db.store.migrate_v2().await.expect("the tables of 0.2.0");
         let v2 = V2::open(&db.store, db.url(), &Passwords::default())
             .await
-            .expect("the logins of 0.2.0");
+            .expect("the logins of 0.2.0")
+            .answering_in(time);
         let state = AppState::new(db.store.clone(), None).with_v2(Some(v2));
         let router = router(state.clone());
         Some(Self { db, state, router })

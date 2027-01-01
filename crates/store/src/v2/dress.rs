@@ -23,8 +23,12 @@ struct Base {
     /// It counts only on another branch, or something else took its place on this one.
     out: Option<Left>,
     from_before: Option<i64>,
+    outside: bool,
     topic: String,
 }
+
+/// It has no power, and the agent should know that.
+const FROM_OUTSIDE: &str = "from outside";
 
 /// One row for each code that may come by itself, in the order of `codes`. The first is the code that was asked for.
 pub(super) async fn items(
@@ -133,6 +137,7 @@ pub(super) async fn items(
         let base = &all[&stands];
         let mut marks = marks.get(&stands).cloned().unwrap_or_default();
         marks.extend(base.from_before.map(from_before));
+        marks.extend(base.outside.then(|| FROM_OUTSIDE.to_owned()));
         let except = exceptions
             .iter()
             .filter(|(except, main)| *main == stands && counts(except) && !shaken.contains(except));
@@ -225,6 +230,7 @@ pub(super) async fn found(
             }
             marks.extend(base.from_before.map(from_before));
         }
+        marks.extend(base.outside.then(|| FROM_OUTSIDE.to_owned()));
         marks.extend(base.role.as_ref().map(|role| format!("for {role}")));
         let under = exceptions.iter().filter(|(main, ..)| main == code);
         items.push((
@@ -269,7 +275,7 @@ async fn load(
     }
     let rows = sqlx::query(&format!(
         "SELECT i.code, i.answer, i.topic, i.rule, i.stop, i.said_by IS NOT NULL OR i.rule AS by_person, i.state,
-                i.state_reason, i.for_role, i.on_branch,
+                i.state_reason, i.for_role, i.on_branch, i.heard_from = 'outside' AS outside,
                 i.on_branch IS NOT NULL AND i.on_branch IS DISTINCT FROM $2 AS other_branch,
                 EXISTS (SELECT 1 FROM items n WHERE n.replaces_code = i.code AND n.on_branch = $2 AND n.state = 'current') AS replaced_here,
                 CASE WHEN i.old_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM item_log l WHERE l.code = i.code AND l.reason = 'right')
@@ -302,6 +308,7 @@ async fn load(
             on_branch: row.get("on_branch"),
             out,
             from_before: row.get("from_before"),
+            outside: row.get("outside"),
         };
         all.insert(row.get("code"), base);
     }

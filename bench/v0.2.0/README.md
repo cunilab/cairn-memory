@@ -135,7 +135,8 @@ Facts that arrive without a search, of 22, in the same words, in other words and
 | | By themselves | After two searches | Wrong ones shown, of 4 | Shown to a task that needs none, of 6 | Bytes for a task |
 | --- | --- | --- | --- | --- | --- |
 | 0.2.0, small project | 22, 22, 22 | 22, 22, 22 | 4, 4, 4 | 6 | 546 |
-| **0.2.0, 500 others** | **18, 15, 17** | 22, 21, 22 | 3, 3, 2 | 4 | 500 |
+| **0.2.0, 500 others** | **18, 15, 17** | 22, 21, 22 | 3, 3, 2 | 4 | 600 |
+| 0.2.0 with the search model, 500 others | 19, 16, 17 | 22, 20, 22 | 3, 4, 2 | 4 | 620 |
 | 0.1.24, 156 others for each person | 15, 9, 10 | | 3, –, – | | |
 | A plain notes file with 156 other notes | 22, 22, 22 | | 4, 4, 4 | 6 | 7,965 |
 

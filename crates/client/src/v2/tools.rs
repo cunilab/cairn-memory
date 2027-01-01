@@ -6,7 +6,8 @@ use crate::hook::spool::Spool;
 use crate::tools::Tool;
 use crate::{Client, Config, Error};
 use cairn_core::v2::checked::{CheckResult, Checks};
-use cairn_core::v2::recall::{self, Done, Moment, Search, Told};
+use cairn_core::v2::explain::{self, Explained};
+use cairn_core::v2::recall::{self, Done, Item, Left, Moment, Search, Tested, Told};
 use cairn_core::v2::reply::{Memory, Saved, Settle, Settled};
 use cairn_core::v2::work::{self, Update, Work};
 use cairn_core::v2::{At, Check, Refusal, Save, rows};
@@ -222,6 +223,16 @@ fn save(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
     let here = link.here;
     checks::must_hold(here.top.as_deref(), &save.check).map_err(refused)?;
     save.held_commit = held_commit(here, &save.check);
+    // A line of a real file is more certain than any page.
+    let (agent, session) = (here.at.agent.as_deref(), here.at.session.as_deref());
+    save.outside = save.check.is_empty()
+        && super::outside::wrote(
+            link.config,
+            agent,
+            session,
+            &save.answer,
+            save.said.as_deref(),
+        );
     if save.said.is_some() {
         send_words(link)?;
     }
@@ -235,7 +246,8 @@ fn save(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
 fn search(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
     tidy(&mut args);
     args.remove("since");
-    let search: Search = read(args)?;
+    let mut search: Search = read(args)?;
+    search.since = shortened(link);
     let told: Told = ask(link, &format!("{MEMORIES}/search"), &json!(search))?;
     let mut tester = checks::Tester::new(CHECKS);
     let filled = recall::fill(Moment::Search, &told, None, |item| {
@@ -246,12 +258,40 @@ fn search(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
     let done = Done {
         receipt: told.receipt,
         moment: Some(Moment::Search),
+        query: search.query,
         shown: filled.shown,
         left_out: filled.left_out,
+        ..Done::default()
     };
     // The agent has its answer, whatever becomes of the report.
     let _ = ask::<Value>(link, RECALLED, &json!(done));
     Ok(text)
+}
+
+/// When the agent's text was shortened the last time. `None` when no hook would know.
+fn shortened(link: &Link) -> Option<i64> {
+    let at = &link.here.at;
+    let state = crate::hook::state::of(link.config, at.agent.as_deref()?, at.session.as_deref()?)?;
+    Some(state.v2.since.unwrap_or_default())
+}
+
+/// `cairn why`: what happened to one memory in the last 7 days.
+pub(crate) fn why(link: &Link, code: &str) -> Result<String, Error> {
+    let mut args = Map::from_iter([("code".to_owned(), json!(code))]);
+    let code = self::code(&mut args)?;
+    let path = format!("/cairn-memory/v2/why/{code}");
+    let (reply, why) = link.client.get_from(&path, Some(&link.here.at.header()));
+    let mut about: Explained = answer(reply, why)?;
+    let item = Item {
+        code: about.code.clone(),
+        checks: about.checks.clone(),
+        ..Item::default()
+    };
+    let tested = checks::Tester::new(CHECKS).test(link.config, link.here, &item);
+    if matches!(tested, Tested::Broken { .. }) {
+        about.now.insert(0, Left::CheckBroken);
+    }
+    Ok(explain::text(&about))
 }
 
 fn settle(link: &Link, mut args: Map<String, Value>) -> Result<String, Error> {
