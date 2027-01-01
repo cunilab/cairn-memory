@@ -20,6 +20,7 @@ CREATE TABLE project_removed (             -- the project file doesn't let these
   person_id  text NOT NULL REFERENCES accounts,
   removed_by text NOT NULL REFERENCES accounts,
   at         timestamptz NOT NULL DEFAULT now(),
+  back_at    timestamptz,                  -- somebody let them in again
   PRIMARY KEY (project_id, person_id)
 );
 
@@ -44,6 +45,24 @@ CREATE TABLE spaces (
   CHECK (kind = 'chat' OR linked_project IS NULL)
 );
 CREATE UNIQUE INDEX spaces_one_library ON spaces ((true)) WHERE kind = 'library';
+-- Every account, project and team gets its space with it, and a server has one library. A chat gets its own when an agent
+-- comes from there. The path is remembered by the function, with temporary tables last
+SELECT set_config('search_path', quote_ident(current_schema()) || ', public, pg_temp', true);
+CREATE FUNCTION add_space() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
+BEGIN
+  CASE TG_TABLE_NAME
+    WHEN 'accounts' THEN INSERT INTO spaces (space_id, kind, person_id)  VALUES ('me_' || NEW.person_id, 'me', NEW.person_id);
+    WHEN 'projects' THEN INSERT INTO spaces (space_id, kind, project_id) VALUES ('in_' || NEW.project_id, 'project', NEW.project_id);
+    ELSE                 INSERT INTO spaces (space_id, kind, team_id)    VALUES ('team_' || NEW.team_id, 'team', NEW.team_id);
+  END CASE;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER add_space AFTER INSERT ON accounts FOR EACH ROW EXECUTE FUNCTION add_space();
+CREATE TRIGGER add_space AFTER INSERT ON projects FOR EACH ROW EXECUTE FUNCTION add_space();
+CREATE TRIGGER add_space AFTER INSERT ON teams    FOR EACH ROW EXECUTE FUNCTION add_space();
+INSERT INTO spaces (space_id, kind) VALUES ('library', 'library');
+INSERT INTO spaces (space_id, kind, person_id)  SELECT 'me_' || person_id, 'me', person_id FROM accounts;
+INSERT INTO spaces (space_id, kind, project_id) SELECT 'in_' || project_id, 'project', project_id FROM projects;
 
 -- WHAT A MEMORY IS ABOUT
 CREATE TABLE subjects (                        -- the shelf follows from the subject, so no agent picks a category

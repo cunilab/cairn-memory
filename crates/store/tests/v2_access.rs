@@ -1,9 +1,11 @@
-//! Who reads what (`migrations/v2/0003_who_reads.sql`): `v2_access/reads.txt` names who asks, for
-//! what, and all that may come back, on the made-up people of `v2_access/world.sql`.
+//! Who reads what, who may change what, and the few functions with more power (`migrations/v2/0003` to `0005`).
+//! Each line of `v2_access/*.txt` names who asks, for what, and what comes back, on the made-up people of
+//! `v2_access/world.sql`.
 
 use cairn_store::testing::TestDb;
+use futures_util::StreamExt;
 use sqlx::postgres::{PgConnectOptions, PgConnection};
-use sqlx::{Connection, Row};
+use sqlx::{Connection, Either, Executor, Row};
 use std::str::FromStr;
 
 /// The tables that `cairn_app` has any right to read. `near_items` is a view.
@@ -12,7 +14,12 @@ const READABLE: &str = "SELECT relname::text FROM pg_class c
        AND (has_table_privilege('cairn_app', oid, 'SELECT') OR has_any_column_privilege('cairn_app', oid, 'SELECT'))
      ORDER BY relname COLLATE \"C\"";
 
-/// What the server says about a request, from the first column of `reads.txt`.
+/// Everything the server may say about a request.
+const CONTEXT: [&str; 9] = [
+    "account", "person", "audience", "chat", "app", "origin", "session", "device", "blank",
+];
+
+/// What the server says about a request, from the first column.
 fn settings(who: &str) -> Vec<(&str, &str)> {
     let mut words = who.split_whitespace();
     let account = words.next().unwrap();
@@ -27,8 +34,8 @@ fn settings(who: &str) -> Vec<(&str, &str)> {
     said
 }
 
-/// The second column of `reads.txt` as SQL.
-fn query(what: &str, tables: &[String]) -> String {
+/// The second column as SQL.
+fn query(who: &str, what: &str, tables: &[String]) -> String {
     if what == "tables" {
         let rows: Vec<_> = tables
             .iter()
@@ -39,6 +46,9 @@ fn query(what: &str, tables: &[String]) -> String {
             rows.join(" UNION ALL ")
         );
     }
+    if let Some(memory) = what.strip_prefix("save ") {
+        return save(memory, who.split([' ', '/']).next().unwrap());
+    }
     match what.split_once('.') {
         Some((table, column)) if !what.contains(' ') => format!(
             "SELECT string_agg(v, ' ' ORDER BY v COLLATE \"C\") FROM (SELECT DISTINCT {column}::text AS v FROM {table}) x"
@@ -47,16 +57,114 @@ fn query(what: &str, tables: &[String]) -> String {
     }
 }
 
-/// The first value of the last row, `-` when there is none, or the error.
-async fn answer(db: &mut PgConnection, sql: &str) -> String {
-    match sqlx::raw_sql(sql).fetch_all(db).await {
-        Ok(rows) => rows
-            .last()
-            .and_then(|row| row.get_unchecked::<Option<String>, _>(0))
-            .unwrap_or_else(|| "-".into()),
-        Err(sqlx::Error::Database(error)) => format!("refused: {}", error.message()),
-        Err(error) => panic!("{sql}: {error}"),
+/// `CODE SPACE, column=value, …` as an insert of a memory that the account saved.
+fn save(memory: &str, account: &str) -> String {
+    let mut parts = memory.split(", ");
+    let (code, space) = parts.next().unwrap().split_once(' ').unwrap();
+    let mut columns = vec![
+        ("code", format!("'{code}'")),
+        ("space_id", format!("'{space}'")),
+        ("answer", format!("'Answer {code}'")),
+        ("state", "'current'".into()),
+        ("saved_by", format!("'{account}'")),
+        ("answer_hash", format!("'{code}'")),
+    ];
+    for part in parts {
+        let (column, value) = part.split_once('=').unwrap();
+        match columns.iter_mut().find(|(name, _)| *name == column) {
+            Some(known) => known.1 = value.into(),
+            None => columns.push((column, value.into())),
+        }
     }
+    let (names, values): (Vec<_>, Vec<_>) = columns.into_iter().unzip();
+    format!(
+        "INSERT INTO items ({}) VALUES ({})",
+        names.join(", "),
+        values.join(", ")
+    )
+}
+
+/// The first value of the last row, else how many rows it changed, `-` when there is neither, or the error.
+async fn answer(db: &mut PgConnection, sql: &str) -> String {
+    let mut answer = None;
+    let mut parts = db.fetch_many(sqlx::raw_sql(sql));
+    while let Some(part) = parts.next().await {
+        answer = match part {
+            Ok(Either::Right(row)) => Some(row.get_unchecked::<Option<String>, _>(0)),
+            // A statement that answers with rows ends with their number too.
+            Ok(Either::Left(_)) if answer.is_some() => continue,
+            Ok(Either::Left(done)) => match done.rows_affected() {
+                0 => None,
+                changed => Some(Some(format!("{changed} changed"))),
+            },
+            Err(sqlx::Error::Database(error)) => return format!("refused: {}", error.message()),
+            Err(error) => panic!("{sql}: {error}"),
+        };
+    }
+    match answer.flatten().as_deref() {
+        None => "-",
+        Some("t") => "true",
+        Some("f") => "false",
+        Some(value) => value,
+    }
+    .to_owned()
+}
+
+/// Runs the lines of a file up to each empty line in one transaction, so that a line sees what the lines
+/// above it changed.
+async fn run(db: &TestDb, name: &str, file: &str, keep: bool) {
+    let tables: Vec<String> = sqlx::query_scalar(READABLE)
+        .fetch_all(db.store.pool())
+        .await
+        .unwrap();
+    let (mut wrong, mut checks) = (Vec::new(), 0);
+    let mut tx = db.store.pool().begin().await.unwrap();
+    for line in file.lines().filter(|line| !line.starts_with('#')) {
+        if line.is_empty() {
+            tx.rollback().await.unwrap();
+            tx = db.store.pool().begin().await.unwrap();
+            continue;
+        }
+        let [who, what, expected] = line.splitn(3, " | ").collect::<Vec<_>>()[..] else {
+            panic!("not three columns: {line}");
+        };
+        let (who, what, expected) = (who.trim(), what.trim(), expected.trim());
+        let (role, said) = match who {
+            "owner" => ("NONE", vec![]),
+            "jobs" => ("cairn_jobs", vec![]),
+            who => ("cairn_app", settings(who)),
+        };
+        let mut before = String::from("SAVEPOINT line; ");
+        for name in CONTEXT {
+            let value = said.iter().rev().find(|(said, _)| *said == name);
+            let value = value.map_or("", |(_, value)| value);
+            before += &format!("SELECT set_config('cairn.{name}', '{value}', true); ");
+        }
+        before += &format!("SET LOCAL ROLE {role}");
+        sqlx::raw_sql(&before).execute(&mut *tx).await.unwrap();
+        let got = answer(&mut tx, &query(who, what, &tables)).await;
+        let after = match keep && !got.starts_with("refused: ") {
+            true => "RESET ROLE; RELEASE line",
+            false => "ROLLBACK TO line",
+        };
+        sqlx::raw_sql(after).execute(&mut *tx).await.unwrap();
+        let same = match expected.starts_with("refused") {
+            true => got.starts_with(expected),
+            false => got == expected,
+        };
+        if !same {
+            wrong.push(format!("{line}\n    came back: {got}"));
+        }
+        checks += 1;
+    }
+    tx.rollback().await.unwrap();
+    assert!(
+        wrong.is_empty(),
+        "{name}: {} of {checks} checks failed\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    println!("{name}: {checks} checks");
 }
 
 /// The tables of 0.2.0 with the made-up people in them.
@@ -75,55 +183,25 @@ async fn each_person_reads_what_is_theirs_and_nothing_else() {
     let Some(db) = world().await else {
         return;
     };
-    let tables: Vec<String> = sqlx::query_scalar(READABLE)
-        .fetch_all(db.store.pool())
-        .await
-        .unwrap();
-    let mut wrong = Vec::new();
-    let lines = include_str!("v2_access/reads.txt").lines();
-    let checks: Vec<_> = lines
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .collect();
-    for line in &checks {
-        let [who, what, expected] = line.splitn(3, " | ").collect::<Vec<_>>()[..] else {
-            panic!("not three columns: {line}");
-        };
-        let mut tx = db.store.pool().begin().await.unwrap();
-        let (role, said) = match who.trim() {
-            "owner" => ("NONE", vec![]),
-            "jobs" => ("cairn_jobs", vec![]),
-            who => ("cairn_app", settings(who)),
-        };
-        sqlx::raw_sql(&format!("SET LOCAL ROLE {role}"))
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        for (name, value) in said {
-            sqlx::query("SELECT set_config('cairn.' || $1, $2, true)")
-                .bind(name)
-                .bind(value)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-        }
-        let got = answer(&mut tx, &query(what, &tables)).await;
-        let same = match expected.starts_with("refused") {
-            true => got.starts_with(expected),
-            false => got == expected,
-        };
-        if !same {
-            wrong.push(format!("{line}\n    came back: {got}"));
-        }
-        tx.rollback().await.unwrap();
-    }
-    assert!(
-        wrong.is_empty(),
-        "{} of {} checks failed\n{}",
-        wrong.len(),
-        checks.len(),
-        wrong.join("\n")
-    );
-    println!("{} checks", checks.len());
+    run(&db, "reads", include_str!("v2_access/reads.txt"), false).await;
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_request_changes_only_what_its_person_may_change() {
+    let Some(db) = world().await else {
+        return;
+    };
+    run(&db, "writes", include_str!("v2_access/writes.txt"), true).await;
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn secrets_files_and_the_library_go_through_a_few_functions() {
+    let Some(db) = world().await else {
+        return;
+    };
+    run(&db, "powers", include_str!("v2_access/powers.txt"), true).await;
     db.finish().await;
 }
 

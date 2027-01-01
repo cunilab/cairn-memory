@@ -240,6 +240,14 @@ const MIGRATIONS_V2: &[(&str, &str)] = &[
         "v2/0003_who_reads",
         include_str!("../../../migrations/v2/0003_who_reads.sql"),
     ),
+    (
+        "v2/0004_who_writes",
+        include_str!("../../../migrations/v2/0004_who_writes.sql"),
+    ),
+    (
+        "v2/0005_powers",
+        include_str!("../../../migrations/v2/0005_powers.sql"),
+    ),
 ];
 
 /// Held for the whole of every migration step, so parallel starts and tests do not race on

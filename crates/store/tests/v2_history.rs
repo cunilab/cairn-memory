@@ -38,8 +38,6 @@ impl History {
             .done(
                 "INSERT INTO accounts (person_id, email, password_hash) VALUES ('ann', 'ann@example.test', 'x');
                  INSERT INTO projects (project_id, owner_id, repository, name) VALUES ('shop', 'ann', 'example/shop', 'shop');
-                 INSERT INTO spaces (space_id, kind, project_id) VALUES ('spc_shop', 'project', 'shop');
-                 INSERT INTO spaces (space_id, kind, person_id) VALUES ('spc_ann', 'me', 'ann');
                  INSERT INTO subjects (subject, shelf) VALUES ('sqlx', 'package')",
             )
             .await;
@@ -76,7 +74,7 @@ impl History {
 fn item(code: &str, columns: &str, values: &str) -> String {
     format!(
         "INSERT INTO items (code, space_id, answer, state, saved_by, answer_hash{columns})
-         VALUES ('{code}', 'spc_shop', 'Answer {code}.', 'current', 'ann', '{code}'{values})"
+         VALUES ('{code}', 'in_shop', 'Answer {code}.', 'current', 'ann', '{code}'{values})"
     )
 }
 
@@ -154,6 +152,14 @@ async fn a_code_always_means_the_same_words() {
         "saved_by = 'bob'",
         "born_in = 'shop'",
         "created_at = now() - interval '1 day'",
+        "only_project = 'shop'",
+        "other_speaker = 'h1'",
+        "about = 'sqlx'",
+        "about_version = '0.8'",
+        "general = true",
+        "until = '2030-01-01'",
+        // Only the functions that blank a secret may, and a setting alone is none of them.
+        "answer = 'x' WHERE set_config('cairn.blank', 'x', true) = 'x'",
     ] {
         history
             .refused(

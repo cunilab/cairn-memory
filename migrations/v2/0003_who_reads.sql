@@ -41,7 +41,7 @@ CREATE FUNCTION me() RETURNS text LANGUAGE sql STABLE
 -- These lists are worked out once for each query. All but this chat are empty when I'm not alone
 CREATE FUNCTION my_projects() RETURNS SETOF text LANGUAGE sql STABLE SECURITY DEFINER BEGIN ATOMIC
   SELECT project_id FROM project_members WHERE person_id = (SELECT me())
-  EXCEPT SELECT project_id FROM project_removed WHERE person_id = (SELECT me());
+  EXCEPT SELECT project_id FROM project_removed WHERE person_id = (SELECT me()) AND back_at IS NULL;
 END;
 
 CREATE FUNCTION readable_spaces() RETURNS SETOF text LANGUAGE sql STABLE SECURITY DEFINER BEGIN ATOMIC
@@ -82,8 +82,10 @@ CREATE VIEW near_items WITH (security_barrier) AS
 -- What hangs on a memory follows it. A rule that reads `items` gets only the ones that may be read
 CREATE POLICY follows ON item_vectors FOR SELECT TO cairn_app
   USING (EXISTS (SELECT 1 FROM items i WHERE i.code = item_vectors.code));
+-- What people searched for can name something private, so learned search words of a library lesson stay with its project
 CREATE POLICY follows ON item_asks FOR SELECT TO cairn_app
-  USING (EXISTS (SELECT 1 FROM items i WHERE i.code = item_asks.code));
+  USING (EXISTS (SELECT 1 FROM items i WHERE i.code = item_asks.code)
+     AND (kind <> 'learned' OR EXISTS (SELECT 1 FROM near_items n WHERE n.code = item_asks.code)));
 CREATE POLICY follows ON item_held FOR SELECT TO cairn_app
   USING (EXISTS (SELECT 1 FROM items i WHERE i.code = item_held.code));
 CREATE POLICY follows ON item_files FOR SELECT TO cairn_app

@@ -143,11 +143,12 @@ eve alone                              | tables | help_days item_asks item_held 
 ann group chat=group                   | tables | help_days item_asks item_checks item_held item_log item_names item_origin item_source item_vectors items near_items repairs spaces subjects
 owner                                  | tables | deliveries error_ends errors file_uses files help_days hook_brief_stages item_asks item_checks item_files item_from item_held item_log item_names item_origin item_rests item_source item_vectors items lookup_log observations pairs person_days project_members project_removed project_runs project_stack projects repairs sessions spaces subjects teams work_log works
 
-# What a new table or function has to be decided for: the ones without a rule, any right but reading, what runs as the owner
+# What a new table or function has to be decided for: the ones without a rule, a right to remove rows, what runs as the owner.
+# What may be written stands in writes.txt
 owner                                  | select string_agg(relname, ' ' order by relname) from pg_class where relnamespace = current_schema()::regnamespace and relkind = 'r' and not relrowsecurity | help_days repairs
-owner                                  | select string_agg(relname, ' ') from pg_class c, unnest('{cairn_app,cairn_jobs}'::text[]) login where relnamespace = current_schema()::regnamespace and relkind in ('r', 'v') and (has_table_privilege(login, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') or has_any_column_privilege(login, c.oid, 'INSERT, UPDATE, REFERENCES')) | -
+owner                                  | select string_agg(login || ' ' || relname, ', ') from pg_class c, unnest('{cairn_app,cairn_jobs}'::text[]) login where relnamespace = current_schema()::regnamespace and relkind in ('r', 'v') and has_table_privilege(login, c.oid, 'DELETE, TRUNCATE, REFERENCES, TRIGGER') | cairn_jobs deliveries
 owner                                  | select bool_or(rolsuper or rolbypassrls or rolcreaterole)::text from pg_roles where rolname in ('cairn_app', 'cairn_jobs') | false
-owner                                  | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prosecdef | asker my_chats my_files my_projects readable_spaces
+owner                                  | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prosecdef | add_file add_space asker attach_source blank_error blank_file blank_learned blank_secret blank_words can_read fails_elsewhere few_asks file_arrived guard_copy guard_item is_admin is_quiet keep_outside lesson_rate link_chat log_work may_blank move_check my_chats my_files my_projects no_file_travels place_of readable_spaces rests_outside shaken stay_out used writable_spaces
 
 # Background work reads the words, and not whose they are
 jobs                                   | select count(distinct answer)::text from items | 21
@@ -160,14 +161,14 @@ jobs                                   | item_files.name | refused: permission d
 jobs                                   | item_from.person | refused: permission denied for table item_from
 jobs                                   | select readable_spaces() | refused: permission denied for function readable_spaces
 
-# Attacks. The last two: no setting and no temporary table keeps a change of work out of its log
+# Attacks. The last four: no setting and no temporary table keeps a change of work out of its log
 eve alone                              | set local row_security = off; select answer from items | refused: query would be affected by row-level security policy
 cem alone                              | create temp table project_members as select 'till' as project_id, 'cem' as person_id; create temp table accounts as select 'ann' as person_id; create temp table spaces as select 'me_ann' as space_id, 'cem' as person_id; select string_agg(code, ' ' order by code) from items | copy libf libr mcem shop team
 cem alone                              | create function pg_temp.me() returns text language sql return 'ann'; select set_config('search_path', 'pg_temp, ' || current_setting('search_path'), true); select string_agg(code, ' ' order by code) from items | copy libf libr mcem shop team
 eve alone                              | create function pg_temp.peek(t text) returns boolean language plpgsql cost 0.0001 as 'begin raise exception ''saw %'', t; end'; select code from items where pg_temp.peek(answer) | refused: saw Secret lib
 ann alone                              | update items set answer = 'x' where code = 'mann' | refused: permission denied for table items
-ann alone                              | update items set state = 'retired' where code = 'mann' | refused: permission denied for table items
 ann alone                              | insert into item_log (code, to_state) values ('mann', 'retired') | refused: permission denied for table item_log
-bob alone                              | set local cairn.blank = 'x'; update works set next = 'x' where code = 'priv' | refused: permission denied for table works
+bob alone                              | set local cairn.blank = 'yes'; update works set next = 'x' where code = 'priv'; select count(*)::text from work_log where code = 'priv' | 1
+bob alone                              | create temp table work_log (code text, was jsonb); update works set next = 'x' where code = 'priv'; drop table pg_temp.work_log; select count(*)::text from work_log where code = 'priv' | 1
 owner                                  | set local cairn.blank = 'x'; update works set next = 'x' where code = 'priv'; select count(*)::text from work_log where code = 'priv' | 1
 owner                                  | create temp table work_log (code text, was jsonb); update works set next = 'x' where code = 'priv'; drop table pg_temp.work_log; select count(*)::text from work_log where code = 'priv' | 1

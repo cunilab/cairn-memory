@@ -12,11 +12,7 @@ INSERT INTO project_members (project_id, person_id) VALUES
   ('farm', 'bob'), ('farm', 'fay');
 INSERT INTO project_removed (project_id, person_id, removed_by) VALUES ('shop', 'gus', 'ann');
 
--- Ann's agent works in a group, in a private chat and in a mailbox. The group is about shop.
-INSERT INTO spaces (space_id, kind, person_id) SELECT 'me_' || person_id, 'me', person_id FROM accounts;
-INSERT INTO spaces (space_id, kind, project_id) SELECT 'in_' || project_id, 'project', project_id FROM projects;
-INSERT INTO spaces (space_id, kind, team_id) SELECT 'team_' || team_id, 'team', team_id FROM teams;
-INSERT INTO spaces (space_id, kind) VALUES ('library', 'library');
+-- The other spaces are there already. Ann's agent works in a group, in a private chat and in a mailbox. The group is about shop.
 INSERT INTO spaces (space_id, kind, chat_hash, chat_account, place_kind, linked_project) VALUES
   ('group', 'chat', 'h1', 'ann', 'chat', 'shop'), ('dm', 'chat', 'h2', 'ann', 'chat', NULL),
   ('mail', 'chat', 'h3', 'ann', 'mail', NULL), ('old_dm', 'chat', 'h4', 'old', 'chat', NULL);
@@ -63,8 +59,8 @@ INSERT INTO item_files (code, n, hash, name, proven_at, blanked_at) VALUES
   ('mann', 1, repeat('a', 64), 'plan.pdf', now(), NULL), ('mann', 2, repeat('c', 64), 'key.pdf', now(), now()),
   ('mbob', 1, repeat('a', 64), 'photo.png', NULL, NULL), ('mfil', 1, repeat('d', 64), 'invoice.pdf', now(), NULL),
   ('copy', 1, repeat('d', 64), 'invoice.pdf', now(), NULL), ('shop', 1, repeat('e', 64), 'logo.png', now(), NULL);
-INSERT INTO item_from (code, kind, project_id, place, person, copy_of) VALUES ('mfil', 'mail', NULL, 'Invoice December', 'Budi', NULL),
-  ('copy', 'mail', NULL, 'Invoice December', 'Budi', 'mfil'), ('from', 'project', 'shop', NULL, NULL, 'shop');
+INSERT INTO item_from (code, kind, project_id, place, person, copy_of, said) VALUES ('mfil', 'mail', NULL, 'Invoice December', 'Budi', NULL, NULL),
+  ('copy', 'mail', NULL, 'Invoice December', 'Budi', 'mfil', 'use the invoice here'), ('from', 'project', 'shop', NULL, NULL, 'shop', NULL);
 INSERT INTO file_uses (code, project_id, person_id) VALUES ('copy', 'shop', 'ann'), ('copy', 'shop', 'bob'), ('shop', 'shop', 'gus');
 
 -- Work of Bob: `priv` is his own, `both` was his own before he shared it, `barn` is shared in farm.

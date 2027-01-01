@@ -1,0 +1,312 @@
+# What a request may change. Columns as in reads.txt. Lines up to the next empty one stand in one transaction, so a
+# line sees what the ones before it changed.
+# `save CODE SPACE, column=value, …` saves a memory of the account that asks. Back comes the value of the last statement, or
+# how many rows it changed: `-` is none.
+
+# Each column that may be written. A new one has to be decided here
+owner | select string_agg(line, '; ' order by line collate "C") from (select login || ' adds ' || relname || ' ' || string_agg(attname, ' ' order by attnum) from pg_class c join pg_attribute a on attrelid = c.oid and attnum > 0 and not attisdropped, unnest('{cairn_app}'::text[]) login where relnamespace = current_schema()::regnamespace and relname = 'items' and has_column_privilege(login, c.oid, attnum, 'INSERT') group by login, relname) x (line) | cairn_app adds items code space_id only_project rule stop answer topic more instead_of proof said said_by rule_from for_role heard_from other_speaker about about_version general born_in state state_reason replaces_code on_branch until saved_by device_id agent session_id answer_hash
+owner | select string_agg(relname, ' ' order by relname) from pg_class c where relnamespace = current_schema()::regnamespace and has_table_privilege('cairn_app', oid, 'INSERT') | deliveries error_ends errors file_uses help_days item_alarms item_asks item_checks item_from item_names item_rests pairs person_days project_runs project_stack subjects works
+owner | select string_agg(line, '; ' order by line) from (select relname || ' ' || string_agg(attname, ' ' order by attnum) from pg_class c join pg_attribute a on attrelid = c.oid and attnum > 0 and not attisdropped where relnamespace = current_schema()::regnamespace and has_column_privilege('cairn_app', c.oid, attnum, 'UPDATE') group by relname) x (line) | deliveries shown reason; error_ends how steps commands files at; file_uses at told_of; help_days shown shown_ok held held_ok shown_steps held_steps; item_checks held_commit last_result last_branch last_at; item_rests looked_at; items for_role heard_from state state_reason replaced_by replaces_code on_branch counts_to; pairs state choice settled_by settled_at; person_days shown warned avoided came_back had_to_search said_wrong; project_runs sessions last_session bytes last_at; project_stack version seen_at; works goal next done open dead_end state shared updated_at
+owner | select string_agg(relname || '.' || attname, ' ' order by relname, attnum) from pg_class c join pg_attribute a on attrelid = c.oid and attnum > 0 and not attisdropped where relnamespace = current_schema()::regnamespace and (has_column_privilege('cairn_jobs', c.oid, attnum, 'UPDATE') or has_column_privilege('cairn_jobs', c.oid, attnum, 'INSERT')) | item_vectors.code item_vectors.model item_vectors.source_hash item_vectors.embedding items.state items.state_reason items.counts_to
+
+# Saving: in my own space, my projects and their team. Never in a foreign one or in the library
+cem alone | save naaa in_shop, born_in='shop' | 1 changed
+cem alone | save nbbb me_cem, only_project='shop' | 1 changed
+cem alone | save nccc team_tools | 1 changed
+cem alone | save nddd in_farm | refused: new row violates row-level security policy
+cem alone | save nddd me_bob | refused: new row violates row-level security policy
+cem alone | save nddd library | refused: new row violates row-level security policy
+cem alone | save nddd me_cem, only_project='farm' | refused: new row violates row-level security policy
+cem alone | save nddd me_cem, born_in='farm' | refused: new row violates row-level security policy
+cem alone | save nddd group | refused: new row violates row-level security policy
+gus alone | save nddd in_shop | refused: new row violates row-level security policy
+old alone | save nddd me_old | refused: new row violates row-level security policy
+- | save nddd me_cem, saved_by='cem' | refused: new row violates row-level security policy
+cem alone | select string_agg(code || ' ' || to_state || ' ' || person_id, ', ' order by code) from item_log where code like 'n%' | naaa current cem, nbbb current cem, nccc current cem
+
+# Nobody signs for another, and nothing of a memory can be made up
+cem alone | save nddd in_shop, saved_by='bob' | refused: new row violates row-level security policy
+cem alone | save nddd in_shop, said='w', said_by='bob', heard_from='person' | refused: new row violates row-level security policy
+cem alone | save nddd in_shop, heard_from='person' | refused: new row violates row-level security policy
+ann/bob alone chat=dm | save nddd dm, said='w', said_by='bob', other_speaker='h9', heard_from='outside' | refused: new row violates row-level security policy
+cem alone | save nddd in_shop, state='retired' | refused: new row violates row-level security policy
+cem alone | save nddd in_shop, created_at='2020-01-01' | refused: permission denied for table items
+cem alone | save nddd in_shop, old_id='mem_1' | refused: permission denied for table items
+cem alone | save nddd in_shop, rule=true | refused: new row for relation "items" violates check constraint "rule_needs_a_person"
+cem alone | save nddd in_shop, rule=true, stop=true, said='w', said_by='cem', heard_from='person' | refused: new row for relation "items" violates check constraint
+cem alone | save nddd in_shop, answer=repeat('x',241) | refused: new row for relation "items" violates check constraint
+cem alone | save nddd in_shop, for_role='main' | refused: new row for relation "items" violates check constraint "only_rules_have_a_role"
+cem alone | save nddd in_shop, rule=true, said='Always', said_by='cem', heard_from='person' | 1 changed
+cem alone | save neee in_shop, answer_hash='nddd' | refused: duplicate key value violates unique constraint "items_same_words"
+
+# In a group, and when somebody else speaks: only this place, and their words with a mark
+ann group chat=group | save naaa group | 1 changed
+ann group chat=group | save nbbb group, rule=true, said='Always', said_by='ann', heard_from='person' | 1 changed
+ann group chat=group | save nccc me_ann | refused: new row violates row-level security policy
+ann group chat=group | save nccc in_shop | refused: new row violates row-level security policy
+ann group chat=group | save nccc group, born_in='shop' | refused: new row violates row-level security policy
+ann/- group chat=group | save nccc group | refused: new row violates row-level security policy
+ann/- group chat=group | save nccc group, other_speaker='h9', heard_from='outside' | 1 changed
+ann/- group chat=group | save nddd group, other_speaker='h9' | refused: new row for relation "items" violates check constraint "others_are_outside"
+ann/- group chat=group | save nddd group, other_speaker='h9', heard_from='outside', rule=true, said='w', said_by='ann' | refused: new row violates row-level security policy
+bob group chat=group | save nddd group | refused: new row violates row-level security policy
+ann/- group chat=group | update items set state = 'disputed' where code = 'gann' | 1 changed
+ann/- group chat=group | select person_id from item_log where code = 'gann' order by log_id desc limit 1 | ann
+
+# A worker counts, but can't quote the person. What a script saves waits
+ann alone origin=worker | save waaa in_shop | 1 changed
+ann alone origin=worker | save wbbb in_shop, rule=true, said='Always', said_by='ann', heard_from='person' | refused: new row violates row-level security policy
+ann alone origin=automation | save wbbb in_shop | refused: new row violates row-level security policy
+ann alone origin=automation | save wbbb in_shop, state='waiting', state_reason='automated' | 1 changed
+ann alone | save wccc in_shop, rule=true, said='Always', said_by='ann', heard_from='person' | 1 changed
+ann alone origin=worker | update items set for_role = 'main' where code = 'wccc' | refused: needs_person
+ann/- alone chat=dm origin=worker | update items set for_role = 'main' where code = 'wccc' | -
+ann alone device=dev_ann | update items set for_role = 'main' where code = 'wccc' | 1 changed
+ann alone | select reason || ' ' || device_id from item_log where code = 'wccc' order by log_id desc limit 1 | for main dev_ann
+ann alone | update items set for_role = 'main' where code = 'waaa' | refused: new row for relation "items" violates check constraint "only_rules_have_a_role"
+
+# Changing a state. The words never change
+bob alone | update items set state = 'retired', state_reason = 'forgotten', counts_to = now() where code = 'shop' | 1 changed
+bob alone | update items set state = 'retired' where code = 'till' | -
+bob alone | update items set answer = 'x' where code = 'shop' | refused: permission denied for table items
+bob alone | update items set rule = true where code = 'shop' | refused: permission denied for table items
+bob alone | update items set general = true where code = 'shop' | refused: permission denied for table items
+bob alone | update items set space_id = 'me_bob' where code = 'shop' | refused: permission denied for table items
+bob alone | insert into item_log (code, to_state) values ('shop', 'current') | refused: permission denied for table item_log
+bob alone | delete from items where code = 'shop' | refused: permission denied for table items
+bob alone | select string_agg(coalesce(from_state, '') || '>' || to_state || ' ' || coalesce(reason, '') || ' ' || person_id, ', ' order by log_id) from item_log where code = 'shop' | >current  old, current>retired forgotten bob
+ann alone | update items set state = 'retired' where code = 'dann' | -
+ann alone app | update items set state = 'retired' where code = 'dann' | 1 changed
+ann alone app | update items set state = 'retired' where code = 'doth' | -
+ann alone app | update items set state = 'retired' where code = 'mfil' | -
+ann alone | update items set state = 'retired' where code = 'mfil' | -
+
+# The library: its writer and the administrator
+cem alone | update items set state = 'disputed', state_reason = 'wrong' where code = 'libr' | -
+gus alone | update items set state = 'disputed', state_reason = 'wrong' where code = 'libr' | 1 changed
+admin alone | update items set state = 'current', state_reason = null where code = 'libr' | 1 changed
+admin alone | update items set state = 'disputed' where code = 'mann' | -
+
+# One memory takes the place of another: only in one space, or towards a wider one, and never one that can't be seen
+bob alone | save naaa in_shop | 1 changed
+bob alone | update items set state = 'replaced', replaced_by = 'naaa' where code = 'shop' | 1 changed
+bob alone | save nbbb me_bob | 1 changed
+bob alone | update items set state = 'replaced', replaced_by = 'nbbb' where code = 'naaa' | refused: other_space
+bob alone | update items set state = 'replaced', replaced_by = 'naaa' where code = 'nbbb' | 1 changed
+bob alone | update items set state = 'replaced', replaced_by = 'naaa' where code = 'team' | refused: other_space
+bob alone | update items set state = 'replaced', replaced_by = 'farm' where code = 'naaa' | refused: other_space
+bob alone | update items set state = 'replaced', replaced_by = 'till' where code = 'naaa' | refused: not_found
+bob alone | update items set state = 'replaced', replaced_by = 'mann' where code = 'naaa' | refused: not_found
+ann alone chat=dm | update items set state = 'replaced', replaced_by = 'dann' where code = 'mann' | refused: other_space
+ann alone chat=dm | update items set state = 'replaced', replaced_by = 'mann' where code = 'dann' | refused: other_space
+
+# A check: inside the project, at most three, and its result
+bob alone | insert into item_checks (code, n, path, has) values ('shop', 2, 'a/b..c.toml', 'x = 1') | 1 changed
+bob alone | insert into item_checks (code, n, path) values ('shop', 3, '../x') | refused: new row for relation "item_checks" violates check constraint
+bob alone | insert into item_checks (code, n, path) values ('shop', 3, '/etc/x') | refused: new row for relation "item_checks" violates check constraint
+bob alone | insert into item_checks (code, n, path) values ('shop', 3, 'C:\x') | refused: new row for relation "item_checks" violates check constraint
+bob alone | insert into item_checks (code, n, path) values ('shop', 4, 'a') | refused: new row for relation "item_checks" violates check constraint
+bob alone | insert into item_checks (code, n, path) values ('till', 2, 'a') | refused: new row violates row-level security policy
+bob alone | insert into item_checks (code, n, path) values ('libr', 2, 'a') | refused: new row violates row-level security policy
+bob alone | update item_checks set last_result = 'broken', last_branch = 'main', last_at = now() where code = 'shop' and n = 1 | 1 changed
+bob alone | update item_checks set last_result = 'broken' where code = 'till' | -
+bob alone | update item_checks set path = 'x' where code = 'shop' | refused: permission denied for table item_checks
+
+# Names and search words
+bob alone | insert into item_names (code, kind, name) values ('shop', 'command', 'make') | 1 changed
+bob alone | insert into item_names (code, kind, name) values ('libr', 'command', 'make') | refused: new row violates row-level security policy
+bob alone | insert into item_asks (code, kind, ask) values ('shop', 'saved', 'biggest upload'), ('shop', 'saved', 'ukuran berkas') | 2 changed
+bob alone | insert into item_asks (code, kind, ask) values ('shop', 'saved', 'one more') | refused: enough_asks
+bob alone | insert into item_asks (code, kind, ask) values ('shop', 'copied', 'one more') | refused: new row violates row-level security policy
+bob alone | insert into item_asks (code, kind, ask) values ('shop', 'learned', 'reject large files') | 1 changed
+bob alone | insert into item_asks (code, kind, ask) values ('till', 'learned', 'spam spam') | refused: new row violates row-level security policy
+bob alone | insert into item_asks (code, kind, ask) values ('libr', 'learned', 'spam spam') | refused: new row violates row-level security policy
+bob alone | select code from item_asks where words @@ websearch_to_tsquery('indonesian', 'ukuran berkas') | shop
+bob alone | update item_asks set ask = 'x' | refused: permission denied for table item_asks
+
+# Learned search words of a library lesson are only for members of its project
+owner | insert into item_asks (code, kind, ask) values ('libr', 'learned', 'the plan of shop') | 1 changed
+cem alone | select count(*)::text from item_asks where code = 'libr' | 2
+dee alone | select count(*)::text from item_asks where code = 'libr' | 1
+
+# Reasons and exceptions. Outside text stays outside, and so does what rests on it
+ann alone | save naaa in_shop, heard_from='outside' | 1 changed
+ann alone | save nbbb in_shop | 1 changed
+ann alone | save nccc in_shop, said='Never', said_by='ann', heard_from='person' | 1 changed
+ann alone | insert into item_rests (code, on_code) values ('nbbb', 'naaa'), ('nccc', 'naaa') | 2 changed
+ann alone | select string_agg(code || ' ' || heard_from, ', ' order by code) from items where code like 'n%' | naaa outside, nbbb outside, nccc person
+ann alone | save nddd in_shop | 1 changed
+ann alone | insert into item_rests (code, on_code, kind) values ('nddd', 'naaa', 'except') | 1 changed
+ann alone | select heard_from from items where code = 'nddd' | work
+ann alone | insert into item_rests (code, on_code) values ('nddd', 'mbob') | refused: new row violates row-level security policy
+ann alone | insert into item_rests (code, on_code) values ('libr', 'nddd') | refused: new row violates row-level security policy
+ann alone | update items set state = 'replaced', replaced_by = 'naaa' where code = 'nccc' | refused: from_outside
+ann alone | update items set heard_from = 'person' where code = 'nddd' | refused: from_outside
+ann alone | update items set heard_from = 'work' where code = 'naaa' | refused: from_outside
+ann alone | insert into item_checks (code, n, path, has) values ('naaa', 1, 'api.toml', 'limit = 100') | 1 changed
+ann alone | update item_checks set last_result = 'holds' where code = 'naaa' | 1 changed
+ann alone | update items set heard_from = 'work' where code = 'naaa' | 1 changed
+ann alone | update item_rests set looked_at = clock_timestamp() where code = 'nbbb' | 1 changed
+ann alone | save neee in_shop, heard_from='outside', rule=true, said='w', said_by='ann' | refused: new row for relation "items" violates check constraint "outside_has_no_power"
+ann alone | save neee in_shop, heard_from='outside', general=true, about='sqlx' | refused: new row for relation "items" violates check constraint "outside_has_no_power"
+
+# Words of another speaker stay outside, whatever a check says
+ann/- group chat=group | save naaa group, other_speaker='h9', heard_from='outside' | 1 changed
+ann group chat=group | insert into item_checks (code, n, path, last_result) values ('naaa', 1, 'x', 'holds') | 1 changed
+ann group chat=group | update items set heard_from = 'work' where code = 'naaa' | refused: from_outside
+
+# An agent carries a rule on once its file has changed. Never one that stops a command
+ann alone | save naaa in_shop, rule=true, said='w', said_by='ann', heard_from='person' | 1 changed
+ann alone | save nbbb in_shop, rule=true, stop=true, instead_of='{git push}', said='w', said_by='ann', heard_from='person' | 1 changed
+ann alone | insert into item_checks (code, n, path, has, last_result) values ('naaa', 1, 'Makefile', 'ship:', 'holds'), ('nbbb', 1, 'Makefile', 'x', 'broken') | 2 changed
+bob alone | save nccc in_shop, rule=true, rule_from='naaa' | refused: needs_person
+bob alone | update item_checks set last_result = 'broken' where code = 'naaa' | 1 changed
+bob alone | save nccc in_shop, rule=true, rule_from='naaa' | 1 changed
+bob alone | save nddd in_shop, rule=true, rule_from='nbbb' | refused: needs_person
+bob alone | save nddd me_bob, rule=true, rule_from='naaa' | refused: needs_person
+
+# A general lesson is bare, and carries no file
+dee alone | save naaa in_farm, general=true, about='sqlx' | 1 changed
+dee alone | save nbbb in_farm, general=true, about='sqlx', more='long' | refused: new row for relation "items" violates check constraint "general_is_bare"
+dee alone | save nbbb in_farm, general=true | refused: new row for relation "items" violates check constraint "general_is_a_lesson"
+owner | insert into item_files (code, n, hash, name) values ('naaa', 1, repeat('a', 64), 'Plan.pdf') | refused: general_has_no_file
+owner | update items set general = true, about = 'sqlx' where code = 'mfil' | refused: history: UPDATE on items is refused
+dee alone | insert into item_files (code, n, hash, name) values ('naaa', 1, repeat('a', 64), 'Plan.pdf') | refused: permission denied for table item_files
+
+# A copy keeps the weight of its source. Private things reach a project only with the person's own words
+ann alone | save naaa in_shop | 1 changed
+ann alone | insert into item_from (code, kind, copy_of) values ('naaa', 'mail', 'mfil') | refused: needs_person
+ann alone origin=worker | insert into item_from (code, kind, copy_of, said) values ('naaa', 'mail', 'mfil', 'use it here') | refused: needs_person
+ann alone | insert into item_from (code, kind, copy_of, said) values ('naaa', 'mail', 'mfil', 'use it here') | 1 changed
+ann alone | select heard_from from items where code = 'naaa' | outside
+ann alone | save nbbb me_ann | 1 changed
+ann alone | insert into item_from (code, kind, copy_of) values ('nbbb', 'mail', 'mfil') | 1 changed
+ann alone | save nccc in_shop, rule=true, said='w', said_by='ann', heard_from='person' | 1 changed
+ann alone | insert into item_from (code, kind, copy_of, said) values ('nccc', 'mail', 'mfil', 'use it here') | refused: new row for relation "items" violates check constraint "outside_has_no_power"
+ann alone | save nddd in_shop | 1 changed
+ann alone | insert into item_from (code, kind, project_id, copy_of) values ('nddd', 'project', 'till', 'till') | 1 changed
+bob alone | insert into item_from (code, kind, copy_of, said) values ('nddd', 'mail', 'mfil', 'take it') | refused: not_found
+bob alone | insert into item_from (code, kind, person) values ('nddd', 'chat', 'Budi') | refused: new row violates row-level security policy
+cem alone | save neee in_shop | 1 changed
+cem alone | insert into item_from (code, kind, project_id) values ('neee', 'project', 'farm') | refused: new row violates row-level security policy
+
+# Nothing leaves client work
+owner | update projects set closed = true where project_id = 'shop' | 1 changed
+ann alone | save naaa in_till | 1 changed
+ann alone | insert into item_from (code, kind, project_id, copy_of, said) values ('naaa', 'project', 'shop', 'shop', 'take it') | refused: closed_project
+ann alone | save nbbb in_shop | 1 changed
+ann alone | insert into item_from (code, kind, project_id, copy_of) values ('nbbb', 'project', 'shop', 'shop') | 1 changed
+
+# A use of a file, in my name and in my project
+bob alone | insert into file_uses (code, project_id, person_id) values ('shop', 'shop', 'bob') | 1 changed
+bob alone | insert into file_uses (code, project_id, person_id) values ('copy', 'farm', 'dee') | refused: new row violates row-level security policy
+bob alone | insert into file_uses (code, project_id, person_id) values ('shop', 'till', 'bob') | refused: new row violates row-level security policy
+bob alone | update file_uses set told_of = 'shop' | 2 changed
+
+# Pairs: both can be read, and one of them can be changed
+bob alone | save naaa in_shop | 1 changed
+bob alone | insert into pairs (pair_id, older, newer, signs) values ('p1', 'libr', 'naaa', '{same command}') | 1 changed
+bob alone | insert into pairs (pair_id, older, newer, signs) values ('p2', 'naaa', 'libr', '{same command}') | refused: duplicate key value violates unique constraint
+bob alone | insert into pairs (pair_id, older, newer, signs) values ('p2', 'mann', 'naaa', '{same command}') | refused: new row violates row-level security policy
+bob alone | insert into pairs (pair_id, older, newer, signs) values ('p2', 'libr', 'libf', '{same command}') | refused: new row violates row-level security policy
+bob alone | insert into pairs (pair_id, older, newer, signs) values ('p2', 'shop', 'naaa', '{}') | refused: new row for relation "pairs" violates check constraint "pairs_signs_check"
+bob alone | update pairs set state = 'settled', choice = 'both', settled_by = 'ann' where pair_id = 'p1' | refused: new row violates row-level security policy
+bob alone | update pairs set state = 'settled', choice = 'both', settled_by = 'bob', settled_at = now() where pair_id = 'p1' | 1 changed
+cem alone | update pairs set state = 'open' where pair_id = 'bob_shop' | -
+
+# Work: the person's, a worker's under it, and none of a script
+ann alone | insert into works (code, person_id, project_id, checkout, goal) values ('naaa', 'ann', 'shop', 'feat/x', 'Ship') | 1 changed
+ann alone origin=worker | insert into works (code, person_id, project_id, checkout, goal, worker, parent) values ('nbbb', 'ann', 'shop', 'feat/x', 'Test', true, 'naaa') | 1 changed
+ann alone origin=worker | insert into works (code, person_id, project_id, checkout, goal) values ('nccc', 'ann', 'shop', 'feat/x', 'Ship') | refused: new row violates row-level security policy
+ann alone origin=worker | update works set goal = 'You are a worker' where code = 'naaa' | -
+ann alone origin=worker | update works set next = 'test' where code = 'nbbb' | 1 changed
+ann alone | update works set next = 'merge' where code = 'nbbb' | 1 changed
+ann alone origin=automation | insert into works (code, person_id, project_id, checkout, goal, worker) values ('nccc', 'ann', 'shop', 'x', 'g', true) | refused: new row violates row-level security policy
+ann alone origin=automation | update works set next = 'x' where code = 'nbbb' | -
+ann alone | insert into works (code, person_id, project_id, checkout, goal) values ('nccc', 'ann', 'shop', '', 'g') | refused: new row for relation "works" violates check constraint
+ann alone | insert into works (code, person_id, project_id, checkout, goal) values ('nccc', 'ann', 'farm', 'x', 'g') | refused: new row violates row-level security policy
+ann alone | insert into works (code, person_id, project_id, checkout, goal) values ('nccc', 'bob', 'shop', 'x', 'g') | refused: new row violates row-level security policy
+ann group chat=group | insert into works (code, person_id, checkout, goal) values ('nccc', 'ann', 'x', 'g') | refused: new row violates row-level security policy
+ann alone | update works set next = 'x' where code = 'both' | -
+ann alone | select string_agg(coalesce(nullif(was->>'next', ''), '-'), ' > ' order by log_id) from work_log where code = 'nbbb' | - > test
+ann alone | update works set person_id = 'bob' where code = 'naaa' | refused: permission denied for table works
+
+# What was shown, by the session that saw it. Totals in my own row
+ann alone session=s_ann | insert into deliveries (receipt, person_id, session_id, code, moment, shown) values ('r1', 'ann', 's_ann', 'shop', 'file', true) | 1 changed
+ann alone session=s_ann | insert into deliveries (receipt, person_id, session_id, code, moment, shown) values ('r1', 'ann', 'z_ann', 'libr', 'file', true) | refused: new row violates row-level security policy
+ann alone session=s_ann | insert into deliveries (receipt, person_id, session_id, code, moment, shown) values ('r1', 'ann', 's_ann', 'mbob', 'file', true) | refused: new row violates row-level security policy
+ann/- group chat=group session=s_ann | insert into deliveries (receipt, person_id, session_id, code, moment, shown) values ('r2', 'ann', 's_ann', 'gann', 'search', true) | 1 changed
+ann alone session=s_ann | update deliveries set shown = false, reason = 'no_room' where receipt in ('r1', 'r_z_ann') | 1 changed
+ann alone | insert into person_days (person_id, day) values ('bob', '2026-03-03') | refused: new row violates row-level security policy
+ann alone | insert into person_days (person_id, day, shown) values ('ann', '2026-01-01', 1) on conflict (person_id, day) do update set shown = person_days.shown + 1 | 1 changed
+ann/- alone chat=dm | insert into person_days (person_id, day) values ('ann', '2026-03-03') | refused: new row violates row-level security policy
+ann alone session=s_ann | insert into item_alarms (code, command, session_id, worked) values ('shop', 'npm test', 's_ann', true) | 1 changed
+ann alone session=s_ann | insert into item_alarms (code, command, session_id, worked) values ('shop', 'npm test', 's_made_up', true) | refused: new row violates row-level security policy
+ann alone session=s_ann | insert into item_alarms (code, command, session_id, worked) values ('mbob', 'npm test', 's_ann', true) | refused: new row violates row-level security policy
+ann alone session=s_ann | insert into item_alarms (code, command, session_id, worked) values ('shop', 'npm test', 's_ann', false) on conflict do nothing | -
+
+# Errors and commands of my projects. How it ended is written by the one who met it
+bob alone | insert into errors (project_id, error, command, line) values ('till', repeat('b', 16), 'x', 'y') | refused: new row violates row-level security policy
+bob alone | insert into errors (project_id, error, command, line) values ('shop', repeat('b', 16), 'x', 'y') | 1 changed
+bob alone | insert into errors (project_id, error, command, line) values ('shop', repeat('b', 16), 'x', 'y') on conflict do nothing | -
+bob alone | insert into error_ends (project_id, error, session_id, person_id) values ('shop', repeat('b', 16), 'q', 'ann') | refused: new row violates row-level security policy
+bob alone | insert into error_ends (project_id, error, session_id, person_id) values ('shop', repeat('b', 16), 'q', 'bob') | 1 changed
+ann alone | update error_ends set how = 'again' where session_id = 'q' | -
+bob alone | update error_ends set how = 'changed', steps = 2, commands = '{make}' where session_id = 'q' | 1 changed
+bob alone | update error_ends set steps = 9 where session_id = 'q' | refused: history: UPDATE on error_ends is refused
+ann alone | insert into project_runs (project_id, job, command, last_session, bytes) values ('shop', 'test', 'make shop', 's', 9) on conflict (project_id, job, command) do update set sessions = project_runs.sessions + 1 | 1 changed
+ann alone | insert into project_runs (project_id, job, command, last_session, bytes) values ('farm', 'test', 'x', 's', 9) | refused: new row violates row-level security policy
+ann group chat=group | insert into project_runs (project_id, job, command, last_session, bytes) values ('shop', 'test', 'x', 's', 9) | refused: new row violates row-level security policy
+
+# What a project uses. A subject that somebody else has can be named, and still not be seen
+cem alone | insert into subjects (subject, shelf) values ('dr-ivan', 'person') on conflict do nothing | -
+cem alone | insert into subjects (subject, shelf) values ('serde', 'package') on conflict do nothing | 1 changed
+cem alone | save naaa me_cem, about='dr-ivan' | 1 changed
+- | insert into subjects (subject, shelf) values ('tokio', 'package') | refused: new row violates row-level security policy
+cem alone | insert into project_stack (project_id, subject, version) values ('shop', 'serde', '1.0') on conflict (project_id, subject) do update set version = excluded.version | 1 changed
+cem alone | insert into project_stack (project_id, subject, version) values ('farm', 'serde', '1.0') | refused: new row violates row-level security policy
+cem alone | update project_stack set project_id = 'till' | refused: permission denied for table project_stack
+
+# Somebody who was removed doesn't get back in, also not through code of 0.1
+owner | insert into project_members (project_id, person_id) values ('shop', 'eve') | 1 changed
+owner | insert into project_removed (project_id, person_id, removed_by) values ('shop', 'eve', 'ann') | 1 changed
+eve alone | items.code | libf libr
+owner | delete from project_members where person_id = 'eve' | 1 changed
+owner | insert into project_members (project_id, person_id) values ('shop', 'eve') on conflict do nothing | -
+owner | update project_removed set back_at = now() where person_id = 'eve' | 1 changed
+owner | insert into project_members (project_id, person_id) values ('shop', 'eve') on conflict do nothing | 1 changed
+eve alone | items.code | copy libf libr shop team
+
+# Background work: vectors, end dates and old lists. Nothing else of a memory
+ann alone | save naaa in_shop, until='2026-01-01' | 1 changed
+jobs | update items set state = 'retired', state_reason = 'until', counts_to = now() where until < current_date | 1 changed
+owner | select reason || ' ' || coalesce(person_id, 'nobody') from item_log where code = 'naaa' order by log_id desc limit 1 | until nobody
+jobs | update items set state = 'retired', state_reason = 'until' where code = 'shop' | -
+jobs | update items set answer = 'x' | refused: permission denied for table items
+jobs | update items set replaced_by = 'shop' | refused: permission denied for table items
+ann alone | save nbbb in_shop, until='2026-01-01' | 1 changed
+jobs | update items set state = 'current' where code = 'nbbb' | refused: new row violates row-level security policy
+jobs | insert into item_vectors (code, model, source_hash, embedding) select 'nbbb', 'm', 'h', array_fill(0.2::real, array[384])::vector on conflict (code, model) do update set embedding = excluded.embedding | 1 changed
+owner | update deliveries set at = now() - interval '8 days' where session_id = 's_bob' | 1 changed
+jobs | update item_vectors set source_hash = '' where code = 'nbbb' | 1 changed
+jobs | select count(*)::text from deliveries where at < now() - interval '7 days' | 1
+jobs | delete from deliveries | 1 changed
+jobs | insert into item_log (code, to_state) values ('shop', 'x') | refused: permission denied for table item_log
+
+# A change that names nothing still reaches only what the person may change
+bob alone | update item_checks set last_result = 'broken', last_at = now() | 6 changed
+owner | select string_agg(code, ' ' order by code) from item_checks where last_result = 'broken' | copy farm from mbob shop team
+cem alone | update item_rests set looked_at = '2020-01-01' | 2 changed
+owner | select string_agg(code, ' ' order by code) from item_rests where looked_at < '2021-01-01' | shop team
+bob alone | update person_days set shown = 7 | 1 changed
+owner | select string_agg(person_id, ' ') from person_days where shown = 7 | bob
+cem alone | update project_runs set bytes = 7 | 1 changed
+owner | select string_agg(project_id, ' ') from project_runs where bytes = 7 | shop
+cem alone | update project_stack set version = '7' | 1 changed
+owner | select string_agg(project_id, ' ') from project_stack where version = '7' | shop
+
+# An account, a project and a team each get their space by themselves
+owner | insert into accounts (person_id, email, password_hash) values ('zoe', 'zoe@example.test', '-') | 1 changed
+owner | insert into teams (team_id, name, created_by) values ('zteam', 'Z', 'ann') | 1 changed
+owner | insert into projects (project_id, owner_id, repository, name) values ('zproj', 'ann', 'local/z', 'Z') | 1 changed
+owner | select string_agg(space_id, ' ' order by space_id) from spaces where space_id ~ 'z(oe|team|proj)' | in_zproj me_zoe team_zteam

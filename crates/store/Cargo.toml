@@ -21,3 +21,4 @@ tokio.workspace = true
 
 [dev-dependencies]
 cairn-store = { path = ".", features = ["testing"] }
+futures-util.workspace = true
