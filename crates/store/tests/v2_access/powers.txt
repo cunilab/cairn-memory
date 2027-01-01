@@ -290,5 +290,5 @@ owner | select count(*)::text from errors, project_runs where line || errors.com
 bob alone | select free_code('{mann,shop,k7fq,x2fa}') | k7fq
 bob alone | select coalesce(free_code('{mann,shop}'), 'none') | none
 # What a general lesson may not hold: names of my projects, their people and what I know in private
-bob alone | select string_agg(n, ' ' order by n) from private_names() n | @acme/pay Farm Farmers Shop Tools ann bob cem dee dr-ivan fay gus old
-bob group chat=group | select coalesce(string_agg(n, ' ' order by n), 'none') from private_names() n | none
+bob alone | select string_agg(n, ' ' order by n collate "C") from private_names() n | @acme/pay Farm Farmers Shop Tools ann bob cem dee dr-ivan fay gus old
+bob group chat=group | select coalesce(string_agg(n, ' ' order by n collate "C"), 'none') from private_names() n | none
