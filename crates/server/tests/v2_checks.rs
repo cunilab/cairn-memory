@@ -62,6 +62,14 @@ async fn a_break_counts_for_everyone_only_from_the_newest_default_branch() {
         json!(["in doubt, its check broke"]),
         "{found}"
     );
+    // Whoever opens the file is still asked for the new answer, also when another session saw the break first.
+    let opens = json!({"moment": "file", "file": "limits.toml"});
+    let found = w.app.v2(&main, "POST", "recall", opens).await;
+    assert_eq!(found["items"][0]["code"], code, "{found}");
+    let asks =
+        json!({"moment": "message", "text": "how large are uploads, what are they limited to?"});
+    let found = w.app.v2(&main, "POST", "recall", asks).await;
+    assert!(found["items"][0].is_null(), "{found}");
     // The same conditions bring it back, and the commit goes on with it.
     report(&w, &side, result(&code, true, OLD)).await;
     assert_eq!(state().await, "disputed");

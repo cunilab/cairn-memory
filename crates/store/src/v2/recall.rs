@@ -482,7 +482,8 @@ async fn file(db: &mut PgConnection, here: &Here, path: &str, shown: &Shown) -> 
           WHERE {} AND (c.code IS NOT NULL OR EXISTS (SELECT 1 FROM item_names n WHERE n.code = i.code AND n.kind = 'file'
                           AND (n.name = lower($3) OR n.name = $3 OR (position('/' IN n.name) > 0 AND right(lower($3), length(n.name) + 1) = '/' || lower(n.name)))))
           ORDER BY c.code IS NULL, i.counts_from DESC, i.code",
-        Here::COUNTS
+        // Another session may have seen the break first. The question is for the one who opens the file.
+        Here::COUNTS.replace("i.state = 'current'", "(i.state = 'current' OR (i.state = 'disputed' AND i.state_reason = 'check' AND c.code IS NOT NULL))")
     ))
     .bind(&here.spaces)
     .bind(&here.project)
