@@ -4,6 +4,7 @@
 
 mod days;
 mod memory;
+mod nearest;
 mod words;
 
 use crate::{Result, Store, StoreError};
@@ -38,6 +39,20 @@ pub struct Asker {
     /// A request of the app, with a browser session.
     pub app: bool,
     pub at: At,
+}
+
+/// What the search model makes of a text. Everything also works without one.
+#[derive(Clone, Debug)]
+pub struct Meaning {
+    pub model: String,
+    pub vector: Vec<f32>,
+}
+
+impl Meaning {
+    fn as_text(&self) -> String {
+        let numbers: Vec<String> = self.vector.iter().map(f32::to_string).collect();
+        format!("[{}]", numbers.join(","))
+    }
 }
 
 impl V2 {

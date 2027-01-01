@@ -3,53 +3,8 @@
 mod common;
 
 use common::App;
-use common::v2::Who;
+use common::v2::{Who, world};
 use serde_json::{Value, json};
-
-/// Ann owns Shop and Farm, and Bob works in Shop.
-struct World {
-    app: App,
-    ann: Who,
-    ann_app: Who,
-    bob: Who,
-    shop: String,
-    farm: String,
-}
-
-async fn world() -> Option<World> {
-    let app = App::new_v2().await?;
-    let ann_web = app.admin("ann").await;
-    let bob_web = app.member(&ann_web, "bob").await;
-    let (ann, bob) = (
-        app.device(&ann_web, "laptop").await,
-        app.device(&bob_web, "desk").await,
-    );
-    let project = async |name: &str| {
-        let body = json!({"repository": format!("git.example.test/{name}"), "name": name});
-        app.post("projects/init", body, &ann).await["project_id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let (shop, farm) = (project("Shop").await, project("Farm").await);
-    let ann = Who::agent(
-        &ann,
-        json!({"session": "ann-1", "project": shop, "agent": "claude-code"}),
-    );
-    let bob = Who::agent(
-        &bob,
-        json!({"session": "bob-1", "project": shop, "agent": "codex"}),
-    );
-    app.says(&bob, "Let's look at the shop").await;
-    Some(World {
-        ann_app: Who::app(&ann_web),
-        app,
-        ann,
-        bob,
-        shop,
-        farm,
-    })
-}
 
 #[tokio::test]
 async fn an_agent_saves_reads_and_settles() {

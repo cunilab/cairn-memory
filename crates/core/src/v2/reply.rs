@@ -44,6 +44,15 @@ pub struct Saved {
     pub clash: Vec<Near>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub nearest: Vec<Near>,
+    /// Only after a new topic: the largest near ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub near_topics: Vec<TopicSize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TopicSize {
+    pub topic: String,
+    pub memories: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

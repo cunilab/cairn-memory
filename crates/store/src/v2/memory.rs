@@ -1,6 +1,6 @@
 //! Save, get and settle. Each runs in one transaction and locks the rows it may change.
 
-use super::{Asker, V2, refused};
+use super::{Asker, Meaning, V2, nearest, refused};
 use crate::{Result, StoreError, epoch};
 use cairn_core::v2::memory::{Save, Space};
 use cairn_core::v2::reply::{
@@ -13,20 +13,23 @@ use sqlx::{PgConnection, Row};
 /// Two agents that save at once may pick the same name or lock the same rows. Then the slower one starts over.
 const TRIES: usize = 4;
 
+/// Why two memories are a pair: an agent compared them.
+const SAID: &str = "said by the agent";
+
 /// Where a new memory goes.
-struct Goes {
-    space: String,
+pub(super) struct Goes {
+    pub space: String,
     /// Mine, but shown only in this project.
-    only_project: Option<String>,
+    pub only_project: Option<String>,
     /// Only its members see where it was born.
-    born_in: Option<String>,
+    pub born_in: Option<String>,
 }
 
 impl V2 {
-    pub async fn save(&self, who: &Asker, save: Save) -> Result<Saved> {
+    pub async fn save(&self, who: &Asker, save: Save, meaning: Option<&Meaning>) -> Result<Saved> {
         let save = save.checked()?;
         for attempt in 1.. {
-            match self.save_once(who, &save).await {
+            match self.save_once(who, &save, meaning).await {
                 Err(StoreError::Database(error)) if attempt < TRIES && again(&error) => {}
                 result => return result,
             }
@@ -34,10 +37,19 @@ impl V2 {
         unreachable!("the last try returns")
     }
 
-    async fn save_once(&self, who: &Asker, save: &Save) -> Result<Saved> {
+    async fn save_once(
+        &self,
+        who: &Asker,
+        save: &Save,
+        meaning: Option<&Meaning>,
+    ) -> Result<Saved> {
         let mut tx = self.ask(who).await?;
         let db = &mut *tx;
         let goes = where_to(db, who, save).await?;
+        let save = &Save {
+            topic: nearest::known_topic(db, &goes.space, &save.topic).await?,
+            ..save.clone()
+        };
         if let Some(day) = &save.until {
             let over: bool = sqlx::query_scalar("SELECT $1::date < current_date")
                 .bind(day)
@@ -169,6 +181,7 @@ impl V2 {
             }
             answer.replaced = Some(done);
         }
+        nearest::list(db, who, &goes, save, meaning, &mut answer).await?;
         tx.commit().await?;
         Ok(answer)
     }
@@ -682,7 +695,7 @@ async fn replace(
         Replace::Nothing => return Ok(answer),
         Replace::Waits => {
             change(db, &new.code, State::Waiting, Some(Reason::NeedsPerson)).await?;
-            pair(db, who, &old.code, &new.code, None).await?;
+            pair(db, who, &old.code, &new.code, None, SAID).await?;
             answer.now = false;
             return Ok(answer);
         }
@@ -703,7 +716,7 @@ async fn replace(
     } else {
         lead_to(db, &old.code, &new.code).await?;
     }
-    pair(db, who, &old.code, &new.code, Some(Choice::Replaces)).await?;
+    pair(db, who, &old.code, &new.code, Some(Choice::Replaces), SAID).await?;
     Ok(answer)
 }
 
@@ -714,11 +727,12 @@ pub(super) async fn pair(
     older: &str,
     newer: &str,
     choice: Option<Choice>,
+    sign: &str,
 ) -> Result<()> {
     let settled = choice.is_some_and(|choice| choice != Choice::Unsure);
     sqlx::query(
         "INSERT INTO pairs (pair_id, older, newer, signs, state, choice, settled_by, settled_at)
-         VALUES ($1, $2, $3, '{said by the agent}', $4, $5, $6, CASE WHEN $6 IS NOT NULL THEN now() END)
+         VALUES ($1, $2, $3, ARRAY[$7], $4, $5, $6, CASE WHEN $6 IS NOT NULL THEN now() END)
          ON CONFLICT (least(older, newer), greatest(older, newer))
          DO UPDATE SET state = excluded.state, choice = excluded.choice, settled_by = excluded.settled_by, settled_at = excluded.settled_at",
     )
@@ -728,6 +742,7 @@ pub(super) async fn pair(
     .bind(if settled { "settled" } else { "open" })
     .bind(choice.map(Choice::as_str))
     .bind(settled.then_some(&who.account))
+    .bind(sign)
     .execute(db)
     .await
     .map_err(refused)?;
@@ -889,7 +904,7 @@ async fn settle_two(
                     if stays.state == State::Waiting && leads.state == State::Current {
                         change(db, &stays.code, State::Current, None).await?;
                     }
-                    pair(db, who, other, code, Some(Choice::Same)).await?;
+                    pair(db, who, other, code, Some(Choice::Same), SAID).await?;
                 }
             }
         }
@@ -901,7 +916,7 @@ async fn settle_two(
             if new.state == State::Current && !new.by_person {
                 change(db, code, State::Waiting, Some(Reason::Unsure)).await?;
             }
-            pair(db, who, other, code, Some(Choice::Unsure)).await?;
+            pair(db, who, other, code, Some(Choice::Unsure), SAID).await?;
         }
     }
     answer.memories = vec![stands(db, code).await?, stands(db, other).await?];
@@ -937,7 +952,7 @@ async fn both(
         };
         rest_on(db, &except, main, "except").await?;
     }
-    pair(db, who, other, code, Some(Choice::Both)).await
+    pair(db, who, other, code, Some(Choice::Both), SAID).await
 }
 
 /// `code` rests on `on`: because of it, or as its exception.
@@ -967,13 +982,13 @@ async fn stands(db: &mut PgConnection, code: &str) -> Result<Stands> {
     })
 }
 
-const NEAR: &str = concat!(
+pub(super) const NEAR: &str = concat!(
     "code, answer, topic, said_by IS NOT NULL AS said_by_person, ",
     epoch!("created_at"),
     " AS at"
 );
 
-fn near(row: &sqlx::postgres::PgRow) -> Near {
+pub(super) fn near(row: &sqlx::postgres::PgRow) -> Near {
     Near {
         code: row.get("code"),
         answer: row.get("answer"),
