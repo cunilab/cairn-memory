@@ -6,6 +6,11 @@ pub fn success(value: &Value) -> Value {
     json!({"content": [{"type": "text", "text": value.to_string()}]})
 }
 
+/// Text that is written for an agent, such as the rows of 0.2.0.
+pub fn text(text: &str) -> Value {
+    json!({"content": [{"type": "text", "text": text.trim_end()}]})
+}
+
 pub fn failure(message: &str) -> Value {
     json!({"isError": true, "content": [{"type": "text", "text": message}]})
 }

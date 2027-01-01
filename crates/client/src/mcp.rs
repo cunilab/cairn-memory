@@ -7,7 +7,7 @@
 
 use crate::hook::git;
 use crate::hook::state;
-use crate::{Client, Config, Error};
+use crate::{Client, Config, Error, v2};
 use crate::{present, tools};
 use cairn_core::account::ClientKind;
 use cairn_core::retrieve::brief::{SESSION_BRIEF_MAX_BYTES, SESSION_BRIEF_WITH_RULES_MAX_BYTES};
@@ -96,6 +96,8 @@ pub struct McpServer {
     initialized: bool,
     session_id: Option<String>,
     codex: bool,
+    /// The agent by the name that its hooks use, such as `claude`.
+    agent: Option<String>,
 }
 
 impl McpServer {
@@ -106,6 +108,7 @@ impl McpServer {
             initialized: false,
             session_id: None,
             codex: false,
+            agent: None,
         }
     }
 
@@ -250,6 +253,7 @@ impl McpServer {
             "tools/list" | "tools/call" if !self.initialized => {
                 rpc_error(id, -32002, "MCP session is not initialized")
             }
+            "tools/list" if crate::v2::on() => rpc_result(id, tools::list_of(&v2::tools::TOOLS)),
             "tools/list" => rpc_result(id, tools::tools_list()),
             "tools/call" => self.call_tool(id, params),
             _ => rpc_error(id, -32601, format!("method not found: {method}")),
@@ -288,6 +292,11 @@ impl McpServer {
             .and_then(|params| params.pointer("/clientInfo/name"))
             .and_then(Value::as_str)
             == Some("codex-mcp-client");
+        self.agent = params
+            .as_ref()
+            .and_then(|params| params.pointer("/clientInfo/name"))
+            .and_then(Value::as_str)
+            .and_then(agent_of);
         let requested_version = params
             .as_ref()
             .and_then(|params| params.get("protocolVersion"))
@@ -301,7 +310,9 @@ impl McpServer {
             .filter(|id| state::valid_session_id(id))
             .map(str::to_owned);
         let mut instructions = tools::instructions().to_owned();
-        if let Some(brief) = self.checkout_brief(self.session_id.as_deref()) {
+        if crate::v2::on() {
+            // The hooks bring what this session needs.
+        } else if let Some(brief) = self.checkout_brief(self.session_id.as_deref()) {
             instructions.push_str("\n\n");
             instructions.push_str(&brief);
         }
@@ -333,6 +344,11 @@ impl McpServer {
         let Some(name) = params.get("name").and_then(Value::as_str) else {
             return rpc_error(id, -32602, "tools/call requires a tool name");
         };
+        if crate::v2::on()
+            && let Some(tool) = v2::tools::TOOLS.iter().find(|tool| tool.name == name)
+        {
+            return self.call_v2(id, tool, &params);
+        }
         let Some(tool) = tools::find_by_name(name) else {
             return rpc_error(id, -32602, format!("unknown tool: {name}"));
         };
@@ -401,6 +417,75 @@ impl McpServer {
             Err(error) => rpc_result(id, present::failure(&error.to_string())),
         }
     }
+}
+
+impl McpServer {
+    /// A tool of 0.2.0. Only the harness can name the session, never an argument of the agent.
+    fn call_v2(&mut self, id: Value, tool: &tools::Tool, params: &Map<String, Value>) -> String {
+        let arguments = match params.get("arguments") {
+            None => Map::new(),
+            Some(Value::Object(arguments)) => arguments.clone(),
+            Some(_) => return rpc_error(id, -32602, "tool arguments must be an object"),
+        };
+        self.reload_config();
+        let meta = |key: &str| params.get("_meta")?.get(key)?.as_str().map(str::to_owned);
+        let called_by = || state::claude_call(&self.config, &meta("claudecode/toolUseId")?).ok()?;
+        let session = meta("threadId")
+            .filter(|_| self.codex)
+            .or_else(|| meta("ai.opencode/sessionID"))
+            .or_else(called_by)
+            .or_else(|| self.session_id.clone());
+        let Ok(cwd) = std::env::current_dir() else {
+            return rpc_result(id, present::failure("the working folder is gone"));
+        };
+        let mut again = true;
+        loop {
+            let here = v2::here::Here::find(
+                &self.config,
+                self.agent.as_deref(),
+                session.as_deref(),
+                &cwd,
+            );
+            let link = v2::tools::Link {
+                client: &self.client,
+                config: &self.config,
+                here: &here,
+            };
+            let reply = v2::tools::call(&link, tool.name, arguments.clone());
+            // `cairn setup` can change the key under a running session.
+            if again
+                && matches!(reply, Err(Error::Status { status: 401, .. }))
+                && self.reload_config()
+            {
+                again = false;
+                continue;
+            }
+            return match reply {
+                Ok(text) => rpc_result(id, present::text(&text)),
+                Err(error) => rpc_result(id, present::failure(&error.to_string())),
+            };
+        }
+    }
+}
+
+/// The name that the hooks of this agent use. An unknown one is taken as it is, when it is a plain word.
+fn agent_of(client: &str) -> Option<String> {
+    let name = client.trim().to_lowercase();
+    let known = [
+        "claude",
+        "codex",
+        "opencode",
+        "grok",
+        "antigravity",
+        "hermes",
+        "openclaw",
+    ];
+    if let Some(known) = known.into_iter().find(|known| name.contains(known)) {
+        return Some(known.to_owned());
+    }
+    let plain = (1..=40).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    plain.then_some(name)
 }
 
 pub fn run_stdio(config: Config) -> Result<(), Error> {

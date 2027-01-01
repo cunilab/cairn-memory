@@ -7,6 +7,7 @@ pub mod memory;
 pub mod nearest;
 pub mod refusal;
 pub mod reply;
+pub mod rows;
 pub mod settle;
 pub mod shelf;
 pub mod speaker;

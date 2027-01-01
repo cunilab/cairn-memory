@@ -3,7 +3,7 @@
 
 use cairn_client::tools::{self, Tool};
 use cairn_client::{
-    Client, Config, Error, claude_memory, doctor, fixes, hook, mcp, project, update,
+    Client, Config, Error, claude_memory, doctor, fixes, hook, mcp, project, update, v2,
 };
 use serde_json::{Map, Value, json};
 use std::env;
@@ -64,6 +64,7 @@ fn check_arguments(args: &[String]) -> Result<Option<String>, Error> {
     match words.first() {
         // `hook` parses its own options (they come from the host config); so does `search`.
         Some(&("hook" | "search")) => return Ok(None),
+        Some(name) if v2::on() && v2::cli::is_command(name) => return Ok(None),
         Some(&"setup") => {
             let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
             setup_cli::parse(&args[1..])?.need_terminal(interactive)?;
@@ -165,6 +166,9 @@ fn main() {
             [flag] if flag == "--refresh" => update::refresh(),
             _ => usage(),
         },
+        Some(name) if v2::on() && v2::cli::is_command(name) => {
+            v2::cli::run(name, &args[1..]).map(|text| print!("{text}"))
+        }
         Some(name) => match tools::find(name).filter(|tool| tool.cli == name) {
             Some(tool) => run(tool, &args[1..]),
             None => usage(),

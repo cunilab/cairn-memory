@@ -154,8 +154,17 @@ impl Server {
         Self::start_with(Stall::default())
     }
 
+    /// A server of 0.2.0.
+    pub fn start_v2() -> Option<Self> {
+        Self::start_on(Stall::default(), true)
+    }
+
     /// Like `start`, with replies held back as `stall` says.
     pub fn start_with(stall: Stall) -> Option<Self> {
+        Self::start_on(stall, false)
+    }
+
+    fn start_on(stall: Stall, v2: bool) -> Option<Self> {
         // Debug builds only: the server reads it per request. Set once, before any server runs.
         static PATIENT: Once = Once::new();
         PATIENT.call_once(|| unsafe {
@@ -172,7 +181,14 @@ impl Server {
                     sender.send(None).unwrap();
                     return;
                 };
-                let app = router(AppState::new(db.store.clone(), None))
+                let mut state = AppState::new(db.store.clone(), None);
+                if v2 {
+                    db.store.migrate_v2().await.expect("the tables of 0.2.0");
+                    let passwords = cairn_store::v2::Passwords::default();
+                    let v2 = cairn_store::v2::V2::open(&db.store, db.url(), &passwords).await;
+                    state = state.with_v2(Some(v2.expect("the logins of 0.2.0")));
+                }
+                let app = router(state)
                     .layer(axum::middleware::from_fn_with_state(stall, stall_after))
                     .layer(axum::middleware::from_fn_with_state(served, tap_requests));
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

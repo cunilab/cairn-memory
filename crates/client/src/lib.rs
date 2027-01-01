@@ -13,6 +13,7 @@ pub mod project;
 pub mod setup;
 pub mod tools;
 pub mod update;
+pub mod v2;
 
 use cairn_core::account::{ClientKind, client_user_agent};
 use serde_json::{Value, json};
@@ -355,19 +356,32 @@ impl Client {
     }
 
     pub fn get(&self, path: &str) -> Result<Value, Error> {
+        self.get_from(path, None).0
+    }
+
+    /// The same with `at`, and the server's error code.
+    pub(crate) fn get_from(
+        &self,
+        path: &str,
+        at: Option<&str>,
+    ) -> (Result<Value, Error>, Option<String>) {
         let request = self.agent.get(format!("{}{path}", self.base));
         let request = if hook::budget::active() {
-            request
-                .config()
-                .timeout_global(Some(self.hook_timeout()?))
-                .build()
+            let timeout = match self.hook_timeout() {
+                Ok(timeout) => timeout,
+                Err(error) => return (Err(error), None),
+            };
+            request.config().timeout_global(Some(timeout)).build()
         } else {
             request
         };
-        self.read(
-            request.header("authorization", self.bearer()).call(),
-            &mut None,
-        )
+        let request = match at {
+            Some(at) => request.header(cairn_core::v2::at::HEADER, at),
+            None => request,
+        };
+        let mut code = None;
+        let response = request.header("authorization", self.bearer()).call();
+        (self.read(response, &mut code), code)
     }
 
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, Error> {
@@ -379,6 +393,16 @@ impl Client {
         &self,
         path: &str,
         body: &Value,
+    ) -> (Result<Value, Error>, Option<String>, bool) {
+        self.post_from(path, body, None)
+    }
+
+    /// The same, and `at` says where the request comes from (0.2.0).
+    pub(crate) fn post_from(
+        &self,
+        path: &str,
+        body: &Value,
+        at: Option<&str>,
     ) -> (Result<Value, Error>, Option<String>, bool) {
         let body = match serde_json::to_vec(body) {
             Ok(body) => body,
@@ -404,8 +428,12 @@ impl Client {
         dial::reset();
         let response = request
             .header("authorization", self.bearer())
-            .header("content-type", "application/json")
-            .send(body.as_slice());
+            .header("content-type", "application/json");
+        let response = match at {
+            Some(at) => response.header(cairn_core::v2::at::HEADER, at),
+            None => response,
+        }
+        .send(body.as_slice());
         let unsent = response.as_ref().err().is_some_and(dial::unsent);
         let result = self.read(response, &mut code);
         (result, code, unsent)

@@ -590,3 +590,15 @@ async fn a_request_says_where_it_comes_from() {
     );
     w.app.finish().await;
 }
+
+#[tokio::test]
+async fn a_lesson_outside_a_project_asks_if_it_belongs_to_one() {
+    let Some(w) = world().await else { return };
+    let outside = Who::agent(&w.ann.token, json!({"session": "ann-9", "agent": "claude"}));
+    let save = async |answer: &str| {
+        let body = json!({"answer": answer, "topic": "Deploy"});
+        w.app.v2(&outside, "POST", "memories", body).await["about_project"].clone()
+    };
+    assert_eq!(save("The shop is deployed from main.").await, "Shop");
+    assert_eq!(save("Workshops are deployed from main.").await, json!(null));
+}

@@ -168,6 +168,11 @@ impl V2 {
             state: Some(state),
             reason,
             kept_here,
+            about_project: match goes.space.starts_with("me_") && save.space.is_none() && !save.rule
+            {
+                true => names_project(db, &save.answer).await?,
+                false => None,
+            },
             ..Saved::default()
         };
         if let Some(old) = &save.replaces
@@ -409,6 +414,26 @@ async fn named_project(db: &mut PgConnection, named: &str) -> Result<String> {
         )
         .into()),
     }
+}
+
+/// A project of mine that the words name. Without a project folder they were saved for me alone.
+async fn names_project(db: &mut PgConnection, answer: &str) -> Result<Option<String>> {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM projects WHERE archived_at IS NULL AND length(name) >= 3 AND position(lower(name) IN lower($1)) > 0
+          ORDER BY length(name) DESC, name",
+    )
+    .bind(answer)
+    .fetch_all(db)
+    .await?;
+    let whole = |name: &String| {
+        let (text, name) = (answer.to_lowercase(), name.to_lowercase());
+        text.match_indices(&name).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + name.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+    };
+    Ok(names.into_iter().find(whole))
 }
 
 /// An agent replaces a person's rule with the same rule for a changed file. The database looks at the check again.
