@@ -220,9 +220,11 @@ These stand under `/cairn-memory`, without `v2`.
 | Field | Value |
 | --- | --- |
 | `moment` | `opening`, `message`, `mistake`, `file`, `failed` |
-| `part` | 1 or 2, only for `opening` |
+| `before` | True for a command that hasn't run yet. Only a rule with `stop` answers then |
 | `text`, `command`, `file`, `error` | What the moment is about, redacted. `text` up to 1,024 bytes. `error` is the [picked line](recall.mdx#errors-it-has-seen), up to 200 characters, and its name. The output itself stays on your computer |
+| `since` | When the agent's text was shortened. What it had before may come again |
+| `opened` | When this session got its opening. Newer rules come with the next message |
 
 Where it happens stands in the [header](#at). The server is updated before the add-on, because an older one refuses fields it doesn't know.
 
-The reply holds up to twice the room of the moment, so that `cairn` can still fill it after a check breaks. `recall/done` with the same `receipt` twice counts once.
+The reply holds more memories than fit, so that `cairn` can still fill the room after a check breaks. For the opening it holds everything, and `cairn` makes the two parts. `warns` says that a memory has something to say once the command has run, so that nobody asks in vain. `recall/done` with the same `receipt` twice counts once.

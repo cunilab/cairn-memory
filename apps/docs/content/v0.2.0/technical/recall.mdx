@@ -10,7 +10,7 @@ description: "When Cairn speaks, how much it may say, in which order, and what h
 ```mermaid
 sequenceDiagram
   accTitle: One moment of recall
-  accDescr: The agent's hook starts cairn. Cairn asks the server for memories for this moment. The server filters by access, finds, orders and sends up to twice the room with their checks. Cairn tests the checks in the checkout, drops the ones that break, fills the room with whole memories and prints them. Then it reports what it showed and what it held back.
+  accDescr: The agent's hook starts cairn. Cairn asks the server for memories for this moment. The server filters by access, finds, orders and sends more than fits, each with its checks. Cairn tests the checks in the checkout, drops the ones that break, fills the room with whole memories and prints them. Then it reports what it showed and what it held back.
   participant A as Agent
   participant C as cairn
   participant S as Server
@@ -41,7 +41,7 @@ sequenceDiagram
 - **A rule that waited for its command or file always comes,** besides these numbers, up to 300 tokens for one moment. If there are more, a line counts the rest.
 - After the opening, `message`, `mistake`, `file` and `failed` share **1,500 tokens for each session**. The last 500 are only for `mistake` and `failed`. A compaction starts the count again.
 - A memory is shown once in a session, except by a search and after a compaction. **A warning is the exception.** `mistake` speaks even when the memory was in the list at the start: once in a session for each command in `instead_of`. With `stop`, it blocks every time.
-- All numbers here are starting values. They live in one file, `crates/core/src/retrieve/budget.rs`.
+- All numbers here are starting values. They live in one file, `crates/core/src/v2/budget.rs`.
 
 ### From elsewhere, inside the same limits [#from-elsewhere]
 
@@ -77,7 +77,7 @@ flowchart TD
 | [Claude Code](https://code.claude.com/docs/en/hooks) | 10,000 characters | The text goes to a file. The agent gets the first 2,000 characters |
 | [Codex](https://learn.chatgpt.com/docs/hooks) | About 2,500 tokens by default | The text goes to a file. The agent gets the start and the end |
 
-So a single long opening would be cut by the host. One part is at most 8,000 bytes. Part 1 comes with the session start, part 2 with the first message, both before the agent begins. A host with only one event before the agent begins gets part 2 with the next event that can carry text. A host without such a limit gets both together.
+So a single long opening would be cut by the host. One part is at most 8,000 bytes. Part 1 comes with the session start, part 2 with the first message, both before the agent begins. In front of part 1 stand a few lines about [how to use Cairn](capture.mdx#what-the-agent-is-told-about-cairn). A host with only one event before the agent begins gets part 2 with the next event that can carry text. A host without such a limit gets both together.
 
 ### What that means for real use
 
@@ -123,7 +123,7 @@ The server filters by [space](spaces.mdx) and state first, then looks in three w
 | Moment | Must have |
 | --- | --- |
 | `mistake` | The command starts with a text from `instead_of`, compared word by word |
-| `file` | A check on this file, or its path in the text |
+| `file` | A check on this file, or its path in the text. A file that a command prints counts too, such as `sed -n 1,80p src/queue.rs` |
 | `failed` | The command or its file, and 3 shared words with the error. Or a name from the error line |
 | `message` | 2 shared words that carry at least 0.40 of the word weight of the message or of one of its sentences, or enough meaning |
 | `search` | Any of the three |
