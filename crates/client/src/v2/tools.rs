@@ -22,7 +22,7 @@ const RECALLED: &str = "/cairn-memory/v2/recall/done";
 /// For the checks of one search. Nobody waits for a command here, so it is more than a hook has.
 const CHECKS: Duration = Duration::from_secs(1);
 /// A person's words are on their way while an agent quotes them. This long a save waits for them.
-const WAIT_FOR_WORDS: Duration = Duration::from_secs(2);
+const WAIT_FOR_WORDS: Duration = Duration::from_secs(5);
 
 /// Where a call comes from, and with what it asks the server.
 pub(crate) struct Link<'a> {
@@ -451,8 +451,9 @@ fn send_words(link: &Link) -> Result<(), Error> {
     let agent = agent.as_deref().unwrap_or_default();
     let spool = spool.for_agent(agent);
     let end = Instant::now() + WAIT_FOR_WORDS;
+    let mut first = true;
     while spool.has_pending(session) {
-        spool.drain_hook(agent, session);
+        spool.drain_session(agent, session, std::mem::take(&mut first));
         if !spool.has_pending(session) {
             break;
         }

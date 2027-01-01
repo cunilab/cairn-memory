@@ -159,7 +159,9 @@ fn a_rule_needs_the_words_of_the_person() {
         "{memory}"
     );
 
-    // Quoted while the message still waits on this computer.
+    // Quoted while the message still waits on this computer. The last try failed a moment ago and the next one
+    // comes in a minute, but an agent doesn't wait for that.
+    assert!(pause(&desk.agent.home, 60) > 0);
     desk.hook(
         "UserPromptSubmit",
         json!({"session_id": "s1", "prompt": "and no force push to main, ever"}),
@@ -200,4 +202,23 @@ fn a_worker_learns_but_makes_no_rule() {
         .unwrap();
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(text.contains("waits until an agent confirms it"), "{text}");
+}
+
+/// Every session under this folder waits before it sends again.
+fn pause(folder: &std::path::Path, seconds: u64) -> usize {
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let mut paused = 0;
+    for entry in std::fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            paused += pause(&path, seconds);
+        } else if path.ends_with("checkpoint") {
+            let mut state: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            state["retry_at"] = json!(now + seconds);
+            std::fs::write(&path, state.to_string()).unwrap();
+            paused += 1;
+        }
+    }
+    paused
 }

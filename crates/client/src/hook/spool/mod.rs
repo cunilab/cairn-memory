@@ -586,6 +586,12 @@ impl Spool {
         }
     }
 
+    /// The same for a session whose agent waits for it, and for no other one.
+    pub(crate) fn drain_session(&self, agent: &str, session: &str, at_once: bool) {
+        self.try_publish(session);
+        let _ = sender::session_pass(self, agent, session, at_once);
+    }
+
     fn snapshot(&self) -> Depth {
         self.snapshot_without(&BTreeSet::new())
     }
