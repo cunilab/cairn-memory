@@ -4,6 +4,8 @@ use cairn_store::backup::{Backups, Kind};
 use cairn_store::v2::{Asker, Link, Passwords, V2};
 use cairn_store::{Store, StoreError};
 use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::Path;
 use std::time::Duration;
 
@@ -79,4 +81,18 @@ async fn patient(url: &str, schema: &str) -> Store {
 
 fn text(error: StoreError) -> String {
     error.to_string()
+}
+
+/// A server on this computer answers.
+pub fn answers(port: u16) -> bool {
+    let time = Some(Duration::from_secs(4));
+    let asked = || -> std::io::Result<bool> {
+        let mut server = TcpStream::connect(("127.0.0.1", port))?;
+        server.set_read_timeout(time)?;
+        server.write_all(b"GET /cairn-memory/health HTTP/1.0\r\nhost: localhost\r\n\r\n")?;
+        let mut line = [0; 12];
+        server.read_exact(&mut line)?;
+        Ok(line.ends_with(b" 200"))
+    };
+    asked().unwrap_or(false)
 }

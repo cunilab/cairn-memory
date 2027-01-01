@@ -54,6 +54,14 @@ fn check_arguments(args: &[String]) -> Result<Option<String>, Error> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let asked = match words.as_slice() {
         ["help" | "--help" | "-h"] => Some(USAGE.to_owned()),
+        ["help", name] if v2::on() && v2::help(name).is_some() => v2::help(name),
+        [name, rest @ ..]
+            if v2::on()
+                && v2::help(name).is_some()
+                && rest.iter().any(|it| matches!(*it, "--help" | "-h")) =>
+        {
+            v2::help(name)
+        }
         ["help", rest @ ..] => help::page(rest),
         _ if words.iter().any(|word| matches!(*word, "--help" | "-h")) => help::page(&words),
         _ => None,
@@ -65,6 +73,7 @@ fn check_arguments(args: &[String]) -> Result<Option<String>, Error> {
         // `hook` parses its own options (they come from the host config); so does `search`.
         Some(&("hook" | "search")) => return Ok(None),
         Some(name) if v2::on() && v2::cli::is_command(name) => return Ok(None),
+        Some(name) if v2::on() && v2::help(name).is_some() => return Ok(None),
         Some(&"setup") => {
             let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
             setup_cli::parse(&args[1..])?.need_terminal(interactive)?;
@@ -132,6 +141,8 @@ fn main() {
             _ => usage(),
         },
         Some("setup") => setup_cli::run(&args[1..]),
+        Some("up") if v2::on() => v2::up::run(&args[1..]),
+        Some("uninstall") if v2::on() => v2::uninstall::run(&args[1..]),
         Some("init") => init(&args[1..]),
         Some("import") => match &args[1..] {
             [source] if source == "claude-memory" => claude_memory::import(false),
@@ -195,6 +206,8 @@ fn main() {
                 | "import"
                 | "outbox"
                 | "checks"
+                | "up"
+                | "uninstall"
         )
     ) {
         update::notify();

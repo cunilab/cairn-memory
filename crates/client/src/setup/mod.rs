@@ -594,6 +594,19 @@ fn cli_name(agent: &'static str) -> &'static str {
     }
 }
 
+/// Its name for people.
+pub fn label(agent: &str) -> &str {
+    match agent {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        "grok" => "Grok Build",
+        "antigravity" => "Antigravity CLI",
+        "hermes" => "Hermes Agent",
+        other => other,
+    }
+}
+
 /// Where one agent keeps what setup writes.
 pub(crate) struct AgentPaths {
     pub agent: &'static str,

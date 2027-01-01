@@ -13,8 +13,20 @@ pub(crate) mod ran;
 pub(crate) mod session;
 pub(crate) mod settings;
 pub(crate) mod tools;
+pub mod uninstall;
+pub mod up;
 
 /// 0.2.0 is switched on for this process.
 pub fn on() -> bool {
     std::env::var("CAIRN_V2").is_ok_and(|value| value == "1")
+}
+
+/// The help of a command for the server or for the whole computer.
+pub fn help(name: &str) -> Option<String> {
+    let text = match name {
+        "up" => up::HELP,
+        "uninstall" => uninstall::HELP,
+        _ => return None,
+    };
+    Some(text.to_owned())
 }

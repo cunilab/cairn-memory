@@ -327,18 +327,6 @@ impl Row {
     }
 }
 
-fn label(agent: &str) -> &str {
-    match agent {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        "opencode" => "OpenCode",
-        "grok" => "Grok Build",
-        "antigravity" => "Antigravity CLI",
-        "hermes" => "Hermes Agent",
-        other => other,
-    }
-}
-
 /// Picks the agents, runs `save` once nothing can be cancelled any more, then applies the ticks.
 /// With `yes` there is no list: every agent found is set up and none is removed.
 fn checklist(yes: bool, save: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
@@ -389,7 +377,7 @@ fn screen(rows: &[Row], cursor: usize) -> Vec<String> {
             (true, true) => 'x',
             (true, false) => ' ',
         };
-        let (name, state) = (label(row.agent.agent), row.state());
+        let (name, state) = (setup::label(row.agent.agent), row.state());
         format!("{pointer} [{tick}] {name:<15}  {state}")
     }));
     lines
@@ -442,7 +430,7 @@ fn confirm_removals(rows: &[Row]) -> Result<(), Error> {
     }
     eprintln!("\nCairn's hooks, MCP entry, permissions and instructions will be removed from:");
     for row in removals {
-        eprintln!("  {}", label(row.agent.agent));
+        eprintln!("  {}", setup::label(row.agent.agent));
         for file in &row.agent.files {
             eprintln!("    {}", file.display());
         }

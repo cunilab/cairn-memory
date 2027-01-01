@@ -17,6 +17,11 @@ async fn main() {
         println!("cairn-server {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    if args.first().is_some_and(|arg| arg == "health") {
+        // For Docker, in an image that needs no other program to ask.
+        let port = option_value(&args, "--port").and_then(|port| port.parse().ok());
+        process::exit(i32::from(!commands::answers(port.unwrap_or(3111))));
+    }
     let bind = option_value(&args, "--bind").unwrap_or_else(|| "127.0.0.1:3111".to_owned());
     let address: SocketAddr = bind.parse().unwrap_or_else(|error| {
         eprintln!("invalid --bind value {bind}: {error}");
