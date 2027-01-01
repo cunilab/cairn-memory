@@ -107,9 +107,11 @@ class Http:
     def __init__(self, base):
         self.base = base
 
-    def call(self, path, payload=None, token=None):
+    def call(self, path, payload=None, token=None, headers=None):
         data = None if payload is None else json.dumps(payload).encode()
-        headers = {"Content-Type": "application/json"} if data is not None else {}
+        headers = dict(headers or {})
+        if data is not None:
+            headers["Content-Type"] = "application/json"
         if token:
             headers["Authorization"] = "Bearer " + token
         request = urllib.request.Request(self.base + path, data=data, headers=headers,
