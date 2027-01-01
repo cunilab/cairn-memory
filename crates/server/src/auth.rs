@@ -54,12 +54,16 @@ impl AppState {
     /// A web session, or an active device token, resolved to its account.
     pub async fn caller(&self, headers: &HeaderMap) -> Result<Caller, ApiError> {
         let token = web_token(headers)?;
-        if let Ok(account) = self.store.session_account(token).await {
-            return Ok(Caller {
-                account,
-                device_id: None,
-                client: None,
-            });
+        match self.store.session_account(token).await {
+            Ok(account) => {
+                return Ok(Caller {
+                    account,
+                    device_id: None,
+                    client: None,
+                });
+            }
+            Err(error @ StoreError::Database(_)) => return Err(error.into()),
+            Err(_) => {}
         }
         match self.store.authenticate_device(token).await {
             Ok((device, account)) => {
@@ -70,7 +74,8 @@ impl AppState {
                     client,
                 })
             }
-            Err(error @ StoreError::AccountClosed) => Err(error.into()),
+            // The device may be fine when the database doesn't answer.
+            Err(error @ (StoreError::AccountClosed | StoreError::Database(_))) => Err(error.into()),
             Err(_) if token.starts_with(DEVICE_TOKEN_PREFIX) => {
                 Err(ApiError::unauthorized("device is revoked"))
             }
@@ -93,7 +98,8 @@ impl AppState {
                     device_id: device.device_id,
                 })
             }
-            Err(error @ StoreError::AccountClosed) => Err(error.into()),
+            // The device may be fine when the database doesn't answer.
+            Err(error @ (StoreError::AccountClosed | StoreError::Database(_))) => Err(error.into()),
             Err(_) if token.starts_with(DEVICE_TOKEN_PREFIX) => {
                 Err(ApiError::unauthorized("device is revoked"))
             }

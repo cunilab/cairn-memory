@@ -28,6 +28,8 @@ flowchart LR
 
 The notes file was measured for pull request [#64](https://github.com/cunilab/cairn-memory/pull/64), and again in GitHub's checks on December 29. It delivers everything because it is always read whole, which stops working when it gets long.
 
+**Measured with the built programs,** on January 1, 2027, without a search model: 22, 22 and 22 in a small project, and 18, 15 and 17 among 500 others. So these marks are reached. After two searches the agent has 22, 21 and 22. With the search model it is 19, 16 and 17, and after two searches 22, 20 and 22, measured in GitHub's checks. [How it finds them](./technical/recall.mdx#finding-for-a-moment)
+
 **With a search,** and with the [search words](./technical/recall.mdx#search-words) of the agents, 15 of 22 are found in every wording among 500 others, without a search model. Measured on a copy of the search rules on December 30.
 
 **These marks say what reaches the agent, not that it solves more tasks.** That isn’t proven. After the release, [Does Cairn help](./technical/recall.mdx#does-cairn-help) measures a part of it in normal work. It is no pass mark, because it needs weeks.
@@ -88,6 +90,8 @@ The 50 failures of December 28, and 25 new ones of other programs, written by so
 | Two errors with different fixes under one name | **0** | **0** |
 | One line about an earlier error | At most **45 tokens** | The same |
 | The same search again in one session | At most **30 tokens** | The same |
+
+On the new ones it was [18, 19 and 3 at first](./technical/recall.mdx#errors-it-has-seen), which **misses the mark**. After a correction it is 25, 25 and 0 on the same ones. So the release test takes 25 others.
 
 ## Do the rules fit?
 

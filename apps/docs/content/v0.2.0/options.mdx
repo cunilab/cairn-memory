@@ -25,6 +25,11 @@ flowchart LR
 | `CAIRN_EMBEDDING_MODEL_DIR` | The folder with the search model. The Docker image has it built in. Empty: search uses names, words and search words, without a model. No AI key is needed either way. |
 | `CAIRN_API_URL` | For the app only: where the server is, inside Docker. |
 | `CAIRN_SCHEMA` | The name of Cairn’s part of the database. Normally `cairn`. |
+| `CAIRN_FILES` | The folder for [files](./files.mdx). `cairn up` sets it |
+| `CAIRN_BACKUPS`, `CAIRN_BACKUP_TO` | The folder for backups, and [the second place](./backup.mdx). Empty: the server makes none |
+| `CAIRN_TIME_ZONE` | In which the nightly backup starts at 03:00, such as `Europe/Berlin`. `cairn up` takes the one of the computer. Empty: UTC |
+| `CAIRN_PG_TOOLS` | The folder with `pg_dump` and `pg_restore`, at least as new as the database, when they aren't on the path |
+| `CAIRN_APP_DB_PASSWORD`, `CAIRN_JOBS_DB_PASSWORD` | The passwords of the two [limited logins](./technical/data-model.mdx#logins-of-the-database). `cairn up` makes them. Empty: the server signs in as the owner and gives its rights away, so the same rules hold |
 
 ## Each computer
 
@@ -36,6 +41,7 @@ flowchart LR
 | `CAIRN_SESSION_ORIGIN=automation` | For [scripts and CI](./technical/memory-model.mdx#who-speaks). They never change your work, and what they save waits until an agent confirms it |
 | `CAIRN_SESSION_ORIGIN=worker` | Another agent started this one. What it learns counts, and it can’t speak for you |
 | `CAIRN_PARENT_SESSION` | The session that started it, so its work stands under that one |
+| `CAIRN_AGENT`, `CAIRN_SESSION` | For a harness that runs `cairn save` as a command: the name of the agent, and its session. Only with the session the words of a person can be found |
 | `CAIRN_ROLE` | A word such as `coordinator`. Rules with this word in [`for`](./technical/memory-model.mdx#for) come only there |
 | `CAIRN_NO_UPDATE_CHECK=1` | No daily line about a new release |
 | `.cairnignore` | A file in a project’s top folder. Cairn stays out of it. |
@@ -50,7 +56,7 @@ All are planned, and readable only by you. The folder is `~/.config/cairn`, on W
 | --- | --- |
 | `config.json` | The server’s address and this computer’s key |
 | `server/compose.yaml` | The containers, with exact versions |
-| `server/.env` | The database passwords, one for each login, and the names above, and until the first account is made, the secret of its link |
+| `server/.env` | The database passwords, one for each login, and the names above |
 | `server/backups/` | The last 7 nights |
 | `server/files/` | The [files](./files.mdx) that agents keep, each named by the hash of its content |
 | `server/first-time.sql` | Only with a direct install, when PostgreSQL doesn’t let you make a database. Run it once, then delete it |

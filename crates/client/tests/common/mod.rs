@@ -3,6 +3,7 @@
 //! the agent side only ever holds a device token.
 #![allow(dead_code)]
 
+pub mod desk;
 pub mod home;
 
 use cairn_client::{Client, Config};
@@ -143,6 +144,7 @@ pub struct Server {
     pub url: String,
     pub store: Store,
     pub tap: Arc<Tap>,
+    state: AppState,
     handle: tokio::runtime::Handle,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -154,8 +156,17 @@ impl Server {
         Self::start_with(Stall::default())
     }
 
+    /// A server of 0.2.0.
+    pub fn start_v2() -> Option<Self> {
+        Self::start_on(Stall::default(), true)
+    }
+
     /// Like `start`, with replies held back as `stall` says.
     pub fn start_with(stall: Stall) -> Option<Self> {
+        Self::start_on(stall, false)
+    }
+
+    fn start_on(stall: Stall, v2: bool) -> Option<Self> {
         // Debug builds only: the server reads it per request. Set once, before any server runs.
         static PATIENT: Once = Once::new();
         PATIENT.call_once(|| unsafe {
@@ -172,13 +183,26 @@ impl Server {
                     sender.send(None).unwrap();
                     return;
                 };
-                let app = router(AppState::new(db.store.clone(), None))
+                let mut state = AppState::new(db.store.clone(), None);
+                let shelf = std::env::temp_dir().join(format!("cairn-files-{}", db.store.schema()));
+                if v2 {
+                    db.store.migrate_v2().await.expect("the tables of 0.2.0");
+                    let passwords = cairn_store::v2::Passwords::default();
+                    let v2 = cairn_store::v2::V2::open(&db.store, db.url(), &passwords).await;
+                    state = state.with_v2(Some(v2.expect("the logins of 0.2.0")));
+                    state.anybody_first = true;
+                    let files = cairn_store::files::Files::new(&db.store, shelf.clone(), None);
+                    // How full the disk of a test is says nothing.
+                    state.files = Some(files.with_room(|_| None));
+                }
+                let app = router(state.clone())
                     .layer(axum::middleware::from_fn_with_state(stall, stall_after))
                     .layer(axum::middleware::from_fn_with_state(served, tap_requests));
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let up = (
                     listener.local_addr().unwrap(),
                     db.store.clone(),
+                    state,
                     tokio::runtime::Handle::current(),
                 );
                 sender.send(Some(up)).unwrap();
@@ -192,10 +216,11 @@ impl Server {
             });
         });
         match receiver.recv().unwrap() {
-            Some((addr, store, handle)) => Some(Self {
+            Some((addr, store, state, handle)) => Some(Self {
                 url: register_real(format!("http://{addr}")),
                 store,
                 tap,
+                state,
                 handle,
                 stop: Some(stop),
                 thread: Some(thread),
@@ -238,6 +263,12 @@ impl Server {
             .block_on(self.store.distill_session(person_id, session))
             .unwrap()
             .notes
+    }
+
+    /// The jobs that a running server does every two seconds.
+    pub fn jobs(&self) {
+        self.handle
+            .block_on(cairn_server::worker::tick(&self.state));
     }
 
     /// Runs `future` on the server runtime that owns the pool.

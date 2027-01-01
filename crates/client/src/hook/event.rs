@@ -636,6 +636,50 @@ impl Tool<'_> {
         self.result_texts(None).collect::<Vec<_>>().join("\n")
     }
 
+    /// Everything a failed command printed. Hosts give it in one or in several fields.
+    pub(super) fn all_output(&self) -> String {
+        let mut texts: Vec<&str> = Vec::new();
+        for text in self.result_texts(self.error) {
+            if !texts.iter().any(|known| known.contains(text)) {
+                texts.push(text);
+            }
+        }
+        texts.join("\n")
+    }
+
+    /// Every text of the result, however the host wraps it. None when it passes on nothing.
+    pub(super) fn whole_response(&self) -> Option<String> {
+        fn gather(value: &Value, into: &mut String) {
+            match value {
+                Value::String(text) => {
+                    into.push_str(text);
+                    into.push('\n');
+                }
+                Value::Array(values) => values.iter().for_each(|value| gather(value, into)),
+                Value::Object(fields) => fields.values().for_each(|value| gather(value, into)),
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        gather(self.response?, &mut text);
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    /// The reply of `memory_save` begins with this when something was saved.
+    pub(super) fn saved_v2(&self) -> bool {
+        fn says(value: &Value) -> bool {
+            match value {
+                Value::String(text) => {
+                    text.starts_with("Saved as ") || text.contains("\"Saved as ")
+                }
+                Value::Array(values) => values.iter().any(says),
+                Value::Object(fields) => fields.values().any(says),
+                _ => false,
+            }
+        }
+        self.response.is_some_and(says)
+    }
+
     /// The result's text fields, each without a leading `Exit code N`, `exit status N` or Grok's
     /// `exit: N` line.
     fn result_texts<'b>(&'b self, error: Option<&'b str>) -> impl Iterator<Item = &'b str> {

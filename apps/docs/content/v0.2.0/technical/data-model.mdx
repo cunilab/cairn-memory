@@ -29,7 +29,7 @@ flowchart LR
   PR --> RU[project_runs]
 ```
 
-**Built so far:** the 31 tables for memories, their new columns in older tables, and [the lock on history](memory-model.mdx#history). They lie in `migrations/v2/`, a server makes them only with `CAIRN_V2=1`, and nothing reads or writes them yet. The [logins](#logins-of-the-database) and access rules come next.
+**Built so far:** the 31 tables for memories, their new columns in older tables, and [the lock on history](memory-model.mdx#history). Since the second step also two [logins](#logins-of-the-database) and the rules for [who reads what](sql.mdx#reads). They lie in `migrations/v2/`, a server makes them only with `CAIRN_V2=1`, and no code uses them yet. What a request may change comes next.
 
 There are three groups: 31 tables for [memories and what belongs to them](#new-tables), 18 for [accounts, projects, events, jobs and skills](#shared), and the ones of an older server, which are [only read once](#old).
 
@@ -97,12 +97,12 @@ All in the schema `cairn`, 31 tables. As SQL: [`0001_tables.sql`](../../../../..
 | `item_from` | `code`, `kind` (`project`, `chat`, `mail`, `web`, `other`), `project_id`, `place`, `person`, `sent_at`, `copy_of`, `said`. [The origin](origins.mdx). Only for the one whose agent was there, and for members of `project_id` |
 | `file_uses` | `code`, `project_id`, `person_id`, `at`, `told_of`. Who used a file where, and which [newer one](origins.mdx#newer) they were told about |
 | `pairs` | `pair_id`, `older`, `newer`, `signs` (never empty: nearness alone makes no pair), `state` (`open`, `settled`), `choice`, `settled_by`, `settled_at`. One row for each two codes |
-| `works` | The fields of [Work](memory-model.mdx#work), with `checkout`, `worker` and `parent`, and `person_id`, `project_id`, `session_id`, `updated_at` |
+| `works` | The fields of [Work](memory-model.mdx#work), with `checkout`, `worker` and `parent`, and `person_id`, `project_id`, `session_id`, `by_itself`: Cairn read the goal from the session, `began_at`, `updated_at` |
 | `work_log` | `log_id`, `code`, `was`, `at`. How a piece of work stood before each change |
 | `deliveries` | `receipt`, `person_id`, `session_id`, `code`, `moment`, `shown`, `reason`, `command` (for a warning), `at`. Kept 7 days |
 | `teams` | `team_id`, `name`. Its members are the members of its projects |
-| `project_removed` | `project_id`, `person_id`, `removed_by`, `at` |
-| `start_links` | `token_hash`, `kind` (`first_account`, `new_password`), `expires_at`, `used_at` |
+| `project_removed` | `project_id`, `person_id`, `removed_by`, `at`, and `back_at` when somebody let them in again |
+| `start_links` | `token_hash`, `kind` (`first_account`, `new_password`), `expires_at`, `used_at`, `told`: what the install line did after it |
 | `person_days` | `person_id`, `day`, `shown`, `warned`, `avoided`, `came_back`, `had_to_search`, `said_wrong`. Numbers only, never used to choose a memory |
 | `help_days` | `day`, `shown`, `shown_ok`, `shown_steps`, `held`, `held_ok`, `held_steps`. For [Does Cairn help](recall.mdx#does-cairn-help). Numbers of the whole server, without names |
 | `errors` | `project_id`, `error` (its name), `command`, `line`, `first_at`. For [errors it has seen](recall.mdx#errors-it-has-seen). Never deleted |
@@ -111,7 +111,7 @@ All in the schema `cairn`, 31 tables. As SQL: [`0001_tables.sql`](../../../../..
 | `repairs` | `repair_id`, `fault`, `place`, `did`, `worked`, `at`. For the page Fixes. Holds no text of a memory |
 | `item_log` | `code`, `from_state`, `to_state`, `reason`, `person_id`, `device_id`, `at`. Never deleted, holds no text |
 
-New columns beside them: `projects.team_id`, `projects.closed`, `projects.same_as` (an [empty double](spaces.mdx#empty-projects) leads to the other one), `accounts.closed_at`, `skills.project_id`, `skills.used`, `skills.used_at`. With row 35 of the [build plan](../plan.mdx), `devices.agent` accepts any name of small letters, digits and hyphens, so every harness can connect. Until then it takes six names.
+New columns beside them: `projects.team_id`, `projects.closed`, `projects.same_as` (an [empty double](spaces.mdx#empty-projects) leads to the other one), `projects.rests_since` (empty and quiet, so off the lists until the next session), `accounts.closed_at`, `skills.project_id`, `skills.used`, `skills.used_at`. With row 35 of the [build plan](../plan.mdx), `devices.agent` accepts any name of small letters, digits and hyphens, so every harness can connect. Until then it takes six names.
 
 Closing an account sets `closed_at` **and** the status that the sign-in reads.
 
@@ -150,7 +150,7 @@ flowchart LR
 
 ## Logins of the database
 
-Not built yet.
+The server signs in with the two limited ones. Which rules hold for them: [Who reads what](sql.mdx#reads) and [what a request may change](sql.mdx#writes).
 
 | Login | Used for | May |
 | --- | --- | --- |
@@ -158,7 +158,7 @@ Not built yet.
 | `cairn_app` | Every request | Only what the rules in the database allow for the person who asks and for everyone who sees the answer. No delete, and no change of words |
 | `cairn_jobs` | Jobs: vectors, secrets, repairs | Read the text it must work on, and blank a shape it knows. It can't see who said what |
 
-`cairn up` makes the two logins and their passwords. With your own database, the first start makes them, or writes a short file that you run once if it may not. At its start, the server tests that its login can't go around the rules, and stops if it can.
+They count for the whole database server, so two databases on one server share them. The first start makes them, without a password, so nobody can sign in with them. `cairn up` sets the passwords, as `CAIRN_APP_DB_PASSWORD` and `CAIRN_JOBS_DB_PASSWORD`. When they aren't set, the server signs in as the owner and gives its rights away before the first query, so the same rules hold. With `--direct` or your own database, `cairn up` makes all three: the owner is then a login named `cairn`, which owns this database and nothing else. If it may not, it writes [a short file](../start-server.mdx#direct) that you run once. It refuses a login of that name that could go around the rules. At its start, the server tests that its login can't go around the rules, and stops if it can.
 
 ## Migrations of 0.2.0 [#migrations]
 

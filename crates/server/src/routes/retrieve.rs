@@ -1,4 +1,5 @@
 use super::hook_events::OrderedIntent;
+use super::v2::older::OldAsker;
 use crate::AppState;
 use crate::auth::{Agent, Caller, DeviceCaller, token};
 use crate::error::{ApiError, ApiResult};
@@ -223,10 +224,10 @@ fn sentence_embedding_text(sentence: &str) -> &str {
 /// `/search`: cards, not rows.
 pub async fn search(
     State(state): State<AppState>,
-    Agent(account): Agent,
+    caller: Caller,
     Json(body): Json<Search>,
 ) -> Result<Json<Value>, ApiError> {
-    let vector = vector(&state, &body.query).await;
+    let account = &caller.account;
     let context = match body.context {
         Some(context) => Some(chat_project(&state, &account.person_id, context).await?),
         None => None,
@@ -277,6 +278,24 @@ pub async fn search(
             projects.push(id.to_owned());
         }
     }
+    let here = context.clone().unwrap_or_default();
+    if let Some(old) = OldAsker::of(&state, &caller, None, &here).await? {
+        let times = (recorded_from, recorded_to);
+        let limit = body.limit.clamp(1, MAX_LIMIT);
+        let cards = old
+            .search(
+                &state,
+                &body.query,
+                body.kind,
+                projects,
+                times,
+                limit,
+                body.budget,
+            )
+            .await?;
+        return Ok(Json(json!(cards)));
+    }
+    let vector = vector(&state, &body.query).await;
     let filter = Filter {
         kind: body.kind,
         context,
@@ -513,8 +532,9 @@ pub async fn brief(
         }
         None
     };
+    let old = OldAsker::of(&state, &caller, session_id, &context).await?;
     let check = match (&context.project_id, &context.branch) {
-        (Some(project), Some(branch)) => {
+        (Some(project), Some(branch)) if old.is_none() => {
             state
                 .store
                 .brief_check(&account.person_id, project, branch)
@@ -534,7 +554,8 @@ pub async fn brief(
         reply["run_observation"] = observation;
     }
 
-    if session_id.is_some() {
+    // With 0.2.0 a new rule comes with the next message.
+    if session_id.is_some() && old.is_none() {
         reply["new_rules"] = json!(true);
         reply["rule_cards"] = json!(true);
     }
@@ -586,25 +607,35 @@ pub async fn brief(
         }
         reply["project_id"] = json!(project_id);
     }
-    let brief = state
-        .store
-        .brief_from(
-            &account.person_id,
-            &brief_context,
-            session_id,
-            budget,
-            body.compact,
-            match kind {
-                _ if body.ordered.is_some() && body.retry && body.compact => {
-                    BriefFrom::OrderedHookRetry
-                }
-                _ if body.ordered.is_some() => BriefFrom::OrderedHook,
-                Some(ClientKind::Mcp) => BriefFrom::Mcp,
-                Some(ClientKind::Hook) if body.retry && body.compact => BriefFrom::HookRetry,
-                _ => BriefFrom::Hook,
-            },
-        )
-        .await?;
+    let brief = match &old {
+        Some(old) => cairn_core::retrieve::brief::SessionBrief {
+            text: old.opening(budget.max_bytes()).await?,
+            ..Default::default()
+        },
+        None => {
+            state
+                .store
+                .brief_from(
+                    &account.person_id,
+                    &brief_context,
+                    session_id,
+                    budget,
+                    body.compact,
+                    match kind {
+                        _ if body.ordered.is_some() && body.retry && body.compact => {
+                            BriefFrom::OrderedHookRetry
+                        }
+                        _ if body.ordered.is_some() => BriefFrom::OrderedHook,
+                        Some(ClientKind::Mcp) => BriefFrom::Mcp,
+                        Some(ClientKind::Hook) if body.retry && body.compact => {
+                            BriefFrom::HookRetry
+                        }
+                        _ => BriefFrom::Hook,
+                    },
+                )
+                .await?
+        }
+    };
     let hit = !brief.text.is_empty();
     let mut text = brief.text;
     // Existing MCP clients read only this field at initialize. Gateway prefetch also reads
@@ -660,6 +691,9 @@ pub async fn new_rules(
 ) -> ApiResult<Value> {
     push_session_id(Some(&body.session_id))?;
     validate_chat_session(&body.session_id, body.context.chat.as_ref())?;
+    if state.v2.is_some() {
+        return Ok(Json(json!({"text": ""})));
+    }
     let recall = async {
         let mut work = body.context;
         work.project_id = state
@@ -688,6 +722,9 @@ pub async fn rule_cards(
 ) -> ApiResult<RuleCards> {
     push_session_id(Some(&body.session_id))?;
     validate_chat_session(&body.session_id, body.context.chat.as_ref())?;
+    if state.v2.is_some() {
+        return Ok(Json(RuleCards::default()));
+    }
     let offer = state.store.rule_cards(
         &account.person_id,
         &device_id,
@@ -748,15 +785,24 @@ pub async fn acknowledge_rule_cards(
 /// Notes matching a file, its module or a touched symbol. Never counted as a fetch.
 pub async fn topic(
     State(state): State<AppState>,
-    Agent(account): Agent,
+    caller: Caller,
     headers: HeaderMap,
     Json(body): Json<Topic>,
 ) -> Result<Json<Value>, ApiError> {
+    let account = &caller.account;
     if body.path.trim().is_empty() {
         return Err(ApiError::invalid("path must not be empty"));
     }
     let context =
         chat_project(&state, &account.person_id, body.context.unwrap_or_default()).await?;
+    let session = push_session_id(body.session_id.as_deref())?;
+    if let Some(old) = OldAsker::of(&state, &caller, session, &context).await? {
+        let text = old.file(&body.path, TOPIC_MAX_BYTES).await?;
+        return Ok(Json(match text.is_empty() {
+            true => json!({"notes": []}),
+            false => json!({"notes": [], "card": text}),
+        }));
+    }
     let topic = state
         .store
         .topic_in(
@@ -841,15 +887,27 @@ pub async fn command_recall(
         agent: hook_agent(&headers),
         ..RecallFacts::default()
     };
-    let recall = state.store.command_recall_in(
-        &account.person_id,
-        &body.session_id,
-        work.project_id.as_deref(),
-        &body.command,
-        body.error_tail.as_deref(),
-        work.chat.as_ref(),
-        &facts,
-    );
+    let old = OldAsker::of(&state, &caller, Some(&body.session_id), &work).await?;
+    let recall = async {
+        if let Some(old) = &old {
+            let line = body.command_fact.as_deref().unwrap_or(&body.command);
+            let output = body.error_tail.as_deref();
+            return old.command(&state, line, output, TOPIC_MAX_BYTES).await;
+        }
+        let text = state
+            .store
+            .command_recall_in(
+                &account.person_id,
+                &body.session_id,
+                work.project_id.as_deref(),
+                &body.command,
+                body.error_tail.as_deref(),
+                work.chat.as_ref(),
+                &facts,
+            )
+            .await?;
+        Ok(text)
+    };
     let text = match tokio::time::timeout(recall_deadline(), recall).await {
         Ok(result) => result?,
         Err(_) => String::new(),
@@ -908,16 +966,21 @@ pub async fn prompt_recall(
         return response(String::new(), None);
     }
     let context = chat_project(&state, &account.person_id, body.context).await?;
+    let old = OldAsker::of(&state, &caller, Some(&body.session_id), &context).await?;
     let recall = async {
+        if let Some(old) = &old {
+            let most = prompt_max_bytes(&headers);
+            return Ok((old.message(&state, &prompt, most).await?, false));
+        }
         if state
             .store
             .push_budget_spent(&account.person_id, &body.session_id)
             .await?
         {
-            return Ok::<_, cairn_store::StoreError>((String::new(), true));
+            return Ok::<_, ApiError>((String::new(), true));
         }
         let (embedding, sentences) = prompt_vectors(&state, &prompt).await;
-        state
+        Ok(state
             .store
             .prompt_recall_with_semantics(
                 &account.person_id,
@@ -944,7 +1007,7 @@ pub async fn prompt_recall(
                     )
                 },
             )
-            .await
+            .await?)
     };
     let (text, spent) = match tokio::time::timeout(recall_deadline(), recall).await {
         Ok(result) => result?,

@@ -71,7 +71,11 @@ impl Ctx<'_> {
             .and_then(Path::parent)
             .unwrap_or(Path::new("."));
         let mut env = Map::new();
-        env.insert("XDG_CONFIG_HOME".into(), json!(base));
+        if crate::v2::on() {
+            env.insert(crate::CONFIG_ENV.into(), json!(self.config));
+        } else {
+            env.insert("XDG_CONFIG_HOME".into(), json!(base));
+        }
         env.insert(MARKER.into(), json!("1"));
         env
     }
@@ -427,9 +431,9 @@ fn pre_tool_hook(ctx: &Ctx, timeout: u32) -> Value {
         "claude" if !ctx.keep_native_memory => format!(
             "Bash|{}|{}",
             crate::claude_memory::WRITE_TOOLS,
-            claude::SAVE_TOOL
+            claude::session_tools()
         ),
-        "claude" => format!("Bash|{}", claude::SAVE_TOOL),
+        "claude" => format!("Bash|{}", claude::session_tools()),
         _ => "Bash".to_owned(),
     };
     json!({
@@ -563,7 +567,7 @@ fn instruction_file(path: PathBuf, remove: bool) -> R<(PathBuf, String)> {
 }
 
 /// The executable of a native agent CLI on `PATH`.
-fn which(name: &str) -> Option<PathBuf> {
+pub(crate) fn which(name: &str) -> Option<PathBuf> {
     // Windows runs `codex` as `codex.exe` or `codex.cmd`; a bare `codex` there is a shell script.
     let extensions = cfg!(windows)
         .then(|| env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned()));
@@ -586,6 +590,19 @@ fn find_program(path: &OsStr, extensions: Option<&str>, name: &str) -> Option<Pa
 fn cli_name(agent: &'static str) -> &'static str {
     match agent {
         "antigravity" => "agy",
+        other => other,
+    }
+}
+
+/// Its name for people.
+pub fn label(agent: &str) -> &str {
+    match agent {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        "grok" => "Grok Build",
+        "antigravity" => "Antigravity CLI",
+        "hermes" => "Hermes Agent",
         other => other,
     }
 }
@@ -789,6 +806,10 @@ pub fn check_url(url: &str) -> Result<(), Error> {
     crate::normalize_url(url).map(drop)
 }
 
+pub fn same_url(one: &str, other: &str) -> bool {
+    crate::normalize_url(one).is_ok_and(|one| one == other)
+}
+
 pub struct Saved {
     pub url: String,
     pub path: PathBuf,
@@ -934,13 +955,24 @@ fn plan(ctx: &Ctx) -> R<Plan> {
     }
 }
 
-fn apply(ctx: &Ctx) -> R<String> {
+/// A file as it was, or that there was none.
+type Before = (PathBuf, Option<Vec<u8>>);
+
+/// `before` gets each file that changes, so that somebody can put it back.
+fn apply_and_keep(ctx: &Ctx, before: &mut Vec<Before>) -> R<String> {
     let Plan {
         mut files,
         native: command,
         after,
     } = plan(ctx)?;
     if let Some(args) = command {
+        // The agent's own program writes its settings.
+        let paths = agent_paths(&ctx.home);
+        let of_agent = paths.into_iter().find(|paths| paths.agent == ctx.agent);
+        for path in of_agent.into_iter().flat_map(|paths| paths.mcp) {
+            let was = fs::read(&path).ok();
+            before.push((path, was));
+        }
         native(ctx.agent, &args, &ctx.home)?;
     }
     if let Some(after) = after {
@@ -949,6 +981,9 @@ fn apply(ctx: &Ctx) -> R<String> {
     for (path, body) in files {
         if read(&path)? == body {
             continue;
+        }
+        if before.iter().all(|(known, _)| *known != path) {
+            before.push((path.clone(), fs::read(&path).ok()));
         }
         // Removal leaves no empty file behind: one holding only Cairn's part carries nothing.
         if ctx.remove && is_empty_config(&body) {
@@ -1040,6 +1075,17 @@ fn configure_with(
     exe: &Path,
     config: &Path,
 ) -> Result<String, Error> {
+    let options = (remove, keep_native_memory, gateway);
+    configure_and_keep(agent, options, exe, config, &mut Vec::new())
+}
+
+fn configure_and_keep(
+    agent: &str,
+    (remove, keep_native_memory, gateway): (bool, Option<bool>, bool),
+    exe: &Path,
+    config: &Path,
+    before: &mut Vec<Before>,
+) -> Result<String, Error> {
     let home = home_dir()?;
     let config = std::path::absolute(config).map_err(|e| Error::Config(e.to_string()))?;
     let exe = exe.to_string_lossy();
@@ -1075,8 +1121,8 @@ fn configure_with(
         }),
         home,
     };
-    let mut done =
-        apply(&ctx).map_err(|e| Error::Config(format!("Cairn agent setup failed: {e}")))?;
+    let mut done = apply_and_keep(&ctx, before)
+        .map_err(|e| Error::Config(format!("Cairn agent setup failed: {e}")))?;
     if let Some([major, minor, patch]) = older {
         done.push_str(&format!(
             "\ncairn: warning: Claude Code {major}.{minor}.{patch} is older than 2.1.139, so its hooks still need Git Bash; update Claude Code and run `cairn setup --agent claude` again."
@@ -1102,6 +1148,81 @@ pub fn install(agent: &str, keep_native_memory: bool, gateway: bool) -> Result<S
         &exe,
         &selected_config_path()?,
     )
+}
+
+/// What was wrong with an agent, and whether it works now.
+pub(crate) struct Mended {
+    pub what: &'static str,
+    pub done: Result<(), String>,
+}
+
+/// Writes Cairn's parts again where one is missing or old, and tries them. When that fails, each file is as it
+/// was. Nothing for an agent that has no part of Cairn, or has them all.
+pub(crate) fn mend(
+    paths: &AgentPaths,
+    works: impl FnOnce() -> Result<(), String>,
+) -> Option<Mended> {
+    let hooked = || fs::read_to_string(&paths.hook).is_ok_and(|text| holds_managed(&text));
+    let instruction = paths.folder.join(paths.instruction);
+    let told = fs::read_to_string(instruction).is_ok_and(|text| text.contains(INSTRUCTION_BEGIN));
+    let (tools, hooks) = (paths.has_mcp(), hooked());
+    if !tools && !hooks && !told {
+        return None;
+    }
+    let mut before = Vec::new();
+    let exe = env::current_exe().map_err(|error| error.to_string());
+    let wrote = exe.and_then(|exe| {
+        let config = selected_config_path().map_err(|error| error.to_string())?;
+        configure_and_keep(
+            paths.agent,
+            (false, None, false),
+            &exe,
+            &config,
+            &mut before,
+        )
+        .map_err(|error| error.to_string())
+    });
+    before.retain(|(path, was)| fs::read(path).ok() != *was);
+    if wrote.is_ok() && before.is_empty() {
+        return None;
+    }
+    let what = match (tools, hooks) {
+        (false, false) => "its tools and hooks were missing",
+        (false, true) => "its tools were missing",
+        (true, false) => "its hooks were missing",
+        (true, true) => "its entries were old",
+    };
+    let done = wrote.and_then(|_| match paths.has_mcp() && hooked() {
+        true => works(),
+        false => Err("they are still missing".to_owned()),
+    });
+    if done.is_err() {
+        for (path, was) in &before {
+            let _ = match was {
+                Some(was) => write_private(path, was),
+                None => fs::remove_file(path),
+            };
+        }
+    }
+    Some(Mended { what, done })
+}
+
+/// What an agent starts for one of Cairn's hooks: the program and its words. None for a plugin, which starts
+/// `cairn` itself.
+pub(crate) fn hook_start(file: &Path) -> Option<Vec<String>> {
+    let root = jsonc::read(&fs::read_to_string(file).ok()?).ok()?.value;
+    let mut handlers = Vec::new();
+    managed_handlers(&root, &mut handlers);
+    let handler = handlers.first()?;
+    let command = handler["command"].as_str()?.to_owned();
+    match handler["args"].as_array() {
+        Some(args) => {
+            let args = args.iter().filter_map(Value::as_str).map(str::to_owned);
+            Some(std::iter::once(command).chain(args).collect())
+        }
+        None if cfg!(windows) => None,
+        None => Some(vec!["sh".to_owned(), "-c".to_owned(), command]),
+    }
 }
 
 /// Where each agent keeps the file that proves a Cairn hook is installed.

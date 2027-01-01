@@ -208,3 +208,33 @@ for (const [name, headers, status] of mutationCases) {
     }
   });
 }
+
+test("a backup goes up part by part, with the secret of its link", async () => {
+  const seen: { body?: string; start?: string | null } = {};
+  const upstream = (async (_url: URL, init: RequestInit) => {
+    seen.start = new Headers(init.headers).get("cairn-start");
+    seen.body = await new Response(init.body).text();
+    return Response.json({ memories: 3 });
+  }) as unknown as typeof fetch;
+  const upload = new Request("http://localhost:3000/api/cairn/v2/start/backup", {
+    method: "POST",
+    body: "PGDMP\u0000\u0001",
+    headers: { "cairn-start": "start-1", origin: "http://localhost:3000", host: "localhost:3000" },
+  });
+  const reply = await handleProxy(upload, ["v2", "start", "backup"], "http://server:3111", upstream);
+  assert.deepEqual([reply.status, seen], [200, { start: "start-1", body: "PGDMP\u0000\u0001" }]);
+});
+
+test("a downloaded backup keeps its name, and the first account gets its cookie", async () => {
+  const name = 'attachment; filename="cairn-2026-12-31-0300-07.dump"';
+  const file = (async () => new Response("dump", { headers: { "content-disposition": name, "content-type": "application/octet-stream" } })) as typeof fetch;
+  const path = ["v2", "server", "backups", "cairn-2026-12-31-0300-07.dump"];
+  const down = await handleProxy(new Request(`http://localhost:3000/api/cairn/${path.join("/")}`), path, "http://server:3111", file);
+  assert.deepEqual([down.headers.get("content-disposition"), await down.text()], [name, "dump"]);
+
+  const session = (async () => Response.json({ token: "cairn-web-1", expires_at: 2_000 })) as typeof fetch;
+  const begin = new Request("http://localhost:3000/api/cairn/v2/start", { method: "POST", body: "{}", headers: { host: "localhost:3000" } });
+  const begun = await handleProxy(begin, ["v2", "start"], "http://server:3111", session, 1_000);
+  assert.match(begun.headers.get("set-cookie") ?? "", /^cairn_token=cairn-web-1; .*HttpOnly/);
+  assert.ok(!(await begun.text()).includes("cairn-web-1"), "the page never sees the session itself");
+});

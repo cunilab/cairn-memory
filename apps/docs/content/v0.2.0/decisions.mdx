@@ -16,7 +16,7 @@ flowchart LR
   A[Tests: 3, 11, 12] --> B[Core: 1, 2, 4 to 8, 13] --> C[Then: 9, 10, 14 to 17]
 ```
 
-Of 0.2.0 only the [tables and the lock on history](./technical/data-model.mdx#migrations) are built, nothing uses them yet, and only drafts were measured. A decision settles the way, not the numbers: limits and pass marks are still starting values.
+Of 0.2.0 only the [tables, the lock on history](./technical/data-model.mdx#migrations) and the rules for [who reads what](./technical/sql.mdx#reads) are built, nothing uses them yet, and only drafts were measured. A decision settles the way, not the numbers: limits and pass marks are still starting values.
 
 | | Question | Chosen | Before [row](./plan.mdx) |
 | --- | --- | --- | --- |
@@ -194,7 +194,7 @@ Rules, decisions, personal memories and projects marked as client work never tra
 
 | Option | Effect |
 | --- | --- |
-| **No. Docker, or a direct install with `--direct`** (chosen) | Works where Docker isn't allowed or wanted. With `--direct` you bring PostgreSQL 17 with pgvector, and Node.js. Your own proxy does HTTPS |
+| **No. Docker, or a direct install with `--direct`** (chosen) | Works where Docker isn't allowed or wanted. With `--direct` you bring PostgreSQL 17 or 18 with pgvector, and Node.js. Your own proxy does HTTPS |
 | Docker only | One way to build, test and explain. Shuts some people out |
 | Cairn brings its own PostgreSQL | One line on every system, without anything to install before. Cairn would then have to update a database program by itself, on three systems. It can still come later |
 

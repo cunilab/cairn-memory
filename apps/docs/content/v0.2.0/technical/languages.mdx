@@ -67,9 +67,19 @@ First the 34 tasks ran **without any model**, with the [search words](recall.mdx
 
 If the model ever changes, the limits for “close in meaning” are measured again. Limits of another model mustn't be copied: each one spreads its scores differently.
 
+## When it has a say [#when]
+
+| | How near | Measured as |
+| --- | --- | --- |
+| A message, or a failed command | 0.43 or more brings a memory by itself | In the test above, 0.434 was the highest nearness of a message that fits nothing |
+| A search | 0.35 or more puts a memory on the list for meaning, the 20 nearest at most | Like 0.1.24, where words have to agree below 0.43 |
+| [A save](saving.mdx#how-it-picks) | What stands out from all others | [Test 3](saving.mdx#measured) |
+
+Of a message, the model reads the whole and each sentence, and the nearest one decides. A hook waits 0.3 seconds for the model, a tool 2 seconds. After that the words decide alone.
+
 ## Changing the model
 
 1. Vectors for 0.2 memories are stored with the name of their model.
-2. After a change, a job makes new vectors, 8 at a time. Search uses names and words for a memory until its vector is ready.
+2. After a change, [a job](jobs.mdx) makes new vectors, 8 at a time. Search uses names and words for a memory until its vector is ready.
 3. Vectors of different models are never compared.
 4. The vectors of an older server stay untouched, so [the way back](move.mdx#the-way-back) works.

@@ -20,12 +20,12 @@ flowchart LR
 | Space | Who reads and writes | How you get in |
 | --- | --- | --- |
 | `me` | You | Your account |
-| `project` | Its members | The committed `.cairn/project.json` and an account on the server. The first message joins you |
+| `project` | Its members | The committed `.cairn/project.json` and an account on the server. The first request of an agent there joins you |
 | `team` | Everyone in one of its projects | The same: work in one of its projects |
 | `chat` | One chat, mail thread or other place outside a project. Read only there, but for [files](files.mdx#access) | A harness that works there, such as Hermes or OpenClaw |
 | `library` | Everyone reads. Nobody has to add: it [fills itself](#the-library) | An account |
 
-**There are no invitations.** Working in a project makes you its member. An account alone opens no project, and the project file alone opens nothing: in a public repository everyone can read it. [D15](../decisions.mdx#d15)
+**There are no invitations.** Working in a project makes you its member, before the first answer. A group or a mail doesn’t: nobody gets in through somebody else’s message. An account alone opens no project, and the project file alone opens nothing: in a public repository everyone can read it. [D15](../decisions.mdx#d15)
 
 **Access is tested twice, on every read and every change.**
 
@@ -34,7 +34,7 @@ flowchart LR
 | 1 | In the server's store, inside the same query | The database still refuses |
 | 2 | In the database itself. The server signs in as `cairn_app`, a login with no power over the rules, and says in each transaction who asks and who will see the answer. With either one missing, nothing can be read | The query still filters |
 
-The rules of the second lock: [tables and access rules](sql.mdx).
+The rules of the second lock: [who reads what](sql.mdx#reads) and [what a request may change](sql.mdx#writes).
 
 A memory you may not read answers `not_found`, never “forbidden”, so its existence doesn't leak.
 
@@ -65,10 +65,10 @@ A lesson saved with `space: "me"` in a project folder is shown only in that proj
 
 | Case | What Cairn does |
 | --- | --- |
-| No memory, and no session for 30 days | Archived by itself. The next session there brings it back |
-| Two with the same owner, name and repository, one of them empty | The empty one leads to the other. Only when nobody gets into a project by that |
+| No memory, and no session for 30 days | Off the lists by itself. The next session there brings it back |
+| Two with the same owner, name and repository, one of them empty | The empty one leads to the other. Only when nobody gets into a project or a team by that, and never across client work. A memory that still got into the empty one makes it a project of its own again |
 | `cairn init` with a name that you already have | Takes that project, and says so. With another repository it makes a new one, and the app shows the repository beside the name |
-| Lists and totals in the app | Leave out archived, double and test projects |
+| Lists and totals in the app | Leave out archived, double and test projects, and those that rest |
 
 Nothing is deleted, and a double can be separated again.
 
@@ -129,6 +129,27 @@ Assumed: a good lesson works in 85 of 100 cases, a harmful one in 15. **This is 
 
 Good lessons that don't get in aren't lost. They still come in your own other projects.
 
+### What a project uses
+
+**`cairn` reads it from the files that the project has anyway, and sends only names and versions.** At the start of a session it looks at the times of these files. When one changed, a process in the background reads them, so the session doesn't wait.
+
+| Read from | What |
+| --- | --- |
+| `Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `uv.lock`, `poetry.lock`, `go.mod` with `go.sum` | Packages and their versions. What the project names itself wins over what only another package needs |
+| GitHub workflows, `.gitlab-ci.yml`, the compose file | Programs and services that Cairn knows, such as Node 24 or PostgreSQL 17.2 |
+
+Folders for tests, examples and fixtures are left out. On another branch than the default one the list only counts while the server has none. A package that left the lock file leaves the list.
+
+**A package that isn't public is marked, and a lesson about it stays in the project.** Its name can't stand in a lesson that travels, and neither can its owner's.
+
+| Counts as private | Why |
+| --- | --- |
+| A part of this project, or a package from a folder or from git | No registry has it |
+| One from another registry than the public one | The lock file, `.npmrc` or `GOPRIVATE` says so |
+| Everything of the same owner as the project: its npm scope, its account in a Go path | npm and Go don't say who may read a package |
+
+So a public package of your own counts as private in your own project. And a private npm package of **another** owner looks public, because nothing in the lock file tells: then a lesson about it can reach other projects that use the same package.
+
 ## Shelves
 
 **The shelf follows from the subject, so no agent has to choose a category.**
@@ -158,7 +179,9 @@ Good lessons that don't get in aren't lost. They still come in your own other pr
 | The administrator closes the account, in the app | Sign-in and all computers stop at once | Shared ones stay. Their own stay closed to everyone, for good. Nothing deletes them ([D5](../decisions.mdx#d5)) |
 | The only owner of a project leaves or is closed | The administrator can do what the owner could: remove, add back, choose the team | Stays |
 
-A removed person is listed in `project_removed`, because the project file would let them in again. Only an owner undoes it, with **Add back** under Members in the app.
+A removed person is listed in `project_removed`, because the project file would let them in again, and the database refuses it. Only an owner undoes it, with **Add back** under Members in the app. An owner can’t be taken out. The project goes to somebody else first.
+
+An agent of a removed person in that folder gets their own memories only. A save answers `not_found`, and says that `space: "me"` keeps it for them alone.
 
 ## Chats, mail and other places [#chats]
 

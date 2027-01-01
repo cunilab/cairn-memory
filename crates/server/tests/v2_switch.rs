@@ -61,13 +61,14 @@ fn start(url: &str, schema: &str, v2: Option<&str>) {
         command.env("CAIRN_V2", value);
     }
     let mut server = command.spawn().expect("start cairn-server");
-    let mut line = String::new();
-    BufReader::new(server.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    // It may say first what it copied.
+    let line = BufReader::new(server.stdout.take().unwrap())
+        .lines()
+        .map(|line| line.unwrap())
+        .find(|line| line.contains("listening"));
     server.kill().unwrap();
     server.wait().unwrap();
-    assert!(line.contains("listening"), "no server: {line:?}");
+    assert!(line.is_some(), "no server");
 }
 
 /// The names of the tables in a catalog.

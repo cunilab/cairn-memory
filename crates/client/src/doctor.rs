@@ -26,7 +26,7 @@ pub struct Check {
     pub detail: String,
 }
 
-fn check(level: &'static str, name: &'static str, detail: impl Into<String>) -> Check {
+pub(crate) fn check(level: &'static str, name: &'static str, detail: impl Into<String>) -> Check {
     Check {
         level,
         name,
@@ -49,9 +49,20 @@ pub fn run(home: &Path) -> Vec<Check> {
                 Err(error) => check("fail", "worker-state", redact(&error)),
             });
             checks.push(outbox_check(&config));
+            if let Some(waiting) = crate::v2::on()
+                .then(|| crate::v2::files::waiting(&config))
+                .flatten()
+            {
+                checks.push(check("warn", "files", redact(&waiting)));
+            }
             checks.extend(server_checks(config));
         }
         Err(error) => checks.push(check("fail", "server", error.to_string())),
+    }
+    if crate::v2::on()
+        && let Some((runs, text)) = crate::v2::up::look()
+    {
+        checks.push(check(if runs { "ok" } else { "fail" }, "this-server", text));
     }
     checks.push(match env::var_os("CAIRN_SESSION_ORIGIN") {
         Some(mark) if mark == "automation" => {
@@ -85,7 +96,7 @@ fn config_check(path: &Path) -> Check {
     check("ok", "config", path.display().to_string())
 }
 
-fn outbox_check(config: &Config) -> Check {
+pub(crate) fn outbox_check(config: &Config) -> Check {
     match crate::hook::spool::diagnostics(config) {
         Ok(messages) if messages.is_empty() => check("ok", "outbox", "nothing blocks the outbox"),
         Ok(messages) => check("warn", "outbox", redact(&messages.join(". "))),
@@ -126,7 +137,7 @@ fn server_checks(config: Config) -> Vec<Check> {
     checks
 }
 
-fn project_check() -> Check {
+pub(crate) fn project_check() -> Check {
     let Ok(cwd) = env::current_dir() else {
         return check("warn", "project", "no current directory");
     };
@@ -171,7 +182,7 @@ fn project_check() -> Check {
 }
 
 /// Check MCP and hooks for detected agents, and instruction drift for Cairn-managed installs.
-fn agent_checks(home: &Path, config: &Path) -> Vec<Check> {
+pub(crate) fn agent_checks(home: &Path, config: &Path) -> Vec<Check> {
     let mut checks = Vec::new();
     for paths in &setup::agent_paths(home) {
         let setup::AgentPaths {
@@ -431,7 +442,13 @@ fn instruction_read(agent: &str, folder: &Path, path: &Path) -> Option<Check> {
 
 pub fn print(checks: &[Check]) -> bool {
     for check in checks {
-        println!("{:<4}  {}  {}", check.level, check.name, check.detail);
+        let (level, name, detail) = (check.level, check.name, &check.detail);
+        match crate::v2::on() {
+            true => println!("{level:<8}  {name:<8}  {detail}"),
+            false => println!("{level:<4}  {name}  {detail}"),
+        }
     }
-    checks.iter().any(|check| check.level == "fail")
+    checks
+        .iter()
+        .any(|check| matches!(check.level, "fail" | "you"))
 }

@@ -3,7 +3,7 @@
 
 use cairn_client::tools::{self, Tool};
 use cairn_client::{
-    Client, Config, Error, claude_memory, doctor, fixes, hook, mcp, project, update,
+    Client, Config, Error, claude_memory, doctor, fixes, hook, mcp, project, terminal, update, v2,
 };
 use serde_json::{Map, Value, json};
 use std::env;
@@ -54,6 +54,14 @@ fn check_arguments(args: &[String]) -> Result<Option<String>, Error> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let asked = match words.as_slice() {
         ["help" | "--help" | "-h"] => Some(USAGE.to_owned()),
+        ["help", name] if v2::on() && v2::help(name).is_some() => v2::help(name),
+        [name, rest @ ..]
+            if v2::on()
+                && v2::help(name).is_some()
+                && rest.iter().any(|it| matches!(*it, "--help" | "-h")) =>
+        {
+            v2::help(name)
+        }
         ["help", rest @ ..] => help::page(rest),
         _ if words.iter().any(|word| matches!(*word, "--help" | "-h")) => help::page(&words),
         _ => None,
@@ -63,7 +71,9 @@ fn check_arguments(args: &[String]) -> Result<Option<String>, Error> {
     }
     match words.first() {
         // `hook` parses its own options (they come from the host config); so does `search`.
-        Some(&("hook" | "search")) => return Ok(None),
+        Some(&("hook" | "search" | "launch")) => return Ok(None),
+        Some(name) if v2::on() && v2::cli::is_command(name) => return Ok(None),
+        Some(name) if v2::on() && v2::help(name).is_some() => return Ok(None),
         Some(&"setup") => {
             let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
             setup_cli::parse(&args[1..])?.need_terminal(interactive)?;
@@ -131,6 +141,10 @@ fn main() {
             _ => usage(),
         },
         Some("setup") => setup_cli::run(&args[1..]),
+        Some("up") if v2::on() => v2::up::run(&args[1..]),
+        // Started by the system, which doesn't say CAIRN_V2 on Windows.
+        Some("launch") => v2::up::launch(&args[1..]),
+        Some("uninstall") if v2::on() => v2::uninstall::run(&args[1..]),
         Some("init") => init(&args[1..]),
         Some("import") => match &args[1..] {
             [source] if source == "claude-memory" => claude_memory::import(false),
@@ -151,6 +165,11 @@ fn main() {
             ["drain", "--scheduled"] => hook::drain_outbox(true),
             _ => usage(),
         },
+        Some("checks") if args.len() == 3 && args[1] == "run" && cairn_client::v2::on() => {
+            cairn_client::v2::background::run(std::path::Path::new(&args[2]))
+        }
+        Some("stack") if cairn_client::v2::on() => cairn_client::v2::stack::run(&args[1..]),
+        Some("files") if cairn_client::v2::on() => cairn_client::v2::files::run(&args[1..]),
         Some("hook") => match hook::run(&args[1..]) {
             Ok(code) => process::exit(code),
             Err(error) => Err(error),
@@ -165,6 +184,9 @@ fn main() {
             [flag] if flag == "--refresh" => update::refresh(),
             _ => usage(),
         },
+        Some(name) if v2::on() && v2::cli::is_command(name) => {
+            v2::cli::run(name, &args[1..]).map(|text| print!("{text}"))
+        }
         Some(name) => match tools::find(name).filter(|tool| tool.cli == name) {
             Some(tool) => run(tool, &args[1..]),
             None => usage(),
@@ -178,7 +200,22 @@ fn main() {
     // Keep protocol, diagnostic and import commands free of background update requests.
     if !matches!(
         args.first().map(String::as_str),
-        Some("mcp" | "update" | "version" | "--version" | "doctor" | "hook" | "import" | "outbox")
+        Some(
+            "mcp"
+                | "update"
+                | "version"
+                | "--version"
+                | "doctor"
+                | "hook"
+                | "import"
+                | "outbox"
+                | "checks"
+                | "files"
+                | "stack"
+                | "up"
+                | "launch"
+                | "uninstall"
+        )
     ) {
         update::notify();
     }
@@ -305,7 +342,7 @@ fn read_token() -> Result<String, Error> {
     let stdin = io::stdin();
     let mut shown = None;
     let mode = token_input(stdin.is_terminal(), || {
-        shown = hide_input();
+        shown = terminal::hide_input();
         shown.is_some()
     });
     match mode {
@@ -320,8 +357,8 @@ fn read_token() -> Result<String, Error> {
     }
     let failed = |error: io::Error| Error::Input(format!("cannot read the device token: {error}"));
     if let Some(shown) = shown {
-        let typed = read_hidden(stdin.lock());
-        stty(&[&shown]);
+        let typed = terminal::read_hidden(stdin.lock());
+        terminal::stty(&[&shown]);
         eprintln!();
         return typed.map_err(failed)?.ok_or_else(|| {
             Error::Input("cancelled at the token prompt; nothing was saved".to_owned())
@@ -332,59 +369,16 @@ fn read_token() -> Result<String, Error> {
     Ok(line)
 }
 
-/// One line typed with echo off, or `None` when it was cancelled: Ctrl-C, end of input, or any
-/// other control character, which would otherwise be saved as part of the token.
-fn read_hidden(input: impl BufRead) -> io::Result<Option<String>> {
-    let mut line = Vec::new();
-    // Byte by byte: Ctrl-C ends the terminal's line without a newline to wait for.
-    for byte in input.bytes() {
-        match byte? {
-            b'\n' => {
-                let token = String::from_utf8(line).ok();
-                return Ok(token
-                    .map(|token| token.trim().to_owned())
-                    .filter(|token| !token.chars().any(char::is_control)));
-            }
-            3 => break,
-            byte => line.push(byte),
-        }
-    }
-    Ok(None)
-}
-
-/// Turns echo off and returns what `stty -g` printed before, to put back exactly.
-fn hide_input() -> Option<String> {
-    let shown = stty(&["-g"])?;
-    // `-isig`: Ctrl-C, Ctrl-Z and Ctrl-\ arrive as characters instead of ending or stopping the
-    // program with echo off. `eol ^C`: Ctrl-C ends the line, so the read returns.
-    if stty(&["-echo", "-isig", "eol", "^C"]).is_none() {
-        stty(&[&shown]);
-        return None;
-    }
-    Some(shown)
-}
-
-/// shortcut: `stty` is unix only and may be missing; the caller falls back to visible input.
-fn stty(args: &[&str]) -> Option<String> {
-    if !cfg!(unix) {
-        return None;
-    }
-    let output = process::Command::new("stty")
-        .args(args)
-        // `output` would give it no terminal to work on.
-        .stdin(process::Stdio::inherit())
-        .output()
-        .ok()?;
-    let printed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    output.status.success().then_some(printed)
-}
-
 fn doctor_command() -> Result<(), Error> {
     let home = env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .ok_or_else(|| Error::Config("no home directory (set HOME)".to_owned()))?;
-    if doctor::print(&doctor::run(&home)) {
+    let checks = match v2::on() {
+        true => v2::doctor::run(&home),
+        false => doctor::run(&home),
+    };
+    if doctor::print(&checks) {
         process::exit(1);
     }
     Ok(())

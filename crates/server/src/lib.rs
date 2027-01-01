@@ -1,8 +1,10 @@
 //! REST transport for Cairn Memory: routes under `/cairn-memory`, on `cairn-store`.
 
 mod auth;
+pub mod commands;
 mod error;
 pub mod routes;
+mod sign_in;
 pub mod worker;
 
 pub use error::ApiError;
@@ -11,6 +13,12 @@ pub use worker::LocalEmbeddings;
 use axum::Router;
 use axum::http::HeaderMap;
 use cairn_store::Store;
+use cairn_store::backup::Backups;
+use cairn_store::files::Files;
+use cairn_store::v2::{Meaning, V2};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Notify;
 
 /// The server's version, for `GET /health` and for judging a device's client.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -21,8 +29,20 @@ pub struct AppState {
     pub embeddings: Option<LocalEmbeddings>,
     /// Lets `/search` with `debug: true` return the gate inputs; only for score calibration.
     pub debug_scores: bool,
+    /// The routes of 0.2.0 exist only with this, which is only there with `CAIRN_V2=1`.
+    pub v2: Option<V2>,
     /// `CAIRN_PUBLIC_URL`: the address agents are given, no trailing slash.
     public_url: Option<String>,
+    /// The folder of the nightly backups, when this server has one.
+    pub backups: Option<Backups>,
+    /// The folder with the files that agents keep, when this server has one.
+    pub files: Option<Files>,
+    /// Whoever comes first may make the first account, as in 0.1. Only for tests: a server of 0.2.0 wants
+    /// the start link.
+    pub anybody_first: bool,
+    /// The server ends after this answer. Whatever started it starts it again.
+    pub stop: Arc<Notify>,
+    sign_in: sign_in::SignIn,
 }
 
 impl AppState {
@@ -31,8 +51,19 @@ impl AppState {
             store,
             embeddings,
             debug_scores: false,
+            v2: None,
             public_url: None,
+            backups: None,
+            files: None,
+            anybody_first: false,
+            stop: Arc::default(),
+            sign_in: sign_in::SignIn::default(),
         }
+    }
+
+    pub fn with_v2(mut self, v2: Option<V2>) -> Self {
+        self.v2 = v2;
+        self
     }
 
     pub fn with_public_url(mut self, url: Option<String>) -> Self {
@@ -40,6 +71,21 @@ impl AppState {
             .map(|u| u.trim().trim_end_matches('/').to_owned())
             .filter(|u| !u.is_empty());
         self
+    }
+
+    /// `CAIRN_PUBLIC_URL`, when somebody set it.
+    fn fixed_url(&self) -> Option<&str> {
+        self.public_url.as_deref()
+    }
+
+    /// What these texts mean, if the search model answers within `wait`. Nothing waits longer for it.
+    pub async fn meaning(&self, texts: &[&str], wait: Duration) -> Option<Meaning> {
+        let model = self.embeddings.as_ref()?;
+        let vectors = tokio::time::timeout(wait, model.queries(texts))
+            .await
+            .ok()??;
+        let model = cairn_core::process::embed::model_label();
+        Some(Meaning { model, vectors })
     }
 
     /// The address to tell agents: `CAIRN_PUBLIC_URL`, else the address this request came to
@@ -76,5 +122,9 @@ impl AppState {
 
 /// Every route. Background work is separate: `worker::spawn` in the server, `worker::tick` in tests.
 pub fn router(state: AppState) -> Router {
-    routes::router().with_state(state)
+    let mut router = routes::router();
+    if state.v2.is_some() {
+        router = router.nest("/cairn-memory/v2", routes::v2::router());
+    }
+    router.with_state(state)
 }

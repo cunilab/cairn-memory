@@ -45,17 +45,19 @@ flowchart LR
 | `files` | List of up to 20 paths on this computer | None. See [Files](files.mdx) |
 | `copy_of` | One code | None. See [Copies](origins.mdx#copies) |
 
-Reply: `{"code", "state", "same_as"?, "elsewhere"?, "files"?, "kept_here"?, "rests_on"?, "nearest": […], "clash": […], "near_topics"?}`. An agent reads it as [text](saving.mdx#the-answers).
+Reply, for programs. An agent reads it as [text](saving.mdx#the-answers).
 
 | Field of the reply | Holds |
 | --- | --- |
-| `code`, `state` | The new memory, or the one that already said the same |
-| `same_as` | The code that holds the same words |
+| `code`, `state`, `reason` | The new memory, or the one that already said the same. `reason` says why it waits |
+| `same` | True: the code held these words already, and nothing new was saved |
+| `replaced` | For `replaces`: its `code`, if it leads to the new one `now`, and `on_branch` when that counts only there so far |
+| `about_project` | It was saved for you alone, and the words name this project of yours |
 | `elsewhere` | A memory of yours in [another place](origins.mdx#search) with the same words or the same file |
 | `files` | For each file if it is `here` or `on its way` |
 | `kept_here` | Why a `general` lesson stays in its project, such as a name in it or a file on it |
 | `rests_on` | Up to 3 codes that may be its reason |
-| `nearest` | Up to 3 [nearest memories](saving.mdx#how-it-picks), each `{"code", "answer", "topic", "said_by_person", "date"}` |
+| `nearest` | Up to 3 [nearest memories](saving.mdx#how-it-picks), each `{"code", "answer", "topic", "said_by_person", "at"}` |
 | `clash` | Those that share a command or a line of a file, in the same form. They are an open pair already |
 | `near_topics` | Only with a new topic: the largest near ones, with their number of memories |
 
@@ -98,7 +100,7 @@ Reply: [Cairn rows](recall.mdx#the-text-an-agent-gets), best first, up to 1,200 
 
 ### `work_update`
 
-`goal`, `next`, `done`, `open`, `dead_end`, `state`, `shared`, `project`, `code`. `project` is for a chat: what it is about. Without `code` it changes the work of this session, or starts one when `goal` is set. Another `goal` starts new work and never writes over an open one. `done`, `open` and `dead_end` add lines. **What was finished belongs here and not into a memory:** a release is work with the state `done`.
+`goal`, `next`, `done`, `open`, `dead_end`, `state`, `shared`, `project`, `code`. `project` is for a chat: what it is about. Without `code` it changes the work of this session, or starts one when `goal` is set. Another `goal` starts new work and never writes over an open one. `done`, `open` and `dead_end` add lines. `cairn work` with no options lists the open work, also of others who shared theirs. **What was finished belongs here and not into a memory:** a release is work with the state `done`.
 
 ## Commands
 
@@ -116,7 +118,7 @@ Reply: [Cairn rows](recall.mdx#the-text-an-agent-gets), best first, up to 1,200 
 | `search "…"` | `--topic`, `--rules`, `--as-of`, `--all-projects`, `--limit` | Any computer |
 | `get <code>` | `--open`: brings its files here and prints their paths | Any computer |
 | `settle <code> <choice> [other]` | `--check` and `--for` with `right`, `--except` with `both`, `--said` | Any computer |
-| `work` | `--share`, `--done` | Any computer |
+| `work [code]` | `--goal`, `--next`, `--open`, `--dead-end`, `--done-line`, `--done`: it is finished, `--share`, `--all`: also what is done | Any computer |
 | `why <code>` | — | Any computer |
 | `update` | `--check` | Any computer |
 | `import claude-memory` | `--yes` | Any computer |
@@ -131,6 +133,23 @@ Reply: [Cairn rows](recall.mdx#the-text-an-agent-gets), best first, up to 1,200 
 
 All under `/cairn-memory/v2`. **Device** is a device key, **App** a browser session, **Admin** the administrator's browser session. An error is `{"error": "what went wrong", "code": "too_long"}`.
 
+### Where a request comes from [#at]
+
+Every request with a device key says it in one header, `cairn-at`. It holds JSON in one line of ASCII. Without it, or with a field that the server doesn't know, the request is refused: that field could be the one that keeps something private. The app never sends it.
+
+| Field | Value |
+| --- | --- |
+| `session`, `agent` | The session as the harness names it, and the agent, such as `codex` |
+| `project`, `branch`, `main`, `checkout` | The project of the folder, its branch, the default branch of the repository, and the branch with the folder. Outside a repository `checkout` is the session |
+| `origin`, `role`, `parent` | [You, a worker or a script](memory-model.mdx#who-speaks): `person`, `worker` or `automation`. The role from `CAIRN_ROLE`, and the session that started this one. Without `origin`: you |
+| `place` | Instead of `project`, for [a chat, a mail or another place](spaces.mdx#chats): `kind`, `id` and `speaker` as hashes, `owner`, `audience` |
+
+What is left out of `place` counts as the careful answer: somebody else speaks, and others can read it.
+
+```http
+cairn-at: {"session":"7f3a","project":"prj_shop","branch":"feat/cart","main":"main","agent":"codex"}
+```
+
 | Route | Who | Does |
 | --- | --- | --- |
 | `POST /memories` | Device, App | `memory_save` |
@@ -141,16 +160,18 @@ All under `/cairn-memory/v2`. **Device** is a device key, **App** a browser sess
 | `POST /memories/{code}/files/{n}` | Device | [`have` or `send`](files.mdx#saving), then one part of the file after the other |
 | `GET /memories/{code}/files/{n}` | Device, App | The file. Asked for by its memory, never by its hash |
 | `POST /memories/{code}/files/{n}/blank` | App | [Blank a file](files.mdx#blank) |
+| `POST /files/lost` | Device | Which of these files the server has lost, so that a computer that still has one sends it again. Names only files that this person can open |
 | `POST /files/used` | Device | A project used this file, or was told of a [newer one](origins.mdx#newer) |
 | `POST /recall` | Device | Memories for one moment, with checks and a `receipt` |
 | `POST /recall/done` | Device | What was shown, held back or used, if the next try worked, how an error ended, commands that worked, results of checks |
 | `POST /checks` | Device | Results of checks outside a recall, [moved checks](checks.mdx#when-the-code-moved) with the old and the new file, merged branches |
-| `POST /projects/{id}/stack` | Device | Names and versions from the lock files |
+| `POST /projects/{id}/stack` | Device | [Names and versions](spaces.mdx#what-a-project-uses) from the lock files, at most 5,000 |
 | `GET /why/{code}` | Device, App | The last 7 days for this person |
 | `POST /work`, `GET /work` | Device, App | `work_update`, the list |
 | `POST /start` | The [start link](security.mdx#keys) | Make the first account, load a backup into an empty server, or set a new password |
-| `POST /accounts/{id}/close` | Admin | Close an account |
-| `POST /projects/{id}/remove`, `POST /projects/{id}/add-back` | App: project owner, or Admin | Take a person out, let them in again |
+| `POST /accounts/{id}/close` | Admin | Close an account. Sign-in and all its computers stop with the next request |
+| `POST /projects/{id}/remove`, `POST /projects/{id}/add-back` | App: project owner, or Admin | Take a person out, let them in again. Body: `person_id` |
+| `GET /projects/{id}/removed` | App: project owner, or Admin | Who was taken out, and when |
 | `POST /projects/{id}/team` | App: project owner, or Admin | Put the project into a team, or into none |
 | `POST /projects/{id}/closed` | App: project owner, or Admin | Mark it as client work, or lift that |
 | `GET /changes` | App | What happened, newest first, 50 on a page |
@@ -162,7 +183,8 @@ All under `/cairn-memory/v2`. **Device** is a device key, **App** a browser sess
 | `GET /teams` | App | Teams you are in |
 | `GET /projects/{id}/errors` | App | Errors of a project that came back, and what ended them |
 | `POST /projects/{id}/errors/{name}/blank` | App: project owner, or Admin | Blank a secret in one. Body: the characters |
-| `GET /repairs` | Admin | For the page Fixes |
+| `GET /repairs` | Admin | The newest 200, for the page Fixes |
+| `POST /repairs` | Device | What `cairn doctor` repaired on this computer, up to 20 at once |
 
 The app also serves `/install.sh` and `/install.ps1`, with this server’s address in them. 
 
@@ -193,7 +215,9 @@ These stand under `/cairn-memory`, without `v2`.
 | 403 | `forbidden`, `needs_person`, `from_outside`, `others_can_read` | Known, and not allowed |
 | 404 | `not_found` | It doesn't exist, or you may not know that it does |
 | 409 | `already_replaced`, `conflict`, `ordered_session_conflict` | Somebody was faster |
+| 409 | `not_here` | The bytes of this file [aren’t on the server](files.mdx#opening) yet, or not any more |
 | 500 | `internal` | A mistake in the server. The log has more |
+| 507 | `no_room` | The disk of the server is [nearly full](files.mdx#full). Memories are still saved |
 
 
 ### `POST /recall`
@@ -201,11 +225,11 @@ These stand under `/cairn-memory`, without `v2`.
 | Field | Value |
 | --- | --- |
 | `moment` | `opening`, `message`, `mistake`, `file`, `failed` |
-| `part` | 1 or 2, only for `opening` |
+| `before` | True for a command that hasn't run yet. Only a rule with `stop` answers then |
 | `text`, `command`, `file`, `error` | What the moment is about, redacted. `text` up to 1,024 bytes. `error` is the [picked line](recall.mdx#errors-it-has-seen), up to 200 characters, and its name. The output itself stays on your computer |
-| `session_id`, `project_id`, `branch`, `checkout`, `agent`, `place` | Where it happens. `checkout`: the branch and folder in a repository, elsewhere the session |
-| `origin`, `role`, `parent` | [You, a worker or a script](memory-model.mdx#who-speaks), the role from `CAIRN_ROLE`, and the session that started this one. Empty: you |
+| `since` | When the agent's text was shortened. What it had before may come again |
+| `opened` | When this session got its opening. Newer rules come with the next message |
 
-`place` holds `kind`, `id`, `speaker`, `owner`, `audience` and the three names for [the origin](origins.mdx), as in [Chats, mail and other places](spaces.mdx#chats). It is left out in a project folder. The server is updated before the add-on, because an older one refuses fields it doesn't know.
+Where it happens stands in the [header](#at). The server is updated before the add-on, because an older one refuses fields it doesn't know.
 
-The reply holds up to twice the room of the moment, so that `cairn` can still fill it after a check breaks. `recall/done` with the same `receipt` twice counts once.
+The reply holds more memories than fit, so that `cairn` can still fill the room after a check breaks. For the opening it holds everything, and `cairn` makes the two parts. `warns` says that a memory has something to say once the command has run, so that nobody asks in vain. `recall/done` with the same `receipt` twice counts once.

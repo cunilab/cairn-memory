@@ -98,7 +98,7 @@ A file never changes. A new version is a new memory with `replaces`, and the old
 - The copy goes 30 days after its last use, but only when the server has the file.
 - When the file is missing or damaged on the server, it is [taken from the second place](#backup), else from a computer that still has it.
 
-An app asks for a file by its memory and its number, never by its hash. [The four routes](interfaces.mdx#routes)
+An app asks for a file by its memory and its number, never by its hash. [The routes](interfaces.mdx#routes)
 
 ## Who may open it [#access]
 
@@ -126,7 +126,8 @@ Bringing a private file into a shared project takes your words: [Copies](origins
 | --- | --- |
 | The database | A file is given out only to somebody who may read its memory, only once its bytes have arrived, and never after it was blanked. Its hash, number and name can't be changed. A copy of something private needs a quote. A lesson that travels has no file |
 | The server | That the hash is right. That the same file isn't saved again under a new memory in a project to get around the quote |
-| The client | If a file is in the repository, or was named by you in this session. Nobody else can see that |
+| The server | If you named a file: its name or path stands in your words in this session |
+| The client | If a file is in the repository. Nobody else can see that |
 
 ## When the disk is nearly full [#full]
 

@@ -231,6 +231,8 @@ pub struct Member {
 }
 
 /// Idempotent. False when the project does not exist.
+/// Whether this person is in the project now, and whether that is new. Since 0.2.0 the database keeps out whom an
+/// owner took out.
 pub(crate) async fn join_member(
     tx: &mut PgConnection,
     person_id: &str,
@@ -245,13 +247,21 @@ pub(crate) async fn join_member(
         sqlx::query("INSERT INTO project_members (project_id, person_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
             .bind(project_id)
             .bind(person_id)
-            .execute(tx)
+            .execute(&mut *tx)
             .await?
             .rows_affected() == 1
     } else {
         false
     };
-    Ok((exists, inserted))
+    let member = inserted
+        || sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM project_members WHERE project_id = $1 AND person_id = $2)",
+        )
+        .bind(project_id)
+        .bind(person_id)
+        .fetch_one(tx)
+        .await?;
+    Ok((member, inserted))
 }
 
 impl Store {
@@ -402,7 +412,12 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("project".into()))?;
         let project = project_from_row(&row)?;
         require_active(&project)?;
-        let (_, inserted) = join_member(&mut tx, person_id, project_id).await?;
+        let (member, inserted) = join_member(&mut tx, person_id, project_id).await?;
+        if !member {
+            return Err(StoreError::Forbidden(
+                "an owner took you out of this project, and can add you back in the app".into(),
+            ));
+        }
         if inserted {
             crate::account::audit_tx(&mut tx, person_id, device_id, "project_auto_joined", Some(project_id), serde_json::json!({"project_id":project_id,"person":person_id,"device":device_id,"source":"init"})).await?;
         }

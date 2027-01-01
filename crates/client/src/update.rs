@@ -29,8 +29,9 @@ const NO_CHECK_ENV: &str = "CAIRN_NO_UPDATE_CHECK";
 const SUMS_ASSET: &str = "SHA256SUMS";
 /// The targets `release.yml` builds; keep the two lists together. Linux uses musl so one
 /// static binary runs on any glibc or musl distribution.
-const TARGETS: [&str; 4] = [
+const TARGETS: [&str; 5] = [
     "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
     "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-musl",
     "x86_64-pc-windows-msvc",
@@ -42,6 +43,9 @@ const SELF_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 const NOTICE_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const MAX_API_BYTES: u64 = 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
+/// The server with its search library, and the search model.
+const MAX_PROGRAM_BYTES: u64 = 1 << 30;
+const LARGE_TIMEOUT: Duration = Duration::from_secs(1800);
 
 pub(crate) type Version = (u64, u64, u64);
 
@@ -267,6 +271,45 @@ fn download_sums(agent: &ureq::Agent, release: &Release) -> Result<String, Error
     Ok(String::from_utf8_lossy(&sums).into_owned())
 }
 
+/// The server for this computer. Its programs need glibc, where the client needs nothing.
+pub(crate) fn server_target() -> Result<String, Error> {
+    let target = target();
+    if target == "x86_64-apple-darwin" {
+        return Err(Error::Input(
+            "there is no server for Intel Macs without Docker. Leave --direct out".to_owned(),
+        ));
+    }
+    Ok(target.replace("-linux-musl", "-linux-gnu"))
+}
+
+/// Files of the release with this version, each checked against its checksums.
+pub(crate) fn load_of_this_version(names: &[&str]) -> Result<Vec<Vec<u8>>, Error> {
+    let latest = api_url()?;
+    let base = latest.strip_suffix("/latest").unwrap_or(&latest);
+    let url = format!("{base}/tags/v{VERSION}");
+    let agent = agent(&url, LARGE_TIMEOUT);
+    let release = fetch_release(&agent, &url)?;
+    let sums = download_sums(&agent, &release)?;
+    names
+        .iter()
+        .map(|name| {
+            let name = match name.starts_with("cairn-server-") && cfg!(windows) {
+                true => format!("{name}.exe"),
+                false => (*name).to_owned(),
+            };
+            let body = fetch(&agent, release.url(&name)?, MAX_PROGRAM_BYTES)?;
+            verify(&sums, &name, &body).map(|()| body)
+        })
+        .collect()
+}
+
+fn target() -> String {
+    std::env::var(TARGET_ENV)
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .unwrap_or_else(|| TARGET.to_owned())
+}
+
 fn unique_old_path(exe: &Path) -> PathBuf {
     let mut name = exe.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".old-{}", now()));
@@ -462,11 +505,7 @@ fn this_exe() -> Result<PathBuf, Error> {
 /// `cairn update [--check]`.
 pub fn update(check_only: bool) -> Result<String, Error> {
     let exe = this_exe()?;
-    let target = std::env::var(TARGET_ENV)
-        .ok()
-        .filter(|_| cfg!(debug_assertions))
-        .unwrap_or_else(|| TARGET.to_owned());
-    let (message, installed) = run(&api_url()?, &target, &exe, check_only)?;
+    let (message, installed) = run(&api_url()?, &target(), &exe, check_only)?;
     println!("{message}");
     if !check_only {
         // This process still runs the old code; the installed file refreshes with its own setup.
@@ -676,6 +715,7 @@ mod tests {
     fn assets_are_chosen_per_target() {
         for (target, asset) in [
             ("aarch64-apple-darwin", "cairn-aarch64-apple-darwin"),
+            ("x86_64-apple-darwin", "cairn-x86_64-apple-darwin"),
             (
                 "x86_64-unknown-linux-musl",
                 "cairn-x86_64-unknown-linux-musl",
@@ -688,7 +728,7 @@ mod tests {
         ] {
             assert_eq!(asset_name(target).unwrap(), asset);
         }
-        for unsupported in ["x86_64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+        for unsupported in ["riscv64gc-unknown-linux-musl", "x86_64-unknown-linux-gnu"] {
             let error = asset_name(unsupported).unwrap_err();
             assert!(error.to_string().contains("no prebuilt cairn release"));
         }

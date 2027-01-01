@@ -95,25 +95,8 @@ fn text_clause(pattern: &str, actions: &str) -> String {
 impl Store {
     /// The first account becomes the admin. A second bootstrap is refused.
     pub async fn bootstrap(&self, email: &str, password: &str) -> Result<AuthSession> {
-        let email = normalize_email(email)?;
-        validate_password(password)?;
-        let hash = hash_password(password)?;
         let mut tx = self.pool.begin().await?;
-        sqlx::query("LOCK TABLE accounts IN EXCLUSIVE MODE")
-            .execute(&mut *tx)
-            .await?;
-        if sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM accounts)")
-            .fetch_one(&mut *tx)
-            .await?
-        {
-            return Err(StoreError::Validation(
-                "account bootstrap has already completed".into(),
-            ));
-        }
-        let account = insert_account(&mut tx, &email, &hash, true)
-            .await?
-            .ok_or_else(email_registered)?;
-        let session = issue_session(&mut tx, account).await?;
+        let session = first_account(&mut tx, email, password).await?;
         tx.commit().await?;
         Ok(session)
     }
@@ -558,6 +541,48 @@ pub(crate) async fn audit_tx(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// The first account becomes the administrator. A second one is refused.
+pub(crate) async fn first_account(
+    tx: &mut PgConnection,
+    email: &str,
+    password: &str,
+) -> Result<AuthSession> {
+    let email = normalize_email(email)?;
+    validate_password(password)?;
+    let hash = hash_password(password)?;
+    sqlx::query("LOCK TABLE accounts IN EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM accounts)")
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Err(StoreError::Validation(
+            "account bootstrap has already completed".into(),
+        ));
+    }
+    let account = insert_account(tx, &email, &hash, true)
+        .await?
+        .ok_or_else(email_registered)?;
+    issue_session(tx, account).await
+}
+
+/// A new password for the administrator. Every browser has to sign in again.
+pub(crate) async fn admin_password(tx: &mut PgConnection, password: &str) -> Result<AuthSession> {
+    validate_password(password)?;
+    let hash = hash_password(password)?;
+    let row = sqlx::query(&format!(
+        "UPDATE accounts SET password_hash = $1 WHERE is_admin AND status = 'active' RETURNING {ACCOUNT_COLUMNS}"
+    ))
+    .bind(hash)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| StoreError::NotFound("administrator".into()))?;
+    let account = account_from_row(&row)?;
+    revoke_sessions(tx, &account.person_id).await?;
+    issue_session(tx, account).await
 }
 
 fn email_registered() -> StoreError {

@@ -65,7 +65,7 @@ One Rust program. It answers requests at port 3111 and runs jobs in the backgrou
 
 ### The database
 
-PostgreSQL 17 with the extension pgvector. **It is the only place where memories live**, and it guards two things by itself, whatever the server does: [who may read a memory](./technical/spaces.mdx), and that [no memory is deleted or rewritten](./technical/memory-model.mdx#history).
+PostgreSQL 17, or 18 without Docker, with the extension pgvector. **It is the only place where memories live**, and it guards two things by itself, whatever the server does: [who may read a memory](./technical/spaces.mdx), and that [no memory is deleted or rewritten](./technical/memory-model.mdx#history).
 
 ### The folder for files
 
@@ -84,7 +84,7 @@ A small model that turns a sentence into 384 numbers, so that sentences with a s
 | Layer | Technology | Why this one |
 | --- | --- | --- |
 | Client and server | Rust. `axum` for HTTP, `sqlx` for the database | One file for each system, starts in milliseconds. A hook has to be done before the agent waits |
-| Database | PostgreSQL 17, pgvector 0.8.0 or newer | Rules for access inside the database, search by words and by meaning in one place, and backups that everybody knows |
+| Database | PostgreSQL 17, or 18 without Docker, and pgvector 0.8.0 or newer | Rules for access inside the database, search by words and by meaning in one place, and backups that everybody knows |
 | App | Next.js and React | |
 | Search model | all-MiniLM-L6-v2 as ONNX, run by `fastembed` inside the server | No Python, no graphics card |
 | Between agent and `cairn` | Hooks of each agent, and MCP | Nothing stands between the agent and its model |

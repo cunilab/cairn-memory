@@ -1,11 +1,15 @@
 //! Shared helpers: an in-process router on a `TestDb` schema, and JSON requests against it.
 #![allow(dead_code)]
 
+pub mod v2;
+
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use cairn_server::{AppState, LocalEmbeddings, router, worker};
+use cairn_store::backup::Backups;
 use cairn_store::testing::TestDb;
+use cairn_store::v2::{Passwords, V2};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -27,6 +31,62 @@ impl App {
         let state = AppState::new(db.store.clone(), model);
         let router = router(state.clone());
         Some(Self { db, state, router })
+    }
+
+    /// A server started with `CAIRN_V2=1`.
+    pub async fn new_v2() -> Option<Self> {
+        // A test on a busy computer doesn't measure how fast it is.
+        Self::new_v2_answering_in(std::time::Duration::from_secs(60)).await
+    }
+
+    /// A server of 0.2.0 that nobody has started yet: only its link does. `folder` is for backups.
+    pub async fn new_unstarted(folder: &std::path::Path) -> Option<Self> {
+        let mut app = Self::new_v2().await?;
+        app.state.anybody_first = false;
+        app.state.backups = Some(Backups::new(
+            &app.db.store,
+            app.db.url(),
+            folder.into(),
+            None,
+        ));
+        app.router = router(app.state.clone());
+        Some(app)
+    }
+
+    pub async fn new_v2_answering_in(time: std::time::Duration) -> Option<Self> {
+        let db = TestDb::new().await?;
+        db.store.migrate_v2().await.expect("the tables of 0.2.0");
+        let v2 = V2::open(&db.store, db.url(), &Passwords::default())
+            .await
+            .expect("the logins of 0.2.0")
+            .answering_in(time);
+        let mut state = AppState::new(db.store.clone(), None).with_v2(Some(v2));
+        state.anybody_first = true;
+        let router = router(state.clone());
+        Some(Self { db, state, router })
+    }
+
+    /// A server of 0.1 on the same database, as after the way back.
+    pub fn switched_off(self) -> Self {
+        let Self { db, .. } = self;
+        let state = AppState::new(db.store.clone(), None);
+        let router = router(state.clone());
+        Self { db, state, router }
+    }
+
+    /// The same server, started again with `CAIRN_V2=1`.
+    pub async fn switched_on(self) -> Self {
+        let Self { db, .. } = self;
+        db.store.migrate_v2().await.expect("the tables of 0.2.0");
+        db.store.move_from_old().await.expect("the move");
+        let v2 = V2::open(&db.store, db.url(), &Passwords::default())
+            .await
+            .expect("the logins of 0.2.0")
+            .answering_in(std::time::Duration::from_secs(60));
+        let mut state = AppState::new(db.store.clone(), None).with_v2(Some(v2));
+        state.anybody_first = true;
+        let router = router(state.clone());
+        Self { db, state, router }
     }
 
     /// A server started with `CAIRN_DEBUG_SCORES=1`.

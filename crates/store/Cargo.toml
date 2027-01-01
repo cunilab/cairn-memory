@@ -18,6 +18,12 @@ serde_json.workspace = true
 ts-rs = { workspace = true, optional = true }
 sqlx = { workspace = true, features = ["derive"] }
 tokio.workspace = true
+sha2.workspace = true
+
+# How full the disk is. `tempfile` already builds it.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 cairn-store = { path = ".", features = ["testing"] }
+futures-util.workspace = true

@@ -11,8 +11,10 @@ pub mod mcp;
 pub mod present;
 pub mod project;
 pub mod setup;
+pub mod terminal;
 pub mod tools;
 pub mod update;
+pub mod v2;
 
 use cairn_core::account::{ClientKind, client_user_agent};
 use serde_json::{Value, json};
@@ -29,6 +31,7 @@ const LEGACY_ENVS: [&str; 2] = ["CAIRN_URL", "CAIRN_DEVICE_TOKEN"];
 /// Generous for an export bundle, finite so a hostile server cannot fill memory.
 const MAX_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(3600);
 const ACCOUNT_CLOSED: &str = "this account is closed";
 
 #[derive(Debug)]
@@ -115,6 +118,10 @@ impl Config {
     }
 
     fn load_from(path: &Path) -> Result<Self, Error> {
+        let moved = (v2::on() && !path.exists())
+            .then(|| v2::settings::instead_of(path))
+            .flatten();
+        let path = moved.as_deref().unwrap_or(path);
         let stored = match fs::read_to_string(path) {
             Ok(raw) => serde_json::from_str::<Value>(&raw)
                 .map_err(|_| Error::Config(format!("{} is not valid JSON", path.display())))?,
@@ -248,6 +255,10 @@ pub fn selected_config_path() -> Result<PathBuf, Error> {
 
 /// `$XDG_CONFIG_HOME/cairn/config.json`, else `~/.config/cairn/config.json`, else `%APPDATA%`.
 pub fn config_path() -> Result<PathBuf, Error> {
+    if v2::on() {
+        return v2::settings::file()
+            .ok_or_else(|| Error::Config("no user config directory (set HOME)".to_owned()));
+    }
     let env = |name: &str| {
         std::env::var_os(name)
             .filter(|value| !value.is_empty())
@@ -355,19 +366,32 @@ impl Client {
     }
 
     pub fn get(&self, path: &str) -> Result<Value, Error> {
+        self.get_from(path, None).0
+    }
+
+    /// The same with `at`, and the server's error code.
+    pub(crate) fn get_from(
+        &self,
+        path: &str,
+        at: Option<&str>,
+    ) -> (Result<Value, Error>, Option<String>) {
         let request = self.agent.get(format!("{}{path}", self.base));
         let request = if hook::budget::active() {
-            request
-                .config()
-                .timeout_global(Some(self.hook_timeout()?))
-                .build()
+            let timeout = match self.hook_timeout() {
+                Ok(timeout) => timeout,
+                Err(error) => return (Err(error), None),
+            };
+            request.config().timeout_global(Some(timeout)).build()
         } else {
             request
         };
-        self.read(
-            request.header("authorization", self.bearer()).call(),
-            &mut None,
-        )
+        let request = match at {
+            Some(at) => request.header(cairn_core::v2::at::HEADER, at),
+            None => request,
+        };
+        let mut code = None;
+        let response = request.header("authorization", self.bearer()).call();
+        (self.read(response, &mut code), code)
     }
 
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, Error> {
@@ -379,6 +403,16 @@ impl Client {
         &self,
         path: &str,
         body: &Value,
+    ) -> (Result<Value, Error>, Option<String>, bool) {
+        self.post_from(path, body, None)
+    }
+
+    /// The same, and `at` says where the request comes from (0.2.0).
+    pub(crate) fn post_from(
+        &self,
+        path: &str,
+        body: &Value,
+        at: Option<&str>,
     ) -> (Result<Value, Error>, Option<String>, bool) {
         let body = match serde_json::to_vec(body) {
             Ok(body) => body,
@@ -404,11 +438,81 @@ impl Client {
         dial::reset();
         let response = request
             .header("authorization", self.bearer())
-            .header("content-type", "application/json")
-            .send(body.as_slice());
+            .header("content-type", "application/json");
+        let response = match at {
+            Some(at) => response.header(cairn_core::v2::at::HEADER, at),
+            None => response,
+        }
+        .send(body.as_slice());
         let unsent = response.as_ref().err().is_some_and(dial::unsent);
         let result = self.read(response, &mut code);
         (result, code, unsent)
+    }
+
+    /// A part of a file, as it is. Gives the server's error code too.
+    pub(crate) fn send_bytes(
+        &self,
+        path: &str,
+        at: &str,
+        body: &[u8],
+    ) -> (Result<Value, Error>, Option<String>) {
+        let mut code = None;
+        let response = self
+            .agent
+            .post(format!("{}{path}", self.base))
+            .header("authorization", self.bearer())
+            .header("content-type", "application/octet-stream")
+            .header(cairn_core::v2::at::HEADER, at)
+            .send(body);
+        (self.read(response, &mut code), code)
+    }
+
+    /// The bytes of a file from a place in it. It may take as long as it takes: whoever reads notices when nothing
+    /// comes any more.
+    pub(crate) fn fetch(
+        &self,
+        path: &str,
+        at: &str,
+        from: u64,
+    ) -> Result<impl std::io::Read + use<>, Error> {
+        let request = self
+            .agent
+            .get(format!("{}{path}", self.base))
+            .config()
+            .timeout_global(None)
+            .timeout_recv_response(Some(REQUEST_TIMEOUT))
+            .timeout_recv_body(Some(FETCH_TIMEOUT))
+            .build()
+            .header("authorization", self.bearer())
+            .header(cairn_core::v2::at::HEADER, at);
+        let request = match from {
+            0 => request,
+            from => request.header("range", format!("bytes={from}-")),
+        };
+        let response = request
+            .call()
+            .map_err(|error| Error::Request(format!("request failed: {error}")))?;
+        match response.status().as_u16() {
+            200 if from == 0 => {}
+            206 => {}
+            // It would begin again and be added behind what is there.
+            200 => {
+                return Err(Error::Request(
+                    "the server doesn't go on with a file".to_owned(),
+                ));
+            }
+            _ => {
+                return Err(self
+                    .read(Ok(response), &mut None)
+                    .err()
+                    .unwrap_or_else(|| Error::Request("the server sent no file".to_owned())));
+            }
+        }
+        Ok(response
+            .into_body()
+            .into_with_config()
+            .limit(u64::MAX)
+            .reader())
     }
 
     fn hook_timeout(&self) -> Result<Duration, Error> {

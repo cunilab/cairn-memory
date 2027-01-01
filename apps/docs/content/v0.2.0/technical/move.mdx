@@ -20,7 +20,9 @@ flowchart LR
   B[Backup] --> C[Copy] --> P[Pairs] --> V[Vectors] --> N[Count]
 ```
 
-The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it from copying twice.
+The server does it at its first start, before it answers anybody. The copy runs in groups of 200, and can stop and go on. `old_id` keeps it from copying twice. Each group is compared before it counts: the old row is built again from its record, column by column. If one differs or is missing, the server doesn't start.
+
+The old table stays as it is, and the jobs of 0.1 that changed it are off.
 
 ### What becomes what
 
@@ -29,7 +31,7 @@ The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it 
 | `rule`, `preference`, and every pinned memory | Rule. Rules and preferences count as said by their owner on their last change, although an agent may have written them. [D6](../decisions.mdx#d6) |
 | `decision`, `gotcha`, `procedure`, `fact`, `note` | Lesson |
 | `status`, `handoff` | **History:** `retired` with the reason `moved`, never a lesson. A status from last month must not count as true |
-| The newest `handoff` of a project | Also becomes the [work](memory-model.mdx#work) that goes on, but only when it has [a goal](memory-model.mdx#goal), is at most 14 days old and its branch isn't merged |
+| The newest `handoff` of a project | Also becomes the [work](memory-model.mdx#work) that goes on, but only when it has [a goal](memory-model.mdx#goal) and is at most 14 days old. If its branch is merged, the next session there ends it |
 | Scope project, personal, chat, global | Space `project`, `me`, `chat`, `library`. Global rules stay rules for everybody |
 | `applies_here` | `only_project` |
 | A personal lesson that names exactly one of your projects | The same: shown only there. Not for rules and preferences. It needs the whole name, of at least 4 characters |
@@ -37,7 +39,7 @@ The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it 
 | `applies_when.agents`, all others | Stays in the copied record |
 | `applies_when.commands` | `instead_of` for a gotcha. For others, only names for finding |
 | Status `active` | `current` |
-| `stale_cause` set, or a `wrong` vote | `disputed` |
+| `stale_cause` set, or a `wrong` vote, also on a rule | `disputed`. 0.1 didn't show it either |
 | `held` | `waiting` |
 | `superseded` | `replaced`, with its chain |
 | `forgotten` | `retired` |
@@ -57,7 +59,7 @@ The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it 
 | Up to 240 characters | The summary | Title, reason, detail, fields |
 | Longer | The title | Summary, reason, detail, fields |
 
-So no word is lost. `more` may hold 24,000 characters for copied memories, because the largest one that 0.1 allows, with 20 proofs, needs more than 16,000. Five proofs go into `proof`, the rest into `more`. Two people who saved the same sentence keep both, as an open pair.
+So no word is lost, and nothing is said twice. `more` may hold 24,000 characters for copied memories, because the largest one that 0.1 allows, with 20 proofs, needs more than 16,000. Five proofs go into `proof`, the rest into `more`. Two people who saved the same sentence keep both, as an open pair.
 
 ### Special cases
 
@@ -90,7 +92,7 @@ These stay current lessons, and only an agent that meets them can tell:
 
 ### What was tested
 
-**Tested on made-up data with the worst cases of 0.1:** every old row can be rebuilt from `item_origin`, column by column, and no memory is missing. Not tested on real data yet.
+**Tested on 453 made-up memories with the worst that 0.1 allows:** every old row can be rebuilt from `item_origin`, column by column, no memory is missing, and a copy that was stopped goes on. Not tested on real data yet.
 
 ## The way back
 
@@ -103,30 +105,48 @@ Server: 0.1.24 is running
 
 | Memories | After the way back |
 | --- | --- |
-| From 0.1, not changed in 0.2 | Exactly as they were |
-| Corrected in 0.2 | The new answer is added. The old one is marked `superseded`, as 0.1 does with a correction |
-| New in 0.2 | Added with their dates and owners. Rule → `rule`, lesson → `fact`, or `gotcha` with `instead_of` |
+| From 0.1, not changed in 0.2 | Exactly as they were. They aren’t written at all |
+| Corrected in 0.2 | The new answer is added. The old one is marked `superseded` and leads to it, as 0.1 does with a correction |
+| New in 0.2 | Added with their dates and owners, as `mem_v2_` and the code. Rule → `rule`, lesson → `fact`, or `gotcha` with `instead_of`. What a 0.1 program saved here comes back as it sent it |
+| Waiting, in doubt | `held`, and `active` with the label that it is doubted |
 | Forgotten in 0.2 | Forgotten in 0.1 too |
+| Only in one project, in a chat, of a team | Personal and only there. Personal and only in that chat. One in each project of the team, or personal when the team has none. Nobody can read more than before |
 | A blanked secret | Blanked in 0.1 too |
-| Work, teams, pairs, reasons, search words, files, origins, who a rule is for | Stay in the 0.2 tables, and the files in their folder. 0.1 doesn't show them. Search words of the agent become `aliases` again |
+| Who a rule is for | An agent becomes `applies_when`. A role stands before its text, because 0.1 knows no roles: “Only for reviewer: …” |
+| Search words of the agent | `aliases` again |
+| Work, teams, pairs, reasons, files, origins | Stay in the 0.2 tables, and the files in their folder. 0.1 doesn’t show them |
 
-**One thing 0.1 can't keep:** it doesn't know that somebody was removed from a project. Anyone removed in 0.2 could come back by working there with their account. So the command names these people, and you can close their accounts first.
+It is one transaction: either all of it is there, or nothing changed.
+
+**People who left stay out.** A closed account is closed in 0.1 too: its password and its keys open nothing. Somebody who was removed from a project doesn’t get back in by working there, because the database itself refuses it, also for 0.1. But 0.1 can’t show who was removed, and can’t let them in again. So the command names these people.
+
+**Forward again:** start 0.2 once more. It copies what is new in 0.1 and takes over what you corrected, forgot or confirmed there. Codes stay the same, and nothing is there twice.
 
 It works because 0.1.24 starts on a database with newer migrations: it runs only the ones it knows. A 0.1 server never sees the 0.2 tables. The one rule of an old table that got wider, the names of agents, only matters when a new computer is added.
 
-This return must pass its test before 0.2.0 is released: [pass marks](../passmarks.mdx).
+**Tested with the real server of 0.1.24**, in GitHub’s checks: it makes the memories, 0.2 takes them over and adds its own, and 0.1.24 goes on with all of them (`scripts/smoke_back.py`).
 
 ## Programs from 0.1
 
-The 0.1 routes and tools keep working during all of 0.2 and read and write the 0.2 memories.
+The 0.1 routes and tools keep working during all of 0.2 and read and write the 0.2 memories. The old table isn't touched.
 
 | 0.1 call | Becomes |
 | --- | --- |
-| `remember`, `memory_save` | `POST /memories`, always as a lesson, also for `rule` and `preference`: 0.1 can't send a person's words. [D6](../decisions.mdx#d6). Text as in [the copy](#text) |
-| `aliases` | `asks` |
+| `remember`, `memory_save` | `POST /memories`, always as a lesson, also for `rule` and `preference`: 0.1 can't send a person's words. [D6](../decisions.mdx#d6). Text as in [the copy](#text). What 0.1 sent stays beside it in `item_origin`, so 0.1 programs and the way back get it again as it was |
+| `scope: global` | A memory of your own that is `waiting`. As in 0.1, only a search finds it until somebody says that it is right. The library fills itself |
+| `aliases` | `asks`, the first 3 |
 | `supersedes` | `replaces` |
 | `contradicts` | An open pair |
+| A save by a script, or with `hold` | `waiting`. The reply says `held`, as before |
 | `feedback` with `wrong` / `helpful` | `wrong` / `right`. `wrong` for a person's words: `needs_person` |
-| `forget` | `wrong`, because `forget` needs a person's words. 0.1 programs get the reply of 0.1 and don't see the memory again |
-| `session/brief`, prompt, topic and command recall | The same moments, inside the old size limits |
+| `forget` | `wrong`, because `forget` needs a person's words. 0.1 programs get the reply of 0.1 and don't see the memory again. For a person's words: `needs_person` |
+| `memory_get` | The memory, with the fields that 0.1 knows. Without a record of 0.1, its title is the first sentence |
+| `memory_search` | The same search. Its `score` is only the order, because 0.2 has no score. With `recorded_from` or `recorded_to` the replaced ones come too |
+| `session/brief`, prompt, topic and command recall | The same moments, inside the old size limits: 5,896 bytes at most for the opening, 900 for a message, 300 for the others |
+| New rules during a session | They come with the next message. The older program isn't told to ask after each tool |
+| A [check](checks.mdx) | 0.1 can't test one. The memory comes with `not checked` |
+| A chat of Hermes | Its own memories and no others, and what is saved there has [no power](memory-model.mdx#where-it-came-from): 0.1 doesn't say who wrote |
+| What 0.1 finds out about files in git | Nothing. It would only change old memories |
 | `mem_…` IDs | Found through `old_id` |
+
+**Tested with the real program:** the smoke test of 0.1 passes with `cairn` 0.1.24 against a 0.2 server, in GitHub's checks (`scripts/smoke_older.sh`). It isn't tested with agents that run for a whole session.

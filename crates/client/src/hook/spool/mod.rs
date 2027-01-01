@@ -25,7 +25,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MAX_WAITING: usize = 256;
 const SHORT_WRITE: &str = "retained a non-admitted short write";
 
-fn state_root() -> io::Result<PathBuf> {
+/// Where the outbox of this user is, for every server.
+pub(crate) fn state_root() -> io::Result<PathBuf> {
     let absolute_env = |name: &str| {
         std::env::var_os(name)
             .map(PathBuf::from)
@@ -165,6 +166,8 @@ struct Depth {
     pending: usize,
     exact: bool,
     held: Vec<String>,
+    #[serde(default)]
+    oldest: Option<u64>,
 }
 
 /// The installation proof a server accepted from a folder, or may have, by its digest only.
@@ -583,6 +586,12 @@ impl Spool {
         }
     }
 
+    /// The same for a session whose agent waits for it, and for no other one.
+    pub(crate) fn drain_session(&self, agent: &str, session: &str, at_once: bool) {
+        self.try_publish(session);
+        let _ = sender::session_pass(self, agent, session, at_once);
+    }
+
     fn snapshot(&self) -> Depth {
         self.snapshot_without(&BTreeSet::new())
     }
@@ -668,6 +677,7 @@ impl Spool {
                     }
                 });
                 depth.exact &= matches!(result, Ok(true));
+                depth.oldest = depth.oldest.into_iter().chain(oldest).min();
                 if queued_before > 0
                     && state
                         .reason
@@ -694,6 +704,16 @@ impl Spool {
         }
         depth
     }
+}
+
+/// How many events wait for the server, and whether they should be there by now.
+pub(crate) fn waiting(config: &Config) -> io::Result<(usize, bool)> {
+    const ON_ITS_WAY: u64 = 60;
+    let depth = Spool::open(config)?.snapshot();
+    let late = depth
+        .oldest
+        .is_some_and(|at| now().saturating_sub(at) > ON_ITS_WAY);
+    Ok((depth.captures, late || !depth.held.is_empty()))
 }
 
 pub(crate) fn diagnostics(config: &Config) -> io::Result<Vec<String>> {
@@ -911,6 +931,30 @@ impl Spool {
             .stderr(std::process::Stdio::null());
         child
     }
+}
+
+/// Somebody else holds it: `None`.
+pub(crate) fn lock(path: &Path) -> std::io::Result<Option<fs::File>> {
+    journal::lock(path)
+}
+
+/// Starts this program once more, for work that nobody waits for. It outlives the caller.
+pub(crate) fn background(config: &Config, args: &[&str]) -> std::io::Result<()> {
+    let path = config
+        .path()
+        .ok_or_else(|| std::io::Error::other("no settings file"))?;
+    let full = std::path::absolute(path)?;
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut child, 0);
+    child
+        .args(args)
+        .env("CAIRN_CONFIG", &full)
+        .current_dir(full.parent().unwrap_or(Path::new("/")))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    detach::start(&mut child)
 }
 
 #[cfg(test)]

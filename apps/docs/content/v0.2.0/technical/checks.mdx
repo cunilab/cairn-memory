@@ -80,14 +80,14 @@ h2vu may be old: limits.toml has no line with
      If you know the new answer, save it with replaces h2vu.
 ```
 
-That goes for rules too. Only a rule with `stop` needs your words, and stays in force until then. This note also comes when the memory was shown earlier in the session. Until an agent opens the file, the memory stays hidden here.
+That goes for rules too: an agent may carry one on when the new check holds, on a side branch or in a commit. Only a rule with `stop` needs your words, and stays in force until then. This note also comes when the memory was shown earlier in the session, and when another session saw the break first and the memory is `disputed` by now. Until an agent opens the file, the memory stays hidden here.
 
 **The commit says why.** `4f1c9ab` is the commit that took the line out of the file, so the agent looks there with `git show` and doesn't have to search.
 
 | Rule | Value |
 | --- | --- |
 | How `cairn` finds it | `git log -1 -S "<text>" <held_commit>..HEAD -- <file>` |
-| When | In the background, after the memory was found broken. The agent never waits for it. The result is kept on this computer |
+| When | In the background, after the memory was found broken. The agent never waits for it. The result is kept on this computer, and git is asked again after ten minutes, or at once after a new commit |
 | Not found yet, not committed, or a short clone | The note comes without it |
 | What the agent sees | Only the commit's number. Never its message, because anybody who can commit could plant one |
 | In a search | A `disputed` memory shows it too |
@@ -139,7 +139,7 @@ Measured in nine public repositories over a year: of 2,154 lines that were gone 
 
 `replaces` on a side branch stores the branch name on the new memory. Both stay `current`, and recall picks by the branch of the checkout. The old one becomes `replaced` for everyone when one of these is reported from the default branch:
 
-1. The branch is merged, found with `git branch --merged`.
+1. The branch is merged: its last commit is in the default branch, and wasn't yet when the memory was saved. A branch that only starts there isn't merged.
 2. The new memory has a check, and it holds there. This covers squash merges.
 3. An agent or person answers `right` for the new memory on the default branch.
 

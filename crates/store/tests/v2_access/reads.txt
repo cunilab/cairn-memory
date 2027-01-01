@@ -1,0 +1,174 @@
+# Who asks | for what | what comes back. The queries have no filter of their own, so only the database decides.
+#
+# Who: the account, `alone` or in a `group`, then what else the server says. `ann/-` is Ann's agent when somebody else
+# speaks, `ann/bob` when it claims that Bob does. A lone `-` says nothing at all. `jobs` is the login for background work,
+# `owner` the one that made the tables.
+# What: `table.column` gives its different values, `tables` each table that shows a row, the rest is SQL.
+# Back: `-` is nothing. `refused` stands before the start of the error.
+
+# One of the two is missing
+-                                      | items.code | -
+ann/ann                                | items.code | -
+-/ann alone                            | items.code | -
+ann everybody                          | items.code | -
+ann group                              | items.code | -
+ann/- chat=dm                          | items.code | -
+ann/- everybody chat=dm                | items.code | -
+
+# Alone: the complete list for each person. The administrator is a person like the others
+ann alone                              | items.code | copy libf libr mann mfil shop team till
+bob alone                              | items.code | copy farm from libf libr mbob shop team
+cem alone                              | items.code | copy libf libr mcem shop team
+dee alone                              | items.code | farm from libf libr mdee team till
+admin alone                            | items.code | libf libr
+eve alone                              | items.code | libf libr
+
+# Removed from a project, also when older code let them in again. A closed account, also in its own chat
+gus alone                              | items.code | libf libr mgus
+old alone                              | items.code | -
+old alone app                          | items.code | -
+old/- alone chat=old_dm                | items.code | -
+
+# In a chat: with its owner alone everything of theirs, with anybody else only this place
+ann alone chat=dm                      | items.code | copy dann doth libf libr mann mfil shop team till
+ann/- alone chat=dm                    | items.code | dann doth
+ann/bob alone chat=dm                  | items.code | dann doth
+ann group chat=group                   | items.code | gann goth
+ann/- group chat=group                 | items.code | gann goth
+ann/- alone chat=mail                  | items.code | mfil moth
+ann group chat=group                   | spaces.space_id | group
+
+# Somebody else's agent that names this chat
+bob alone chat=dm                      | items.code | copy farm from libf libr mbob shop team
+bob group chat=group                   | items.code | -
+
+# In the app: my own words in my chats, and none of what others said there
+ann alone app                          | items.code | copy dann gann libf libr mann mfil shop team till
+bob alone app                          | items.code | copy farm from libf libr mbob shop team
+ann group app                          | items.code | -
+
+# What hangs on a memory follows it
+cem alone                              | item_vectors.code | copy libf libr mcem shop team
+cem alone                              | item_asks.code | copy libf libr mcem shop team
+cem alone                              | item_held.code | copy libf libr mcem shop team
+cem alone                              | select string_agg(code, ' ' order by code) from item_names where kind = 'command' | copy libf libr mcem shop team
+ann alone                              | item_rests.code | team
+bob alone                              | item_rests.code | mbob shop team
+ann alone                              | pairs.pair_id | shop_team
+bob alone                              | pairs.pair_id | bob_shop shop_team
+ann alone app                          | pairs.pair_id | group_ann shop_group shop_team
+ann group chat=group                   | pairs.pair_id | -
+
+# Where it was born: only its members and its writer see its files, its history and who had it in hand
+cem alone                              | item_checks.code | copy libr mcem shop team
+dee alone                              | item_checks.code | farm from libf mdee till
+gus alone                              | item_checks.code | libr mgus
+eve alone                              | item_checks.code | -
+eve alone                              | item_source.code | -
+eve alone                              | item_origin.code | -
+eve alone                              | item_log.person_id | -
+eve alone                              | near_items.code | -
+eve alone                              | select string_agg(code, ' ' order by code) from item_names where kind = 'file' | -
+ann alone app                          | item_log.code | copy dann gann libr mann mfil shop team till
+ann/- group chat=group                 | item_checks.code | gann goth
+cem alone                              | items.born_in | refused: permission denied for table items
+cem alone                              | item_held.project_id | refused: permission denied for table item_held
+cem alone                              | item_alarms.command | refused: permission denied for table item_alarms
+cem alone                              | memories.title | refused: permission denied for table memories
+cem alone                              | accounts.email | refused: permission denied for table accounts
+
+# Files: a known hash opens nothing before the bytes were sent, nor does a blanked one. The name of a chat or sender stays with me
+ann alone                              | select string_agg(left(hash, 1), '' order by hash) from files | ade
+bob alone                              | select string_agg(left(hash, 1), '' order by hash) from files | de
+ann/- alone chat=mail                  | select string_agg(left(hash, 1), '' order by hash) from files | d
+bob alone                              | item_files.name | invoice.pdf logo.png photo.png
+ann/- alone chat=dm                    | files.size | -
+gus alone                              | files.size | -
+eve alone                              | files.size | -
+admin alone                            | files.size | -
+ann group chat=group                   | files.size | -
+ann alone                              | item_from.code | copy mfil
+bob alone                              | item_from.code | from
+dee alone                              | item_from.code | from
+fay alone                              | item_from.code | -
+ann/- alone chat=mail                  | item_from.person | -
+ann alone                              | file_uses.person_id | ann
+gus alone                              | file_uses.person_id | -
+
+# Projects, and what was learned in them
+ann alone                              | projects.project_id | shop till
+cem alone                              | project_members.person_id | ann bob cem gus old
+cem alone                              | project_removed.person_id | gus
+cem alone                              | spaces.space_id | in_shop library me_cem team_tools
+bob alone                              | teams.name | Farmers Tools
+ann alone                              | teams.name | Tools
+ann alone                              | errors.project_id | shop
+bob alone                              | errors.project_id | farm shop
+ann alone                              | error_ends.project_id | shop
+bob alone                              | error_ends.project_id | farm shop
+ann alone                              | project_runs.project_id | shop
+bob alone                              | project_runs.project_id | farm shop
+ann alone                              | project_stack.subject | @acme/pay
+eve alone                              | subjects.subject | sqlx
+ann alone                              | subjects.subject | @acme/pay sqlx
+bob alone                              | subjects.subject | @acme/pay dr-ivan sqlx
+cem alone                              | subjects.subject | @acme/pay sqlx testing
+
+# Work: shared is seen by the project, and only as it stood since then
+bob alone                              | works.code | barn both priv
+ann alone                              | works.code | both
+ann/bob alone                          | works.code | -
+bob group                              | works.code | -
+bob alone                              | select string_agg(was->>'goal', ', ' order by log_id) from work_log | Written before sharing, Ship uploads
+ann alone                              | select string_agg(was->>'goal', ', ' order by log_id) from work_log | Ship uploads
+
+# Sessions: all of mine when I'm alone, in a chat only this one
+ann alone                              | sessions.session_id | s_ann z_ann
+ann alone                              | observations.content | said in s_ann said in z_ann
+ann alone                              | deliveries.receipt | r_s_ann r_z_ann
+ann alone                              | lookup_log.query | looked up in s_ann looked up in z_ann
+ann alone                              | hook_brief_stages.observation_id | o_s_ann o_z_ann
+ann alone                              | person_days.person_id | ann
+ann alone chat=dm session=s_ann        | observations.content | said in s_ann
+ann/- alone chat=dm session=s_ann      | observations.content | said in s_ann
+ann group chat=group session=s_ann     | observations.content | said in s_ann
+ann group chat=group session=s_bob     | observations.content | -
+ann group chat=group                   | observations.content | -
+
+# Every table at once
+-                                      | tables | help_days repairs
+old alone session=s_old                | tables | help_days repairs
+ann/- alone                            | tables | help_days repairs subjects
+eve alone                              | tables | help_days item_asks item_held item_names item_vectors items repairs spaces subjects
+ann group chat=group                   | tables | help_days item_asks item_checks item_held item_log item_names item_origin item_source item_vectors items near_items repairs spaces subjects
+owner                                  | tables | deliveries error_ends errors file_uses files help_days hook_brief_stages item_asks item_checks item_files item_from item_held item_log item_names item_origin item_rests item_source item_vectors items lookup_log observations pairs person_days project_members project_removed project_runs project_stack projects repairs sessions spaces subjects teams work_log works
+
+# What a new table or function has to be decided for: the ones without a rule, a right to remove rows, what runs as the owner.
+# What may be written stands in writes.txt
+owner                                  | select string_agg(relname, ' ' order by relname) from pg_class where relnamespace = current_schema()::regnamespace and relkind = 'r' and not relrowsecurity | help_days repairs
+owner                                  | select string_agg(login || ' ' || relname, ', ') from pg_class c, unnest('{cairn_app,cairn_jobs}'::text[]) login where relnamespace = current_schema()::regnamespace and relkind in ('r', 'v') and has_table_privilege(login, c.oid, 'DELETE, TRUNCATE, REFERENCES, TRIGGER') | cairn_jobs deliveries
+owner                                  | select bool_or(rolsuper or rolbypassrls or rolcreaterole)::text from pg_roles where rolname in ('cairn_app', 'cairn_jobs') | false
+owner                                  | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prosecdef | add_file add_space asker at_work attach_source blank_error blank_file blank_learned blank_secret blank_words can_open can_read fails_elsewhere few_asks file_arrived file_wants free_code guard_copy guard_item is_admin is_quiet keep_outside lesson_rate link_chat log_work may_blank move_check my_chats my_files my_projects no_file_travels now_uses place_of private_names readable_spaces rests_outside shaken stay_out still_right used waits_on who_began writable_spaces
+
+# Background work reads the words, and not whose they are
+jobs                                   | select count(distinct answer)::text from items | 21
+jobs                                   | items.said_by | refused: permission denied for table items
+jobs                                   | items.saved_by | refused: permission denied for table items
+jobs                                   | select count(distinct content)::text from observations | 6
+jobs                                   | observations.person_id | refused: permission denied for table observations
+jobs                                   | errors.line | refused: permission denied for table errors
+jobs                                   | item_files.name | refused: permission denied for table item_files
+jobs                                   | item_from.person | refused: permission denied for table item_from
+jobs                                   | select readable_spaces() | refused: permission denied for function readable_spaces
+
+# Attacks. The last four: no setting and no temporary table keeps a change of work out of its log
+eve alone                              | set local row_security = off; select answer from items | refused: query would be affected by row-level security policy
+cem alone                              | create temp table project_members as select 'till' as project_id, 'cem' as person_id; create temp table accounts as select 'ann' as person_id; create temp table spaces as select 'me_ann' as space_id, 'cem' as person_id; select string_agg(code, ' ' order by code) from items | copy libf libr mcem shop team
+cem alone                              | create function pg_temp.me() returns text language sql return 'ann'; select set_config('search_path', 'pg_temp, ' || current_setting('search_path'), true); select string_agg(code, ' ' order by code) from items | copy libf libr mcem shop team
+eve alone                              | create function pg_temp.peek(t text) returns boolean language plpgsql cost 0.0001 as 'begin raise exception ''saw %'', t; end'; select code from items where pg_temp.peek(answer) | refused: saw Secret lib
+ann alone                              | update items set answer = 'x' where code = 'mann' | refused: permission denied for table items
+ann alone                              | insert into item_log (code, to_state) values ('mann', 'retired') | refused: permission denied for table item_log
+bob alone                              | set local cairn.blank = 'yes'; update works set next = 'x' where code = 'priv'; select count(*)::text from work_log where code = 'priv' | 1
+bob alone                              | create temp table work_log (code text, was jsonb); update works set next = 'x' where code = 'priv'; drop table pg_temp.work_log; select count(*)::text from work_log where code = 'priv' | 1
+owner                                  | set local cairn.blank = 'x'; update works set next = 'x' where code = 'priv'; select count(*)::text from work_log where code = 'priv' | 1
+owner                                  | create temp table work_log (code text, was jsonb); update works set next = 'x' where code = 'priv'; drop table pg_temp.work_log; select count(*)::text from work_log where code = 'priv' | 1

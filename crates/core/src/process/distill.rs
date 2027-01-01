@@ -880,7 +880,7 @@ fn is_request(line: &str) -> bool {
 }
 
 /// `YYYY-MM-DD` (UTC) of an epoch second, by the civil-from-days algorithm.
-fn date(seconds: i64) -> String {
+pub(crate) fn date(seconds: i64) -> String {
     let z = seconds.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

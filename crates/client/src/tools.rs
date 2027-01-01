@@ -218,7 +218,12 @@ fn tool_schema(tool: &Tool) -> Value {
 }
 
 pub fn tools_list() -> Value {
-    let tools: Vec<Value> = TOOLS
+    list_of(&TOOLS)
+}
+
+/// The tools for memories, and those for skills.
+pub(crate) fn list_of(memory: &[Tool]) -> Value {
+    let tools: Vec<Value> = memory
         .iter()
         .chain(SKILL_TOOLS.iter())
         .map(tool_schema)

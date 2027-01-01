@@ -22,6 +22,7 @@ pub fn drain_outbox(scheduled: bool) -> Result<(), crate::Error> {
 mod read_symbols;
 mod readonly;
 pub(crate) mod state;
+mod v2;
 
 use crate::{Client, Config, Error, claude_memory, selected_config_path, update, write_private};
 use cairn_core::account::ClientKind;
@@ -42,6 +43,7 @@ use cairn_core::process::entities::{
 use cairn_core::retrieve::brief::PROMPT_MAX_BYTES;
 use cairn_core::retrieve::command::error_tail;
 use cairn_core::retrieve::prompt::{bounded_query, should_recall};
+use cairn_core::v2::recall::REMINDER;
 use event::{Capture, Payload};
 use serde_json::{Value, json};
 use state::{Locked, SessionState};
@@ -164,6 +166,9 @@ pub fn env_automated() -> bool {
 /// Returns the exit code. `args` is everything after `hook`.
 pub fn run(args: &[String]) -> Result<i32, Error> {
     let options = Options::parse(args)?;
+    if std::env::var_os(TRY).is_some() {
+        return tried(&options);
+    }
     budget::start(&options.agent, &options.event);
     let _running = spool::register_process();
     // Grok imports Claude's hooks. Its native Cairn hooks own capture when installed.
@@ -178,6 +183,23 @@ pub fn run(args: &[String]) -> Result<i32, Error> {
     if let Err(message) = handle {
         eprintln!("cairn hook: {message}");
     }
+    Ok(0)
+}
+
+/// `cairn doctor` starts the command of a hook with this. Whoever reads the answer knows that the agent can start
+/// it, and that it finds its settings. Nothing is recorded.
+pub(crate) const TRY: &str = "CAIRN_HOOK_TRY";
+pub(crate) const TRIED: &str = "cairn hook works";
+
+fn tried(options: &Options) -> Result<i32, Error> {
+    let raw = std::io::read_to_string(std::io::stdin())
+        .map_err(|error| Error::Input(format!("cannot read hook input: {error}")))?;
+    Payload::parse(&raw).map_err(Error::Input)?;
+    match &options.config {
+        Some(path) => Config::load_from(path)?,
+        None => Config::load()?,
+    };
+    println!("{TRIED}");
     Ok(0)
 }
 
@@ -240,7 +262,11 @@ fn session(options: &Options) -> Result<(), String> {
     };
     let claude_save = options.event == "PreToolUse"
         && options.agent == "claude"
-        && payload.text("tool_name") == Some(crate::setup::claude::SAVE_TOOL);
+        && payload.text("tool_name").is_some_and(|name| {
+            // In 0.2.0 each tool of Cairn says for which session it is called.
+            name == crate::setup::claude::SAVE_TOOL
+                || crate::v2::on() && name.starts_with("mcp__cairn__")
+        });
     let mut direct_save = false;
     if options.event == "PreToolUse" && !claude_save {
         let Some(tool) = payload.tool() else {
@@ -252,8 +278,8 @@ fn session(options: &Options) -> Result<(), String> {
             }
             return Ok(());
         };
-        direct_save = is_cairn_save(command);
-        if options.agent == "hermes" && (!direct_save || chat.is_some()) {
+        direct_save = is_cairn_save(command) && !crate::v2::on();
+        if options.agent == "hermes" && (!direct_save || chat.is_some()) && !crate::v2::on() {
             return Ok(());
         }
     } else if !claude_save {
@@ -400,6 +426,7 @@ fn session(options: &Options) -> Result<(), String> {
         cards: RefCell::default(),
         payload,
         worker_preamble,
+        saying: v2::Saying::default(),
     };
     let chat_tool = matches!(hook.event, "ChatSearch" | "ChatSave" | "ChatSkill");
     // Fail closed: a server older than 0.1.10 ignores `context.chat` and would treat chat
@@ -436,10 +463,16 @@ fn session(options: &Options) -> Result<(), String> {
     let printed = reply.as_deref().is_none_or(print_reply);
     // First, before any request: the record is kept and the poll lock freed without waiting.
     hook.record_cards(reply.as_deref().filter(|_| printed));
+    if crate::v2::on() {
+        hook.said(printed);
+    }
     // Before the requests below: a hook stopped during them still leaves a drainer.
     if let Some(spool) = &hook.spool {
         let _ = spool.record_paths();
         spool.kick();
+        if crate::v2::on() {
+            crate::v2::files::Shelf::kick(&hook.config);
+        }
     }
     if printed {
         hook.confirm_brief();
@@ -660,6 +693,7 @@ struct Hook<'a> {
     chat_support: OnceCell<bool>,
     payload: Payload,
     worker_preamble: bool,
+    saying: v2::Saying,
 }
 
 impl Hook<'_> {
@@ -820,6 +854,7 @@ impl Hook<'_> {
 
     /// The text to inject, if the event injects any.
     fn handle(&self, first_prompt: bool) -> Result<Option<String>, String> {
+        let v2 = crate::v2::on();
         if !matches!(self.event, "PreToolUse" | "PostToolUseFailure") {
             self.note_automation();
         }
@@ -840,8 +875,19 @@ impl Hook<'_> {
             }
         }
         let text = match self.event {
+            "PreToolUse" if v2 => {
+                self.stops();
+                return Ok(None);
+            }
+            "PostToolUseFailure" if v2 => return Ok(self.speak()),
             "PreToolUse" => self.command_recall(false),
             "PostToolUseFailure" => self.command_recall(true),
+            "SessionStart" if v2 => {
+                state::sweep(&self.state_dir());
+                let known = matches!(self.payload.text("source"), Some("resume" | "compact"));
+                self.with_state(|state| state.saw_prompt |= known);
+                return Ok(self.speak());
+            }
             "SessionStart" => self.start(),
             "UserPromptSubmit" | "PreInvocation" => {
                 let prompt = self.payload.prompt();
@@ -852,6 +898,19 @@ impl Hook<'_> {
                         self.with_state(|s| s.worked_signal = true);
                     }
                     self.note_correction(&content);
+                }
+                if v2 {
+                    if let Err(error) = capture_result {
+                        eprintln!("cairn hook: {error}");
+                    }
+                    let held = (self.agent == "hermes")
+                        .then(|| self.with_state(|s| s.pending_stop_nudge.take()).flatten())
+                        .flatten();
+                    let text: Vec<String> = [save_warning, held, self.speak()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    return Ok((!text.is_empty()).then(|| text.join("\n")));
                 }
                 // The brief lock is not the session lock, and it covers only this fetch.
                 let brief = self.claimed_brief();
@@ -892,6 +951,16 @@ impl Hook<'_> {
                 }
                 pending.extend(rules);
                 return Ok((!pending.is_empty()).then(|| pending.join("\n")));
+            }
+            "PostToolUse" if v2 => {
+                let question = self
+                    .payload
+                    .tool()
+                    .is_some_and(|tool| tool.question_answer(self.agent).is_some());
+                if !question && let Err(error) = self.tool() {
+                    eprintln!("cairn hook: {error}");
+                }
+                return Ok(self.speak());
             }
             "PostToolUse" => {
                 if let Some(answer) = self
@@ -991,6 +1060,7 @@ impl Hook<'_> {
                     if self.agent == "grok" {
                         state.restore_after_compact = true;
                         state.cards_left_context();
+                        state.v2.shortened(now_seconds());
                     }
                 });
                 if let Some(generation) = self
@@ -1005,6 +1075,9 @@ impl Hook<'_> {
             "SessionEnd" => self.end(),
             _ => None,
         };
+        if v2 {
+            return Ok(text);
+        }
         let rules = self.new_rules(text.is_some());
         Ok(join_cards(text, rules))
     }
@@ -1207,18 +1280,21 @@ impl Hook<'_> {
             spool.failure(error);
         }
         match &result {
-            // Only "no answer" (timeout, refused, unreachable); a 5xx answers quickly.
-            Err(Error::Request(_)) if remaining == cap => {
-                let down =
-                    json!({"origin": self.config.url, "until": now_seconds() + DOWN_SECONDS});
-                let _ = write_private(&self.down_file(), down.to_string().as_bytes());
-            }
+            Err(error) if remaining == cap => self.note_down(error),
             Ok(_) => {
                 let _ = std::fs::remove_file(self.down_file());
             }
             Err(_) => {}
         }
         result
+    }
+
+    /// Only "no answer" (timeout, refused, unreachable); a 5xx answers quickly.
+    fn note_down(&self, error: &Error) {
+        if matches!(error, Error::Request(_)) {
+            let down = json!({"origin": self.config.url, "until": now_seconds() + DOWN_SECONDS});
+            let _ = write_private(&self.down_file(), down.to_string().as_bytes());
+        }
     }
 
     fn ordered_request(&self, body: &mut Value) -> Option<String> {
@@ -1738,7 +1814,17 @@ impl Hook<'_> {
             .is_some_and(|message| has_typed_line(&message.content));
         self.with_state(|s| {
             s.worked_signal |= decided;
-            let template = s.stop_nudge.as_deref().unwrap_or(DEFAULT_STOP_NUDGE);
+            let built_in = if crate::v2::on() {
+                REMINDER
+            } else {
+                DEFAULT_STOP_NUDGE
+            };
+            let template = s.stop_nudge.as_deref().unwrap_or(built_in);
+            let worth = s.v2.ran.worth.take_if(|_| !s.nudged && !s.saved);
+            if let Some(line) = worth {
+                s.nudged = true;
+                return Some(cairn_core::v2::ran::worth_saving(&line));
+            }
             let correction = s.correction.as_deref().filter(|line| !line.is_empty());
             if s.nudged
                 || s.saved
@@ -1749,7 +1835,11 @@ impl Hook<'_> {
             }
             s.nudged = true;
             let files = (!s.edited.is_empty()).then(|| fill_stop_nudge(template, s.edited.len()));
-            let clause = correction.map(fill_correction_nudge);
+            let clause = correction.map(if crate::v2::on() {
+                cairn_core::v2::recall::corrected
+            } else {
+                fill_correction_nudge
+            });
             match (files, clause) {
                 (Some(files), Some(clause)) => Some(format!("{files} {clause}")),
                 (Some(files), None) => Some(files),
@@ -1809,6 +1899,15 @@ impl Hook<'_> {
             && tool.is_file_tool()
             && tool.ok() == Some(false)
         {
+            return Ok(None);
+        }
+        if crate::v2::on() && tool.name.starts_with("mcp__cairn__") {
+            if tool.saved_v2() {
+                self.with_state(|s| s.saved = true);
+            }
+            if tool.name.ends_with("memory_search") || tool.name.ends_with("memory_get") {
+                self.searched(&tool);
+            }
             return Ok(None);
         }
         if let Some(mut lookup) = tool.lookup() {
@@ -2047,8 +2146,9 @@ impl Hook<'_> {
 
     /// The note text for the first read or edit of `path`, within the per-session caps.
     fn topic(&self, path: &str, tool_text: &str, read: Option<&Path>) -> Option<String> {
-        if matches!(self.agent, "antigravity" | "hermes") {
-            return None; // The host discards context returned from PostToolUse.
+        // The host discards context returned from PostToolUse. 0.2.0 asks by itself.
+        if matches!(self.agent, "antigravity" | "hermes") || crate::v2::on() {
+            return None;
         }
         // The lookup is reserved before the request, so a failing server is not asked without end.
         let wanted = self.with_state(|s| {
@@ -2196,6 +2296,7 @@ impl Hook<'_> {
         // Origin sticks in the jsonb merge, so only an automated session may set it.
         if self.session_automated() {
             context.origin = Some("automation".to_owned());
+            context.worker = crate::v2::on() && !Self::env_automated();
         }
         let mut body = json!({
             "event_id": event_id,

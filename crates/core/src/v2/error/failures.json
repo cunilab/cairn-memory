@@ -1,0 +1,1722 @@
+[
+[
+{
+"command": "cargo build",
+"output": "    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/0a-731/proj)\nerror[E0308]: mismatched types\n --> src/main.rs:1:30\n  |\n1 | fn main() { let alpha: u32 = \"x\"; println!(\"{}\", alpha); }\n  |                        ---   ^^^ expected `u32`, found `&str`\n  |                        |\n  |                        expected due to this\n\nFor more information about this error, try `rustc --explain E0308`.\nerror: could not compile `app` (bin \"app\") due to 1 previous error\n",
+"says": [
+"mismatched types"
+],
+"code": {
+"src/main.rs:1": "fn main() { let alpha: u32 = \"x\"; println!(\"{}\", alpha); }"
+},
+"apart": true
+},
+{
+"command": "cargo build",
+"output": "    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/0b-596/work/other-checkout)\nerror[E0308]: mismatched types\n --> src/main.rs:5:30\n  |\n5 | fn main() { let alpha: u32 = \"x\"; println!(\"{}\", alpha); }\n  |                        ---   ^^^ expected `u32`, found `&str`\n  |                        |\n  |                        expected due to this\n\nFor more information about this error, try `rustc --explain E0308`.\nerror: could not compile `app` (bin \"app\") due to 1 previous error\n",
+"says": [
+"mismatched types"
+],
+"code": {
+"src/main.rs:5": "fn main() { let alpha: u32 = \"x\"; println!(\"{}\", alpha); }"
+},
+"apart": true
+},
+{
+"command": "cargo build",
+"output": "    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/0c-225/proj)\nerror[E0308]: mismatched types\n --> src/main.rs:2:30\n  |\n2 | fn main() { let betaq: u32 = \"x\"; println!(\"{}\", betaq); }\n  |                        ---   ^^^ expected `u32`, found `&str`\n  |                        |\n  |                        expected due to this\n\nFor more information about this error, try `rustc --explain E0308`.\nerror: could not compile `app` (bin \"app\") due to 1 previous error\n",
+"says": [
+"mismatched types"
+],
+"code": {
+"src/main.rs:2": "fn main() { let betaq: u32 = \"x\"; println!(\"{}\", betaq); }"
+},
+"apart": true
+}
+],
+[
+{
+"command": "cargo build",
+"output": "    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/1a-545/proj)\nerror[E0432]: unresolved import `crate::alpha`\n --> src/main.rs:1:12\n  |\n1 | use crate::alpha::go;\n  |            ^^^^^ could not find `alpha` in the crate root\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `app` (bin \"app\") due to 1 previous error\n",
+"says": [
+"unresolved import"
+],
+"code": {
+"src/main.rs:1": "use crate::alpha::go;"
+},
+"apart": true
+},
+{
+"command": "cargo build",
+"output": "    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/1b-367/work/other-checkout)\nerror[E0432]: unresolved import `crate::alpha`\n --> src/main.rs:5:12\n  |\n5 | use crate::alpha::go;\n  |            ^^^^^ could not find `alpha` in the crate root\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `app` (bin \"app\") due to 1 previous error\n",
+"says": [
+"unresolved import"
+],
+"code": {
+"src/main.rs:5": "use crate::alpha::go;"
+},
+"apart": true
+},
+{
+"command": "cargo build",
+"output": "    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/1c-544/proj)\nerror[E0432]: unresolved import `crate::betaq`\n --> src/main.rs:2:12\n  |\n2 | use crate::betaq::go;\n  |            ^^^^^ could not find `betaq` in the crate root\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `app` (bin \"app\") due to 1 previous error\n",
+"says": [
+"unresolved import"
+],
+"code": {
+"src/main.rs:2": "use crate::betaq::go;"
+},
+"apart": true
+}
+],
+[
+{
+"command": "cargo test",
+"output": "    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/2a-988/proj)\n    Finished `test` profile [unoptimized] target(s) in 2.21s\n     Running unittests src/lib.rs (target/debug/build/app/9343b70d69967d64/out/app-9343b70d69967d64)\n\nrunning 3 tests\ntest tests::alpha ... FAILED\ntest tests::zero ... ok\ntest tests::error_is_shown ... ok\n\nfailures:\n\n---- tests::alpha stdout ----\n\nthread 'tests::alpha' (10377) panicked at src/lib.rs:4:20:\nassertion `left == right` failed\n  left: 3\n right: 4\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tests::alpha\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `--lib`\n",
+"says": [
+"panicked at",
+"assertion `left == right` failed"
+],
+"code": {
+"src/lib.rs:4": "#[test] fn alpha(){assert_eq!(add(1,2),4)}"
+},
+"apart": true
+},
+{
+"command": "cargo test",
+"output": "    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/2b-551/work/other-checkout)\n    Finished `test` profile [unoptimized] target(s) in 2.22s\n     Running unittests src/lib.rs (target/debug/build/app/9343b70d69967d64/out/app-9343b70d69967d64)\n\nrunning 3 tests\ntest tests::alpha ... FAILED\ntest tests::error_is_shown ... ok\ntest tests::zero ... ok\n\nfailures:\n\n---- tests::alpha stdout ----\n\nthread 'tests::alpha' (10380) panicked at src/lib.rs:8:20:\nassertion `left == right` failed\n  left: 3\n right: 4\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tests::alpha\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `--lib`\n",
+"says": [
+"panicked at",
+"assertion `left == right` failed"
+],
+"code": {
+"src/lib.rs:8": "#[test] fn alpha(){assert_eq!(add(1,2),4)}"
+},
+"apart": true
+},
+{
+"command": "cargo test",
+"output": "    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/2c-234/proj)\n    Finished `test` profile [unoptimized] target(s) in 2.21s\n     Running unittests src/lib.rs (target/debug/build/app/9343b70d69967d64/out/app-9343b70d69967d64)\n\nrunning 3 tests\ntest tests::betaq ... FAILED\ntest tests::error_is_shown ... ok\ntest tests::zero ... ok\n\nfailures:\n\n---- tests::betaq stdout ----\n\nthread 'tests::betaq' (10374) panicked at src/lib.rs:5:20:\nassertion `left == right` failed\n  left: 3\n right: 4\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tests::betaq\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `--lib`\n",
+"says": [
+"panicked at",
+"assertion `left == right` failed"
+],
+"code": {
+"src/lib.rs:5": "#[test] fn betaq(){assert_eq!(add(1,2),4)}"
+},
+"apart": true
+}
+],
+[
+{
+"command": "cargo run",
+"output": "    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/3a-474/proj)\n    Finished `dev` profile [unoptimized] target(s) in 2.07s\n     Running `target/debug/app`\nstart\n\nthread 'main' (10146) panicked at src/main.rs:1:112:\nno alpha given\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+"says": [
+"no alpha given",
+"panicked at"
+],
+"code": {
+"src/main.rs:1": "fn main(){ let alpha: Option<i32> = std::env::args().nth(9).map(|_|1); println!(\"start\"); println!(\"{}\", alpha.expect(\"no alpha given\")); }"
+},
+"apart": true
+},
+{
+"command": "cargo run",
+"output": "    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/3b-793/work/other-checkout)\n    Finished `dev` profile [unoptimized] target(s) in 2.07s\n     Running `target/debug/app`\nstart\n\nthread 'main' (10147) panicked at src/main.rs:5:112:\nno alpha given\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+"says": [
+"no alpha given",
+"panicked at"
+],
+"code": {
+"src/main.rs:5": "fn main(){ let alpha: Option<i32> = std::env::args().nth(9).map(|_|1); println!(\"start\"); println!(\"{}\", alpha.expect(\"no alpha given\")); }"
+},
+"apart": true
+},
+{
+"command": "cargo run",
+"output": "   Compiling app v0.1.0 (/home/dev/3c-455/proj)\n    Finished `dev` profile [unoptimized] target(s) in 2.06s\n     Running `target/debug/app`\nstart\n\nthread 'main' (10148) panicked at src/main.rs:2:112:\nno betaq given\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+"says": [
+"no betaq given",
+"panicked at"
+],
+"code": {
+"src/main.rs:2": "fn main(){ let betaq: Option<i32> = std::env::args().nth(9).map(|_|1); println!(\"start\"); println!(\"{}\", betaq.expect(\"no betaq given\")); }"
+},
+"apart": true
+}
+],
+[
+{
+"command": "cargo build",
+"output": "    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/4a-381/proj)\nerror[E0382]: use of moved value: `alpha`\n --> src/main.rs:2:55\n  |\n2 | fn main(){ let alpha=String::new(); take(alpha); take(alpha); }\n  |                -----                     -----        ^^^^^ value used here after move\n  |                |                         |\n  |                |                         value moved here\n  |                move occurs because `alpha` has type `String`, which does not implement the `Copy` trait\n  |\nnote: consider changing this parameter type in function `take` to borrow instead if owning the value isn't necessary\n --> src/main.rs:1:11\n  |\n1 | fn take(s:String){println!(\"{s}\")}\n  |    ----   ^^^^^^ this parameter takes ownership of the value\n  |    |\n  |    in this function\nhelp: consider cloning the value if the performance cost is acceptable\n  |\n2 | fn main(){ let alpha=String::new(); take(alpha.clone()); take(alpha); }\n  |                                               ++++++++\n\nFor more information about this error, try `rustc --explain E0382`.\nerror: could not compile `app` (bin \"app\") due to 1 previous error\n",
+"says": [
+"use of moved value"
+],
+"code": {
+"src/main.rs:2": "fn main(){ let alpha=String::new(); take(alpha); take(alpha); }",
+"src/main.rs:1": "fn take(s:String){println!(\"{s}\")}"
+},
+"apart": true
+},
+{
+"command": "cargo build",
+"output": "    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/4b-363/work/other-checkout)\nerror[E0382]: use of moved value: `alpha`\n --> src/main.rs:6:55\n  |\n6 | fn main(){ let alpha=String::new(); take(alpha); take(alpha); }\n  |                -----                     -----        ^^^^^ value used here after move\n  |                |                         |\n  |                |                         value moved here\n  |                move occurs because `alpha` has type `String`, which does not implement the `Copy` trait\n  |\nnote: consider changing this parameter type in function `take` to borrow instead if owning the value isn't necessary\n --> src/main.rs:5:11\n  |\n5 | fn take(s:String){println!(\"{s}\")}\n  |    ----   ^^^^^^ this parameter takes ownership of the value\n  |    |\n  |    in this function\nhelp: consider cloning the value if the performance cost is acceptable\n  |\n6 | fn main(){ let alpha=String::new(); take(alpha.clone()); take(alpha); }\n  |                                               ++++++++\n\nFor more information about this error, try `rustc --explain E0382`.\nerror: could not compile `app` (bin \"app\") due to 1 previous error\n",
+"says": [
+"use of moved value"
+],
+"code": {
+"src/main.rs:6": "fn main(){ let alpha=String::new(); take(alpha); take(alpha); }",
+"src/main.rs:5": "fn take(s:String){println!(\"{s}\")}"
+},
+"apart": true
+},
+{
+"command": "cargo build",
+"output": "    Blocking waiting for file lock on package cache\n    Blocking waiting for file lock on package cache\n   Compiling app v0.1.0 (/home/dev/4c-740/proj)\nerror[E0382]: use of moved value: `betaq`\n --> src/main.rs:3:55\n  |\n3 | fn main(){ let betaq=String::new(); take(betaq); take(betaq); }\n  |                -----                     -----        ^^^^^ value used here after move\n  |                |                         |\n  |                |                         value moved here\n  |                move occurs because `betaq` has type `String`, which does not implement the `Copy` trait\n  |\nnote: consider changing this parameter type in function `take` to borrow instead if owning the value isn't necessary\n --> src/main.rs:2:11\n  |\n2 | fn take(s:String){println!(\"{s}\")}\n  |    ----   ^^^^^^ this parameter takes ownership of the value\n  |    |\n  |    in this function\nhelp: consider cloning the value if the performance cost is acceptable\n  |\n3 | fn main(){ let betaq=String::new(); take(betaq.clone()); take(betaq); }\n  |                                               ++++++++\n\nFor more information about this error, try `rustc --explain E0382`.\nerror: could not compile `app` (bin \"app\") due to 1 previous error\n",
+"says": [
+"use of moved value"
+],
+"code": {
+"src/main.rs:3": "fn main(){ let betaq=String::new(); take(betaq); take(betaq); }",
+"src/main.rs:2": "fn take(s:String){println!(\"{s}\")}"
+},
+"apart": true
+}
+],
+[
+{
+"command": "go build ./...",
+"output": "# app\n./main.go:2:15: undefined: alpha\n",
+"says": [
+"undefined: alpha"
+],
+"code": {
+"./main.go:2": "func main() { alpha() }"
+},
+"apart": true
+},
+{
+"command": "go build ./...",
+"output": "# app\n./main.go:6:15: undefined: alpha\n",
+"says": [
+"undefined: alpha"
+],
+"code": {
+"./main.go:6": "func main() { alpha() }"
+},
+"apart": true
+},
+{
+"command": "go build ./...",
+"output": "# app\n./main.go:3:15: undefined: betaq\n",
+"says": [
+"undefined: betaq"
+],
+"code": {
+"./main.go:3": "func main() { betaq() }"
+},
+"apart": true
+}
+],
+[
+{
+"command": "go test -v ./...",
+"output": "=== RUN   Test_alpha\n    a_test.go:3: alpha: got 3, want 4\n--- FAIL: Test_alpha (0.00s)\n=== RUN   TestErrorText\n--- PASS: TestErrorText (0.00s)\nFAIL\nFAIL\tapp\t0.005s\nFAIL\n",
+"says": [
+"alpha: got 3, want 4"
+],
+"code": {
+"a_test.go:3": "func Test_alpha(t *testing.T) { if g := Add(1, 2); g != 4 { t.Errorf(\"alpha: got %d, want 4\", g) } }"
+},
+"apart": true
+},
+{
+"command": "go test -v ./...",
+"output": "=== RUN   Test_alpha\n    a_test.go:7: alpha: got 3, want 4\n--- FAIL: Test_alpha (0.00s)\n=== RUN   TestErrorText\n--- PASS: TestErrorText (0.00s)\nFAIL\nFAIL\tapp\t0.003s\nFAIL\n",
+"says": [
+"alpha: got 3, want 4"
+],
+"code": {
+"a_test.go:7": "func Test_alpha(t *testing.T) { if g := Add(1, 2); g != 4 { t.Errorf(\"alpha: got %d, want 4\", g) } }"
+},
+"apart": true
+},
+{
+"command": "go test -v ./...",
+"output": "=== RUN   Test_betaq\n    a_test.go:4: betaq: got 3, want 4\n--- FAIL: Test_betaq (0.00s)\n=== RUN   TestErrorText\n--- PASS: TestErrorText (0.00s)\nFAIL\nFAIL\tapp\t0.002s\nFAIL\n",
+"says": [
+"betaq: got 3, want 4"
+],
+"code": {
+"a_test.go:4": "func Test_betaq(t *testing.T) { if g := Add(1, 2); g != 4 { t.Errorf(\"betaq: got %d, want 4\", g) } }"
+},
+"apart": true
+}
+],
+[
+{
+"command": "go run .",
+"output": "up\npanic: runtime error: index out of range [7] with length 1\n\ngoroutine 1 [running]:\nmain.alpha(...)\n\t/home/dev/7a-714/proj/main.go:3\nmain.main()\n\t/home/dev/7a-714/proj/main.go:4 +0xb0\nexit status 2\n",
+"says": [
+"index out of range"
+],
+"code": {
+"/home/dev/7a-714/proj/main.go:3": "func alpha(a []string) string { return a[7] }",
+"/home/dev/7a-714/proj/main.go:4": "func main() { fmt.Println(\"up\"); fmt.Println(alpha(os.Args)) }"
+},
+"apart": true
+},
+{
+"command": "go run .",
+"output": "up\npanic: runtime error: index out of range [7] with length 1\n\ngoroutine 1 [running]:\nmain.alpha(...)\n\t/home/dev/7b-154/work/other-checkout/main.go:7\nmain.main()\n\t/home/dev/7b-154/work/other-checkout/main.go:8 +0xb0\nexit status 2\n",
+"says": [
+"index out of range"
+],
+"code": {
+"/home/dev/7b-154/work/other-checkout/main.go:7": "func alpha(a []string) string { return a[7] }",
+"/home/dev/7b-154/work/other-checkout/main.go:8": "func main() { fmt.Println(\"up\"); fmt.Println(alpha(os.Args)) }"
+},
+"apart": true
+},
+{
+"command": "go run .",
+"output": "up\npanic: runtime error: index out of range [7] with length 1\n\ngoroutine 1 [running]:\nmain.betaq(...)\n\t/home/dev/7c-213/proj/main.go:4\nmain.main()\n\t/home/dev/7c-213/proj/main.go:5 +0xb0\nexit status 2\n",
+"says": [
+"index out of range"
+],
+"code": {
+"/home/dev/7c-213/proj/main.go:4": "func betaq(a []string) string { return a[7] }",
+"/home/dev/7c-213/proj/main.go:5": "func main() { fmt.Println(\"up\"); fmt.Println(betaq(os.Args)) }"
+},
+"apart": true
+}
+],
+[
+{
+"command": "GOFLAGS=-mod=mod GOPROXY=off go build ./...",
+"output": "go: finding module for package example.com/alpha/v2\nmain.go:2:8: cannot find module providing package example.com/alpha/v2: module lookup disabled by GOPROXY=off\n",
+"says": [
+"example.com/alpha/v2"
+],
+"code": {
+"main.go:2": "import _ \"example.com/alpha/v2\""
+},
+"apart": true
+},
+{
+"command": "GOFLAGS=-mod=mod GOPROXY=off go build ./...",
+"output": "go: finding module for package example.com/alpha/v2\nmain.go:6:8: cannot find module providing package example.com/alpha/v2: module lookup disabled by GOPROXY=off\n",
+"says": [
+"example.com/alpha/v2"
+],
+"code": {
+"main.go:6": "import _ \"example.com/alpha/v2\""
+},
+"apart": true
+},
+{
+"command": "GOFLAGS=-mod=mod GOPROXY=off go build ./...",
+"output": "go: finding module for package example.com/betaq/v2\nmain.go:3:8: cannot find module providing package example.com/betaq/v2: module lookup disabled by GOPROXY=off\n",
+"says": [
+"example.com/betaq/v2"
+],
+"code": {
+"main.go:3": "import _ \"example.com/betaq/v2\""
+},
+"apart": true
+}
+],
+[
+{
+"command": "go vet ./...",
+"output": "main.go:3:41: fmt.Printf format %d has arg alpha of wrong type string\n",
+"says": [
+"has arg alpha of wrong type"
+],
+"code": {
+"main.go:3": "func main() { alpha := \"s\"; fmt.Printf(\"%d\\n\", alpha) }"
+},
+"apart": true
+},
+{
+"command": "go vet ./...",
+"output": "main.go:7:41: fmt.Printf format %d has arg alpha of wrong type string\n",
+"says": [
+"has arg alpha of wrong type"
+],
+"code": {
+"main.go:7": "func main() { alpha := \"s\"; fmt.Printf(\"%d\\n\", alpha) }"
+},
+"apart": true
+},
+{
+"command": "go vet ./...",
+"output": "main.go:4:41: fmt.Printf format %d has arg betaq of wrong type string\n",
+"says": [
+"has arg betaq of wrong type"
+],
+"code": {
+"main.go:4": "func main() { betaq := \"s\"; fmt.Printf(\"%d\\n\", betaq) }"
+},
+"apart": true
+}
+],
+[
+{
+"command": "tsc --noEmit --strict a.ts",
+"output": "a.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.\n",
+"says": [
+"TS2322"
+],
+"code": {
+"a.ts:1": "const alpha: number = \"x\";"
+},
+"apart": true
+},
+{
+"command": "tsc --noEmit --strict a.ts",
+"output": "a.ts(5,7): error TS2322: Type 'string' is not assignable to type 'number'.\n",
+"says": [
+"TS2322"
+],
+"code": {
+"a.ts:5": "const alpha: number = \"x\";"
+},
+"apart": true
+},
+{
+"command": "tsc --noEmit --strict a.ts",
+"output": "a.ts(2,7): error TS2322: Type 'string' is not assignable to type 'number'.\n",
+"says": [
+"TS2322"
+],
+"code": {
+"a.ts:2": "const betaq: number = \"x\";"
+},
+"apart": true
+}
+],
+[
+{
+"command": "node a.js",
+"output": "node:internal/modules/cjs/loader:1433\n  throw err;\n  ^\n\nError: Cannot find module './alpha'\nRequire stack:\n- /home/dev/11a-140/proj/a.js\n    at Function._resolveFilename (node:internal/modules/cjs/loader:1430:15)\n    at defaultResolveImpl (node:internal/modules/cjs/loader:1040:19)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1045:22)\n    at Function._load (node:internal/modules/cjs/loader:1216:25)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Module.require (node:internal/modules/cjs/loader:1527:12)\n    at require (node:internal/modules/helpers:147:16)\n    at Object.<anonymous> (/home/dev/11a-140/proj/a.js:1:1)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10) {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: [ '/home/dev/11a-140/proj/a.js' ]\n}\n\nNode.js v22.24.0\n",
+"says": [
+"Cannot find module './alpha'"
+],
+"code": {
+"/home/dev/11a-140/proj/a.js:1": "require(\"./alpha\");"
+},
+"apart": true
+},
+{
+"command": "node a.js",
+"output": "node:internal/modules/cjs/loader:1433\n  throw err;\n  ^\n\nError: Cannot find module './alpha'\nRequire stack:\n- /home/dev/11b-619/work/other-checkout/a.js\n    at Function._resolveFilename (node:internal/modules/cjs/loader:1430:15)\n    at defaultResolveImpl (node:internal/modules/cjs/loader:1040:19)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1045:22)\n    at Function._load (node:internal/modules/cjs/loader:1216:25)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Module.require (node:internal/modules/cjs/loader:1527:12)\n    at require (node:internal/modules/helpers:147:16)\n    at Object.<anonymous> (/home/dev/11b-619/work/other-checkout/a.js:5:1)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10) {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: [ '/home/dev/11b-619/work/other-checkout/a.js' ]\n}\n\nNode.js v22.24.0\n",
+"says": [
+"Cannot find module './alpha'"
+],
+"code": {
+"/home/dev/11b-619/work/other-checkout/a.js:5": "require(\"./alpha\");"
+},
+"apart": true
+},
+{
+"command": "node a.js",
+"output": "node:internal/modules/cjs/loader:1433\n  throw err;\n  ^\n\nError: Cannot find module './betaq'\nRequire stack:\n- /home/dev/11c-361/proj/a.js\n    at Function._resolveFilename (node:internal/modules/cjs/loader:1430:15)\n    at defaultResolveImpl (node:internal/modules/cjs/loader:1040:19)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1045:22)\n    at Function._load (node:internal/modules/cjs/loader:1216:25)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Module.require (node:internal/modules/cjs/loader:1527:12)\n    at require (node:internal/modules/helpers:147:16)\n    at Object.<anonymous> (/home/dev/11c-361/proj/a.js:2:1)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10) {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: [ '/home/dev/11c-361/proj/a.js' ]\n}\n\nNode.js v22.24.0\n",
+"says": [
+"Cannot find module './betaq'"
+],
+"code": {
+"/home/dev/11c-361/proj/a.js:2": "require(\"./betaq\");"
+},
+"apart": true
+}
+],
+[
+{
+"command": "node --test",
+"output": "TAP version 13\n# Subtest: handles an error\nok 1 - handles an error\n  ---\n  duration_ms: 1.104223\n  type: 'test'\n  ...\n# Subtest: alpha adds\nnot ok 2 - alpha adds\n  ---\n  duration_ms: 0.840047\n  type: 'test'\n  location: '/home/dev/12a-459/proj/a.test.js:3:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    3 !== 4\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 4\n  actual: 3\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (/home/dev/12a-459/proj/a.test.js:3:23)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 1\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 88.246208\n",
+"says": [
+"Expected values to be strictly equal",
+"not ok",
+"alpha adds"
+],
+"code": {
+"/home/dev/12a-459/proj/a.test.js:3": "t(\"alpha adds\",()=>{a.strictEqual(1+2,4)});"
+},
+"apart": true
+},
+{
+"command": "node --test",
+"output": "TAP version 13\n# Subtest: handles an error\nok 1 - handles an error\n  ---\n  duration_ms: 0.639013\n  type: 'test'\n  ...\n# Subtest: alpha adds\nnot ok 2 - alpha adds\n  ---\n  duration_ms: 0.718605\n  type: 'test'\n  location: '/home/dev/12b-135/work/other-checkout/a.test.js:7:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    3 !== 4\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 4\n  actual: 3\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (/home/dev/12b-135/work/other-checkout/a.test.js:7:23)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 1\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 96.003196\n",
+"says": [
+"Expected values to be strictly equal",
+"not ok",
+"alpha adds"
+],
+"code": {
+"/home/dev/12b-135/work/other-checkout/a.test.js:7": "t(\"alpha adds\",()=>{a.strictEqual(1+2,4)});"
+},
+"apart": true
+},
+{
+"command": "node --test",
+"output": "TAP version 13\n# Subtest: handles an error\nok 1 - handles an error\n  ---\n  duration_ms: 0.675347\n  type: 'test'\n  ...\n# Subtest: betaq adds\nnot ok 2 - betaq adds\n  ---\n  duration_ms: 26.524352\n  type: 'test'\n  location: '/home/dev/12c-709/proj/a.test.js:4:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    3 !== 4\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 4\n  actual: 3\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (/home/dev/12c-709/proj/a.test.js:4:23)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 1\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 225.972834\n",
+"says": [
+"Expected values to be strictly equal",
+"not ok",
+"betaq adds"
+],
+"code": {
+"/home/dev/12c-709/proj/a.test.js:4": "t(\"betaq adds\",()=>{a.strictEqual(1+2,4)});"
+},
+"apart": true
+}
+],
+[
+{
+"command": "node a.js",
+"output": "start\n/home/dev/13a-196/proj/a.js:3\nconsole.log(alpha.size);\n                  ^\n\nTypeError: Cannot read properties of undefined (reading 'size')\n    at Object.<anonymous> (/home/dev/13a-196/proj/a.js:3:19)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.load (node:internal/modules/cjs/loader:1505:32)\n    at Function._load (node:internal/modules/cjs/loader:1309:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49\n\nNode.js v22.24.0\n",
+"says": [
+"Cannot read properties of undefined"
+],
+"code": {
+"/home/dev/13a-196/proj/a.js:3": "console.log(alpha.size);"
+},
+"apart": true
+},
+{
+"command": "node a.js",
+"output": "start\n/home/dev/13b-746/work/other-checkout/a.js:7\nconsole.log(alpha.size);\n                  ^\n\nTypeError: Cannot read properties of undefined (reading 'size')\n    at Object.<anonymous> (/home/dev/13b-746/work/other-checkout/a.js:7:19)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.load (node:internal/modules/cjs/loader:1505:32)\n    at Function._load (node:internal/modules/cjs/loader:1309:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49\n\nNode.js v22.24.0\n",
+"says": [
+"Cannot read properties of undefined"
+],
+"code": {
+"/home/dev/13b-746/work/other-checkout/a.js:7": "console.log(alpha.size);"
+},
+"apart": true
+},
+{
+"command": "node a.js",
+"output": "start\n/home/dev/13c-878/proj/a.js:4\nconsole.log(betaq.size);\n                  ^\n\nTypeError: Cannot read properties of undefined (reading 'size')\n    at Object.<anonymous> (/home/dev/13c-878/proj/a.js:4:19)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.load (node:internal/modules/cjs/loader:1505:32)\n    at Function._load (node:internal/modules/cjs/loader:1309:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49\n\nNode.js v22.24.0\n",
+"says": [
+"Cannot read properties of undefined"
+],
+"code": {
+"/home/dev/13c-878/proj/a.js:4": "console.log(betaq.size);"
+},
+"apart": true
+}
+],
+[
+{
+"command": "npm run alpha",
+"output": "npm error Missing script: \"alpha\"\nnpm error\nnpm error To see a list of scripts, run:\nnpm error   npm run\nnpm error A complete log of this run can be found in: /root/.npm/_logs/2027-01-01T08_52_30_489Z-debug-0.log\n",
+"says": [
+"Missing script: \"alpha\""
+],
+"code": {},
+"apart": true
+},
+{
+"command": "npm run alpha",
+"output": "npm error Missing script: \"alpha\"\nnpm error\nnpm error To see a list of scripts, run:\nnpm error   npm run\nnpm error A complete log of this run can be found in: /root/.npm/_logs/2027-01-01T08_52_30_481Z-debug-0.log\n",
+"says": [
+"Missing script: \"alpha\""
+],
+"code": {},
+"apart": true
+},
+{
+"command": "npm run betaq",
+"output": "npm error Missing script: \"betaq\"\nnpm error\nnpm error To see a list of scripts, run:\nnpm error   npm run\nnpm error A complete log of this run can be found in: /root/.npm/_logs/2027-01-01T08_52_30_479Z-debug-0.log\n",
+"says": [
+"Missing script: \"betaq\""
+],
+"code": {},
+"apart": true
+}
+],
+[
+{
+"command": "npm run build",
+"output": "\n> app@1.0.0 build\n> tsc --noEmit a.ts\n\na.ts(1,1): error TS2304: Cannot find name 'alpha'.\n",
+"says": [
+"TS2304"
+],
+"code": {
+"a.ts:1": "alpha();"
+},
+"apart": true
+},
+{
+"command": "npm run build",
+"output": "\n> app@1.0.0 build\n> tsc --noEmit a.ts\n\na.ts(5,1): error TS2304: Cannot find name 'alpha'.\n",
+"says": [
+"TS2304"
+],
+"code": {
+"a.ts:5": "alpha();"
+},
+"apart": true
+},
+{
+"command": "npm run build",
+"output": "\n> app@1.0.0 build\n> tsc --noEmit a.ts\n\na.ts(2,1): error TS2304: Cannot find name 'betaq'.\n",
+"says": [
+"TS2304"
+],
+"code": {
+"a.ts:2": "betaq();"
+},
+"apart": true
+}
+],
+[
+{
+"command": "eslint a.js",
+"output": "\n/home/dev/16a-310/proj/a.js\n  1:1  error  'alpha' is not defined  no-undef\n\n✖ 1 problem (1 error, 0 warnings)\n\n",
+"says": [
+"'alpha' is not defined"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "eslint a.js",
+"output": "\n/home/dev/16b-608/work/other-checkout/a.js\n  5:1  error  'alpha' is not defined  no-undef\n\n✖ 1 problem (1 error, 0 warnings)\n\n",
+"says": [
+"'alpha' is not defined"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "eslint a.js",
+"output": "\n/home/dev/16c-537/proj/a.js\n  2:1  error  'betaq' is not defined  no-undef\n\n✖ 1 problem (1 error, 0 warnings)\n\n",
+"says": [
+"'betaq' is not defined"
+],
+"code": {},
+"apart": true
+}
+],
+[
+{
+"command": "pnpm install --frozen-lockfile --offline",
+"output": " ERR_PNPM_NO_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is absent\n\nNote that in CI environments this setting is true by default. If you still need to run install in such cases, use \"pnpm install --no-frozen-lockfile\"\n",
+"says": [
+"ERR_PNPM_NO_LOCKFILE",
+"ERR_PNPM"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "pnpm install --frozen-lockfile --offline",
+"output": " ERR_PNPM_NO_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is absent\n\nNote that in CI environments this setting is true by default. If you still need to run install in such cases, use \"pnpm install --no-frozen-lockfile\"\n",
+"says": [
+"ERR_PNPM_NO_LOCKFILE",
+"ERR_PNPM"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "pnpm install --frozen-lockfile --offline",
+"output": " ERR_PNPM_NO_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is absent\n\nNote that in CI environments this setting is true by default. If you still need to run install in such cases, use \"pnpm install --no-frozen-lockfile\"\n",
+"says": [
+"ERR_PNPM_NO_LOCKFILE",
+"ERR_PNPM"
+],
+"code": {},
+"apart": true
+}
+],
+[
+{
+"command": "node a.js",
+"output": "/home/dev/18a-607/proj/a.js:1\nconst alpha = [1, 2;\n                   ^\n\nSyntaxError: Unexpected token ';'\n    at wrapSafe (node:internal/modules/cjs/loader:1713:18)\n    at Module._compile (node:internal/modules/cjs/loader:1755:20)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.load (node:internal/modules/cjs/loader:1505:32)\n    at Function._load (node:internal/modules/cjs/loader:1309:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49\n\nNode.js v22.24.0\n",
+"says": [
+"SyntaxError"
+],
+"code": {
+"/home/dev/18a-607/proj/a.js:1": "const alpha = [1, 2;"
+},
+"apart": true
+},
+{
+"command": "node a.js",
+"output": "/home/dev/18b-508/work/other-checkout/a.js:5\nconst alpha = [1, 2;\n                   ^\n\nSyntaxError: Unexpected token ';'\n    at wrapSafe (node:internal/modules/cjs/loader:1713:18)\n    at Module._compile (node:internal/modules/cjs/loader:1755:20)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.load (node:internal/modules/cjs/loader:1505:32)\n    at Function._load (node:internal/modules/cjs/loader:1309:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49\n\nNode.js v22.24.0\n",
+"says": [
+"SyntaxError"
+],
+"code": {
+"/home/dev/18b-508/work/other-checkout/a.js:5": "const alpha = [1, 2;"
+},
+"apart": true
+},
+{
+"command": "node a.js",
+"output": "/home/dev/18c-373/proj/a.js:2\nconst betaq = [1, 2;\n                   ^\n\nSyntaxError: Unexpected token ';'\n    at wrapSafe (node:internal/modules/cjs/loader:1713:18)\n    at Module._compile (node:internal/modules/cjs/loader:1755:20)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.load (node:internal/modules/cjs/loader:1505:32)\n    at Function._load (node:internal/modules/cjs/loader:1309:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49\n\nNode.js v22.24.0\n",
+"says": [
+"SyntaxError"
+],
+"code": {
+"/home/dev/18c-373/proj/a.js:2": "const betaq = [1, 2;"
+},
+"apart": true
+}
+],
+[
+{
+"command": "node a.js",
+"output": "node:events:497\n      throw er; // Unhandled 'error' event\n      ^\n\nError: connect ECONNREFUSED 127.0.0.1:41973\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16)\nEmitted 'error' event on Socket instance at:\n    at emitErrorNT (node:internal/streams/destroy:170:8)\n    at emitErrorCloseNT (node:internal/streams/destroy:129:3)\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {\n  errno: -111,\n  code: 'ECONNREFUSED',\n  syscall: 'connect',\n  address: '127.0.0.1',\n  port: 41973\n}\n\nNode.js v22.24.0\n",
+"says": [
+"ECONNREFUSED"
+],
+"code": {},
+"apart": false
+},
+{
+"command": "node a.js",
+"output": "node:events:497\n      throw er; // Unhandled 'error' event\n      ^\n\nError: connect ECONNREFUSED 127.0.0.1:42655\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16)\nEmitted 'error' event on Socket instance at:\n    at emitErrorNT (node:internal/streams/destroy:170:8)\n    at emitErrorCloseNT (node:internal/streams/destroy:129:3)\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {\n  errno: -111,\n  code: 'ECONNREFUSED',\n  syscall: 'connect',\n  address: '127.0.0.1',\n  port: 42655\n}\n\nNode.js v22.24.0\n",
+"says": [
+"ECONNREFUSED"
+],
+"code": {},
+"apart": false
+},
+{
+"command": "node a.js",
+"output": "node:events:497\n      throw er; // Unhandled 'error' event\n      ^\n\nError: connect ECONNREFUSED 127.0.0.1:43121\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16)\nEmitted 'error' event on Socket instance at:\n    at emitErrorNT (node:internal/streams/destroy:170:8)\n    at emitErrorCloseNT (node:internal/streams/destroy:129:3)\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {\n  errno: -111,\n  code: 'ECONNREFUSED',\n  syscall: 'connect',\n  address: '127.0.0.1',\n  port: 43121\n}\n\nNode.js v22.24.0\n",
+"says": [
+"ECONNREFUSED"
+],
+"code": {},
+"apart": false
+}
+],
+[
+{
+"command": "python3 -m pytest",
+"output": "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0\nrootdir: /home/dev/20a-197/proj\nplugins: anyio-4.15.1\ncollected 2 items\n\ntest_a.py .F                                                             [100%]\n\n=================================== FAILURES ===================================\n__________________________________ test_alpha __________________________________\n\n    def test_alpha():\n        x = 1 + 2\n>       assert x == 4\nE       assert 3 == 4\n\ntest_a.py:4: AssertionError\n=========================== short test summary info ============================\nFAILED test_a.py::test_alpha - assert 3 == 4\n========================= 1 failed, 1 passed in 0.02s ==========================\n",
+"says": [
+"assert 3 == 4"
+],
+"code": {
+"test_a.py:4": "    assert x == 4"
+},
+"apart": true
+},
+{
+"command": "python3 -m pytest",
+"output": "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0\nrootdir: /home/dev/20b-943/work/other-checkout\nplugins: anyio-4.15.1\ncollected 2 items\n\ntest_a.py .F                                                             [100%]\n\n=================================== FAILURES ===================================\n__________________________________ test_alpha __________________________________\n\n    def test_alpha():\n        x = 1 + 2\n>       assert x == 4\nE       assert 3 == 4\n\ntest_a.py:8: AssertionError\n=========================== short test summary info ============================\nFAILED test_a.py::test_alpha - assert 3 == 4\n========================= 1 failed, 1 passed in 0.04s ==========================\n",
+"says": [
+"assert 3 == 4"
+],
+"code": {
+"test_a.py:8": "    assert x == 4"
+},
+"apart": true
+},
+{
+"command": "python3 -m pytest",
+"output": "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0\nrootdir: /home/dev/20c-129/proj\nplugins: anyio-4.15.1\ncollected 2 items\n\ntest_a.py .F                                                             [100%]\n\n=================================== FAILURES ===================================\n__________________________________ test_betaq __________________________________\n\n    def test_betaq():\n        x = 1 + 2\n>       assert x == 4\nE       assert 3 == 4\n\ntest_a.py:5: AssertionError\n=========================== short test summary info ============================\nFAILED test_a.py::test_betaq - assert 3 == 4\n========================= 1 failed, 1 passed in 0.04s ==========================\n",
+"says": [
+"assert 3 == 4"
+],
+"code": {
+"test_a.py:5": "    assert x == 4"
+},
+"apart": true
+}
+],
+[
+{
+"command": "python3 -m pytest",
+"output": "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0\nrootdir: /home/dev/21a-320/proj\nplugins: anyio-4.15.1\ncollected 1 item\n\ntest_a.py E                                                              [100%]\n\n==================================== ERRORS ====================================\n___________________________ ERROR at setup of test_a ___________________________\nfile /home/dev/21a-320/proj/test_a.py, line 1\n  def test_a(alpha): pass\nE       fixture 'alpha' not found\n>       available fixtures: anyio_backend, anyio_backend_name, anyio_backend_options, cache, capfd, capfdbinary, caplog, capsys, capsysbinary, capteesys, doctest_namespace, free_tcp_port, free_tcp_port_factory, free_udp_port, free_udp_port_factory, monkeypatch, pytestconfig, record_property, record_testsuite_property, record_xml_attribute, recwarn, subtests, tmp_path, tmp_path_factory, tmpdir, tmpdir_factory\n>       use 'pytest --fixtures [testpath]' for help on them.\n\n/home/dev/21a-320/proj/test_a.py:1\n=========================== short test summary info ============================\nERROR test_a.py::test_a\n=============================== 1 error in 0.02s ===============================\n",
+"says": [
+"fixture 'alpha' not found"
+],
+"code": {
+"/home/dev/21a-320/proj/test_a.py:1": "def test_a(alpha): pass"
+},
+"apart": true
+},
+{
+"command": "python3 -m pytest",
+"output": "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0\nrootdir: /home/dev/21b-853/work/other-checkout\nplugins: anyio-4.15.1\ncollected 1 item\n\ntest_a.py E                                                              [100%]\n\n==================================== ERRORS ====================================\n___________________________ ERROR at setup of test_a ___________________________\nfile /home/dev/21b-853/work/other-checkout/test_a.py, line 5\n  def test_a(alpha): pass\nE       fixture 'alpha' not found\n>       available fixtures: anyio_backend, anyio_backend_name, anyio_backend_options, cache, capfd, capfdbinary, caplog, capsys, capsysbinary, capteesys, doctest_namespace, free_tcp_port, free_tcp_port_factory, free_udp_port, free_udp_port_factory, monkeypatch, pytestconfig, record_property, record_testsuite_property, record_xml_attribute, recwarn, subtests, tmp_path, tmp_path_factory, tmpdir, tmpdir_factory\n>       use 'pytest --fixtures [testpath]' for help on them.\n\n/home/dev/21b-853/work/other-checkout/test_a.py:5\n=========================== short test summary info ============================\nERROR test_a.py::test_a\n=============================== 1 error in 0.03s ===============================\n",
+"says": [
+"fixture 'alpha' not found"
+],
+"code": {
+"/home/dev/21b-853/work/other-checkout/test_a.py:5": "def test_a(alpha): pass"
+},
+"apart": true
+},
+{
+"command": "python3 -m pytest",
+"output": "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0\nrootdir: /home/dev/21c-465/proj\nplugins: anyio-4.15.1\ncollected 1 item\n\ntest_a.py E                                                              [100%]\n\n==================================== ERRORS ====================================\n___________________________ ERROR at setup of test_a ___________________________\nfile /home/dev/21c-465/proj/test_a.py, line 2\n  def test_a(betaq): pass\nE       fixture 'betaq' not found\n>       available fixtures: anyio_backend, anyio_backend_name, anyio_backend_options, cache, capfd, capfdbinary, caplog, capsys, capsysbinary, capteesys, doctest_namespace, free_tcp_port, free_tcp_port_factory, free_udp_port, free_udp_port_factory, monkeypatch, pytestconfig, record_property, record_testsuite_property, record_xml_attribute, recwarn, subtests, tmp_path, tmp_path_factory, tmpdir, tmpdir_factory\n>       use 'pytest --fixtures [testpath]' for help on them.\n\n/home/dev/21c-465/proj/test_a.py:2\n=========================== short test summary info ============================\nERROR test_a.py::test_a\n=============================== 1 error in 0.02s ===============================\n",
+"says": [
+"fixture 'betaq' not found"
+],
+"code": {
+"/home/dev/21c-465/proj/test_a.py:2": "def test_a(betaq): pass"
+},
+"apart": true
+}
+],
+[
+{
+"command": "python3 -m pytest",
+"output": "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0\nrootdir: /home/dev/22a-758/proj\nplugins: anyio-4.15.1\ncollected 0 items / 1 error\n\n==================================== ERRORS ====================================\n__________________________ ERROR collecting test_a.py __________________________\nImportError while importing test module '/home/dev/22a-758/proj/test_a.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntest_a.py:1: in <module>\n    import alpha\nE   ModuleNotFoundError: No module named 'alpha'\n=========================== short test summary info ============================\nERROR test_a.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n=============================== 1 error in 0.08s ===============================\n",
+"says": [
+"No module named 'alpha'"
+],
+"code": {
+"test_a.py:1": "import alpha"
+},
+"apart": true
+},
+{
+"command": "python3 -m pytest",
+"output": "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0\nrootdir: /home/dev/22b-488/work/other-checkout\nplugins: anyio-4.15.1\ncollected 0 items / 1 error\n\n==================================== ERRORS ====================================\n__________________________ ERROR collecting test_a.py __________________________\nImportError while importing test module '/home/dev/22b-488/work/other-checkout/test_a.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntest_a.py:5: in <module>\n    import alpha\nE   ModuleNotFoundError: No module named 'alpha'\n=========================== short test summary info ============================\nERROR test_a.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n=============================== 1 error in 0.08s ===============================\n",
+"says": [
+"No module named 'alpha'"
+],
+"code": {
+"test_a.py:5": "import alpha"
+},
+"apart": true
+},
+{
+"command": "python3 -m pytest",
+"output": "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0\nrootdir: /home/dev/22c-832/proj\nplugins: anyio-4.15.1\ncollected 0 items / 1 error\n\n==================================== ERRORS ====================================\n__________________________ ERROR collecting test_a.py __________________________\nImportError while importing test module '/home/dev/22c-832/proj/test_a.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntest_a.py:2: in <module>\n    import betaq\nE   ModuleNotFoundError: No module named 'betaq'\n=========================== short test summary info ============================\nERROR test_a.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n=============================== 1 error in 0.08s ===============================\n",
+"says": [
+"No module named 'betaq'"
+],
+"code": {
+"test_a.py:2": "import betaq"
+},
+"apart": true
+}
+],
+[
+{
+"command": "python3 -m unittest",
+"output": "F\n======================================================================\nFAIL: test_alpha (test_a.T.test_alpha)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/home/dev/23a-441/proj/test_a.py\", line 3, in test_alpha\n    def test_alpha(self): self.assertEqual(1+2, 4)\n                          ~~~~~~~~~~~~~~~~^^^^^^^^\nAssertionError: 3 != 4\n\n----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n",
+"says": [
+"AssertionError: 3 != 4"
+],
+"code": {
+"/home/dev/23a-441/proj/test_a.py:3": "    def test_alpha(self): self.assertEqual(1+2, 4)"
+},
+"apart": true
+},
+{
+"command": "python3 -m unittest",
+"output": "F\n======================================================================\nFAIL: test_alpha (test_a.T.test_alpha)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/home/dev/23b-746/work/other-checkout/test_a.py\", line 7, in test_alpha\n    def test_alpha(self): self.assertEqual(1+2, 4)\n                          ~~~~~~~~~~~~~~~~^^^^^^^^\nAssertionError: 3 != 4\n\n----------------------------------------------------------------------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n",
+"says": [
+"AssertionError: 3 != 4"
+],
+"code": {
+"/home/dev/23b-746/work/other-checkout/test_a.py:7": "    def test_alpha(self): self.assertEqual(1+2, 4)"
+},
+"apart": true
+},
+{
+"command": "python3 -m unittest",
+"output": "F\n======================================================================\nFAIL: test_betaq (test_a.T.test_betaq)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/home/dev/23c-872/proj/test_a.py\", line 4, in test_betaq\n    def test_betaq(self): self.assertEqual(1+2, 4)\n                          ~~~~~~~~~~~~~~~~^^^^^^^^\nAssertionError: 3 != 4\n\n----------------------------------------------------------------------\nRan 1 test in 0.005s\n\nFAILED (failures=1)\n",
+"says": [
+"AssertionError: 3 != 4"
+],
+"code": {
+"/home/dev/23c-872/proj/test_a.py:4": "    def test_betaq(self): self.assertEqual(1+2, 4)"
+},
+"apart": true
+}
+],
+[
+{
+"command": "python3 a.py",
+"output": "start\nTraceback (most recent call last):\n  File \"/home/dev/24a-264/proj/a.py\", line 4, in <module>\n    go({})\n    ~~^^^^\n  File \"/home/dev/24a-264/proj/a.py\", line 2, in go\n    return d[\"alpha\"]\n           ~^^^^^^^^^\nKeyError: 'alpha'\n",
+"says": [
+"KeyError: 'alpha'"
+],
+"code": {
+"/home/dev/24a-264/proj/a.py:4": "go({})",
+"/home/dev/24a-264/proj/a.py:2": "    return d[\"alpha\"]"
+},
+"apart": true
+},
+{
+"command": "python3 a.py",
+"output": "start\nTraceback (most recent call last):\n  File \"/home/dev/24b-578/work/other-checkout/a.py\", line 8, in <module>\n    go({})\n    ~~^^^^\n  File \"/home/dev/24b-578/work/other-checkout/a.py\", line 6, in go\n    return d[\"alpha\"]\n           ~^^^^^^^^^\nKeyError: 'alpha'\n",
+"says": [
+"KeyError: 'alpha'"
+],
+"code": {
+"/home/dev/24b-578/work/other-checkout/a.py:8": "go({})",
+"/home/dev/24b-578/work/other-checkout/a.py:6": "    return d[\"alpha\"]"
+},
+"apart": true
+},
+{
+"command": "python3 a.py",
+"output": "start\nTraceback (most recent call last):\n  File \"/home/dev/24c-286/proj/a.py\", line 5, in <module>\n    go({})\n    ~~^^^^\n  File \"/home/dev/24c-286/proj/a.py\", line 3, in go\n    return d[\"betaq\"]\n           ~^^^^^^^^^\nKeyError: 'betaq'\n",
+"says": [
+"KeyError: 'betaq'"
+],
+"code": {
+"/home/dev/24c-286/proj/a.py:5": "go({})",
+"/home/dev/24c-286/proj/a.py:3": "    return d[\"betaq\"]"
+},
+"apart": true
+}
+],
+[
+{
+"command": "ruff check a.py",
+"output": "F401 [*] `alpha` imported but unused\n --> a.py:1:8\n  |\n1 | import alpha\n  |        ^^^^^\nhelp: Remove unused import: `alpha`\n  |\n  - import alpha\n  |\n\nFound 1 error.\n[*] 1 fixable with the `--fix` option.\n",
+"says": [
+"F401"
+],
+"code": {
+"a.py:1": "import alpha"
+},
+"apart": true
+},
+{
+"command": "ruff check a.py",
+"output": "F401 [*] `alpha` imported but unused\n --> a.py:5:8\n  |\n3 | # note\n4 |\n5 | import alpha\n  |        ^^^^^\nhelp: Remove unused import: `alpha`\n  |\n4 |\n  - import alpha\n  |\n\nFound 1 error.\n[*] 1 fixable with the `--fix` option.\n",
+"says": [
+"F401"
+],
+"code": {
+"a.py:5": "import alpha"
+},
+"apart": true
+},
+{
+"command": "ruff check a.py",
+"output": "F401 [*] `betaq` imported but unused\n --> a.py:2:8\n  |\n1 | # note\n2 | import betaq\n  |        ^^^^^\nhelp: Remove unused import: `betaq`\n  |\n1 | # note\n  - import betaq\n  |\n\nFound 1 error.\n[*] 1 fixable with the `--fix` option.\n",
+"says": [
+"F401"
+],
+"code": {
+"a.py:2": "import betaq"
+},
+"apart": true
+}
+],
+[
+{
+"command": "python3 a.py",
+"output": "  File \"/home/dev/26a-190/proj/a.py\", line 1\n    def alpha(:\n              ^\nSyntaxError: invalid syntax\n",
+"says": [
+"SyntaxError"
+],
+"code": {
+"/home/dev/26a-190/proj/a.py:1": "def alpha(:"
+},
+"apart": true
+},
+{
+"command": "python3 a.py",
+"output": "  File \"/home/dev/26b-418/work/other-checkout/a.py\", line 5\n    def alpha(:\n              ^\nSyntaxError: invalid syntax\n",
+"says": [
+"SyntaxError"
+],
+"code": {
+"/home/dev/26b-418/work/other-checkout/a.py:5": "def alpha(:"
+},
+"apart": true
+},
+{
+"command": "python3 a.py",
+"output": "  File \"/home/dev/26c-868/proj/a.py\", line 2\n    def betaq(:\n              ^\nSyntaxError: invalid syntax\n",
+"says": [
+"SyntaxError"
+],
+"code": {
+"/home/dev/26c-868/proj/a.py:2": "def betaq(:"
+},
+"apart": true
+}
+],
+[
+{
+"command": "python3 a.py",
+"output": "reading\nTraceback (most recent call last):\n  File \"/home/dev/27a-168/proj/a.py\", line 3, in <module>\n    json.loads(\"alpha\")\n    ~~~~~~~~~~^^^^^^^^^\n  File \"/usr/lib/python3.13/json/__init__.py\", line 352, in loads\n    return _default_decoder.decode(s)\n           ~~~~~~~~~~~~~~~~~~~~~~~^^^\n  File \"/usr/lib/python3.13/json/decoder.py\", line 345, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/json/decoder.py\", line 363, in raw_decode\n    raise JSONDecodeError(\"Expecting value\", s, err.value) from None\njson.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\n",
+"says": [
+"JSONDecodeError"
+],
+"code": {
+"/home/dev/27a-168/proj/a.py:3": "json.loads(\"alpha\")"
+},
+"apart": true
+},
+{
+"command": "python3 a.py",
+"output": "reading\nTraceback (most recent call last):\n  File \"/home/dev/27b-254/work/other-checkout/a.py\", line 7, in <module>\n    json.loads(\"alpha\")\n    ~~~~~~~~~~^^^^^^^^^\n  File \"/usr/lib/python3.13/json/__init__.py\", line 352, in loads\n    return _default_decoder.decode(s)\n           ~~~~~~~~~~~~~~~~~~~~~~~^^^\n  File \"/usr/lib/python3.13/json/decoder.py\", line 345, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/json/decoder.py\", line 363, in raw_decode\n    raise JSONDecodeError(\"Expecting value\", s, err.value) from None\njson.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\n",
+"says": [
+"JSONDecodeError"
+],
+"code": {
+"/home/dev/27b-254/work/other-checkout/a.py:7": "json.loads(\"alpha\")"
+},
+"apart": true
+},
+{
+"command": "python3 a.py",
+"output": "reading\nTraceback (most recent call last):\n  File \"/home/dev/27c-711/proj/a.py\", line 4, in <module>\n    json.loads(\"betaq\")\n    ~~~~~~~~~~^^^^^^^^^\n  File \"/usr/lib/python3.13/json/__init__.py\", line 352, in loads\n    return _default_decoder.decode(s)\n           ~~~~~~~~~~~~~~~~~~~~~~~^^^\n  File \"/usr/lib/python3.13/json/decoder.py\", line 345, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/json/decoder.py\", line 363, in raw_decode\n    raise JSONDecodeError(\"Expecting value\", s, err.value) from None\njson.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\n",
+"says": [
+"JSONDecodeError"
+],
+"code": {
+"/home/dev/27c-711/proj/a.py:4": "json.loads(\"betaq\")"
+},
+"apart": true
+}
+],
+[
+{
+"command": "gcc a.c",
+"output": "a.c: In function ‘main’:\na.c:1:24: error: ‘alpha’ undeclared (first use in this function)\n    1 | int main(void){ return alpha; }\n      |                        ^~~~~\na.c:1:24: note: each undeclared identifier is reported only once for each function it appears in\n",
+"says": [
+"'alpha' undeclared",
+"‘alpha’ undeclared"
+],
+"code": {
+"a.c:1": "int main(void){ return alpha; }"
+},
+"apart": true
+},
+{
+"command": "gcc a.c",
+"output": "a.c: In function ‘main’:\na.c:5:24: error: ‘alpha’ undeclared (first use in this function)\n    5 | int main(void){ return alpha; }\n      |                        ^~~~~\na.c:5:24: note: each undeclared identifier is reported only once for each function it appears in\n",
+"says": [
+"'alpha' undeclared",
+"‘alpha’ undeclared"
+],
+"code": {
+"a.c:5": "int main(void){ return alpha; }"
+},
+"apart": true
+},
+{
+"command": "gcc a.c",
+"output": "a.c: In function ‘main’:\na.c:2:24: error: ‘betaq’ undeclared (first use in this function)\n    2 | int main(void){ return betaq; }\n      |                        ^~~~~\na.c:2:24: note: each undeclared identifier is reported only once for each function it appears in\n",
+"says": [
+"'betaq' undeclared",
+"‘betaq’ undeclared"
+],
+"code": {
+"a.c:2": "int main(void){ return betaq; }"
+},
+"apart": true
+}
+],
+[
+{
+"command": "gcc a.c",
+"output": "/usr/bin/ld: /tmp/cc2TNf19.o: in function `main':\na.c:(.text+0x9): undefined reference to `alpha'\ncollect2: error: ld returned 1 exit status\n",
+"says": [
+"undefined reference to"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "gcc a.c",
+"output": "/usr/bin/ld: /tmp/ccLMoUkK.o: in function `main':\na.c:(.text+0x9): undefined reference to `alpha'\ncollect2: error: ld returned 1 exit status\n",
+"says": [
+"undefined reference to"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "gcc a.c",
+"output": "/usr/bin/ld: /tmp/ccv938Rg.o: in function `main':\na.c:(.text+0x9): undefined reference to `betaq'\ncollect2: error: ld returned 1 exit status\n",
+"says": [
+"undefined reference to"
+],
+"code": {},
+"apart": true
+}
+],
+[
+{
+"command": "make",
+"output": "make: *** No rule to make target 'alpha.o', needed by 'all'.  Stop.\n",
+"says": [
+"No rule to make target"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "make",
+"output": "make: *** No rule to make target 'alpha.o', needed by 'all'.  Stop.\n",
+"says": [
+"No rule to make target"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "make",
+"output": "make: *** No rule to make target 'betaq.o', needed by 'all'.  Stop.\n",
+"says": [
+"No rule to make target"
+],
+"code": {},
+"apart": true
+}
+],
+[
+{
+"command": "make",
+"output": "building\ngcc -c a.c\na.c: In function ‘alpha’:\na.c:1:26: error: expected ‘;’ before ‘}’ token\n    1 | int alpha(void){ return 1 }\n      |                          ^~\n      |                          ;\nmake: *** [Makefile:3: all] Error 1\n",
+"says": [
+"expected ‘;’",
+"expected ';'"
+],
+"code": {
+"a.c:1": "int alpha(void){ return 1 }"
+},
+"apart": true
+},
+{
+"command": "make",
+"output": "building\ngcc -c a.c\na.c: In function ‘alpha’:\na.c:5:26: error: expected ‘;’ before ‘}’ token\n    5 | int alpha(void){ return 1 }\n      |                          ^~\n      |                          ;\nmake: *** [Makefile:3: all] Error 1\n",
+"says": [
+"expected ‘;’",
+"expected ';'"
+],
+"code": {
+"a.c:5": "int alpha(void){ return 1 }"
+},
+"apart": true
+},
+{
+"command": "make",
+"output": "building\ngcc -c a.c\na.c: In function ‘betaq’:\na.c:2:26: error: expected ‘;’ before ‘}’ token\n    2 | int betaq(void){ return 1 }\n      |                          ^~\n      |                          ;\nmake: *** [Makefile:3: all] Error 1\n",
+"says": [
+"expected ‘;’",
+"expected ';'"
+],
+"code": {
+"a.c:2": "int betaq(void){ return 1 }"
+},
+"apart": true
+}
+],
+[
+{
+"command": "javac A.java",
+"output": "Picked up JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStoreType=JKS -XX:+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=44903 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=\nA.java:1: error: incompatible types: String cannot be converted to int\nclass A { int alpha = \"x\"; }\n                      ^\n1 error\n",
+"says": [
+"incompatible types"
+],
+"code": {
+"A.java:1": "class A { int alpha = \"x\"; }"
+},
+"apart": true
+},
+{
+"command": "javac A.java",
+"output": "Picked up JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStoreType=JKS -XX:+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=44903 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=\nA.java:5: error: incompatible types: String cannot be converted to int\nclass A { int alpha = \"x\"; }\n                      ^\n1 error\n",
+"says": [
+"incompatible types"
+],
+"code": {
+"A.java:5": "class A { int alpha = \"x\"; }"
+},
+"apart": true
+},
+{
+"command": "javac A.java",
+"output": "Picked up JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStoreType=JKS -XX:+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=44903 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=\nA.java:2: error: incompatible types: String cannot be converted to int\nclass A { int betaq = \"x\"; }\n                      ^\n1 error\n",
+"says": [
+"incompatible types"
+],
+"code": {
+"A.java:2": "class A { int betaq = \"x\"; }"
+},
+"apart": true
+}
+],
+[
+{
+"command": "java A.java",
+"output": "Picked up JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStoreType=JKS -XX:+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=44903 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=\nup\nException in thread \"main\" java.lang.ArithmeticException: / by zero\n\tat A.alpha(A.java:1)\n\tat A.main(A.java:1)\n",
+"says": [
+"ArithmeticException"
+],
+"code": {
+"A.java:1": "class A { static int alpha(int a){ return 1/a; } public static void main(String[] x){ System.out.println(\"up\"); alpha(0); } }"
+},
+"apart": true
+},
+{
+"command": "java A.java",
+"output": "Picked up JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStoreType=JKS -XX:+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=44903 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=\nup\nException in thread \"main\" java.lang.ArithmeticException: / by zero\n\tat A.alpha(A.java:5)\n\tat A.main(A.java:5)\n",
+"says": [
+"ArithmeticException"
+],
+"code": {
+"A.java:5": "class A { static int alpha(int a){ return 1/a; } public static void main(String[] x){ System.out.println(\"up\"); alpha(0); } }"
+},
+"apart": true
+},
+{
+"command": "java A.java",
+"output": "Picked up JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStoreType=JKS -XX:+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=44903 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=\nup\nException in thread \"main\" java.lang.ArithmeticException: / by zero\n\tat A.betaq(A.java:2)\n\tat A.main(A.java:2)\n",
+"says": [
+"ArithmeticException"
+],
+"code": {
+"A.java:2": "class A { static int betaq(int a){ return 1/a; } public static void main(String[] x){ System.out.println(\"up\"); betaq(0); } }"
+},
+"apart": true
+}
+],
+[
+{
+"command": "php a.php",
+"output": "start\nPHP Fatal error:  Uncaught Error: Call to undefined function alpha() in /home/dev/34a-986/proj/a.php:2\nStack trace:\n#0 {main}\n  thrown in /home/dev/34a-986/proj/a.php on line 2\n",
+"says": [
+"Call to undefined function alpha()"
+],
+"code": {
+"/home/dev/34a-986/proj/a.php:2": "echo \"start\\n\"; alpha();"
+},
+"apart": true
+},
+{
+"command": "php a.php",
+"output": "start\nPHP Fatal error:  Uncaught Error: Call to undefined function alpha() in /home/dev/34b-629/work/other-checkout/a.php:6\nStack trace:\n#0 {main}\n  thrown in /home/dev/34b-629/work/other-checkout/a.php on line 6\n",
+"says": [
+"Call to undefined function alpha()"
+],
+"code": {
+"/home/dev/34b-629/work/other-checkout/a.php:6": "echo \"start\\n\"; alpha();"
+},
+"apart": true
+},
+{
+"command": "php a.php",
+"output": "start\nPHP Fatal error:  Uncaught Error: Call to undefined function betaq() in /home/dev/34c-331/proj/a.php:3\nStack trace:\n#0 {main}\n  thrown in /home/dev/34c-331/proj/a.php on line 3\n",
+"says": [
+"Call to undefined function betaq()"
+],
+"code": {
+"/home/dev/34c-331/proj/a.php:3": "echo \"start\\n\"; betaq();"
+},
+"apart": true
+}
+],
+[
+{
+"command": "ruby a.rb",
+"output": "a.rb:2:in `<main>': undefined method `alpha' for nil (NoMethodError)\n\nnil.alpha\n   ^^^^^^\nstart\n",
+"says": [
+"undefined method"
+],
+"code": {
+"a.rb:2": "nil.alpha"
+},
+"apart": true
+},
+{
+"command": "ruby a.rb",
+"output": "a.rb:6:in `<main>': undefined method `alpha' for nil (NoMethodError)\n\nnil.alpha\n   ^^^^^^\nstart\n",
+"says": [
+"undefined method"
+],
+"code": {
+"a.rb:6": "nil.alpha"
+},
+"apart": true
+},
+{
+"command": "ruby a.rb",
+"output": "a.rb:3:in `<main>': undefined method `betaq' for nil (NoMethodError)\n\nnil.betaq\n   ^^^^^^\nstart\n",
+"says": [
+"undefined method"
+],
+"code": {
+"a.rb:3": "nil.betaq"
+},
+"apart": true
+}
+],
+[
+{
+"command": "psql -v ON_ERROR_STOP=1 -h /tmp -p 5599 -U postgres postgres -f a.sql",
+"output": "psql:a.sql:1: ERROR:  column \"alpha\" does not exist\nLINE 1: select alpha from pg_class;\n               ^\n",
+"says": [
+"column \"alpha\" does not exist"
+],
+"code": {
+"a.sql:1": "select alpha from pg_class;"
+},
+"apart": true
+},
+{
+"command": "psql -v ON_ERROR_STOP=1 -h /tmp -p 5599 -U postgres postgres -f a.sql",
+"output": "psql:a.sql:5: ERROR:  column \"alpha\" does not exist\nLINE 1: select alpha from pg_class;\n               ^\n",
+"says": [
+"column \"alpha\" does not exist"
+],
+"code": {
+"a.sql:5": "select alpha from pg_class;"
+},
+"apart": true
+},
+{
+"command": "psql -v ON_ERROR_STOP=1 -h /tmp -p 5599 -U postgres postgres -f a.sql",
+"output": "psql:a.sql:2: ERROR:  column \"betaq\" does not exist\nLINE 1: select betaq from pg_class;\n               ^\n",
+"says": [
+"column \"betaq\" does not exist"
+],
+"code": {
+"a.sql:2": "select betaq from pg_class;"
+},
+"apart": true
+}
+],
+[
+{
+"command": "psql -h 127.0.0.1 -p 41973 -U alpha postgres -c \"select 1\"",
+"output": "psql: error: connection to server at \"127.0.0.1\", port 41973 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?\n",
+"says": [
+"Connection refused",
+"failed"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "psql -h 127.0.0.1 -p 42655 -U alpha postgres -c \"select 1\"",
+"output": "psql: error: connection to server at \"127.0.0.1\", port 42655 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?\n",
+"says": [
+"Connection refused",
+"failed"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "psql -h 127.0.0.1 -p 43121 -U betaq postgres -c \"select 1\"",
+"output": "psql: error: connection to server at \"127.0.0.1\", port 43121 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?\n",
+"says": [
+"Connection refused",
+"failed"
+],
+"code": {},
+"apart": true
+}
+],
+[
+{
+"command": "alpha-cli build",
+"output": "bash: line 1: alpha-cli: command not found\n",
+"says": [
+"command not found"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "alpha-cli build",
+"output": "bash: line 1: alpha-cli: command not found\n",
+"says": [
+"command not found"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "betaq-cli build",
+"output": "bash: line 1: betaq-cli: command not found\n",
+"says": [
+"command not found"
+],
+"code": {},
+"apart": true
+}
+],
+[
+{
+"command": "cat conf/alpha.toml > /dev/null && make",
+"output": "cat: conf/alpha.toml: No such file or directory\n",
+"says": [
+"No such file or directory"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "cat conf/alpha.toml > /dev/null && make",
+"output": "cat: conf/alpha.toml: No such file or directory\n",
+"says": [
+"No such file or directory"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "cat conf/betaq.toml > /dev/null && make",
+"output": "cat: conf/betaq.toml: No such file or directory\n",
+"says": [
+"No such file or directory"
+],
+"code": {},
+"apart": true
+}
+],
+[
+{
+"command": "jq .alpha a.json",
+"output": "jq: parse error: Objects must consist of key:value pairs at line 1, column 16\n",
+"says": [
+"parse error"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "jq .alpha a.json",
+"output": "jq: parse error: Objects must consist of key:value pairs at line 1, column 16\n",
+"says": [
+"parse error"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "jq .betaq a.json",
+"output": "jq: parse error: Objects must consist of key:value pairs at line 1, column 16\n",
+"says": [
+"parse error"
+],
+"code": {},
+"apart": true
+}
+],
+[
+{
+"command": "docker build -t alpha .",
+"output": "ERROR: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory\n",
+"says": [
+"Cannot connect to the Docker daemon",
+"docker daemon",
+"docker.sock"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "docker build -t alpha .",
+"output": "ERROR: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory\n",
+"says": [
+"Cannot connect to the Docker daemon",
+"docker daemon",
+"docker.sock"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "docker build -t betaq .",
+"output": "ERROR: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory\n",
+"says": [
+"Cannot connect to the Docker daemon",
+"docker daemon",
+"docker.sock"
+],
+"code": {},
+"apart": true
+}
+],
+[
+{
+"command": "node a.js",
+"output": "node:events:497\n      throw er; // Unhandled 'error' event\n      ^\n\nError: listen EADDRINUSE: address already in use 0.0.0.0:41973\n    at Server.setupListenHandle [as _listen2] (node:net:1941:16)\n    at listenInCluster (node:net:1998:12)\n    at Server.listen (node:net:2103:7)\n    at Server.<anonymous> (/home/dev/42a-950/proj/a.js:1:86)\n    at Object.onceWrapper (node:events:633:28)\n    at Server.emit (node:events:531:35)\n    at emitListeningNT (node:net:1984:10)\n    at process.processTicksAndRejections (node:internal/process/task_queues:88:21)\nEmitted 'error' event on Server instance at:\n    at emitErrorNT (node:net:1977:8)\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {\n  code: 'EADDRINUSE',\n  errno: -98,\n  syscall: 'listen',\n  address: '0.0.0.0',\n  port: 41973\n}\n\nNode.js v22.24.0\n",
+"says": [
+"EADDRINUSE"
+],
+"code": {
+"/home/dev/42a-950/proj/a.js:1": "const h=require(\"http\");const p=41973;h.createServer().listen(p,()=>h.createServer().listen(p));"
+},
+"apart": false
+},
+{
+"command": "node a.js",
+"output": "node:events:497\n      throw er; // Unhandled 'error' event\n      ^\n\nError: listen EADDRINUSE: address already in use 0.0.0.0:42655\n    at Server.setupListenHandle [as _listen2] (node:net:1941:16)\n    at listenInCluster (node:net:1998:12)\n    at Server.listen (node:net:2103:7)\n    at Server.<anonymous> (/home/dev/42b-894/work/other-checkout/a.js:5:86)\n    at Object.onceWrapper (node:events:633:28)\n    at Server.emit (node:events:531:35)\n    at emitListeningNT (node:net:1984:10)\n    at process.processTicksAndRejections (node:internal/process/task_queues:88:21)\nEmitted 'error' event on Server instance at:\n    at emitErrorNT (node:net:1977:8)\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {\n  code: 'EADDRINUSE',\n  errno: -98,\n  syscall: 'listen',\n  address: '0.0.0.0',\n  port: 42655\n}\n\nNode.js v22.24.0\n",
+"says": [
+"EADDRINUSE"
+],
+"code": {
+"/home/dev/42b-894/work/other-checkout/a.js:5": "const h=require(\"http\");const p=42655;h.createServer().listen(p,()=>h.createServer().listen(p));"
+},
+"apart": false
+},
+{
+"command": "node a.js",
+"output": "node:events:497\n      throw er; // Unhandled 'error' event\n      ^\n\nError: listen EADDRINUSE: address already in use 0.0.0.0:43121\n    at Server.setupListenHandle [as _listen2] (node:net:1941:16)\n    at listenInCluster (node:net:1998:12)\n    at Server.listen (node:net:2103:7)\n    at Server.<anonymous> (/home/dev/42c-702/proj/a.js:2:86)\n    at Object.onceWrapper (node:events:633:28)\n    at Server.emit (node:events:531:35)\n    at emitListeningNT (node:net:1984:10)\n    at process.processTicksAndRejections (node:internal/process/task_queues:88:21)\nEmitted 'error' event on Server instance at:\n    at emitErrorNT (node:net:1977:8)\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {\n  code: 'EADDRINUSE',\n  errno: -98,\n  syscall: 'listen',\n  address: '0.0.0.0',\n  port: 43121\n}\n\nNode.js v22.24.0\n",
+"says": [
+"EADDRINUSE"
+],
+"code": {
+"/home/dev/42c-702/proj/a.js:2": "const h=require(\"http\");const p=43121;h.createServer().listen(p,()=>h.createServer().listen(p));"
+},
+"apart": false
+}
+],
+[
+{
+"command": "./alpha.sh",
+"output": "bash: line 1: ./alpha.sh: Permission denied\n",
+"says": [
+"Permission denied"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "./alpha.sh",
+"output": "bash: line 1: ./alpha.sh: Permission denied\n",
+"says": [
+"Permission denied"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "./betaq.sh",
+"output": "bash: line 1: ./betaq.sh: Permission denied\n",
+"says": [
+"Permission denied"
+],
+"code": {},
+"apart": true
+}
+],
+[
+{
+"command": "python3 -m pytest -v",
+"output": "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/bin/python3\ncachedir: .pytest_cache\nrootdir: /home/dev/44a-760/proj\nplugins: anyio-4.15.1\ncollecting ... collected 71 items\n\ntest_a.py::test_no_error_for[0] PASSED                                   [  1%]\ntest_a.py::test_no_error_for[1] PASSED                                   [  2%]\ntest_a.py::test_no_error_for[2] PASSED                                   [  4%]\ntest_a.py::test_no_error_for[3] PASSED                                   [  5%]\ntest_a.py::test_no_error_for[4] PASSED                                   [  7%]\ntest_a.py::test_no_error_for[5] PASSED                                   [  8%]\ntest_a.py::test_no_error_for[6] PASSED                                   [  9%]\ntest_a.py::test_no_error_for[7] PASSED                                   [ 11%]\ntest_a.py::test_no_error_for[8] PASSED                                   [ 12%]\ntest_a.py::test_no_error_for[9] PASSED                                   [ 14%]\ntest_a.py::test_no_error_for[10] PASSED                                  [ 15%]\ntest_a.py::test_no_error_for[11] PASSED                                  [ 16%]\ntest_a.py::test_no_error_for[12] PASSED                                  [ 18%]\ntest_a.py::test_no_error_for[13] PASSED                                  [ 19%]\ntest_a.py::test_no_error_for[14] PASSED                                  [ 21%]\ntest_a.py::test_no_error_for[15] PASSED                                  [ 22%]\ntest_a.py::test_no_error_for[16] PASSED                                  [ 23%]\ntest_a.py::test_no_error_for[17] PASSED                                  [ 25%]\ntest_a.py::test_no_error_for[18] PASSED                                  [ 26%]\ntest_a.py::test_no_error_for[19] PASSED                                  [ 28%]\ntest_a.py::test_no_error_for[20] PASSED                                  [ 29%]\ntest_a.py::test_no_error_for[21] PASSED                                  [ 30%]\ntest_a.py::test_no_error_for[22] PASSED                                  [ 32%]\ntest_a.py::test_no_error_for[23] PASSED                                  [ 33%]\ntest_a.py::test_no_error_for[24] PASSED                                  [ 35%]\ntest_a.py::test_no_error_for[25] PASSED                                  [ 36%]\ntest_a.py::test_no_error_for[26] PASSED                                  [ 38%]\ntest_a.py::test_no_error_for[27] PASSED                                  [ 39%]\ntest_a.py::test_no_error_for[28] PASSED                                  [ 40%]\ntest_a.py::test_no_error_for[29] PASSED                                  [ 42%]\ntest_a.py::test_no_error_for[30] PASSED                                  [ 43%]\ntest_a.py::test_no_error_for[31] PASSED                                  [ 45%]\ntest_a.py::test_no_error_for[32] PASSED                                  [ 46%]\ntest_a.py::test_no_error_for[33] PASSED                                  [ 47%]\ntest_a.py::test_no_error_for[34] PASSED                                  [ 49%]\ntest_a.py::test_no_error_for[35] PASSED                                  [ 50%]\ntest_a.py::test_no_error_for[36] PASSED                                  [ 52%]\ntest_a.py::test_no_error_for[37] PASSED                                  [ 53%]\ntest_a.py::test_no_error_for[38] PASSED                                  [ 54%]\ntest_a.py::test_no_error_for[39] PASSED                                  [ 56%]\ntest_a.py::test_no_error_for[40] PASSED                                  [ 57%]\ntest_a.py::test_no_error_for[41] PASSED                                  [ 59%]\ntest_a.py::test_no_error_for[42] PASSED                                  [ 60%]\ntest_a.py::test_no_error_for[43] PASSED                                  [ 61%]\ntest_a.py::test_no_error_for[44] PASSED                                  [ 63%]\ntest_a.py::test_no_error_for[45] PASSED                                  [ 64%]\ntest_a.py::test_no_error_for[46] PASSED                                  [ 66%]\ntest_a.py::test_no_error_for[47] PASSED                                  [ 67%]\ntest_a.py::test_no_error_for[48] PASSED                                  [ 69%]\ntest_a.py::test_no_error_for[49] PASSED                                  [ 70%]\ntest_a.py::test_no_error_for[50] PASSED                                  [ 71%]\ntest_a.py::test_no_error_for[51] PASSED                                  [ 73%]\ntest_a.py::test_no_error_for[52] PASSED                                  [ 74%]\ntest_a.py::test_no_error_for[53] PASSED                                  [ 76%]\ntest_a.py::test_no_error_for[54] PASSED                                  [ 77%]\ntest_a.py::test_no_error_for[55] PASSED                                  [ 78%]\ntest_a.py::test_no_error_for[56] PASSED                                  [ 80%]\ntest_a.py::test_no_error_for[57] PASSED                                  [ 81%]\ntest_a.py::test_no_error_for[58] PASSED                                  [ 83%]\ntest_a.py::test_no_error_for[59] PASSED                                  [ 84%]\ntest_a.py::test_no_error_for[60] PASSED                                  [ 85%]\ntest_a.py::test_no_error_for[61] PASSED                                  [ 87%]\ntest_a.py::test_no_error_for[62] PASSED                                  [ 88%]\ntest_a.py::test_no_error_for[63] PASSED                                  [ 90%]\ntest_a.py::test_no_error_for[64] PASSED                                  [ 91%]\ntest_a.py::test_no_error_for[65] PASSED                                  [ 92%]\ntest_a.py::test_no_error_for[66] PASSED                                  [ 94%]\ntest_a.py::test_no_error_for[67] PASSED                                  [ 95%]\ntest_a.py::test_no_error_for[68] PASSED                                  [ 97%]\ntest_a.py::test_no_error_for[69] PASSED                                  [ 98%]\ntest_a.py::test_alpha FAILED                                             [100%]\n\n=================================== FAILURES ===================================\n__________________________________ test_alpha __________________________________\n\n    def test_alpha():\n        logging.warning(\"retry after error %s\", \"x\"*300)\n>       raise RuntimeError(\"alpha is not ready\")\nE       RuntimeError: alpha is not ready\n\ntest_a.py:6: RuntimeError\n------------------------------ Captured log call -------------------------------\nWARNING  root:test_a.py:5 retry after error xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n=========================== short test summary info ============================\nFAILED test_a.py::test_alpha - RuntimeError: alpha is not ready\n========================= 1 failed, 70 passed in 0.07s =========================\n",
+"says": [
+"alpha is not ready"
+],
+"code": {
+"test_a.py:6": "    raise RuntimeError(\"alpha is not ready\")",
+"test_a.py:5": "    logging.warning(\"retry after error %s\", \"x\"*300)"
+},
+"apart": true
+},
+{
+"command": "python3 -m pytest -v",
+"output": "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/bin/python3\ncachedir: .pytest_cache\nrootdir: /home/dev/44b-639/work/other-checkout\nplugins: anyio-4.15.1\ncollecting ... collected 71 items\n\ntest_a.py::test_no_error_for[0] PASSED                                   [  1%]\ntest_a.py::test_no_error_for[1] PASSED                                   [  2%]\ntest_a.py::test_no_error_for[2] PASSED                                   [  4%]\ntest_a.py::test_no_error_for[3] PASSED                                   [  5%]\ntest_a.py::test_no_error_for[4] PASSED                                   [  7%]\ntest_a.py::test_no_error_for[5] PASSED                                   [  8%]\ntest_a.py::test_no_error_for[6] PASSED                                   [  9%]\ntest_a.py::test_no_error_for[7] PASSED                                   [ 11%]\ntest_a.py::test_no_error_for[8] PASSED                                   [ 12%]\ntest_a.py::test_no_error_for[9] PASSED                                   [ 14%]\ntest_a.py::test_no_error_for[10] PASSED                                  [ 15%]\ntest_a.py::test_no_error_for[11] PASSED                                  [ 16%]\ntest_a.py::test_no_error_for[12] PASSED                                  [ 18%]\ntest_a.py::test_no_error_for[13] PASSED                                  [ 19%]\ntest_a.py::test_no_error_for[14] PASSED                                  [ 21%]\ntest_a.py::test_no_error_for[15] PASSED                                  [ 22%]\ntest_a.py::test_no_error_for[16] PASSED                                  [ 23%]\ntest_a.py::test_no_error_for[17] PASSED                                  [ 25%]\ntest_a.py::test_no_error_for[18] PASSED                                  [ 26%]\ntest_a.py::test_no_error_for[19] PASSED                                  [ 28%]\ntest_a.py::test_no_error_for[20] PASSED                                  [ 29%]\ntest_a.py::test_no_error_for[21] PASSED                                  [ 30%]\ntest_a.py::test_no_error_for[22] PASSED                                  [ 32%]\ntest_a.py::test_no_error_for[23] PASSED                                  [ 33%]\ntest_a.py::test_no_error_for[24] PASSED                                  [ 35%]\ntest_a.py::test_no_error_for[25] PASSED                                  [ 36%]\ntest_a.py::test_no_error_for[26] PASSED                                  [ 38%]\ntest_a.py::test_no_error_for[27] PASSED                                  [ 39%]\ntest_a.py::test_no_error_for[28] PASSED                                  [ 40%]\ntest_a.py::test_no_error_for[29] PASSED                                  [ 42%]\ntest_a.py::test_no_error_for[30] PASSED                                  [ 43%]\ntest_a.py::test_no_error_for[31] PASSED                                  [ 45%]\ntest_a.py::test_no_error_for[32] PASSED                                  [ 46%]\ntest_a.py::test_no_error_for[33] PASSED                                  [ 47%]\ntest_a.py::test_no_error_for[34] PASSED                                  [ 49%]\ntest_a.py::test_no_error_for[35] PASSED                                  [ 50%]\ntest_a.py::test_no_error_for[36] PASSED                                  [ 52%]\ntest_a.py::test_no_error_for[37] PASSED                                  [ 53%]\ntest_a.py::test_no_error_for[38] PASSED                                  [ 54%]\ntest_a.py::test_no_error_for[39] PASSED                                  [ 56%]\ntest_a.py::test_no_error_for[40] PASSED                                  [ 57%]\ntest_a.py::test_no_error_for[41] PASSED                                  [ 59%]\ntest_a.py::test_no_error_for[42] PASSED                                  [ 60%]\ntest_a.py::test_no_error_for[43] PASSED                                  [ 61%]\ntest_a.py::test_no_error_for[44] PASSED                                  [ 63%]\ntest_a.py::test_no_error_for[45] PASSED                                  [ 64%]\ntest_a.py::test_no_error_for[46] PASSED                                  [ 66%]\ntest_a.py::test_no_error_for[47] PASSED                                  [ 67%]\ntest_a.py::test_no_error_for[48] PASSED                                  [ 69%]\ntest_a.py::test_no_error_for[49] PASSED                                  [ 70%]\ntest_a.py::test_no_error_for[50] PASSED                                  [ 71%]\ntest_a.py::test_no_error_for[51] PASSED                                  [ 73%]\ntest_a.py::test_no_error_for[52] PASSED                                  [ 74%]\ntest_a.py::test_no_error_for[53] PASSED                                  [ 76%]\ntest_a.py::test_no_error_for[54] PASSED                                  [ 77%]\ntest_a.py::test_no_error_for[55] PASSED                                  [ 78%]\ntest_a.py::test_no_error_for[56] PASSED                                  [ 80%]\ntest_a.py::test_no_error_for[57] PASSED                                  [ 81%]\ntest_a.py::test_no_error_for[58] PASSED                                  [ 83%]\ntest_a.py::test_no_error_for[59] PASSED                                  [ 84%]\ntest_a.py::test_no_error_for[60] PASSED                                  [ 85%]\ntest_a.py::test_no_error_for[61] PASSED                                  [ 87%]\ntest_a.py::test_no_error_for[62] PASSED                                  [ 88%]\ntest_a.py::test_no_error_for[63] PASSED                                  [ 90%]\ntest_a.py::test_no_error_for[64] PASSED                                  [ 91%]\ntest_a.py::test_no_error_for[65] PASSED                                  [ 92%]\ntest_a.py::test_no_error_for[66] PASSED                                  [ 94%]\ntest_a.py::test_no_error_for[67] PASSED                                  [ 95%]\ntest_a.py::test_no_error_for[68] PASSED                                  [ 97%]\ntest_a.py::test_no_error_for[69] PASSED                                  [ 98%]\ntest_a.py::test_alpha FAILED                                             [100%]\n\n=================================== FAILURES ===================================\n__________________________________ test_alpha __________________________________\n\n    def test_alpha():\n        logging.warning(\"retry after error %s\", \"x\"*300)\n>       raise RuntimeError(\"alpha is not ready\")\nE       RuntimeError: alpha is not ready\n\ntest_a.py:10: RuntimeError\n------------------------------ Captured log call -------------------------------\nWARNING  root:test_a.py:9 retry after error xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n=========================== short test summary info ============================\nFAILED test_a.py::test_alpha - RuntimeError: alpha is not ready\n========================= 1 failed, 70 passed in 0.09s =========================\n",
+"says": [
+"alpha is not ready"
+],
+"code": {
+"test_a.py:10": "    raise RuntimeError(\"alpha is not ready\")",
+"test_a.py:9": "    logging.warning(\"retry after error %s\", \"x\"*300)"
+},
+"apart": true
+},
+{
+"command": "python3 -m pytest -v",
+"output": "============================= test session starts ==============================\nplatform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/bin/python3\ncachedir: .pytest_cache\nrootdir: /home/dev/44c-450/proj\nplugins: anyio-4.15.1\ncollecting ... collected 71 items\n\ntest_a.py::test_no_error_for[0] PASSED                                   [  1%]\ntest_a.py::test_no_error_for[1] PASSED                                   [  2%]\ntest_a.py::test_no_error_for[2] PASSED                                   [  4%]\ntest_a.py::test_no_error_for[3] PASSED                                   [  5%]\ntest_a.py::test_no_error_for[4] PASSED                                   [  7%]\ntest_a.py::test_no_error_for[5] PASSED                                   [  8%]\ntest_a.py::test_no_error_for[6] PASSED                                   [  9%]\ntest_a.py::test_no_error_for[7] PASSED                                   [ 11%]\ntest_a.py::test_no_error_for[8] PASSED                                   [ 12%]\ntest_a.py::test_no_error_for[9] PASSED                                   [ 14%]\ntest_a.py::test_no_error_for[10] PASSED                                  [ 15%]\ntest_a.py::test_no_error_for[11] PASSED                                  [ 16%]\ntest_a.py::test_no_error_for[12] PASSED                                  [ 18%]\ntest_a.py::test_no_error_for[13] PASSED                                  [ 19%]\ntest_a.py::test_no_error_for[14] PASSED                                  [ 21%]\ntest_a.py::test_no_error_for[15] PASSED                                  [ 22%]\ntest_a.py::test_no_error_for[16] PASSED                                  [ 23%]\ntest_a.py::test_no_error_for[17] PASSED                                  [ 25%]\ntest_a.py::test_no_error_for[18] PASSED                                  [ 26%]\ntest_a.py::test_no_error_for[19] PASSED                                  [ 28%]\ntest_a.py::test_no_error_for[20] PASSED                                  [ 29%]\ntest_a.py::test_no_error_for[21] PASSED                                  [ 30%]\ntest_a.py::test_no_error_for[22] PASSED                                  [ 32%]\ntest_a.py::test_no_error_for[23] PASSED                                  [ 33%]\ntest_a.py::test_no_error_for[24] PASSED                                  [ 35%]\ntest_a.py::test_no_error_for[25] PASSED                                  [ 36%]\ntest_a.py::test_no_error_for[26] PASSED                                  [ 38%]\ntest_a.py::test_no_error_for[27] PASSED                                  [ 39%]\ntest_a.py::test_no_error_for[28] PASSED                                  [ 40%]\ntest_a.py::test_no_error_for[29] PASSED                                  [ 42%]\ntest_a.py::test_no_error_for[30] PASSED                                  [ 43%]\ntest_a.py::test_no_error_for[31] PASSED                                  [ 45%]\ntest_a.py::test_no_error_for[32] PASSED                                  [ 46%]\ntest_a.py::test_no_error_for[33] PASSED                                  [ 47%]\ntest_a.py::test_no_error_for[34] PASSED                                  [ 49%]\ntest_a.py::test_no_error_for[35] PASSED                                  [ 50%]\ntest_a.py::test_no_error_for[36] PASSED                                  [ 52%]\ntest_a.py::test_no_error_for[37] PASSED                                  [ 53%]\ntest_a.py::test_no_error_for[38] PASSED                                  [ 54%]\ntest_a.py::test_no_error_for[39] PASSED                                  [ 56%]\ntest_a.py::test_no_error_for[40] PASSED                                  [ 57%]\ntest_a.py::test_no_error_for[41] PASSED                                  [ 59%]\ntest_a.py::test_no_error_for[42] PASSED                                  [ 60%]\ntest_a.py::test_no_error_for[43] PASSED                                  [ 61%]\ntest_a.py::test_no_error_for[44] PASSED                                  [ 63%]\ntest_a.py::test_no_error_for[45] PASSED                                  [ 64%]\ntest_a.py::test_no_error_for[46] PASSED                                  [ 66%]\ntest_a.py::test_no_error_for[47] PASSED                                  [ 67%]\ntest_a.py::test_no_error_for[48] PASSED                                  [ 69%]\ntest_a.py::test_no_error_for[49] PASSED                                  [ 70%]\ntest_a.py::test_no_error_for[50] PASSED                                  [ 71%]\ntest_a.py::test_no_error_for[51] PASSED                                  [ 73%]\ntest_a.py::test_no_error_for[52] PASSED                                  [ 74%]\ntest_a.py::test_no_error_for[53] PASSED                                  [ 76%]\ntest_a.py::test_no_error_for[54] PASSED                                  [ 77%]\ntest_a.py::test_no_error_for[55] PASSED                                  [ 78%]\ntest_a.py::test_no_error_for[56] PASSED                                  [ 80%]\ntest_a.py::test_no_error_for[57] PASSED                                  [ 81%]\ntest_a.py::test_no_error_for[58] PASSED                                  [ 83%]\ntest_a.py::test_no_error_for[59] PASSED                                  [ 84%]\ntest_a.py::test_no_error_for[60] PASSED                                  [ 85%]\ntest_a.py::test_no_error_for[61] PASSED                                  [ 87%]\ntest_a.py::test_no_error_for[62] PASSED                                  [ 88%]\ntest_a.py::test_no_error_for[63] PASSED                                  [ 90%]\ntest_a.py::test_no_error_for[64] PASSED                                  [ 91%]\ntest_a.py::test_no_error_for[65] PASSED                                  [ 92%]\ntest_a.py::test_no_error_for[66] PASSED                                  [ 94%]\ntest_a.py::test_no_error_for[67] PASSED                                  [ 95%]\ntest_a.py::test_no_error_for[68] PASSED                                  [ 97%]\ntest_a.py::test_no_error_for[69] PASSED                                  [ 98%]\ntest_a.py::test_betaq FAILED                                             [100%]\n\n=================================== FAILURES ===================================\n__________________________________ test_betaq __________________________________\n\n    def test_betaq():\n        logging.warning(\"retry after error %s\", \"x\"*300)\n>       raise RuntimeError(\"betaq is not ready\")\nE       RuntimeError: betaq is not ready\n\ntest_a.py:7: RuntimeError\n------------------------------ Captured log call -------------------------------\nWARNING  root:test_a.py:6 retry after error xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n=========================== short test summary info ============================\nFAILED test_a.py::test_betaq - RuntimeError: betaq is not ready\n========================= 1 failed, 70 passed in 0.09s =========================\n",
+"says": [
+"betaq is not ready"
+],
+"code": {
+"test_a.py:7": "    raise RuntimeError(\"betaq is not ready\")",
+"test_a.py:6": "    logging.warning(\"retry after error %s\", \"x\"*300)"
+},
+"apart": true
+}
+],
+[
+{
+"command": "cargo test",
+"output": "   Compiling app v0.1.0 (/home/dev/45a-451/proj)\n    Finished `test` profile [unoptimized] target(s) in 0.28s\n     Running unittests src/lib.rs (target/debug/build/app/9343b70d69967d64/out/app-9343b70d69967d64)\n\nrunning 41 tests\ntest tests::failed_login_11_gives_an_error ... ok\ntest tests::failed_login_12_gives_an_error ... ok\ntest tests::failed_login_13_gives_an_error ... ok\ntest tests::failed_login_14_gives_an_error ... ok\ntest tests::failed_login_15_gives_an_error ... ok\ntest tests::failed_login_16_gives_an_error ... ok\ntest tests::failed_login_17_gives_an_error ... ok\ntest tests::failed_login_18_gives_an_error ... ok\ntest tests::failed_login_19_gives_an_error ... ok\ntest tests::failed_login_1_gives_an_error ... ok\ntest tests::failed_login_20_gives_an_error ... ok\ntest tests::failed_login_21_gives_an_error ... ok\ntest tests::failed_login_22_gives_an_error ... ok\ntest tests::failed_login_23_gives_an_error ... ok\ntest tests::failed_login_24_gives_an_error ... ok\ntest tests::failed_login_25_gives_an_error ... ok\ntest tests::failed_login_26_gives_an_error ... ok\ntest tests::failed_login_27_gives_an_error ... ok\ntest tests::failed_login_28_gives_an_error ... ok\ntest tests::failed_login_29_gives_an_error ... ok\ntest tests::failed_login_2_gives_an_error ... ok\ntest tests::failed_login_30_gives_an_error ... ok\ntest tests::failed_login_31_gives_an_error ... ok\ntest tests::failed_login_32_gives_an_error ... ok\ntest tests::failed_login_33_gives_an_error ... ok\ntest tests::failed_login_34_gives_an_error ... ok\ntest tests::failed_login_35_gives_an_error ... ok\ntest tests::failed_login_36_gives_an_error ... ok\ntest tests::failed_login_37_gives_an_error ... ok\ntest tests::failed_login_38_gives_an_error ... ok\ntest tests::failed_login_39_gives_an_error ... ok\ntest tests::failed_login_3_gives_an_error ... ok\ntest tests::failed_login_4_gives_an_error ... ok\ntest tests::failed_login_5_gives_an_error ... ok\ntest tests::failed_login_6_gives_an_error ... ok\ntest tests::failed_login_7_gives_an_error ... ok\ntest tests::failed_login_8_gives_an_error ... ok\ntest tests::failed_login_9_gives_an_error ... ok\ntest tests::alpha ... FAILED\ntest tests::failed_login_10_gives_an_error ... ok\ntest tests::failed_login_0_gives_an_error ... ok\n\nfailures:\n\n---- tests::alpha stdout ----\n\nthread 'tests::alpha' (16925) panicked at src/lib.rs:42:81:\ncalled `Result::unwrap()` on an `Err` value: \"alpha is empty\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tests::alpha\n\ntest result: FAILED. 40 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `--lib`\n",
+"says": [
+"alpha is empty",
+"panicked at"
+],
+"code": {
+"src/lib.rs:42": "#[test] fn alpha(){ let r: Result<i32,String> = Err(\"alpha is empty\".into()); r.unwrap(); } }"
+},
+"apart": true
+},
+{
+"command": "cargo test",
+"output": "   Compiling app v0.1.0 (/home/dev/45b-436/work/other-checkout)\n    Finished `test` profile [unoptimized] target(s) in 0.31s\n     Running unittests src/lib.rs (target/debug/build/app/9343b70d69967d64/out/app-9343b70d69967d64)\n\nrunning 41 tests\ntest tests::failed_login_0_gives_an_error ... ok\ntest tests::failed_login_11_gives_an_error ... ok\ntest tests::failed_login_12_gives_an_error ... ok\ntest tests::failed_login_10_gives_an_error ... ok\ntest tests::failed_login_14_gives_an_error ... ok\ntest tests::failed_login_16_gives_an_error ... ok\ntest tests::failed_login_17_gives_an_error ... ok\ntest tests::failed_login_18_gives_an_error ... ok\ntest tests::failed_login_19_gives_an_error ... ok\ntest tests::failed_login_15_gives_an_error ... ok\ntest tests::failed_login_20_gives_an_error ... ok\ntest tests::failed_login_21_gives_an_error ... ok\ntest tests::failed_login_22_gives_an_error ... ok\ntest tests::failed_login_23_gives_an_error ... ok\ntest tests::failed_login_24_gives_an_error ... ok\ntest tests::failed_login_25_gives_an_error ... ok\ntest tests::failed_login_26_gives_an_error ... ok\ntest tests::failed_login_27_gives_an_error ... ok\ntest tests::failed_login_28_gives_an_error ... ok\ntest tests::failed_login_29_gives_an_error ... ok\ntest tests::failed_login_2_gives_an_error ... ok\ntest tests::failed_login_30_gives_an_error ... ok\ntest tests::failed_login_31_gives_an_error ... ok\ntest tests::failed_login_32_gives_an_error ... ok\ntest tests::failed_login_33_gives_an_error ... ok\ntest tests::failed_login_34_gives_an_error ... ok\ntest tests::failed_login_35_gives_an_error ... ok\ntest tests::failed_login_36_gives_an_error ... ok\ntest tests::failed_login_37_gives_an_error ... ok\ntest tests::failed_login_38_gives_an_error ... ok\ntest tests::failed_login_39_gives_an_error ... ok\ntest tests::failed_login_3_gives_an_error ... ok\ntest tests::failed_login_4_gives_an_error ... ok\ntest tests::failed_login_5_gives_an_error ... ok\ntest tests::failed_login_6_gives_an_error ... ok\ntest tests::failed_login_7_gives_an_error ... ok\ntest tests::failed_login_8_gives_an_error ... ok\ntest tests::failed_login_9_gives_an_error ... ok\ntest tests::failed_login_13_gives_an_error ... ok\ntest tests::failed_login_1_gives_an_error ... ok\ntest tests::alpha ... FAILED\n\nfailures:\n\n---- tests::alpha stdout ----\n\nthread 'tests::alpha' (16987) panicked at src/lib.rs:46:81:\ncalled `Result::unwrap()` on an `Err` value: \"alpha is empty\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tests::alpha\n\ntest result: FAILED. 40 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\nerror: test failed, to rerun pass `--lib`\n",
+"says": [
+"alpha is empty",
+"panicked at"
+],
+"code": {
+"src/lib.rs:46": "#[test] fn alpha(){ let r: Result<i32,String> = Err(\"alpha is empty\".into()); r.unwrap(); } }"
+},
+"apart": true
+},
+{
+"command": "cargo test",
+"output": "   Compiling app v0.1.0 (/home/dev/45c-559/proj)\n    Finished `test` profile [unoptimized] target(s) in 0.27s\n     Running unittests src/lib.rs (target/debug/build/app/9343b70d69967d64/out/app-9343b70d69967d64)\n\nrunning 41 tests\ntest tests::failed_login_10_gives_an_error ... ok\ntest tests::failed_login_11_gives_an_error ... ok\ntest tests::failed_login_12_gives_an_error ... ok\ntest tests::failed_login_0_gives_an_error ... ok\ntest tests::failed_login_13_gives_an_error ... ok\ntest tests::failed_login_15_gives_an_error ... ok\ntest tests::failed_login_16_gives_an_error ... ok\ntest tests::failed_login_18_gives_an_error ... ok\ntest tests::failed_login_17_gives_an_error ... ok\ntest tests::failed_login_19_gives_an_error ... ok\ntest tests::failed_login_1_gives_an_error ... ok\ntest tests::failed_login_20_gives_an_error ... ok\ntest tests::failed_login_21_gives_an_error ... ok\ntest tests::failed_login_22_gives_an_error ... ok\ntest tests::failed_login_23_gives_an_error ... ok\ntest tests::failed_login_24_gives_an_error ... ok\ntest tests::failed_login_14_gives_an_error ... ok\ntest tests::failed_login_25_gives_an_error ... ok\ntest tests::failed_login_27_gives_an_error ... ok\ntest tests::failed_login_28_gives_an_error ... ok\ntest tests::failed_login_29_gives_an_error ... ok\ntest tests::failed_login_2_gives_an_error ... ok\ntest tests::failed_login_26_gives_an_error ... ok\ntest tests::failed_login_30_gives_an_error ... ok\ntest tests::failed_login_32_gives_an_error ... ok\ntest tests::failed_login_33_gives_an_error ... ok\ntest tests::failed_login_31_gives_an_error ... ok\ntest tests::failed_login_34_gives_an_error ... ok\ntest tests::failed_login_35_gives_an_error ... ok\ntest tests::failed_login_37_gives_an_error ... ok\ntest tests::failed_login_38_gives_an_error ... ok\ntest tests::betaq ... FAILED\ntest tests::failed_login_39_gives_an_error ... ok\ntest tests::failed_login_3_gives_an_error ... ok\ntest tests::failed_login_5_gives_an_error ... ok\ntest tests::failed_login_4_gives_an_error ... ok\ntest tests::failed_login_6_gives_an_error ... ok\ntest tests::failed_login_7_gives_an_error ... ok\ntest tests::failed_login_8_gives_an_error ... ok\ntest tests::failed_login_9_gives_an_error ... ok\ntest tests::failed_login_36_gives_an_error ... ok\n\nfailures:\n\n---- tests::betaq stdout ----\n\nthread 'tests::betaq' (16883) panicked at src/lib.rs:43:81:\ncalled `Result::unwrap()` on an `Err` value: \"betaq is empty\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tests::betaq\n\ntest result: FAILED. 40 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\nerror: test failed, to rerun pass `--lib`\n",
+"says": [
+"betaq is empty",
+"panicked at"
+],
+"code": {
+"src/lib.rs:43": "#[test] fn betaq(){ let r: Result<i32,String> = Err(\"betaq is empty\".into()); r.unwrap(); } }"
+},
+"apart": true
+}
+],
+[
+{
+"command": "npm test",
+"output": "\n> app@1.0.0 test\n> node --test\n\nTAP version 13\n# Subtest: alpha\nnot ok 1 - alpha\n  ---\n  duration_ms: 0.630629\n  type: 'test'\n  location: '/home/dev/46a-679/proj/a.test.js:2:1'\n  failureType: 'testCodeFailure'\n  error: 'alpha timed out'\n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    TestContext.<anonymous> (/home/dev/46a-679/proj/a.test.js:2:23)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 124.524995\n",
+"says": [
+"alpha timed out"
+],
+"code": {
+"/home/dev/46a-679/proj/a.test.js:2": "t(\"alpha\",()=>{ throw new Error(\"alpha timed out\") });"
+},
+"apart": true
+},
+{
+"command": "npm test",
+"output": "\n> app@1.0.0 test\n> node --test\n\nTAP version 13\n# Subtest: alpha\nnot ok 1 - alpha\n  ---\n  duration_ms: 0.665671\n  type: 'test'\n  location: '/home/dev/46b-609/work/other-checkout/a.test.js:6:1'\n  failureType: 'testCodeFailure'\n  error: 'alpha timed out'\n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    TestContext.<anonymous> (/home/dev/46b-609/work/other-checkout/a.test.js:6:23)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 120.416895\n",
+"says": [
+"alpha timed out"
+],
+"code": {
+"/home/dev/46b-609/work/other-checkout/a.test.js:6": "t(\"alpha\",()=>{ throw new Error(\"alpha timed out\") });"
+},
+"apart": true
+},
+{
+"command": "npm test",
+"output": "\n> app@1.0.0 test\n> node --test\n\nTAP version 13\n# Subtest: betaq\nnot ok 1 - betaq\n  ---\n  duration_ms: 0.652113\n  type: 'test'\n  location: '/home/dev/46c-866/proj/a.test.js:3:1'\n  failureType: 'testCodeFailure'\n  error: 'betaq timed out'\n  code: 'ERR_TEST_FAILURE'\n  stack: |-\n    TestContext.<anonymous> (/home/dev/46c-866/proj/a.test.js:3:23)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 96.32695\n",
+"says": [
+"betaq timed out"
+],
+"code": {
+"/home/dev/46c-866/proj/a.test.js:3": "t(\"betaq\",()=>{ throw new Error(\"betaq timed out\") });"
+},
+"apart": true
+}
+],
+[
+{
+"command": "make test",
+"output": "suite 1: 0 errors\nsuite 2: 0 errors\nsuite 3: 0 errors\nTraceback (most recent call last):\n  File \"/home/dev/47a-961/proj/a.py\", line 1, in <module>\n    raise ValueError(\"bad alpha\")\nValueError: bad alpha\nmake: *** [Makefile:3: test] Error 1\n",
+"says": [
+"ValueError: bad alpha"
+],
+"code": {
+"/home/dev/47a-961/proj/a.py:1": "raise ValueError(\"bad alpha\")"
+},
+"apart": true
+},
+{
+"command": "make test",
+"output": "suite 1: 0 errors\nsuite 2: 0 errors\nsuite 3: 0 errors\nTraceback (most recent call last):\n  File \"/home/dev/47b-398/work/other-checkout/a.py\", line 5, in <module>\n    raise ValueError(\"bad alpha\")\nValueError: bad alpha\nmake: *** [Makefile:3: test] Error 1\n",
+"says": [
+"ValueError: bad alpha"
+],
+"code": {
+"/home/dev/47b-398/work/other-checkout/a.py:5": "raise ValueError(\"bad alpha\")"
+},
+"apart": true
+},
+{
+"command": "make test",
+"output": "suite 1: 0 errors\nsuite 2: 0 errors\nsuite 3: 0 errors\nTraceback (most recent call last):\n  File \"/home/dev/47c-371/proj/a.py\", line 2, in <module>\n    raise ValueError(\"bad betaq\")\nValueError: bad betaq\nmake: *** [Makefile:3: test] Error 1\n",
+"says": [
+"ValueError: bad betaq"
+],
+"code": {
+"/home/dev/47c-371/proj/a.py:2": "raise ValueError(\"bad betaq\")"
+},
+"apart": true
+}
+],
+[
+{
+"command": "python3 a.py",
+"output": "ls: cannot access '/alpha': No such file or directory\nTraceback (most recent call last):\n  File \"/home/dev/48a-328/proj/a.py\", line 2, in <module>\n    subprocess.run([\"ls\",\"/alpha\"],check=True)\n    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/subprocess.py\", line 578, in run\n    raise CalledProcessError(retcode, process.args,\n                             output=stdout, stderr=stderr)\nsubprocess.CalledProcessError: Command '['ls', '/alpha']' returned non-zero exit status 2.\n",
+"says": [
+"cannot access '/alpha'",
+"CalledProcessError"
+],
+"code": {
+"/home/dev/48a-328/proj/a.py:2": "subprocess.run([\"ls\",\"/alpha\"],check=True)"
+},
+"apart": true
+},
+{
+"command": "python3 a.py",
+"output": "ls: cannot access '/alpha': No such file or directory\nTraceback (most recent call last):\n  File \"/home/dev/48b-146/work/other-checkout/a.py\", line 6, in <module>\n    subprocess.run([\"ls\",\"/alpha\"],check=True)\n    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/subprocess.py\", line 578, in run\n    raise CalledProcessError(retcode, process.args,\n                             output=stdout, stderr=stderr)\nsubprocess.CalledProcessError: Command '['ls', '/alpha']' returned non-zero exit status 2.\n",
+"says": [
+"cannot access '/alpha'",
+"CalledProcessError"
+],
+"code": {
+"/home/dev/48b-146/work/other-checkout/a.py:6": "subprocess.run([\"ls\",\"/alpha\"],check=True)"
+},
+"apart": true
+},
+{
+"command": "python3 a.py",
+"output": "ls: cannot access '/betaq': No such file or directory\nTraceback (most recent call last):\n  File \"/home/dev/48c-703/proj/a.py\", line 3, in <module>\n    subprocess.run([\"ls\",\"/betaq\"],check=True)\n    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/subprocess.py\", line 578, in run\n    raise CalledProcessError(retcode, process.args,\n                             output=stdout, stderr=stderr)\nsubprocess.CalledProcessError: Command '['ls', '/betaq']' returned non-zero exit status 2.\n",
+"says": [
+"cannot access '/betaq'",
+"CalledProcessError"
+],
+"code": {
+"/home/dev/48c-703/proj/a.py:3": "subprocess.run([\"ls\",\"/betaq\"],check=True)"
+},
+"apart": true
+}
+],
+[
+{
+"command": "cargo build --offline",
+"output": "    Blocking waiting for file lock on package cache\nerror: no matching package named `alpha` found\nlocation searched: crates.io index\nrequired by package `app v0.1.0 (/home/dev/49a-518/proj)`\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures\nhelp: if this error is too confusing you may wish to retry without `--offline`\n",
+"says": [
+"no matching package named `alpha` found"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "cargo build --offline",
+"output": "error: no matching package named `alpha` found\nlocation searched: crates.io index\nrequired by package `app v0.1.0 (/home/dev/49b-523/work/other-checkout)`\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures\nhelp: if this error is too confusing you may wish to retry without `--offline`\n",
+"says": [
+"no matching package named `alpha` found"
+],
+"code": {},
+"apart": true
+},
+{
+"command": "cargo build --offline",
+"output": "error: no matching package named `betaq` found\nlocation searched: crates.io index\nrequired by package `app v0.1.0 (/home/dev/49c-119/proj)`\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures\nhelp: if this error is too confusing you may wish to retry without `--offline`\n",
+"says": [
+"no matching package named `betaq` found"
+],
+"code": {},
+"apart": true
+}
+]
+]

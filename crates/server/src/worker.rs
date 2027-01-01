@@ -2,12 +2,14 @@
 //! entities, consolidate near-duplicates, and sweep idle sessions and expired rows. One tick drains what is due.
 
 use crate::AppState;
-use cairn_core::process::embed::EMBED_BATCH;
+use cairn_core::process::embed::{EMBED_BATCH, model_label};
 use cairn_core::process::jobs::{
     JOB_POLL_SECONDS, JobEnd, JobKind, embed_job_end, is_empty_session, parse_distill_key,
 };
-use cairn_store::StoreError;
 use cairn_store::jobs::Job;
+use cairn_store::repair::Fault;
+use cairn_store::v2::V2;
+use cairn_store::{Store, StoreError};
 use fastembed::{
     AutoDevicePolicy, InitOptionsUserDefined, Pooling, TextEmbedding, TokenizerFiles,
     UserDefinedEmbeddingModel,
@@ -127,6 +129,74 @@ impl LocalEmbeddings {
 /// Starts the job loop and the sweep, after queueing memories that still lack a vector. The first
 /// start of a new server version retries every quarantined job once: the upgrade may fix it.
 pub fn spawn(state: &AppState) {
+    // With 0.2.0 the memories of 0.1 are history and stay as they are, so nothing prepares them any more.
+    if state.v2.is_none() {
+        prepare(state);
+    }
+    let jobs = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(JOB_POLL_SECONDS));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            tick(&jobs).await;
+        }
+    });
+    let sweeper = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(SWEEP_INTERVAL);
+        interval.tick().await; // a fresh start has nothing idle to close
+        loop {
+            interval.tick().await;
+            if let Err(error) = sweeper.store.sweep().await {
+                eprintln!("sweep failed: {error}");
+            }
+            if sweeper.v2.is_some() {
+                continue;
+            }
+            match sweeper.store.fixes_due().await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    eprintln!("fix schedule check failed: {error}");
+                    continue;
+                }
+            }
+            let phrases = match sweeper.store.fixes_alias_queries().await {
+                Ok(phrases) => phrases,
+                Err(error) => {
+                    eprintln!("fix query poll failed: {error}");
+                    continue;
+                }
+            };
+            let mut vectors = Vec::new();
+            let mut failed = false;
+            if let Some(model) = &sweeper.embeddings {
+                for phrase in phrases {
+                    let Some(vector) = model.query(&phrase).await else {
+                        eprintln!("fix query embedding failed");
+                        failed = true;
+                        break;
+                    };
+                    vectors.push((phrase, vector));
+                }
+            }
+            if failed {
+                continue;
+            }
+            if let Err(error) = sweeper
+                .store
+                .fixes_nightly_with_queries(sweeper.embeddings.is_some(), crate::VERSION, &vectors)
+                .await
+            {
+                eprintln!("fix detector pass failed: {error}");
+            }
+        }
+    });
+}
+
+/// What a start of 0.1 catches up on in its memories.
+fn prepare(state: &AppState) {
     let upgrade = state.clone();
     tokio::spawn(async move {
         match upgrade
@@ -202,68 +272,123 @@ pub fn spawn(state: &AppState) {
             eprintln!("embedding reconcile failed: {error}");
         }
     });
-    let jobs = state.clone();
+}
+
+/// The jobs of 0.2.0: vectors as soon as a memory needs one, and the rest each hour.
+pub fn spawn_v2(state: &AppState) {
+    let Some(v2) = state.v2.clone() else { return };
+    let (hourly, store) = (v2.clone(), state.store.clone());
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(JOB_POLL_SECONDS));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut interval = tokio::time::interval(Duration::from_secs(60 * 60));
         loop {
             interval.tick().await;
-            tick(&jobs).await;
-        }
-    });
-    let sweeper = state.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(SWEEP_INTERVAL);
-        interval.tick().await; // a fresh start has nothing idle to close
-        loop {
-            interval.tick().await;
-            if let Err(error) = sweeper.store.sweep().await {
-                eprintln!("sweep failed: {error}");
-            }
-            match sweeper.store.fixes_due().await {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) => {
-                    eprintln!("fix schedule check failed: {error}");
-                    continue;
-                }
-            }
-            let phrases = match sweeper.store.fixes_alias_queries().await {
-                Ok(phrases) => phrases,
-                Err(error) => {
-                    eprintln!("fix query poll failed: {error}");
-                    continue;
+            let job = || {
+                let (hourly, store) = (hourly.clone(), store.clone());
+                async move {
+                    hourly.round().await?;
+                    store.repair_projects().await
                 }
             };
-            let mut vectors = Vec::new();
-            let mut failed = false;
-            if let Some(model) = &sweeper.embeddings {
-                for phrase in phrases {
-                    let Some(vector) = model.query(&phrase).await else {
-                        eprintln!("fix query embedding failed");
-                        failed = true;
-                        break;
-                    };
-                    vectors.push((phrase, vector));
-                }
-            }
-            if failed {
-                continue;
-            }
-            if let Err(error) = sweeper
-                .store
-                .fixes_nightly_with_queries(sweeper.embeddings.is_some(), crate::VERSION, &vectors)
-                .await
-            {
-                eprintln!("fix detector pass failed: {error}");
-            }
+            hourly_jobs(&store, job, Duration::from_secs(60)).await;
         }
     });
+    let Some(model) = state.embeddings.clone() else {
+        return;
+    };
+    let store = state.store.clone();
+    tokio::spawn(async move {
+        const LONGEST: Duration = Duration::from_secs(5 * 60);
+        let first = Duration::from_secs(JOB_POLL_SECONDS);
+        let mut pause = first;
+        let mut late = 0;
+        loop {
+            match vectors(&v2, &model).await {
+                Ok((0, _)) => {
+                    pause = first;
+                    if late > 0 {
+                        let of = if late == 1 { "memory" } else { "memories" };
+                        let did = format!("{late} {of} had no vector of this search model. Made");
+                        if let Err(error) = store
+                            .note_repair(Fault::Vectors, "server", &did, true)
+                            .await
+                        {
+                            eprintln!("the page Fixes doesn't show it: {error}");
+                        }
+                    }
+                    late = 0;
+                }
+                Ok((_, more)) => {
+                    late += more;
+                    continue;
+                }
+                Err(error) => {
+                    eprintln!("vectors wait for {} s: {error}", pause.as_secs());
+                    pause = (pause * 2).min(LONGEST);
+                }
+            }
+            tokio::time::sleep(pause).await;
+        }
+    });
+}
+
+/// A job that stops is tried again, up to 5 times, each pause twice as long. Each step of it is one transaction,
+/// so nothing is half done.
+pub async fn hourly_jobs<F: Future<Output = cairn_store::Result<()>> + Send>(
+    store: &Store,
+    job: impl Fn() -> F,
+    mut pause: Duration,
+) {
+    let mut tries = 0;
+    let (did, worked) = loop {
+        let Err(error) = job().await else {
+            if tries == 0 {
+                return;
+            }
+            break (
+                "The hourly jobs stopped. Run again, and they ended".to_owned(),
+                true,
+            );
+        };
+        eprintln!("the hourly jobs stopped: {error}");
+        tries += 1;
+        if tries > 5 {
+            break (format!("The hourly jobs stopped 6 times: {error}"), false);
+        }
+        tokio::time::sleep(pause).await;
+        pause *= 2;
+    };
+    if let Err(error) = store.note_repair(Fault::Job, "server", &did, worked).await {
+        eprintln!("the page Fixes doesn't show it: {error}");
+    }
+}
+
+/// Gives a few memories their vector. How many it was, so 0 when none is left, and how many of them should have
+/// had one long ago.
+pub async fn vectors(v2: &V2, model: &LocalEmbeddings) -> Result<(usize, usize), String> {
+    let label = model_label();
+    let unread = v2
+        .without_vector(&label, EMBED_BATCH)
+        .await
+        .map_err(|error| error.to_string())?;
+    if unread.is_empty() {
+        return Ok((0, 0));
+    }
+    let texts = unread.iter().map(|one| one.text.clone()).collect();
+    for (one, vector) in unread.iter().zip(model.embed(texts).await?) {
+        v2.keep_vector(one, &label, &vector)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    let late = unread.iter().filter(|one| one.late).count();
+    Ok((unread.len(), late))
 }
 
 /// Runs every due job once: distill, then embed, then link, then consolidate.
 pub async fn tick(state: &AppState) {
     distill(state).await;
+    if state.v2.is_some() {
+        return;
+    }
     embed(state).await;
     link(state).await;
     consolidate(state).await;
@@ -302,6 +427,13 @@ async fn distill(state: &AppState) {
     for job in claim(state, JobKind::Distill).await {
         let end = match parse_distill_key(&job.key) {
             None => JobEnd::Quarantine("invalid distill key".into()),
+            // 0.2.0 writes no notes by itself. It only keeps the open work up to date.
+            Some((person, session)) if let Some(v2) = &state.v2 => {
+                match work(state, v2, &person, &session).await {
+                    Ok(()) => JobEnd::Succeeded,
+                    Err(error) => JobEnd::Retry(job_error(&error)),
+                }
+            }
             Some((person, session)) => match state.store.distill_session(&person, &session).await {
                 Ok(_) => JobEnd::Succeeded,
                 Err(error) if is_empty_session(&error.to_string()) => JobEnd::Succeeded,
@@ -310,6 +442,11 @@ async fn distill(state: &AppState) {
         };
         settle(state, &job, end).await;
     }
+}
+
+async fn work(state: &AppState, v2: &V2, person: &str, session: &str) -> Result<(), StoreError> {
+    let events = state.store.take_session(person, session).await?;
+    v2.work_from(person, session, &events).await
 }
 
 async fn embed(state: &AppState) {

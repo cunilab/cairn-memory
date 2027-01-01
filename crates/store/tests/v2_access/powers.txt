@@ -1,0 +1,347 @@
+# The few functions that may do more than a request. Columns and empty lines as in writes.txt.
+
+# Who may call what. Without a name here nobody can
+owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_app', oid, 'EXECUTE') | add_file asker at_work attach_source blank_error blank_file blank_secret blanking can_open can_read ctx does_it_help fails_elsewhere file_arrived file_wants fits free_code from_elsewhere is_admin is_quiet lesson_rate link_chat may_blank me move_check my_chats my_files my_projects newer_files now_uses place_of private_names readable_spaces runs_here seen_before shaken still_right used waits_on without_lesson writable_spaces
+owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_jobs', oid, 'EXECUTE') | blank_learned blank_words blanking
+owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prosecdef and prolang = (select oid from pg_language where lanname = 'plpgsql') and not exists (select 1 from unnest(proconfig) c where c like 'search_path=%pg_temp') | -
+
+# Blanking a secret: its writer, the owner of the project or the administrator, in the app
+owner | insert into memories (memory_id, owner_id, scope, kind, title, summary, evidence_hash, identity_hash, fields) values ('mem_1', 'bob', 'personal', 'fact', 'Old title', 'Login is hunter2"x', 'h', 'i', '{"fix": "use hunter2\"x"}') | 1 changed
+owner | insert into memory_aliases (memory_id, ord, source, text) values ('mem_1', 0, 'agent', 'is it hunter2"x') | 1 changed
+owner | insert into entities (memory_id, kind, name) values ('mem_1', 'command', 'login hunter2"x') | 1 changed
+owner | insert into items (code, old_id, space_id, answer, topic, more, said, said_by, heard_from, proof, instead_of, state, saved_by, answer_hash, session_id) values ('leak', 'mem_1', 'in_shop', 'Login is hunter2"x', 'hunter2"x', 'again hunter2"x', 'hunter2"x', 'bob', 'person', array['hunter2"x'], array['login hunter2"x'], 'current', 'bob', 'sha of it', 's_bob') | 1 changed
+owner | insert into item_asks (code, kind, ask) values ('leak', 'saved', 'hunter2"x?') | 1 changed
+owner | insert into item_names (code, kind, name) values ('leak', 'command', 'login hunter2"x'), ('leak', 'command', 'make') | 2 changed
+owner | insert into item_checks (code, n, path, has) values ('leak', 1, 'a/hunter2"x', 'key = hunter2"x') | 1 changed
+owner | insert into item_source (code, kind, content, at) values ('leak', 'failed', 'denied hunter2"x', now()) | 1 changed
+owner | insert into item_alarms (code, command, session_id, worked) values ('leak', 'login hunter2"x', 's', true) | 1 changed
+owner | insert into item_files (code, n, hash, name) values ('leak', 1, repeat('a', 64), 'key hunter2"x.pdf') | 1 changed
+owner | insert into item_from (code, kind, place, person, said) values ('leak', 'chat', 'hunter2"x', 'hunter2"x', 'use hunter2"x') | 1 changed
+owner | insert into item_vectors (code, model, source_hash, embedding) select 'leak', 'm', 'h', array_fill(0.1::real, array[384])::vector | 1 changed
+owner | insert into item_origin (code, old_id, record, links, aliases, names, votes, usage) select 'leak', memory_id, to_jsonb(m) - 'embedding' - 'search_tsv', '[]', '["hunter2\"x"]', '[{"name": "hunter2\"x"}]', '[]', '{}' from memories m | 1 changed
+owner | insert into deliveries (receipt, person_id, session_id, code, moment, shown, command) values ('rr', 'bob', 's_bob', 'leak', 'mistake', true, 'login hunter2"x') | 1 changed
+owner | update observations set content = 'my key is hunter2"x', context = '{"a": "hunter2\"x"}' where session_id = 's_bob' | 1 changed
+owner | update lookup_log set query = 'hunter2"x' where session_id = 's_bob' | 1 changed
+owner | update hook_brief_stages set context = '{"a": "hunter2\"x"}' where session_id = 's_bob' | 1 changed
+cem alone app | select blank_secret('leak', 'hunter2"x') | false
+bob alone | select blank_secret('leak', 'hunter2"x') | false
+bob group chat=group app | select blank_secret('leak', 'hunter2"x') | false
+bob alone app | select blank_secret('leak', 'hun') | false
+bob alone app device=dev_bob | select blank_secret('leak', 'hunter2"x') | true
+# Every column of every table is searched for it
+owner | do $$ declare t record; hit boolean; begin for t in select c.relname, a.attname from pg_class c join pg_attribute a on a.attrelid = c.oid where c.relnamespace = current_schema()::regnamespace and c.relkind = 'r' and a.attnum > 0 and not a.attisdropped loop execute format('select exists (select 1 from %I where %I::text like ''%%hunter2%%'')', t.relname, t.attname) into hit; if hit then raise exception 'found in %.%', t.relname, t.attname; end if; end loop; end $$ | -
+owner | select answer || ', ' || more || ', ' || state || ', ' || saved_by || ', ' || answer_hash from items where code = 'leak' | Login is [REDACTED], again [REDACTED], current, bob, blanked leak
+owner | select string_agg(name, ', ' order by name) from item_names where code = 'leak' | login [REDACTED], make
+owner | select title || ', ' || summary || ', ' || status || ', ' || (fields->>'fix') from memories where memory_id = 'mem_1' | Old title, Login is [REDACTED], active, use [REDACTED]
+owner | select f.name || ', ' || o.place || ', ' || o.person || ', ' || o.said from item_files f join item_from o using (code) where code = 'leak' | key [REDACTED].pdf, [REDACTED], [REDACTED], use [REDACTED]
+owner | select reason || ' ' || person_id || ' ' || device_id from item_log where code = 'leak' order by log_id desc limit 1 | secret blanked bob dev_bob
+owner | select source_hash || '-' from item_vectors where code = 'leak' | -
+owner | update items set answer = 'x' where code = 'leak' | refused: history: UPDATE on items
+
+# Who else may blank
+ann alone app | select blank_secret('shop', 'Secret') | true
+ann alone app | select blank_secret('farm', 'Secret') | false
+admin alone app | select blank_secret('libr', 'Secret') | true
+admin alone app | select blank_secret('mann', 'Secret') | false
+admin alone app | select blank_secret('farm', 'Secret') | false
+ann alone app | select blank_secret('gann', 'Secret') | true
+ann alone app | select blank_secret('goth', 'Secret') | true
+old alone app | select blank_secret('mold', 'Secret') | false
+ann alone app | select blank_words('mann', 'Secret') | refused: permission denied for function blank_words
+jobs | select blank_words('mann', 'Secret') | true
+jobs | select blank_secret('mbob', 'Secret') | refused: permission denied for function blank_secret
+owner | select string_agg(answer, ', ' order by code) from items where code in ('shop', 'libr', 'mann', 'mbob') | [REDACTED] libr, [REDACTED] mann, Secret mbob, [REDACTED] shop
+
+# A long memory with a short secret still fits. Work is blanked too, with its history
+ann alone | save naaa in_shop, answer='pass1'||repeat('x',235) | 1 changed
+ann alone app | select blank_secret('naaa', 'pass1') | true
+ann alone | select left(answer, 12) || char_length(answer) from items where code = 'naaa' | [REDACTED]xx240
+bob alone | update works set next = 'log in with pass1' where code = 'priv' | 1 changed
+bob alone | update works set next = 'go on' where code = 'priv' | 1 changed
+ann alone app | select blank_secret('priv', 'pass1') | false
+bob alone app | select blank_secret('priv', 'pass1') | true
+bob alone | select string_agg(was->>'next', ', ' order by log_id) from work_log where code = 'priv' and was->>'next' <> '' | log in with [REDACTED]
+
+# Files. Whoever only knows a hash gets the same answer as for a file that nobody has
+bob alone | save naaa me_bob | 1 changed
+bob alone | select add_file('naaa', 1, repeat('a', 64), 9, 'x', 'A.pdf', null, null) | send
+bob alone | select add_file('naaa', 2, repeat('9', 64), 9, 'x', 'B.pdf', null, null) | send
+bob alone | select add_file('naaa', 3, repeat('e', 64), 9, 'x', 'C.png', 'docs/C.png', 'abc') | have
+bob alone | select add_file('mann', 3, repeat('e', 64), 9, 'x', 'C.png', null, null) | refused: not_found
+bob alone | select add_file('shop', 3, repeat('e', 64), 9, 'x', 'C.png', null, null) | refused: not_found
+bob alone | select add_file('naaa', 4, repeat('e', 64), 9, 'x', 'C.png', '../x', null) | refused: new row for relation "item_files" violates check constraint
+bob alone | select count(*)::text from files where hash in (repeat('a', 64), repeat('9', 64)) | 0
+bob alone | select file_wants('naaa', 1) || ' ' || file_wants('naaa', 3) | send have
+cem alone | select coalesce(file_wants('naaa', 1), 'nothing') || ' ' || coalesce(file_wants('zzzz', 1), 'nothing') | nothing nothing
+bob alone | select file_arrived('naaa', 2, repeat('8', 64), 2048, 'application/pdf') | false
+cem alone | select file_arrived('naaa', 2, repeat('9', 64), 2048, 'application/pdf') | false
+bob alone | select file_arrived('naaa', 2, repeat('9', 64), 2048, 'application/pdf') | true
+bob alone | select size || ' ' || kind from files where hash = repeat('9', 64) | 2048 application/pdf
+cem alone | select count(*)::text from files where hash = repeat('9', 64) | 0
+bob alone | save nbbb in_shop | 1 changed
+# It was here and its bytes are gone: whoever could open it may bring it back, and nobody else
+owner | update files set on_disk = false where hash = repeat('9', 64) | 1 changed
+bob alone | select file_wants('naaa', 2) | send
+cem alone | select coalesce(file_wants('naaa', 2), 'nothing') | nothing
+cem alone | select file_arrived('naaa', 2, repeat('9', 64), 2048, 'application/pdf') | false
+bob alone | select file_arrived('naaa', 2, repeat('9', 64), 2048, 'application/pdf') | true
+bob alone | select add_file('nbbb', 1, repeat('9', 64), 9, 'x', 'B.pdf', null, null) | have
+cem alone | select count(*)::text from files where hash = repeat('9', 64) | 1
+bob alone | update item_files set proven_at = now() | refused: permission denied for table item_files
+bob alone | insert into files (hash, size, kind) values (repeat('7', 64), 1, 'x') | refused: permission denied for table files
+
+# A file goes with every copy and wherever the same person saved it. What somebody else saved stays theirs
+ann alone | select blank_file('mfil', 1) | -
+bob alone app | select blank_file('mfil', 1) | -
+ann alone app | select blank_file('mfil', 1) | gone
+bob alone | select count(*)::text from files where hash = repeat('d', 64) | 0
+owner | select string_agg(code || ' ' || name || ' ' || (blanked_at is not null), ', ' order by code) from item_files where hash = repeat('d', 64) | copy invoice.pdf true, mfil invoice.pdf true
+owner | select string_agg(code, ' ' order by code) from item_log where reason = 'file blanked' and person_id = 'ann' | copy mfil
+ann alone app | select blank_file('mfil', 1) | -
+ann/- alone chat=mail | select file_arrived('mfil', 1, repeat('d', 64), 9, 'x') | false
+owner | update item_files set proven_at = now() where code = 'mbob' | 1 changed
+ann alone app | select blank_file('mann', 1) | used
+bob alone | select count(*)::text from files where hash = repeat('a', 64) | 1
+
+# A newer version is told once to each person who used the old one
+ann alone | save naaa in_shop | 1 changed
+ann alone | select string_agg(used || '>' || newest, ' ') from newer_files('shop') | -
+ann alone | update items set state = 'replaced', replaced_by = 'naaa' where code = 'copy' | 1 changed
+ann alone | select string_agg(used || '>' || newest, ' ') from newer_files('shop') | copy>naaa
+bob alone | select string_agg(used || '>' || newest, ' ') from newer_files('shop') | copy>naaa
+bob alone | update file_uses set told_of = 'naaa' where code = 'copy' | 1 changed
+bob alone | select string_agg(used || '>' || newest, ' ') from newer_files('shop') | -
+ann alone | save nbbb in_shop | 1 changed
+ann alone | update items set state = 'replaced', replaced_by = 'nbbb' where code = 'naaa' | 1 changed
+bob alone | select string_agg(used || '>' || newest, ' ') from newer_files('shop') | copy>nbbb
+
+# Places. A chat belongs to the account whose agent is there
+ann/- group | select place_of('h1', 'chat') | group
+bob/- group | select place_of('h1', 'chat') | chat_47de5d63972c4b57f4c84f49
+bob group chat=chat_47de5d63972c4b57f4c84f49 | save naaa chat_47de5d63972c4b57f4c84f49 | 1 changed
+- | select place_of('h1', 'chat') | -
+ann group chat=group | select link_chat('till') | false
+ann/- alone chat=dm | select link_chat('shop') | false
+ann alone chat=dm | select link_chat('farm') | false
+ann alone chat=dm | select link_chat('shop') | true
+owner | select linked_project from spaces where space_id = 'dm' | shop
+ann alone chat=dm | select link_chat(null) | true
+ann alone | update spaces set linked_project = 'shop' | refused: permission denied for table spaces
+ann alone | insert into spaces (space_id, kind, chat_hash, chat_account, place_kind) values ('x', 'chat', 'x', 'ann', 'chat') | refused: permission denied for table spaces
+
+# Somebody says that a memory of an older server is still right. Once, and only who may read it
+owner | insert into memories (memory_id, owner_id, project_id, scope, kind, title, summary, evidence_hash, identity_hash) values ('mem_old', 'ann', 'shop', 'project', 'fact', 'T', 'S', 'e', 'i') | 1 changed
+owner | insert into items (code, old_id, space_id, answer, state, saved_by, answer_hash) values ('oooo', 'mem_old', 'in_shop', 'Old', 'current', 'ann', 'oooo') | 1 changed
+fay alone | select still_right('oooo') | false
+bob alone origin=automation | select still_right('oooo') | false
+bob alone device=dev_bob | select still_right('oooo') | true
+ann alone | select still_right('oooo') | false
+ann alone | select string_agg(from_state || '>' || to_state || ' ' || reason || ' ' || person_id, ', ') from item_log where code = 'oooo' and reason = 'right' | current>current right bob
+ann alone | save oopp in_shop | 1 changed
+ann alone | select still_right('oopp') | false
+
+# A check follows its line, once, and from the place where it stood
+ann alone | save naaa in_shop | 1 changed
+ann alone | insert into item_checks (code, n, path, has, held_commit) values ('naaa', 1, 'limits.toml', 'max = 50', 'c1'), ('naaa', 2, 'old.rs', null, 'c1') | 2 changed
+fay alone | select move_check('naaa', 1, 'limits.toml', 'config/limits.toml', 'c2') | false
+ann alone | select move_check('naaa', 1, 'other.toml', 'config/limits.toml', 'c2') | false
+ann alone | select move_check('naaa', 1, 'limits.toml', '../x', 'c2') | refused: new row for relation "item_checks" violates check constraint
+ann alone | select move_check('naaa', 2, 'old.rs', 'new.rs', 'c2') | false
+bob alone device=dev_bob | select move_check('naaa', 1, 'limits.toml', 'config/limits.toml', 'c2') | true
+cem alone | select move_check('naaa', 1, 'limits.toml', 'config/limits.toml', 'c2') | false
+ann alone | select path || ' ' || was_at::text || ' ' || held_commit || ' ' || last_result from item_checks where code = 'naaa' and n = 1 | config/limits.toml {limits.toml} c2 holds
+ann alone | select from_state || '>' || to_state || ' ' || reason || ' ' || person_id || ' ' || device_id from item_log where code = 'naaa' order by log_id desc limit 1 | current>current code moved bob dev_bob
+ann alone | select move_check('naaa', 1, 'config/limits.toml', 'limits.toml', 'c3') | true
+ann alone | select move_check('naaa', 1, 'limits.toml', 'etc/limits.toml', 'c4') | true
+ann alone | select path || ' ' || was_at::text from item_checks where code = 'naaa' and n = 1 | etc/limits.toml {config/limits.toml,limits.toml}
+ann alone | update items set state = 'retired' where code = 'naaa' | 1 changed
+ann alone | select move_check('naaa', 1, 'etc/limits.toml', 'z.toml', 'c5') | false
+
+# A memory goes quiet when a reason of it changes, however far away, and heals by itself
+ann alone | save naaa in_shop | 1 changed
+ann alone | save nbbb in_shop | 1 changed
+ann alone | save nccc in_shop | 1 changed
+ann alone | save nddd in_shop | 1 changed
+ann alone | insert into item_rests (code, on_code, looked_at) values ('nbbb', 'naaa', now()), ('nccc', 'nbbb', now()) | 2 changed
+ann alone | select count(*)::text from shaken('nccc') | 0
+ann alone | update items set state = 'replaced', replaced_by = 'nddd', counts_to = clock_timestamp() where code = 'naaa' | 1 changed
+ann alone | select reason || '>' || now_is from shaken('nbbb') | naaa>nddd
+ann alone | select reason || '>' || now_is from shaken('nccc') | naaa>nddd
+ann alone | select count(*)::text from shaken('nddd') | 0
+ann alone | update item_rests set looked_at = clock_timestamp() where code = 'nbbb' | 1 changed
+ann alone | select count(*)::text from shaken('nbbb') | 0
+ann alone | insert into item_rests (code, on_code) values ('nddd', 'nccc'), ('nccc', 'nddd') | 2 changed
+ann alone | set local statement_timeout = '2s'; select count(*)::text from shaken('nddd') | 0
+ann alone | update items set state = 'disputed' where code = 'nddd' | 1 changed
+ann alone | select reason || '>' || now_is from shaken('nccc') | nddd>disputed
+ann alone | update items set state = 'current' where code = 'nddd' | 1 changed
+ann alone | select count(*)::text from shaken('nccc') | 0
+
+# A reason that only Bob can read counts for everybody, and isn't named to them. A memory nobody here knows says nothing
+bob alone | update items set state = 'retired', counts_to = clock_timestamp() where code = 'mbob' | 1 changed
+bob alone | select reason || ' ' || now_is from shaken('shop') | mbob retired
+cem alone | select coalesce(reason, 'something') || ' ' || now_is from shaken('shop') | something retired
+fay alone | select count(*)::text from shaken('shop') | 0
+
+# A warning that was wrong twice, and more than twice as often as right, gets quiet for this command. A rule never
+ann alone | save naaa in_shop | 1 changed
+ann alone | save nbbb in_shop, rule=true, said='w', said_by='ann', heard_from='person' | 1 changed
+owner | insert into item_alarms (code, command, session_id, worked) select c, 'npm test', 's1', true from unnest('{naaa,nbbb}'::text[]) c | 2 changed
+ann alone | select is_quiet('naaa', 'npm test') | false
+owner | insert into item_alarms (code, command, session_id, worked) select c, 'npm test', 's2', true from unnest('{naaa,nbbb}'::text[]) c | 2 changed
+ann alone | select is_quiet('naaa', 'npm test') | true
+ann alone | select is_quiet('naaa', 'npm run e2e') | false
+ann alone | select is_quiet('nbbb', 'npm test') | false
+fay alone | select is_quiet('naaa', 'npm test') | -
+owner | insert into item_alarms (code, command, session_id, worked) values ('naaa', 'npm test', 's3', false) | 1 changed
+ann alone | select is_quiet('naaa', 'npm test') | false
+
+# A lesson travels by proof: in Dee's own other projects at once, for everybody when it worked in two of them
+owner | insert into subjects (subject, shelf) values ('postgresql', 'service') on conflict do nothing | 1 changed
+owner | insert into projects (project_id, owner_id, repository, name) values ('dock', 'dee', 'example/dock', 'Dock') | 1 changed
+owner | insert into project_members (project_id, person_id) values ('dock', 'dee'), ('till', 'eve') | 2 changed
+owner | insert into project_stack (project_id, subject, version) values ('till', 'sqlx', '0.8.6'), ('dock', 'sqlx', '0.8.0'), ('shop', 'sqlx', '0.9.1'), ('till', 'testing', null), ('till', '@acme/pay', '1.0') | 5 changed
+dee alone | save naaa in_farm, general=true, about='sqlx', about_version='0.8.2', born_in='farm' | 1 changed
+dee alone | save nbbb in_farm, about='sqlx', born_in='farm' | 1 changed
+dee alone | save nccc in_farm, general=true, about='testing', born_in='farm' | 1 changed
+dee alone | select string_agg(code, ' ' order by code) from from_elsewhere('till') where code like 'n%' | naaa
+dee alone | select string_agg(code, ' ' order by code) from from_elsewhere('farm') where code like 'n%' | -
+eve alone | select string_agg(code, ' ' order by code) from from_elsewhere('till') where code like 'n%' | -
+dee alone | select used('naaa', 'till', true) | noted
+eve alone | select used('naaa', 'till', true) | not_found
+dee alone | select used('naaa', 'dock', true) | into the library
+eve alone | select string_agg(code, ' ' order by code) from from_elsewhere('till') where code like 'n%' | naaa
+ann alone | select string_agg(code, ' ' order by code) from from_elsewhere('shop') where code like 'n%' | -
+ann alone | select count(*)::text from items where code = 'naaa' | 1
+eve alone | select count(*)::text from items where code in ('nbbb', 'nccc') | 0
+dee alone | select used('nccc', 'till', true) | noted
+dee alone | select used('nccc', 'dock', true) | noted
+owner | select answer || ' ' || (select string_agg(reason || coalesce(' ' || person_id, ''), ', ') from item_log where code = 'naaa' and reason is not null) from items where code = 'naaa' | Answer naaa into the library
+
+# Out again when it stops working, and back by new proof. Each use counts
+owner | insert into projects (project_id, owner_id, repository, name) values ('dock', 'dee', 'example/dock', 'Dock') | 1 changed
+owner | insert into project_members (project_id, person_id) values ('dock', 'dee'), ('till', 'eve') | 2 changed
+dee alone | save naaa in_farm, general=true, about='sqlx', born_in='farm' | 1 changed
+dee alone | select used('naaa', 'farm', false) | noted
+dee alone | select used('naaa', 'till', true) | noted
+dee alone | select used('naaa', 'dock', true) | noted
+dee alone | select used('naaa', 'till', true) | into the library
+owner | select worked || '/' || failed from item_held where code = 'naaa' and project_id = 'till' | 2/0
+dee alone | select used('naaa', 'dock', false) | out of the library
+eve alone | select count(*)::text from items where code = 'naaa' | 0
+dee alone | select used('naaa', 'till', true) | noted
+dee alone | select used('naaa', 'till', true) | into the library
+owner | insert into help_days (day, held, held_ok) values ('2026-02-01', 170, 145) | 1 changed
+dee alone | select round(without_lesson(), 2)::text | 0.80
+dee alone | save nbbb in_farm, general=true, about='sqlx', born_in='farm' | 1 changed
+dee alone | select used('nbbb', 'till', true) | noted
+dee alone | select used('nbbb', 'dock', true) | noted
+eve alone | select lesson_rate('nbbb')::text | -
+
+# Client work gives nothing away. A global memory of 0.1 has no home, so when it fails it only stops coming by itself
+owner | insert into projects (project_id, owner_id, repository, name, closed) values ('dock', 'dee', 'example/dock', 'Dock', true) | 1 changed
+owner | insert into project_members (project_id, person_id) values ('dock', 'dee') | 1 changed
+owner | insert into project_stack (project_id, subject, version) values ('till', 'sqlx', '0.8.6') | 1 changed
+dee alone | save naaa in_dock, general=true, about='sqlx', born_in='dock' | 1 changed
+dee alone | select string_agg(code, ' ' order by code) from from_elsewhere('till') where code like 'n%' | -
+dee alone | select used('naaa', 'till', true) | noted
+dee alone | select used('naaa', 'farm', true) | noted
+owner | insert into items (code, space_id, answer, state, saved_by, answer_hash, general, about) values ('glob', 'library', 'A global one of 0.1', 'current', 'dee', 'glob', true, 'sqlx') | 1 changed
+dee alone | select string_agg(code, ' ' order by code) from from_elsewhere('till') where code = 'glob' | glob
+dee alone | select used('glob', 'till', false) | silent
+dee alone | select string_agg(code, ' ' order by code) from from_elsewhere('till') where code = 'glob' | -
+eve alone | select count(*)::text from items where code = 'glob' | 1
+
+# The main version decides
+ann alone | select string_agg(fits(a, b)::text, ' ' order by n) from (values (1, '17.2', '17.7'), (2, '0.8.1', '0.8.6'), (3, '0.8.1', '0.9.0'), (4, '1.2', '2.0'), (5, null, '2.0'), (6, '0.8', '8.0')) v (n, a, b) | true true false false true false
+
+# Does Cairn help: read at 150, 300, 600, 1,200 and 2,400 cases, and at no other time
+owner | delete from help_days | 1 changed
+owner | insert into help_days (day, shown, shown_ok, held, held_ok) values ('2026-02-01', 100, 70, 25, 13) | 1 changed
+ann alone | select cases::text from does_it_help() | -
+owner | insert into help_days (day, shown, shown_ok, held, held_ok) values ('2026-02-02', 20, 14, 5, 2) | 1 changed
+ann alone | select cases || ' ' || with_lesson || ' ' || without_lesson || ' ' || known || ' ' || hold_one_in from does_it_help() | 150 0.70 0.50 false 5
+owner | insert into help_days (day, shown, shown_ok, held, held_ok) values ('2026-02-03', 100, 100, 25, 0) | 1 changed
+ann alone | select cases || ' ' || with_lesson || ' ' || without_lesson || ' ' || known || ' ' || hold_one_in from does_it_help() | 150 0.70 0.50 false 5
+owner | update help_days set shown_ok = 70, held_ok = 12 where day = '2026-02-03' | 1 changed
+owner | insert into help_days (day, shown, shown_ok, held, held_ok) values ('2026-02-04', 260, 185, 65, 33) | 1 changed
+ann alone | select cases || ' ' || with_lesson || ' ' || without_lesson || ' ' || known || ' ' || hold_one_in || ' ' || low || ' ' || high from does_it_help() | 600 0.71 0.50 true 20 0.08 0.34
+
+# The proof from the session: the last command that failed, and the first one after it that worked
+owner | insert into observations (person_id, event_id, session_id, role, source, content, content_hash, expires_at, kind, ok, captured_at) values ('bob', 'e1', 's_bob', 'user', 'hook', 'cargo test: no cached query', 'c1', now(), 'command', false, now() - interval '9 min'), ('bob', 'e2', 's_bob', 'user', 'hook', 'cargo sqlx prepare', 'c2', now(), 'command', true, now() - interval '8 min'), ('bob', 'e3', 's_bob', 'user', 'hook', 'git push', 'c3', now(), 'command', true, now() - interval '7 min') | 3 changed
+bob alone session=s_bob | save naaa in_shop, session_id='s_bob', born_in='shop' | 1 changed
+cem alone session=s_bob | select attach_source('naaa')::text | 0
+bob alone session=z_bob | select attach_source('naaa')::text | 0
+bob alone session=s_bob | select attach_source('naaa')::text | 2
+owner | delete from observations where session_id = 's_bob' | 4 changed
+cem alone | select string_agg(kind || ': ' || content, ', ' order by at) from item_source where code = 'naaa' | failed: cargo test: no cached query, worked: cargo sqlx prepare
+fay alone | select count(*)::text from item_source where code = 'naaa' | 0
+
+# What ended an error in earlier sessions. A long list explains nothing
+owner | insert into errors (project_id, error, command, line) values ('shop', repeat('b', 16), 'cargo test', 'no cached data') | 1 changed
+owner | insert into error_ends (project_id, error, session_id, person_id, how, steps, commands, files, at) values ('shop', repeat('b', 16), 's1', 'bob', 'changed', 3, '{cargo sqlx prepare}', '{}', now() - interval '20 days'), ('shop', repeat('b', 16), 's2', 'ann', 'changed', 5, '{cargo sqlx prepare}', '{migrations/12.sql}', now() - interval '9 days'), ('shop', repeat('b', 16), 's3', 'ann', 'changed', 9, '{a,b,c}', '{a.rs}', now()) | 3 changed
+cem alone | select string_agg(kind || ' ' || what || ' ' || times || '/' || sessions, ', ') from seen_before('shop', repeat('b', 16), 's9') | command cargo sqlx prepare 2/3, file migrations/12.sql 1/3
+cem alone | select string_agg(kind || ' ' || what || ' ' || times || '/' || sessions, ', ') from seen_before('shop', repeat('b', 16), 's1') | command cargo sqlx prepare 1/2, file migrations/12.sql 1/2
+cem alone | select string_agg(kind || ' ' || what || ' ' || times || '/' || sessions, ', ') from seen_before('shop', repeat('a', 16), 's9') | again  1/1
+fay alone | select count(*)::text from seen_before('shop', repeat('b', 16), 's9') | 0
+ann group chat=group | select count(*)::text from seen_before('shop', repeat('b', 16), 's9') | 0
+
+# One command for each job: used twice, still in use, prints the least, and no memory warns of it
+owner | insert into project_runs (project_id, job, command, sessions, last_session, bytes, last_at) values ('shop', 'test', 'cargo test', 9, 's', 41000, now() - interval '2 days'), ('shop', 'test', 'cargo test -q', 3, 's', 900, now() - interval '1 day'), ('shop', 'test', 'cargo test one', 1, 's', 90, now()), ('shop', 'test', 'npm test', 8, 's', 400, now() - interval '90 days'), ('shop', 'build', 'make all', 4, 's', 800, now()), ('shop', 'build', 'cargo build', 4, 's', 900, now()) | 6 changed
+ann alone | save naaa in_shop, instead_of='{make}' | 1 changed
+cem alone | select string_agg(job || ' ' || command, ', ' order by job) from runs_here('shop') | build cargo build, test cargo test -q
+fay alone | select count(*)::text from runs_here('shop') | 0
+
+# A secret in what was learned from commands: by the job everywhere, by the owner of the project or the administrator in one error
+owner | insert into errors (project_id, error, command, line) values ('shop', repeat('b', 16), 'deploy --key hunter2x', 'denied for hunter2x'), ('farm', repeat('b', 16), 'x', 'denied for hunter2x') | 2 changed
+owner | insert into error_ends (project_id, error, session_id, person_id, how, commands, files) values ('shop', repeat('b', 16), 's1', 'bob', 'changed', '{login hunter2x}', '{}') | 1 changed
+owner | insert into project_runs (project_id, job, command, last_session, bytes) values ('shop', 'start', 'run hunter2x', 's', 9) | 1 changed
+bob alone app | select blank_error('shop', repeat('b', 16), 'hunter2x') | false
+ann alone | select blank_error('shop', repeat('b', 16), 'hunter2x') | false
+ann alone app | select blank_error('farm', repeat('b', 16), 'hunter2x') | false
+ann alone app | select blank_error('shop', repeat('b', 16), 'hunter2x') | true
+owner | select string_agg(e.command || ' ' || e.line || ' ' || coalesce(x.commands::text, ''), ', ' order by e.project_id) from errors e left join error_ends x using (project_id, error) where error = repeat('b', 16) | x denied for hunter2x , deploy --key [REDACTED] denied for [REDACTED] {"login [REDACTED]"}
+ann alone app | select blank_learned('hunter2x') | refused: permission denied for function blank_learned
+jobs | select blank_learned('hunter2x')::text | 2
+owner | select count(*)::text from errors, project_runs where line || errors.command || project_runs.command like '%hunter2x%' | 0
+
+# A new name is free for everybody, and says nothing about whose the taken one is
+bob alone | select free_code('{mann,shop,k7fq,x2fa}') | k7fq
+bob alone | select coalesce(free_code('{mann,shop}'), 'none') | none
+# What a general lesson may not hold: names of my projects, their people and what I know in private
+bob alone | select string_agg(n, ' ' order by n collate "C") from private_names() n | @acme/pay Farm Farmers Shop Tools ann bob cem dee dr-ivan fay gus old
+bob group chat=group | select coalesce(string_agg(n, ' ' order by n collate "C"), 'none') from private_names() n | none
+
+# Working in a project lets somebody in, but not who was taken out, and nobody through a group. Who knows no project gets no error
+eve alone | select count(*) from items where space_id = 'in_shop' | 0
+eve alone device=dev_eve | select at_work('shop') || ' ' || at_work('nowhere') | shop nowhere
+eve alone | select count(*) > 0 from items where space_id = 'in_shop' | true
+eve alone device=dev_eve | select at_work('shop') | shop
+owner | select count(*) || ' ' || max(device_id) || ' ' || max(subject_id) from audit_events where person_id = 'eve' and action = 'project_auto_joined' | 1 dev_eve shop
+gus alone | select at_work('shop') | shop
+gus alone | select count(*) from items where space_id = 'in_shop' | 0
+fay group chat=group | select at_work('shop') | shop
+fay alone | select count(*) from items where space_id = 'in_shop' | 0
+# An empty double leads to the other project, one that rested is back, and nobody gets into one that an owner archived
+owner | insert into projects (project_id, owner_id, repository, name, same_as, rests_since, archived_at) values ('shop2', 'ann', 'example/shop', 'Shop', 'shop', null, null), ('quiet', 'ann', 'example/quiet', 'Quiet', null, now(), null), ('past', 'ann', 'example/past', 'Past', null, null, now()) | 3 changed
+owner | insert into project_members (project_id, person_id) values ('shop2', 'ann'), ('quiet', 'ann') | 2 changed
+ann alone | select at_work('shop2') || ' ' || at_work('shop') | shop shop
+gus alone | select at_work('shop2') | shop2
+owner | select string_agg(project_id, ' ') from projects where rests_since is not null | quiet
+ann alone | select at_work('quiet') || ' ' || at_work('past') | quiet past
+owner | select count(*) from projects where rests_since is not null | 0
+owner | select count(*) from project_members where project_id = 'past' | 0
+
+# Since when an account is closed
+owner | update accounts set status = 'disabled' where person_id = 'eve' | 1 changed
+owner | select closed_at is not null from accounts where person_id = 'eve' | true
+owner | update accounts set status = 'active' where person_id = 'eve' | 1 changed
+owner | select closed_at is null from accounts where person_id = 'eve' | true
+
+# What a project uses comes from its lock files: only for somebody who is in it, and only what such a file can say
+cem alone | select now_uses('till', array['sqlx'], array['0.9.0'], array['package'])::text | -
+dee script | select now_uses('till', array['sqlx'], array['0.9.0'], array['package'])::text | -
+dee alone | select now_uses('till', array['ann'], array[null], array['person'])::text | -
+dee alone | select now_uses('till', array['@acme/pay'], array['1.0'], array['thing'])::text | -
+dee alone | select now_uses('till', array['testing','own/kelp','sqlx'], array[null,'1.0','0.8.6'], array['package','thing','package'])::text | 3
+dee alone | select string_agg(concat_ws(' ', subject, version, shelf), ', ' order by subject) from project_stack join subjects using (subject) where project_id = 'till' | own/kelp 1.0 thing, sqlx 0.8.6 package, testing package

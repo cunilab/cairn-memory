@@ -10,7 +10,7 @@ description: "When Cairn speaks, how much it may say, in which order, and what h
 ```mermaid
 sequenceDiagram
   accTitle: One moment of recall
-  accDescr: The agent's hook starts cairn. Cairn asks the server for memories for this moment. The server filters by access, finds, orders and sends up to twice the room with their checks. Cairn tests the checks in the checkout, drops the ones that break, fills the room with whole memories and prints them. Then it reports what it showed and what it held back.
+  accDescr: The agent's hook starts cairn. Cairn asks the server for memories for this moment. The server filters by access, finds, orders and sends more than fits, each with its checks. Cairn tests the checks in the checkout, drops the ones that break, fills the room with whole memories and prints them. Then it reports what it showed and what it held back.
   participant A as Agent
   participant C as cairn
   participant S as Server
@@ -41,7 +41,7 @@ sequenceDiagram
 - **A rule that waited for its command or file always comes,** besides these numbers, up to 300 tokens for one moment. If there are more, a line counts the rest.
 - After the opening, `message`, `mistake`, `file` and `failed` share **1,500 tokens for each session**. The last 500 are only for `mistake` and `failed`. A compaction starts the count again.
 - A memory is shown once in a session, except by a search and after a compaction. **A warning is the exception.** `mistake` speaks even when the memory was in the list at the start: once in a session for each command in `instead_of`. With `stop`, it blocks every time.
-- All numbers here are starting values. They live in one file, `crates/core/src/retrieve/budget.rs`.
+- All numbers here are starting values. They live in one file, `crates/core/src/v2/budget.rs`.
 
 ### From elsewhere, inside the same limits [#from-elsewhere]
 
@@ -77,7 +77,7 @@ flowchart TD
 | [Claude Code](https://code.claude.com/docs/en/hooks) | 10,000 characters | The text goes to a file. The agent gets the first 2,000 characters |
 | [Codex](https://learn.chatgpt.com/docs/hooks) | About 2,500 tokens by default | The text goes to a file. The agent gets the start and the end |
 
-So a single long opening would be cut by the host. One part is at most 8,000 bytes. Part 1 comes with the session start, part 2 with the first message, both before the agent begins. A host with only one event before the agent begins gets part 2 with the next event that can carry text. A host without such a limit gets both together.
+So a single long opening would be cut by the host. One part is at most 8,000 bytes. Part 1 comes with the session start, part 2 with the first message, both before the agent begins. In front of part 1 stand a few lines about [how to use Cairn](capture.mdx#what-the-agent-is-told-about-cairn). A host with only one event before the agent begins gets part 2 with the next event that can carry text. A host without such a limit gets both together.
 
 ### What that means for real use
 
@@ -123,9 +123,9 @@ The server filters by [space](spaces.mdx) and state first, then looks in three w
 | Moment | Must have |
 | --- | --- |
 | `mistake` | The command starts with a text from `instead_of`, compared word by word |
-| `file` | A check on this file, or its path in the text |
+| `file` | A check on this file, or its path in the text. A file that a command prints counts too, such as `sed -n 1,80p src/queue.rs` |
 | `failed` | The command or its file, and 3 shared words with the error. Or a name from the error line |
-| `message` | 2 shared words that carry at least 0.40 of the word weight of the message or of one of its sentences, or enough meaning |
+| `message` | 2 shared words that carry at least 0.40 of the word weight of the message or of one of its sentences, or the [topic](#a-topic-is-enough) of the memory, or enough meaning |
 | `search` | Any of the three |
 
 **The best sentence decides, not the whole message.** A request for work has 10 to 35 words, and the right memory shares 3 or 4 of them. Over the whole message their share drops with every sentence somebody adds.
@@ -139,7 +139,21 @@ The server filters by [space](spaces.mdx) and state first, then looks in three w
 
 - It holds with 8 to 1,570 memories, and with limits set on one part of the messages and counted on another. In Indonesian it brings nothing yet: 12 of 24, against 13 for the whole message.
 - Common Indonesian words such as `untuk` and `yang` are left out. PostgreSQL has no list of them.
-- Row 13 of the [build plan](../plan.mdx) sets the limit again with the real code.
+
+### A rare topic is enough [#a-topic-is-enough]
+
+“Point the domain of the landing page to the new address” shares one word with “Only Budi may change records at the registrar”: its topic, *Domain*. So a message that names every word of a topic fits too, **when at most 3 memories hold these words.** With more of them, the topic says too little, and the shared words decide alone. They also decide between two memories of the same topic.
+
+Measured with the built programs and without a model, among 500 other memories:
+
+| | Without this rule | With it |
+| --- | --- | --- |
+| Needed facts that come by themselves, of 22: same words, other words, Indonesian | 15, 15, 15 | **18, 15, 17** |
+| Messages with a right memory, of 46: right one, wrong one | 30, 4 | 31, 6 |
+| Messages where nothing fits, of 46: spoke | 1 | 1 |
+| Odd questions with a word of a topic, such as “payment plan for a used car”, of 19: spoke | 1 | 3 |
+
+With at most 5 or 8 memories it spoke on 6 of the 19 and brought hardly more. The price of a wrong one is small: one memory in a few lines, once in a session.
 
 The limits for meaning depend on the model, so they are set by its test. Order: score, then a check that holds, then the newer one. How often a memory was shown or used never counts, and never holds one back. The app only shows these numbers. Hiding what nobody opened would punish memories that say enough.
 
@@ -162,7 +176,7 @@ The limits for meaning depend on the model, so they are set by its test. Order: 
 This is a best case: the search words and the questions come from the same writer, and the search code is a copy of this plan, not Cairn's.
 
 - They cost about 32 tokens at a save and nothing later, because they are only searched and never shown.
-- **Learned ones:** an agent searches, opens a memory, and its advice is used. Then the search becomes one of its search words, at most 5. That also covers the words your team really uses.
+- **Learned ones:** an agent searches, the memory it finds names a command or an option, and the agent runs it with success. Then the search becomes one of its search words, at most 5, unless its own words lead there already. That also covers the words your team really uses.
 - They count as much as the answer itself when an agent searches. Between memories that [may clash](saving.mdx#how-it-picks) they don't count.
 - **A reminder for an event** works through them too. You say “remind me before the first customer”, the agent saves it with `asks: ["first customer"]`, and it comes with the first message that holds these words. For a command, such as a release, `instead_of` does it. Cairn knows words and commands, not events: when nobody writes the words, the reminder doesn't come.
 
@@ -179,7 +193,15 @@ Among 500 other memories and without a search model, they bring 15 of 22 needed 
 
 ## “Why didn't it show this?” [#why]
 
-`recall/done` reports what was shown and up to 10 memories that were close. They stay for 7 days. `cairn why <code>` reads them.
+`recall/done` reports what was shown and up to 10 memories that were close. They stay for 7 days. `cairn why <code>` reads them, and says what holds the memory back now. It tests the check in your checkout.
+
+```console title="Planned for 0.2.0. Doesn’t work yet"
+$ cairn why k7fq
+k7fq Uploads are limited to 50 MB.
+now: its check doesn't hold in this checkout
+2026-12-31 at a message: it was close, but under the limit (3 times)
+2026-12-30 at a file: shown
+```
 
 | Reason | Meaning |
 | --- | --- |
@@ -189,7 +211,7 @@ Among 500 other memories and without a search model, they bring 15 of 22 needed 
 | `weak_match` | It was close, but under the limit |
 | `no_room` | Better ones filled the room |
 | `already_shown` | It came earlier in this session. For `mistake`: the warning for this command already came |
-| `too_late` | The time was over |
+| `too_late` | The server needed more than 750 ms, and nobody waited for it |
 | `reason_changed` | What it rests on has changed |
 | `quiet` | It warned wrongly in two sessions before this command |
 | `other_version` | It comes from elsewhere and is for another main version |
@@ -217,7 +239,7 @@ flowchart TD
 | --- | --- |
 | The line | `cairn` reads the whole output on your computer and gives points to every line: it names an error, it says what is missing or not allowed. It takes points away for code, stack traces and summaries such as “1 error”. There is no list of programs to keep up to date |
 | The name | A hash of the command, that line without paths, places and run numbers, the line of code it points at, and the failing test. Exit codes, versions and numbers inside an assertion stay, because they make a difference |
-| The end | The same command works again in this session. Cairn notes the commands that changed something, and the edited files. When there was neither, it notes “worked again without a change” |
+| The end | The same command works again in this session, or a wider one, such as `cargo test` after `cargo test cart`. Cairn notes the commands that changed something, and the edited files. When there was neither, it notes “worked again without a change” |
 | The next time | The agent gets one line, in the room of `failed`, after a fitting lesson |
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
@@ -233,6 +255,7 @@ end
 ```
 
 - **A fact, no advice.** It says what lay between, not what the fix is. More than 2 commands or 3 files between explain nothing, so such a session is only counted.
+- An error that never ended says nothing. Neither do commands and files that don't fit into 45 tokens.
 - **The best moment to save.** When an error ends for the second time and no memory knows it, the agent gets the reminder to save, with this error in it. That replaces one of the reminders at the end of a turn.
 - **Several commands in one line**, such as `cargo fmt && cargo test`, give the agent one result. Cairn names the error from the command that the picked line belongs to. When it can't tell, the error is only counted and gets no ending.
 - **No such line, no error.** `grep` without a hit ends like a failure, and nothing is wrong.
@@ -247,7 +270,17 @@ end
 | The same error in another folder, with moved lines, is known again | **50** |
 | Another error gets another name, of 48 | **45**. The other 3 are the same trouble with another word in the command: no lock file, no Docker, no database |
 
-This is a draft in Python, not Cairn's code. It was made with half of the failures. On the other half it had 23 of 25 lines right, knew 23 of 25 errors again and kept 21 of 24 apart. After that it was corrected, so **50 is not a fair number for new programs.** Only one of the 50 holds several commands. It takes 0.3 ms for one output.
+These run as tests of Cairn's code. It was made with half of the failures. On the other half it had 23 of 25 lines right, knew 23 of 25 errors again and kept 21 of 24 apart. After that it was corrected, so **50 is not a fair number for new programs.** Only one of the 50 holds several commands.
+
+**A fair test came on January 1, 2027:** 25 failures of other programs, such as git, tar, cmake, pip, patch and gradle. They were made and labelled by an agent that never saw the code.
+
+| The 25 | At first | After a correction with them |
+| --- | --- | --- |
+| The right line | **18** | 25 |
+| The same error is known again | **19** | 25 |
+| Two errors under one name | **3** | 0 |
+
+Merge conflicts, a rejected push and the last of several causes were missing. The right column isn't fair any more, so the test before the release needs new ones.
 
 ## Commands that work here
 
@@ -257,7 +290,8 @@ At the start of a session the agent gets one line with at most 4 commands, about
 works here: test `cargo test -q`, build `cargo build`, lint `cargo clippy`
 ```
 
-- A command gets there by itself: it worked in 2 sessions and in the last 14 days before the newest one. Of those, Cairn takes the one that prints the least. That is how Cairn keeps outputs short, without touching one.
+- A command gets there by itself: it worked in 2 sessions, in the top folder of the project, and in the last 14 days before the newest one. Of those, Cairn takes the one that prints the least. That is how Cairn keeps outputs short, without touching one.
+- A narrow one, such as the test of one file, prints little too. It only counts when it worked in at least a third as many sessions as the most used one.
 - A command that a memory warns of in `instead_of` never comes.
 - The jobs are test, build, lint, format, types, start and migrate, known by their words.
 - In [a study](https://arxiv.org/abs/2602.11988), descriptions of a repository didn't help agents, and clear instructions were followed. So this line holds commands and nothing else. **It isn't measured if it saves steps.**
@@ -273,7 +307,7 @@ Cheap searches invite more searches, and each one is a step that costs.
 | Something nobody saved | `cairn 0 of 412. Nobody saved this, so read the code` | 19 |
 | Something that is known elsewhere, and fewer than 3 here | One more line, such as `4 more in your other places: Beta 3, mail 1`. [How](origins.mdx#search) | Not counted |
 
-After a compaction the memories come whole again.
+After a compaction the memories come whole again. Codes alone come only when the hooks of this session run, because nothing else knows of a compaction.
 
 ## What a memory may cost
 
@@ -297,9 +331,9 @@ Cairn can't see if a single memory helped. It counts five things it can see, for
 
 | Count | How |
 | --- | --- |
-| Mistake avoided | After a `mistake`, the same command didn't run again in this session |
+| Mistake avoided | A `mistake` was shown. It counts until the same command runs again in this session |
 | Came back anyway | After a `mistake`, the same command ran again in this session |
-| Had to search | A search opened a memory that no moment had shown, though it was in reach |
+| Had to search | A search found a memory that no moment had shown, and the agent followed it |
 | Said to be wrong | `memory_settle` with `wrong` |
 | Errors that came back | The same name in another session |
 
@@ -315,7 +349,7 @@ Failures count because some commands work now and then. Take a command that work
 
 ## Does Cairn help?
 
-After a failed command, Cairn holds back 1 of 5 fitting lessons, and 1 of 5 lines about an error it has seen. It compares how often the next try works, and how many steps it takes until the command works. Never a rule, and never a warning. The app shows it in one line, with the range and the number of cases behind it. With made-up numbers:
+After a failed command, Cairn holds back the help in 1 of 5 cases: fitting lessons, and the line about an error it has seen. The same error in the same session is always the same case. It compares how often the next try works, and how many steps it takes until the command works. Never a rule, and never a warning. The app shows it in one line, with the range and the number of cases behind it. With made-up numbers:
 
 ```console title="Planned for 0.2.0. Doesn’t work yet"
 After a failed command, the next try worked in 71 of 100 cases with
@@ -353,7 +387,7 @@ end
 | The count comes first, `end` comes last | Hosts cut long text. The agent sees at once that something is missing |
 | When there are more, the first line says how to ask for less | An agent narrows its question more often when a hint is there |
 | One memory, one line. A line break inside becomes a space. Exceptions stand under it, two spaces in | Nothing can pretend to be the next memory |
-| Only what isn't normal is written, in brackets | `current`, `project` and a check that holds cost nothing. A memory [copied from 0.1](move.mdx) that no agent has confirmed shows its date: `[from 2026-12-09]`. One from another project, chat or mail shows [place, person and day](origins.mdx), and a file its name and size |
+| Only what isn't normal is written, in brackets | `current`, `project` and a check that holds cost nothing. Text of a page, a mail or somebody else shows `[from outside]`. A memory [copied from 0.1](move.mdx) that no agent has confirmed shows its date: `[from 2026-12-09]`. One from another project, chat or mail shows [place, person and day](origins.mdx), and a file its name and size |
 | `end` alone on a line inside a memory is written as `[end]` | So a memory can't end the list early |
 | No parser and no library | Only agents read it. Programs get JSON |
 

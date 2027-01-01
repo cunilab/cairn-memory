@@ -3,19 +3,23 @@
 
 pub mod account;
 pub mod backfill;
+pub mod backup;
 pub mod capture;
 pub mod console;
 pub mod consolidate;
 pub mod device;
 pub mod embed;
+pub mod files;
 pub mod fixes;
 pub mod hook_events;
 pub mod instructions;
 pub mod jobs;
 pub mod link;
 pub mod memory;
+pub mod people;
 pub mod project;
 pub mod provenance;
+pub mod repair;
 pub mod repo;
 pub mod retrieve;
 pub mod rule_cards;
@@ -27,6 +31,7 @@ pub mod text_review;
 pub mod trace;
 pub mod transfer;
 pub mod usage;
+pub mod v2;
 pub mod view;
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -225,8 +230,8 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// `migrations/v2/NNNN_*.sql`: the tables of 0.2.0. Only `migrate_v2` applies them, after all of
-/// the above. Until the 0.2.0 release these files may still change.
+/// `migrations/v2/NNNN_*.sql`: the tables and access rules of 0.2.0. Only `migrate_v2` applies them,
+/// after all of the above. Until the 0.2.0 release these files may still change.
 const MIGRATIONS_V2: &[(&str, &str)] = &[
     (
         "v2/0001_tables",
@@ -235,6 +240,18 @@ const MIGRATIONS_V2: &[(&str, &str)] = &[
     (
         "v2/0002_history",
         include_str!("../../../migrations/v2/0002_history.sql"),
+    ),
+    (
+        "v2/0003_who_reads",
+        include_str!("../../../migrations/v2/0003_who_reads.sql"),
+    ),
+    (
+        "v2/0004_who_writes",
+        include_str!("../../../migrations/v2/0004_who_writes.sql"),
+    ),
+    (
+        "v2/0005_powers",
+        include_str!("../../../migrations/v2/0005_powers.sql"),
     ),
 ];
 
@@ -257,6 +274,8 @@ pub enum StoreError {
     OrderedSessionConflict,
     /// An agent save that is too thin to keep (HTTP 400 `quality`, one line).
     Quality(String),
+    /// What 0.2.0 doesn't do, with a code and what to do next.
+    Refused(cairn_core::v2::Refusal),
     /// D2: `public.cairn_memories` exists. The operator recreates the database.
     LegacyDatabase,
     Database(sqlx::Error),
@@ -276,6 +295,7 @@ impl std::fmt::Display for StoreError {
             Self::OrderedWriterRequired => f.write_str("ordered writer required"),
             Self::OrderedSessionConflict => f.write_str("ordered session writer conflict"),
             Self::Quality(m) => f.write_str(m),
+            Self::Refused(refusal) => refusal.fmt(f),
             Self::LegacyDatabase => f.write_str("pre-0.1.6 database; recreate it"),
             Self::Database(e) => write!(f, "database error: {e}"),
         }
@@ -287,6 +307,12 @@ impl std::error::Error for StoreError {}
 impl From<sqlx::Error> for StoreError {
     fn from(error: sqlx::Error) -> Self {
         Self::Database(error)
+    }
+}
+
+impl From<cairn_core::v2::Refusal> for StoreError {
+    fn from(refusal: cairn_core::v2::Refusal) -> Self {
+        Self::Refused(refusal)
     }
 }
 
@@ -384,8 +410,9 @@ impl Store {
         self.apply(MIGRATIONS).await
     }
 
-    /// Adds the tables of 0.2.0 to a migrated schema. Running it twice changes nothing, and no code
-    /// of 0.1 reads or writes them.
+    /// Adds the tables, logins and access rules of 0.2.0 to a migrated schema. Running it twice
+    /// changes nothing, and no code of 0.1 uses them. The rules don't hold back the owner's login,
+    /// which 0.1 signs in with.
     pub async fn migrate_v2(&self) -> Result<()> {
         self.apply(MIGRATIONS_V2).await
     }

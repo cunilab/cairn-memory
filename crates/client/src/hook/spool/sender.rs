@@ -335,6 +335,33 @@ pub(super) fn hook_pass(spool: &Spool, agent: &str, session: &str) -> io::Result
     Ok(())
 }
 
+/// An agent waits for this session. `at_once`: also when the last try failed a moment ago.
+pub(super) fn session_pass(
+    spool: &Spool,
+    agent: &str,
+    session: &str,
+    at_once: bool,
+) -> io::Result<()> {
+    let Some(route) = spool
+        .route()?
+        .filter(|route| now().abs_diff(route.observed_at) < CACHE_SECONDS)
+    else {
+        return Ok(());
+    };
+    let journal = spool.journal(session);
+    if !journal.dir.join("initial").exists() || behind_imported_prefix(spool, &journal) {
+        return Ok(());
+    }
+    if at_once && let Some(_replay) = journal.replay_lock()? {
+        let mut state = journal.checkpoint()?;
+        if state.retry_at != 0 {
+            state.retry_at = 0;
+            journal.save(&state)?;
+        }
+    }
+    drain(spool, &client(spool, agent), &route, &journal, true)
+}
+
 pub(super) fn directories(parent: &Path) -> io::Result<Vec<std::path::PathBuf>> {
     let paths = match fs::read_dir(parent) {
         Ok(paths) => paths,

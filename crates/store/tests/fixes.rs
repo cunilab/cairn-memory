@@ -72,9 +72,10 @@ async fn f12_searches_are_counted_once_per_project() {
         .fetch_one(db.store.pool())
         .await
         .unwrap();
+    // Since PostgreSQL 18 these are numbers with a fraction.
     fn max_rows(node: &serde_json::Value) -> u64 {
-        let rows =
-            node["Actual Rows"].as_u64().unwrap_or(0) * node["Actual Loops"].as_u64().unwrap_or(0);
+        let of = |name: &str| node[name].as_f64().unwrap() as u64;
+        let rows = of("Actual Rows") * of("Actual Loops");
         node["Plans"].as_array().map_or(rows, |plans| {
             plans.iter().map(max_rows).fold(rows, u64::max)
         })
@@ -83,7 +84,7 @@ async fn f12_searches_are_counted_once_per_project() {
         max_rows(&plan[0]["Plan"]) < 100,
         "search rows were multiplied by memories: {plan}"
     );
-    assert_eq!(plan[0]["Plan"]["Actual Rows"], 12);
+    assert_eq!(plan[0]["Plan"]["Actual Rows"].as_f64(), Some(12.0));
     db.store
         .set_project_archived(&person, true, &project.project_id, true)
         .await

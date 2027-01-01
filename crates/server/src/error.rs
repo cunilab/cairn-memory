@@ -3,6 +3,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use cairn_core::v2::{Refusal, Why};
 use cairn_store::StoreError;
 use serde::Serialize;
 
@@ -25,6 +26,9 @@ pub enum ErrorCode {
     TextChanged,
     NotFound,
     Internal,
+    /// What a route of 0.2.0 refuses.
+    #[serde(untagged)]
+    Refused(Why),
 }
 
 /// The JSON of every error response.
@@ -83,6 +87,16 @@ impl ApiError {
     }
 }
 
+impl From<Refusal> for ApiError {
+    fn from(refusal: Refusal) -> Self {
+        Self::new(
+            StatusCode::from_u16(refusal.why.status()).expect("a status of this list"),
+            ErrorCode::Refused(refusal.why),
+            refusal.text,
+        )
+    }
+}
+
 impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> Self {
         match error {
@@ -98,6 +112,7 @@ impl From<StoreError> for ApiError {
                 format!("{m} not found"),
             ),
             StoreError::Forbidden(m) => Self::forbidden(m),
+            StoreError::Refused(refusal) => refusal.into(),
             StoreError::DeviceUnauthorized => Self::unauthorized("device authorization failed"),
             StoreError::AccountClosed => Self::new(
                 StatusCode::UNAUTHORIZED,

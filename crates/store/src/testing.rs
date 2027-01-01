@@ -78,12 +78,12 @@ impl TestDb {
     }
 }
 
-/// Every column, limit, index, trigger and function of the schema, one line each and without the
-/// schema's name, so that two schemas can be compared.
+/// Every column, limit, index, trigger, function, view, access rule and right of another login in the
+/// schema, one line each and without the schema's name, so that two schemas can be compared.
 pub async fn catalog(store: &Store) -> Vec<String> {
     sqlx::query_scalar(
         "WITH here AS (SELECT oid, nspname || '.' AS prefix FROM pg_namespace WHERE nspname = current_schema())
-         SELECT replace(line, prefix, '') FROM here, LATERAL (
+         SELECT replace(replace(line, prefix, ''), quote_literal(current_schema()), 'here') FROM here, LATERAL (
            SELECT format('column %s.%s %s, not null: %s, default: %s', c.relname, a.attname,
                          format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid))
              FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
@@ -101,6 +101,24 @@ pub async fn catalog(store: &Store) -> Vec<String> {
             WHERE c.relnamespace = here.oid AND NOT t.tgisinternal
            UNION ALL
            SELECT pg_get_functiondef(f.oid) FROM pg_proc f WHERE f.pronamespace = here.oid
+           UNION ALL
+           SELECT format('view %s %s', c.relname, pg_get_viewdef(c.oid))
+             FROM pg_class c WHERE c.relnamespace = here.oid AND c.relkind = 'v'
+           UNION ALL
+           SELECT format('rule %s.%s, %s for %s: %s, %s', tablename, policyname, cmd, roles, qual, with_check)
+             FROM pg_policies WHERE schemaname || '.' = prefix
+           UNION ALL
+           SELECT format('rules count on %s', c.relname)
+             FROM pg_class c WHERE c.relnamespace = here.oid AND c.relrowsecurity
+           UNION ALL
+           SELECT format('right to %s %s.%s for %s', privilege_type, table_name, column_name, grantee)
+             FROM information_schema.column_privileges
+            WHERE table_schema || '.' = prefix AND grantee IN ('cairn_app', 'cairn_jobs')
+           UNION ALL
+           SELECT format('right to delete from %s for %s', table_name, grantee)
+             FROM information_schema.table_privileges
+            WHERE table_schema || '.' = prefix AND privilege_type = 'DELETE'
+              AND grantee IN ('cairn_app', 'cairn_jobs')
          ) AS part (line) ORDER BY 1",
     )
     .fetch_all(store.pool())

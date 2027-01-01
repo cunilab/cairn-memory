@@ -94,7 +94,9 @@ jobs:
       - run: echo "CAIRN_TEST_EMBEDDING_MODEL_DIR=$RUNNER_TEMP/cairn-minilm" >> "$GITHUB_ENV"
       - run: python3 scripts/test_download_embedding_model.py
       - run: python3 scripts/download_embedding_model.py "$CAIRN_TEST_EMBEDDING_MODEL_DIR"
-      - run: cargo test --workspace --locked
+      # The runner has an older pg_dump than the database, and that one refuses it.
+      - run: echo "CAIRN_PG_TOOLS=$(./scripts/pg_tools.sh "$RUNNER_TEMP/pg-tools")" >> "$GITHUB_ENV"
+      - run: cargo test --workspace --locked --no-fail-fast
       - name: generated web types are current (ts-rs, spec W4)
         # Regenerate from scratch so a removed type also shows up; `add -N` makes new files count.
         run: |
@@ -102,6 +104,126 @@ jobs:
           cargo test --workspace --features ts --locked export_bindings
           git add -N apps/web/lib/generated
           git diff --exit-code apps/web/lib/generated
+
+  # Without Docker the server may use it. Its own tests run on 17.
+  postgresql-18:
+    name: Tests of 0.2.0 on PostgreSQL 18
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18-trixie
+        env:
+          POSTGRES_USER: cairn
+          POSTGRES_PASSWORD: cairn
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cairn"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CAIRN_TEST_DATABASE_URL: postgres://cairn:cairn@127.0.0.1:5432/postgres
+      CAIRN_TEST_REQUIRE_DB: "1"
+      CAIRN_DB_IMAGE: pgvector/pgvector:pg18-trixie
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: echo "CAIRN_PG_TOOLS=$(./scripts/pg_tools.sh "$RUNNER_TEMP/pg-tools")" >> "$GITHUB_ENV"
+      - run: cargo test -p cairn-store -p cairn-server --locked --test backup --test 'v2_*'
+
+  install:
+    name: Install on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The Intel Mac is the only system here that no other job builds on.
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p cairn-client
+      - name: The install scripts, with a made-up release and with this cairn
+        shell: bash
+        run: |
+          binary="$PWD/target/debug/cairn"
+          if [ "$RUNNER_OS" = Windows ]; then binary="$(cygpath -w "$binary.exe")"; fi
+          CAIRN_BINARY="$binary" python3 scripts/test_install.py
+
+  install-direct:
+    name: Install without Docker on ${{ matrix.os }}
+    needs: web-console
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The same build everywhere, as in a release.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+          path: apps/web/.next
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p cairn-client -p cairn-server
+      - name: PostgreSQL isn't here yet, and it says so
+        if: runner.os == 'Linux'
+        run: python3 scripts/smoke_direct.py missing
+      - name: PostgreSQL and pgvector, with the lines of the docs
+        if: runner.os == 'Linux'
+        run: |
+          # The one of the runner would keep the port.
+          sudo pg_dropcluster 16 main --stop || true
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-17 postgresql-17-pgvector
+          # The images of GitHub keep every database off.
+          sudo systemctl start postgresql
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          ./scripts/test_images.sh ci
+          echo "CAIRN_SERVER_IMAGE=cairn-test-server:ci" >> "$GITHUB_ENV"
+          echo "CAIRN_WEB_IMAGE=cairn-test-web:ci" >> "$GITHUB_ENV"
+      - name: PostgreSQL and pgvector, with the lines of the docs
+        if: runner.os == 'macOS'
+        run: |
+          brew install postgresql@18 pgvector
+          brew services start postgresql@18
+      - name: PostgreSQL 17 of this runner, and pgvector built for it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $pg = "C:\Program Files\PostgreSQL\17"
+          if (-not (Test-Path "$pg\bin\psql.exe")) { Get-ChildItem "C:\Program Files\PostgreSQL"; throw "no PostgreSQL 17 on this runner" }
+          git clone --quiet --depth 1 --branch v0.8.1 https://github.com/pgvector/pgvector.git "$env:RUNNER_TEMP\pgvector"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cd /d `"$env:RUNNER_TEMP\pgvector`" && set `"PGROOT=$pg`" && nmake /nologo /F Makefile.win && nmake /nologo /F Makefile.win install"
+          if ($LASTEXITCODE) { exit 1 }
+          $service = (Get-Service postgresql*17*).Name
+          Set-Service $service -StartupType Manual; Start-Service $service
+          # As a database on another computer: its administrator has a password.
+          "PGPASSWORD=root" >> $env:GITHUB_ENV
+          "CAIRN_SMOKE_DATABASE_URL=postgres://postgres@127.0.0.1:5432/cairn" >> $env:GITHUB_ENV
+      - name: Install, crash, update, back, take down
+        shell: bash
+        run: python3 scripts/smoke_direct.py
+      # Linux has its own job for this, with 5 GB.
+      - name: A file from one computer to another, broken off three times
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            macOS) export CAIRN_TEST_DATABASE_URL="postgres://$USER@127.0.0.1:5432/postgres" ;;
+            *) export CAIRN_TEST_DATABASE_URL="postgres://postgres:root@127.0.0.1:5432/postgres" ;;
+          esac
+          python3 scripts/smoke_files.py 0.3
 
   build-other-platforms:
     name: Build on ${{ matrix.os }}
@@ -118,6 +240,25 @@ jobs:
       - run: cargo test --locked -p cairn-client --lib --no-run
       - if: runner.os == 'Windows'
         run: 'cargo test --locked -p cairn-client --lib hook::spool::'
+      - if: runner.os == 'Windows'
+        run: 'cargo test --locked -p cairn-client --lib v2::'
+      - name: Settings made in PowerShell are found in Git Bash, and the other way round
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $home_ = Join-Path $env:RUNNER_TEMP "one folder"
+          $env:USERPROFILE = $home_; $env:APPDATA = "$home_\AppData\Roaming"; $env:CAIRN_V2 = "1"; $env:CAIRN_NO_UPDATE_CHECK = "1"
+          New-Item -ItemType Directory -Force "$home_\.config\cairn", $env:APPDATA | Out-Null
+          $bash = "C:\Program Files\Git\bin\bash.exe"
+          $file = "$env:APPDATA\cairn\config.json"
+          # 0.1 in Git Bash wrote it here.
+          [IO.File]::WriteAllText("$home_\.config\cairn\config.json", '{"url":"http://127.0.0.1:9","token":"cm_test"}')
+          function Selected($out) { if (-not ($out -match "AppData.Roaming.cairn.config\.json")) { throw "another file: $out" } }
+          Selected (& target\debug\cairn.exe doctor | Out-String)
+          if (-not (Test-Path $file) -or (Test-Path "$home_\.config\cairn\config.json")) { throw "the older file wasn't moved" }
+          $env:HOME = $home_
+          Selected (& $bash -c "target/debug/cairn.exe doctor" | Out-String)
+          exit 0
       # --version and update --check of the real binary against a local release listing (no network).
       - if: runner.os == 'Windows'
         run: cargo test --locked -p cairn-client --test update
@@ -436,6 +577,44 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: |
+            apps/web/.next/standalone
+            apps/web/.next/static
+          include-hidden-files: true
+          retention-days: 3
+
+  large-file:
+    name: A file of 5 GB
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: cairn
+          POSTGRES_PASSWORD: cairn
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cairn"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p cairn-client -p cairn-server
+      - name: To the server in parts, broken off three times, and to another computer
+        env:
+          CAIRN_TEST_DATABASE_URL: postgres://cairn:cairn@127.0.0.1:5432/postgres
+        run: |
+          df -h "$RUNNER_TEMP"
+          TMPDIR="$RUNNER_TEMP" python3 scripts/smoke_files.py 5
+      - name: What six public projects use, read twice
+        run: python3 scripts/check_stack.py target/debug/cairn
 
   acceptance-smokes:
     name: Acceptance smokes
@@ -476,6 +655,13 @@ jobs:
       - run: ./scripts/smoke_mcp.sh
         env:
           CAIRN_EMBEDDING_MODEL_DIR: ${{ runner.temp }}/cairn-minilm
+      - name: cairn 0.1.24 on a server of 0.2.0, and the way back to its server
+        run: |
+          git fetch --depth 1 origin tag v0.1.24
+          git worktree add --detach "$RUNNER_TEMP/older" v0.1.24
+          CARGO_TARGET_DIR="$RUNNER_TEMP/older-target" cargo build --locked -p cairn-client -p cairn-server --manifest-path "$RUNNER_TEMP/older/Cargo.toml"
+          CAIRN_OLDER_BIN="$RUNNER_TEMP/older-target/debug/cairn" ./scripts/smoke_older.sh
+          CAIRN_OLDER_SERVER="$RUNNER_TEMP/older-target/debug/cairn-server" python3 scripts/smoke_back.py
       - run: ./scripts/smoke_web.sh
         env:
           CAIRN_EMBEDDING_MODEL_DIR: ${{ runner.temp }}/cairn-minilm
@@ -514,10 +700,24 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Build only, never pushed: the release workflow pushes. This catches a broken Dockerfile (a
-      # missing COPY, a failing build) in the pull request instead of at tag time.
+      # Never pushed: the release workflow pushes. This catches a broken Dockerfile (a missing COPY, a
+      # failing build) in the pull request instead of at tag time.
       - run: docker build -f docker/server.Dockerfile -t cairn-memory-server:ci .
       - run: docker build -f docker/web.Dockerfile -t cairn-memory-web:ci .
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p cairn-client
+      - name: cairn up with these images, and the move of a server of 0.1.24
+        env:
+          CAIRN_SERVER_IMAGE: cairn-memory-server:ci
+          CAIRN_WEB_IMAGE: cairn-memory-web:ci
+          CAIRN_OLDER_SERVER_IMAGE: ghcr.io/cunilab/cairn-memory-server:v0.1.24
+          CAIRN_OLDER_WEB_IMAGE: ghcr.io/cunilab/cairn-memory-web:v0.1.24
+        run: |
+          echo "127.0.0.1 cairn.localhost" | sudo tee -a /etc/hosts
+          docker pull -q "$CAIRN_OLDER_SERVER_IMAGE"
+          docker pull -q "$CAIRN_OLDER_WEB_IMAGE"
+          python3 scripts/smoke_up.py
 
   docs-validation:
     name: Documentation validation

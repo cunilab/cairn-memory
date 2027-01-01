@@ -43,6 +43,8 @@ jobs:
       matrix:
         include:
           - { os: macos-15, target: aarch64-apple-darwin, server_target: aarch64-apple-darwin, ext: "" }
+          # Only the client: ONNX Runtime has no build for these Macs.
+          - { os: macos-15-intel, target: x86_64-apple-darwin, server_target: "", ext: "" }
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, server_target: x86_64-unknown-linux-gnu, ext: "" }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, server_target: aarch64-unknown-linux-gnu, ext: "" }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, server_target: x86_64-pc-windows-msvc, ext: ".exe" }
@@ -60,17 +62,22 @@ jobs:
             *-musl) export "CC_$(echo "${{ matrix.target }}" | tr - _)=musl-gcc" ;;
           esac
           cargo build --release --locked --target ${{ matrix.target }} -p cairn-client
-          cargo build --release --locked --target ${{ matrix.server_target }} -p cairn-server
+          if [ -n "${{ matrix.server_target }}" ]; then
+            cargo build --release --locked --target ${{ matrix.server_target }} -p cairn-server
+          fi
       - name: Stage raw assets
         shell: bash
         run: |
           mkdir dist
           cp "target/${{ matrix.target }}/release/cairn${{ matrix.ext }}" "dist/cairn-${{ matrix.target }}${{ matrix.ext }}"
-          cp "target/${{ matrix.server_target }}/release/cairn-server${{ matrix.ext }}" "dist/cairn-server-${{ matrix.server_target }}${{ matrix.ext }}"
+          if [ -n "${{ matrix.server_target }}" ]; then
+            cp "target/${{ matrix.server_target }}/release/cairn-server${{ matrix.ext }}" "dist/cairn-server-${{ matrix.server_target }}${{ matrix.ext }}"
+          fi
       - name: The staged CLI runs on this runner
         shell: bash
         run: ./dist/cairn-${{ matrix.target }}${{ matrix.ext }} --version
       - name: The staged server runs on this runner
+        if: matrix.server_target != ''
         shell: bash
         run: ./dist/cairn-server-${{ matrix.server_target }}${{ matrix.ext }} --version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -79,9 +86,41 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  app:
+    name: Build the app and the search model
+    needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      # For `cairn up --direct`. One build for all systems: nothing in it belongs to one of them.
+      - name: The app
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm run build
+          cp -R .next/static .next/standalone/.next/static
+          if find .next/standalone -name '*.node' | grep .; then echo "a program of one system is in the app" >&2; exit 1; fi
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          tar -C .next/standalone -czf "$GITHUB_WORKSPACE/dist/cairn-web.tar.gz" .
+      - name: The search model
+        run: |
+          python3 scripts/download_embedding_model.py "$RUNNER_TEMP/model"
+          cp crates/server/assets/minilm/LICENSE crates/server/assets/minilm/README.md "$RUNNER_TEMP/model/"
+          tar -C "$RUNNER_TEMP/model" -czf dist/cairn-model.tar.gz .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-app
+          path: dist/*
+          if-no-files-found: error
+
   publish:
     name: Publish release
-    needs: build
+    needs: [build, app]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

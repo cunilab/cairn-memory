@@ -1,0 +1,71 @@
+# The topic an agent would give each memory of bench/fixtures/corpus.json, by number. Written from each memory alone.
+0|Job queue
+1|Money
+2|Sign-in
+3|Workspace
+4|API versions
+5|Tracing
+6|Feature flags
+7|Deploy
+8|Admin console
+9|Mail
+10|Time zones
+11|Invoices
+12|Migrations
+13|Errors
+14|Pull requests
+15|Secrets
+16|Logs
+17|Payments
+18|Testing
+19|Commits
+20|Feature flags
+21|Rate limits
+22|Connection pool
+23|Webhooks
+24|Containers
+25|Reports
+26|CI
+27|Migrations
+28|Admin console
+29|Uploads
+30|Order IDs
+31|Health check
+32|Billing
+33|Pagination
+34|Release
+35|Secrets
+36|Backup
+37|Migrations
+38|Merchants
+39|Deploy
+40|Search
+41|Setup
+42|Regions
+43|PostgreSQL
+44|Service levels
+45|Retention
+46|Payments
+47|On-call
+48|Uploads
+49|Tax
+50|Ports
+51|CI
+52|Refunds
+53|Search
+54|Merchants
+55|Checkout
+56|Pagination
+57|Tracing
+58|Invoices
+59|Framework
+60|Money
+61|Connection pool
+62|Payments
+63|Webhooks
+64|Migrations
+65|Logs
+66|Offsite
+67|Office
+68|Holidays
+69|Laptops
