@@ -20,7 +20,9 @@ flowchart LR
   B[Backup] --> C[Copy] --> P[Pairs] --> V[Vectors] --> N[Count]
 ```
 
-The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it from copying twice.
+The server does it at its first start, before it answers anybody. The copy runs in groups of 200, and can stop and go on. `old_id` keeps it from copying twice. Each group is compared before it counts: the old row is built again from its record, column by column. If one differs or is missing, the server doesn't start.
+
+The old table stays as it is, and the jobs of 0.1 that changed it are off.
 
 ### What becomes what
 
@@ -29,7 +31,7 @@ The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it 
 | `rule`, `preference`, and every pinned memory | Rule. Rules and preferences count as said by their owner on their last change, although an agent may have written them. [D6](../decisions.mdx#d6) |
 | `decision`, `gotcha`, `procedure`, `fact`, `note` | Lesson |
 | `status`, `handoff` | **History:** `retired` with the reason `moved`, never a lesson. A status from last month must not count as true |
-| The newest `handoff` of a project | Also becomes the [work](memory-model.mdx#work) that goes on, but only when it has [a goal](memory-model.mdx#goal), is at most 14 days old and its branch isn't merged |
+| The newest `handoff` of a project | Also becomes the [work](memory-model.mdx#work) that goes on, but only when it has [a goal](memory-model.mdx#goal) and is at most 14 days old. If its branch is merged, the next session there ends it |
 | Scope project, personal, chat, global | Space `project`, `me`, `chat`, `library`. Global rules stay rules for everybody |
 | `applies_here` | `only_project` |
 | A personal lesson that names exactly one of your projects | The same: shown only there. Not for rules and preferences. It needs the whole name, of at least 4 characters |
@@ -37,7 +39,7 @@ The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it 
 | `applies_when.agents`, all others | Stays in the copied record |
 | `applies_when.commands` | `instead_of` for a gotcha. For others, only names for finding |
 | Status `active` | `current` |
-| `stale_cause` set, or a `wrong` vote | `disputed` |
+| `stale_cause` set, or a `wrong` vote, also on a rule | `disputed`. 0.1 didn't show it either |
 | `held` | `waiting` |
 | `superseded` | `replaced`, with its chain |
 | `forgotten` | `retired` |
@@ -57,7 +59,7 @@ The copy runs once, in groups of 200, and can stop and go on. `old_id` keeps it 
 | Up to 240 characters | The summary | Title, reason, detail, fields |
 | Longer | The title | Summary, reason, detail, fields |
 
-So no word is lost. `more` may hold 24,000 characters for copied memories, because the largest one that 0.1 allows, with 20 proofs, needs more than 16,000. Five proofs go into `proof`, the rest into `more`. Two people who saved the same sentence keep both, as an open pair.
+So no word is lost, and nothing is said twice. `more` may hold 24,000 characters for copied memories, because the largest one that 0.1 allows, with 20 proofs, needs more than 16,000. Five proofs go into `proof`, the rest into `more`. Two people who saved the same sentence keep both, as an open pair.
 
 ### Special cases
 
@@ -90,7 +92,7 @@ These stay current lessons, and only an agent that meets them can tell:
 
 ### What was tested
 
-**Tested on made-up data with the worst cases of 0.1:** every old row can be rebuilt from `item_origin`, column by column, and no memory is missing. Not tested on real data yet.
+**Tested on 453 made-up memories with the worst that 0.1 allows:** every old row can be rebuilt from `item_origin`, column by column, no memory is missing, and a copy that was stopped goes on. Not tested on real data yet.
 
 ## The way back
 

@@ -187,6 +187,16 @@ BEGIN
   RETURN true;
 END $$;
 
+-- Somebody looked at a memory of an older server and says that it is still right. Once is enough
+CREATE FUNCTION still_right(which text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
+BEGIN
+  INSERT INTO item_log (code, from_state, to_state, reason, person_id, device_id)
+  SELECT i.code, i.state, i.state, 'right', coalesce(me(), asker()), ctx('device') FROM items i
+   WHERE i.code = which AND i.old_id IS NOT NULL AND i.space_id IN (SELECT readable_spaces()) AND ctx('origin') IS DISTINCT FROM 'automation'
+     AND NOT EXISTS (SELECT 1 FROM item_log l WHERE l.code = which AND l.reason = 'right');
+  RETURN FOUND;
+END $$;
+
 -- Names that a general lesson may not hold: my projects and their teams, who works in them, and private subjects
 CREATE FUNCTION private_names() RETURNS SETOF text LANGUAGE sql STABLE SECURITY DEFINER BEGIN ATOMIC
   SELECT name FROM projects WHERE project_id IN (SELECT my_projects())
@@ -337,7 +347,7 @@ END;
 DO $$ DECLARE f regprocedure; BEGIN
   FOR f IN SELECT p.oid FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.prorettype <> 'trigger'::regtype
             AND p.proname IN ('can_read','free_code','private_names','blank_words','may_blank','blank_secret','blank_learned','blank_error','add_file','file_arrived','blank_file',
-              'newer_files','place_of','link_chat','move_check','shaken','is_quiet','fits','does_it_help','without_lesson','lesson_rate','fails_elsewhere',
+              'newer_files','place_of','link_chat','move_check','still_right','shaken','is_quiet','fits','does_it_help','without_lesson','lesson_rate','fails_elsewhere',
               'from_elsewhere','used','attach_source','seen_before','runs_here') LOOP
     EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I', f, CASE WHEN f::text ~ 'blank_(words|learned)' THEN 'cairn_jobs' ELSE 'cairn_app' END);

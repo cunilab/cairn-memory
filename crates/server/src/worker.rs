@@ -128,6 +128,74 @@ impl LocalEmbeddings {
 /// Starts the job loop and the sweep, after queueing memories that still lack a vector. The first
 /// start of a new server version retries every quarantined job once: the upgrade may fix it.
 pub fn spawn(state: &AppState) {
+    // With 0.2.0 the memories of 0.1 are history and stay as they are, so nothing prepares them any more.
+    if state.v2.is_none() {
+        prepare(state);
+    }
+    let jobs = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(JOB_POLL_SECONDS));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            tick(&jobs).await;
+        }
+    });
+    let sweeper = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(SWEEP_INTERVAL);
+        interval.tick().await; // a fresh start has nothing idle to close
+        loop {
+            interval.tick().await;
+            if let Err(error) = sweeper.store.sweep().await {
+                eprintln!("sweep failed: {error}");
+            }
+            if sweeper.v2.is_some() {
+                continue;
+            }
+            match sweeper.store.fixes_due().await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    eprintln!("fix schedule check failed: {error}");
+                    continue;
+                }
+            }
+            let phrases = match sweeper.store.fixes_alias_queries().await {
+                Ok(phrases) => phrases,
+                Err(error) => {
+                    eprintln!("fix query poll failed: {error}");
+                    continue;
+                }
+            };
+            let mut vectors = Vec::new();
+            let mut failed = false;
+            if let Some(model) = &sweeper.embeddings {
+                for phrase in phrases {
+                    let Some(vector) = model.query(&phrase).await else {
+                        eprintln!("fix query embedding failed");
+                        failed = true;
+                        break;
+                    };
+                    vectors.push((phrase, vector));
+                }
+            }
+            if failed {
+                continue;
+            }
+            if let Err(error) = sweeper
+                .store
+                .fixes_nightly_with_queries(sweeper.embeddings.is_some(), crate::VERSION, &vectors)
+                .await
+            {
+                eprintln!("fix detector pass failed: {error}");
+            }
+        }
+    });
+}
+
+/// What a start of 0.1 catches up on in its memories.
+fn prepare(state: &AppState) {
     let upgrade = state.clone();
     tokio::spawn(async move {
         match upgrade
@@ -203,63 +271,6 @@ pub fn spawn(state: &AppState) {
             eprintln!("embedding reconcile failed: {error}");
         }
     });
-    let jobs = state.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(JOB_POLL_SECONDS));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            interval.tick().await;
-            tick(&jobs).await;
-        }
-    });
-    let sweeper = state.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(SWEEP_INTERVAL);
-        interval.tick().await; // a fresh start has nothing idle to close
-        loop {
-            interval.tick().await;
-            if let Err(error) = sweeper.store.sweep().await {
-                eprintln!("sweep failed: {error}");
-            }
-            match sweeper.store.fixes_due().await {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) => {
-                    eprintln!("fix schedule check failed: {error}");
-                    continue;
-                }
-            }
-            let phrases = match sweeper.store.fixes_alias_queries().await {
-                Ok(phrases) => phrases,
-                Err(error) => {
-                    eprintln!("fix query poll failed: {error}");
-                    continue;
-                }
-            };
-            let mut vectors = Vec::new();
-            let mut failed = false;
-            if let Some(model) = &sweeper.embeddings {
-                for phrase in phrases {
-                    let Some(vector) = model.query(&phrase).await else {
-                        eprintln!("fix query embedding failed");
-                        failed = true;
-                        break;
-                    };
-                    vectors.push((phrase, vector));
-                }
-            }
-            if failed {
-                continue;
-            }
-            if let Err(error) = sweeper
-                .store
-                .fixes_nightly_with_queries(sweeper.embeddings.is_some(), crate::VERSION, &vectors)
-                .await
-            {
-                eprintln!("fix detector pass failed: {error}");
-            }
-        }
-    });
 }
 
 /// The jobs of 0.2.0: vectors as soon as a memory needs one, and the rest each hour.
@@ -318,6 +329,9 @@ pub async fn vectors(v2: &V2, model: &LocalEmbeddings) -> Result<usize, String> 
 /// Runs every due job once: distill, then embed, then link, then consolidate.
 pub async fn tick(state: &AppState) {
     distill(state).await;
+    if state.v2.is_some() {
+        return;
+    }
     embed(state).await;
     link(state).await;
     consolidate(state).await;

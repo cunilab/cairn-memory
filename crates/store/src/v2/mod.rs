@@ -10,6 +10,7 @@ mod here;
 mod jobs;
 mod meaning;
 mod memory;
+mod moved;
 mod nearest;
 mod ran;
 mod recall;
@@ -18,6 +19,7 @@ mod words;
 mod work;
 
 pub use meaning::Unread;
+pub use moved::Moved;
 
 use crate::{Result, Store, StoreError};
 use cairn_core::v2::{At, Origin, Refusal, Why};

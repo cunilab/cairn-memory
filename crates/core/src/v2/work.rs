@@ -428,7 +428,7 @@ fn without_greeting(line: &str) -> &str {
 
 /// “Continue with the payment page”: it goes on with what is there, so it is no new goal.
 fn goes_on(words: &[String]) -> bool {
-    const STARTS: [&str; 15] = [
+    const STARTS: [&str; 14] = [
         "continue",
         "resume",
         "go on",
@@ -436,7 +436,6 @@ fn goes_on(words: &[String]) -> bool {
         "keep going",
         "pick up where",
         "proceed",
-        "please continue",
         "let's continue",
         "lets continue",
         "lanjut",
@@ -445,7 +444,11 @@ fn goes_on(words: &[String]) -> bool {
         "ayo lanjut",
         "tolong lanjutkan",
     ];
-    let text = words.join(" ");
+    const YES: [&str; 12] = [
+        "ok", "okay", "oke", "yes", "yep", "ya", "sure", "great", "good", "and", "then", "please",
+    ];
+    let said = words.iter().position(|word| !YES.contains(&word.as_str()));
+    let text = words[said.unwrap_or(0)..].join(" ");
     STARTS.iter().any(|start| {
         text.strip_prefix(start)
             .is_some_and(|after| after.is_empty() || after.starts_with(' '))
@@ -484,7 +487,7 @@ fn from_branch(branch: Option<&str>, files: &[&String]) -> Option<String> {
 }
 
 /// One line without secrets, cut at a word.
-fn cut(text: &str, most: usize) -> String {
+pub(super) fn cut(text: &str, most: usize) -> String {
     let text = redact_sensitive_content(&one_line(text));
     if text.chars().count() <= most {
         return text;

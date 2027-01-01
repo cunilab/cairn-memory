@@ -9,6 +9,7 @@ pub mod command;
 pub mod error;
 pub mod explain;
 pub mod memory;
+pub mod moved;
 pub mod nearest;
 pub mod outside;
 pub mod ran;

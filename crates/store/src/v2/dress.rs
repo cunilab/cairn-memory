@@ -278,7 +278,8 @@ async fn load(
                 i.state_reason, i.for_role, i.on_branch, i.heard_from = 'outside' AS outside,
                 i.on_branch IS NOT NULL AND i.on_branch IS DISTINCT FROM $2 AS other_branch,
                 EXISTS (SELECT 1 FROM items n WHERE n.replaces_code = i.code AND n.on_branch = $2 AND n.state = 'current') AS replaced_here,
-                CASE WHEN i.old_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM item_log l WHERE l.code = i.code AND l.reason = 'right')
+                CASE WHEN i.old_id IS NOT NULL AND NOT i.rule AND NOT EXISTS (SELECT 1 FROM item_checks c WHERE c.code = i.code)
+                      AND NOT EXISTS (SELECT 1 FROM item_log l WHERE l.code = i.code AND l.reason = 'right')
                      THEN {} END AS from_before
            FROM items i WHERE i.code = ANY($1)",
         epoch!("i.created_at")

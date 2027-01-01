@@ -327,6 +327,7 @@ pub fn mark(state: State, reason: Option<Reason>) -> Option<&'static str> {
         (State::Disputed, _) => "in doubt, somebody said it is wrong",
         (State::Replaced, _) => "replaced",
         (State::Retired, Some(Reason::Until)) => "over",
+        (State::Retired, Some(Reason::Moved)) => "how it stood then",
         (State::Retired, _) => "forgotten",
     })
 }

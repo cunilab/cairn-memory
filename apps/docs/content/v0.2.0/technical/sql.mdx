@@ -25,7 +25,7 @@ The SQL stands in [`migrations/v2/`](https://github.com/cunilab/cairn-memory/tre
 | --- | --- | --- |
 | 134 | [`reads.txt`](../../../../../crates/store/tests/v2_access/reads.txt) | Every table, for people, groups, strangers, workers, scripts and a request that says nothing |
 | 254 | [`writes.txt`](../../../../../crates/store/tests/v2_access/writes.txt) | Every table, and what the same people try to change |
-| 247 | [`powers.txt`](../../../../../crates/store/tests/v2_access/powers.txt) | Every function that may do more than the one who calls it |
+| 256 | [`powers.txt`](../../../../../crates/store/tests/v2_access/powers.txt) | Every function that may do more than the one who calls it |
 
 They run on PostgreSQL 17 with every pull request. Whoever adds a table, a function or a right has to add it there, or the test fails.
 
@@ -94,6 +94,7 @@ A few things need more than a request may do. Each is one function with one job.
 | Files | `add_file`, `file_arrived`, `newer_files` |
 | Places | `place_of`, `link_chat` |
 | Checks that follow their line | `move_check` |
+| A memory of an older server is still right | `still_right` |
 | A code that is free, without telling who has the others | `free_code` |
 | The names that must not travel | `private_names` |
 | The library: what fits, what helped, what goes in and out | `from_elsewhere`, `used`, `lesson_rate`, `fails_elsewhere`, `attach_source` |

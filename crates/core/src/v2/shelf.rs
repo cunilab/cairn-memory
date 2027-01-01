@@ -122,7 +122,7 @@ fn in_text(text: &str, private: &[String]) -> Option<String> {
 }
 
 /// The name as whole words. Short ones are left out, because they are words of any text.
-fn holds_name(text: &str, name: &str) -> bool {
+pub(super) fn holds_name(text: &str, name: &str) -> bool {
     let name = name.trim().to_lowercase();
     if name.chars().count() < 3 {
         return false;

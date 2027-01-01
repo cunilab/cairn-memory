@@ -89,6 +89,13 @@ async fn main() {
 
 async fn open_v2(store: &Store, database_url: &str) -> Result<V2, StoreError> {
     store.migrate_v2().await?;
+    let moved = store.move_from_old().await?;
+    if moved.memories > 0 {
+        println!(
+            "copied {} memories of 0.1, with {} open pairs and {} works that go on",
+            moved.memories, moved.pairs, moved.works
+        );
+    }
     let passwords = Passwords {
         app: env::var("CAIRN_APP_DB_PASSWORD").ok(),
         jobs: env::var("CAIRN_JOBS_DB_PASSWORD").ok(),

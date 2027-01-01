@@ -487,7 +487,7 @@ async fn same_words(
 ) -> Result<Option<Saved>> {
     let Some(code) = sqlx::query_scalar::<_, String>(
         "SELECT code FROM items WHERE space_id = $1 AND only_project IS NOT DISTINCT FROM $2 AND answer_hash = $3
-            AND state IN ('current', 'waiting') AND old_id IS NULL",
+            AND state IN ('current', 'waiting') ORDER BY old_id IS NOT NULL, counts_from DESC LIMIT 1",
     )
     .bind(&goes.space)
     .bind(&goes.only_project)
@@ -848,6 +848,12 @@ async fn settle_one(
                 .execute(&mut *db)
                 .await?;
         nothing_changed &= looked.rows_affected() == 0;
+        // A memory of an older server loses the mark with its date.
+        let confirmed: bool = sqlx::query_scalar("SELECT still_right($1)")
+            .bind(code)
+            .fetch_one(&mut *db)
+            .await?;
+        nothing_changed &= !confirmed;
         // Said on the default branch, an answer of a side branch counts for everyone.
         if who.at.branch.is_some() && who.at.side_branch().is_none() {
             super::checked::merged(db, code).await?;

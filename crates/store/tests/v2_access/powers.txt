@@ -1,7 +1,7 @@
 # The few functions that may do more than a request. Columns and empty lines as in writes.txt.
 
 # Who may call what. Without a name here nobody can
-owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_app', oid, 'EXECUTE') | add_file asker attach_source blank_error blank_file blank_secret blanking can_read ctx does_it_help fails_elsewhere file_arrived fits free_code from_elsewhere is_admin is_quiet lesson_rate link_chat may_blank me move_check my_chats my_files my_projects newer_files place_of private_names readable_spaces runs_here seen_before shaken used without_lesson writable_spaces
+owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_app', oid, 'EXECUTE') | add_file asker attach_source blank_error blank_file blank_secret blanking can_read ctx does_it_help fails_elsewhere file_arrived fits free_code from_elsewhere is_admin is_quiet lesson_rate link_chat may_blank me move_check my_chats my_files my_projects newer_files place_of private_names readable_spaces runs_here seen_before shaken still_right used without_lesson writable_spaces
 owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_jobs', oid, 'EXECUTE') | blank_learned blank_words blanking
 owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prosecdef and prolang = (select oid from pg_language where lanname = 'plpgsql') and not exists (select 1 from unnest(proconfig) c where c like 'search_path=%pg_temp') | -
 
@@ -120,6 +120,17 @@ owner | select linked_project from spaces where space_id = 'dm' | shop
 ann alone chat=dm | select link_chat(null) | true
 ann alone | update spaces set linked_project = 'shop' | refused: permission denied for table spaces
 ann alone | insert into spaces (space_id, kind, chat_hash, chat_account, place_kind) values ('x', 'chat', 'x', 'ann', 'chat') | refused: permission denied for table spaces
+
+# Somebody says that a memory of an older server is still right. Once, and only who may read it
+owner | insert into memories (memory_id, owner_id, project_id, scope, kind, title, summary, evidence_hash, identity_hash) values ('mem_old', 'ann', 'shop', 'project', 'fact', 'T', 'S', 'e', 'i') | 1 changed
+owner | insert into items (code, old_id, space_id, answer, state, saved_by, answer_hash) values ('oooo', 'mem_old', 'in_shop', 'Old', 'current', 'ann', 'oooo') | 1 changed
+fay alone | select still_right('oooo') | false
+bob alone origin=automation | select still_right('oooo') | false
+bob alone device=dev_bob | select still_right('oooo') | true
+ann alone | select still_right('oooo') | false
+ann alone | select string_agg(from_state || '>' || to_state || ' ' || reason || ' ' || person_id, ', ') from item_log where code = 'oooo' and reason = 'right' | current>current right bob
+ann alone | save oopp in_shop | 1 changed
+ann alone | select still_right('oopp') | false
 
 # A check follows its line, once, and from the place where it stood
 ann alone | save naaa in_shop | 1 changed
