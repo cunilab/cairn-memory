@@ -14,7 +14,10 @@ impl Repo {
         let top = std::env::temp_dir().join(format!("cairn-follow-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&top);
         std::fs::create_dir_all(&top).unwrap();
-        let repo = Self(top.canonicalize().unwrap());
+        let top = top.canonicalize().unwrap();
+        // Windows writes `\\?\C:\…` here, which no address for git can hold.
+        let plain = top.to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
+        let repo = Self(plain.into());
         repo.git(&["init", "-q", "-b", "main"]);
         repo.put("limits.toml", TEXT);
         repo.put("a.rs", "fn main() {}\n");
@@ -120,7 +123,8 @@ fn the_commit_that_changed_the_line_is_named() {
     // A short clone without that commit, and no git at all.
     let short = repo.0.join("../short-of-cairn");
     let _ = std::fs::remove_dir_all(&short);
-    let from = format!("file://{}", repo.0.display());
+    let path = repo.0.to_str().unwrap().replace('\\', "/");
+    let from = format!("file:///{}", path.trim_start_matches('/'));
     repo.git(&[
         "clone",
         "-q",

@@ -216,7 +216,7 @@ async fn a_stopped_move_goes_on() {
         .await
         .parse()
         .unwrap();
-    assert!(first > 0 && first % 200 == 0, "{first}");
+    assert!(first > 0 && first.is_multiple_of(200), "{first}");
     assert_eq!(world.text("SELECT count(*) FROM pairs").await, "0");
 
     sqlx::raw_sql("DROP TRIGGER stop ON items")

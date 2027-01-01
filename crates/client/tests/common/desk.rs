@@ -93,6 +93,11 @@ impl Desk {
         }
         let output = with_stdin(&mut command, &body.to_string());
         assert!(output.status.success());
+        if output.stdout.is_empty() {
+            // Shown only when the test fails: a hook that couldn't say anything names the reason here.
+            let why = String::from_utf8_lossy(&output.stderr);
+            println!("{agent} {event} said nothing. {why}");
+        }
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
