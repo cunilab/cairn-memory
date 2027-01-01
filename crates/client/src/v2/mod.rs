@@ -14,6 +14,7 @@ pub(crate) mod outside;
 pub(crate) mod ran;
 pub(crate) mod session;
 pub(crate) mod settings;
+pub mod stack;
 pub(crate) mod tools;
 pub mod uninstall;
 pub mod up;

@@ -195,6 +195,7 @@ impl Hook<'_> {
             filled.parts = vec![recall::whole(&filled.parts)];
         }
         *self.saying.opening.borrow_mut() = Some(lock);
+        crate::v2::stack::look(&self.config, self.here());
         let mut pieces = pieces(Moment::Opening, &told, filled);
         let rest = pieces.split_off(pieces.len().min(1));
         if !rest.is_empty() {

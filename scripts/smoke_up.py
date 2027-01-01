@@ -220,6 +220,9 @@ def domain(pc, key, code):
         time.sleep(0.5)
     said = one.communicate(timeout=200)[0]
     print("   ", said.strip().replace("\n", "\n    "))
+    if one.returncode != 0:
+        # Who has the ports 80 and 443 of this computer?
+        subprocess.run(["sudo", "-n", "ss", "-ltnp", "( sport = :80 or sport = :443 )"], check=False)
     assert one.returncode == 0 and "HTTPS: certificate ready" in said
     trusted = ssl.create_default_context(cafile=str(root))
     for path, what in (("agent/cairn-memory/health", b"ok"), ("", b"<html")):

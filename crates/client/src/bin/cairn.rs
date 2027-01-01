@@ -168,6 +168,7 @@ fn main() {
         Some("checks") if args.len() == 3 && args[1] == "run" && cairn_client::v2::on() => {
             cairn_client::v2::background::run(std::path::Path::new(&args[2]))
         }
+        Some("stack") if cairn_client::v2::on() => cairn_client::v2::stack::run(&args[1..]),
         Some("files") if cairn_client::v2::on() => cairn_client::v2::files::run(&args[1..]),
         Some("hook") => match hook::run(&args[1..]) {
             Ok(code) => process::exit(code),
@@ -210,6 +211,7 @@ fn main() {
                 | "outbox"
                 | "checks"
                 | "files"
+                | "stack"
                 | "up"
                 | "launch"
                 | "uninstall"

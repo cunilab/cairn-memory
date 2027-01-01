@@ -229,7 +229,11 @@ def update(pc, release, code):
 
     def older():
         """As if 0.1.20 ran here."""
-        shutil.rmtree(pc.programs / "0.1.20", ignore_errors=True)
+        until = time.time() + 30
+        while (pc.programs / "0.1.20").exists():
+            # Windows keeps the file of a program that is just ending.
+            shutil.rmtree(pc.programs / "0.1.20", ignore_errors=time.time() < until)
+            time.sleep(0.2)
         shutil.copytree(pc.programs / version, pc.programs / "0.1.20")
         pc.set("CAIRN_VERSION", "0.1.20")
 

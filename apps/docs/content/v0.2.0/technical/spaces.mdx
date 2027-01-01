@@ -129,6 +129,27 @@ Assumed: a good lesson works in 85 of 100 cases, a harmful one in 15. **This is 
 
 Good lessons that don't get in aren't lost. They still come in your own other projects.
 
+### What a project uses
+
+**`cairn` reads it from the files that the project has anyway, and sends only names and versions.** At the start of a session it looks at the times of these files. When one changed, a process in the background reads them, so the session doesn't wait.
+
+| Read from | What |
+| --- | --- |
+| `Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `uv.lock`, `poetry.lock`, `go.mod` with `go.sum` | Packages and their versions. What the project names itself wins over what only another package needs |
+| GitHub workflows, `.gitlab-ci.yml`, the compose file | Programs and services that Cairn knows, such as Node 24 or PostgreSQL 17.2 |
+
+Folders for tests, examples and fixtures are left out. On another branch than the default one the list only counts while the server has none. A package that left the lock file leaves the list.
+
+**A package that isn't public is marked, and a lesson about it stays in the project.** Its name can't stand in a lesson that travels, and neither can its owner's.
+
+| Counts as private | Why |
+| --- | --- |
+| A part of this project, or a package from a folder or from git | No registry has it |
+| One from another registry than the public one | The lock file, `.npmrc` or `GOPRIVATE` says so |
+| Everything of the same owner as the project: its npm scope, its account in a Go path | npm and Go don't say who may read a package |
+
+So a public package of your own counts as private in your own project. And a private npm package of **another** owner looks public, because nothing in the lock file tells: then a lesson about it can reach other projects that use the same package.
+
 ## Shelves
 
 **The shelf follows from the subject, so no agent has to choose a category.**

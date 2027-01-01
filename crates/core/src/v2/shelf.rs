@@ -73,12 +73,36 @@ pub fn of(subject: &str, in_chat: bool) -> Shelf {
 
 /// What in a lesson belongs to one project: a name of `private`, a host, a path, or “we”. None: it may travel.
 pub fn private_word(answer: &str, asks: &[String], private: &[String]) -> Option<String> {
+    let private: Vec<&str> = private.iter().flat_map(|name| said_as(name)).collect();
     std::iter::once(answer)
         .chain(asks.iter().map(String::as_str))
-        .find_map(|text| in_text(text, private))
+        .find_map(|text| in_text(text, &private))
 }
 
-fn in_text(text: &str, private: &[String]) -> Option<String> {
+/// A package of this name says nothing about its project.
+const COMMON: &str = "admin api app apps backend base bench bot cli client common config core data database db docs example \
+    examples frontend helpers lib libs main mobile model models playground runtime schema scripts sdk server service \
+    services shared site store test tests tool tools types ui util utils web website worker workspace";
+
+/// How a text may name it: a private package also by its owner.
+fn said_as(name: &str) -> Vec<&str> {
+    let Some(package) = name.strip_prefix(super::stack::OWN) else {
+        return vec![name];
+    };
+    let mut parts = package.split('/');
+    let owner = match (parts.next(), parts.next()) {
+        (Some(scope), Some(_)) if scope.starts_with('@') => Some(&scope[1..]),
+        (Some(host), owner) if host.contains('.') => owner,
+        _ => None,
+    };
+    let is_common = |word: &&str| COMMON.split_whitespace().any(|common| common == *word);
+    std::iter::once(package)
+        .chain(owner)
+        .filter(|word| !is_common(word))
+        .collect()
+}
+
+fn in_text(text: &str, private: &[&str]) -> Option<String> {
     static HOST: OnceLock<Regex> = OnceLock::new();
     static PATH: OnceLock<Regex> = OnceLock::new();
     static ADDRESS: OnceLock<Regex> = OnceLock::new();

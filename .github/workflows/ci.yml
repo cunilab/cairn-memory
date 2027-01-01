@@ -613,6 +613,8 @@ jobs:
         run: |
           df -h "$RUNNER_TEMP"
           TMPDIR="$RUNNER_TEMP" python3 scripts/smoke_files.py 5
+      - name: What six public projects use, read twice
+        run: python3 scripts/check_stack.py target/debug/cairn
 
   acceptance-smokes:
     name: Acceptance smokes

@@ -1,7 +1,7 @@
 # The few functions that may do more than a request. Columns and empty lines as in writes.txt.
 
 # Who may call what. Without a name here nobody can
-owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_app', oid, 'EXECUTE') | add_file asker at_work attach_source blank_error blank_file blank_secret blanking can_open can_read ctx does_it_help fails_elsewhere file_arrived file_wants fits free_code from_elsewhere is_admin is_quiet lesson_rate link_chat may_blank me move_check my_chats my_files my_projects newer_files place_of private_names readable_spaces runs_here seen_before shaken still_right used waits_on without_lesson writable_spaces
+owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_app', oid, 'EXECUTE') | add_file asker at_work attach_source blank_error blank_file blank_secret blanking can_open can_read ctx does_it_help fails_elsewhere file_arrived file_wants fits free_code from_elsewhere is_admin is_quiet lesson_rate link_chat may_blank me move_check my_chats my_files my_projects newer_files now_uses place_of private_names readable_spaces runs_here seen_before shaken still_right used waits_on without_lesson writable_spaces
 owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prorettype <> 'trigger'::regtype and proname not like 'cairn\_%' and has_function_privilege('cairn_jobs', oid, 'EXECUTE') | blank_learned blank_words blanking
 owner | select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = current_schema()::regnamespace and prosecdef and prolang = (select oid from pg_language where lanname = 'plpgsql') and not exists (select 1 from unnest(proconfig) c where c like 'search_path=%pg_temp') | -
 
@@ -337,3 +337,11 @@ owner | update accounts set status = 'disabled' where person_id = 'eve' | 1 chan
 owner | select closed_at is not null from accounts where person_id = 'eve' | true
 owner | update accounts set status = 'active' where person_id = 'eve' | 1 changed
 owner | select closed_at is null from accounts where person_id = 'eve' | true
+
+# What a project uses comes from its lock files: only for somebody who is in it, and only what such a file can say
+cem alone | select now_uses('till', array['sqlx'], array['0.9.0'], array['package'])::text | -
+dee script | select now_uses('till', array['sqlx'], array['0.9.0'], array['package'])::text | -
+dee alone | select now_uses('till', array['ann'], array[null], array['person'])::text | -
+dee alone | select now_uses('till', array['@acme/pay'], array['1.0'], array['thing'])::text | -
+dee alone | select now_uses('till', array['testing','own/kelp','sqlx'], array[null,'1.0','0.8.6'], array['package','thing','package'])::text | 3
+dee alone | select string_agg(concat_ws(' ', subject, version, shelf), ', ' order by subject) from project_stack join subjects using (subject) where project_id = 'till' | own/kelp 1.0 thing, sqlx 0.8.6 package, testing package

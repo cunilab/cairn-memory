@@ -633,6 +633,19 @@ async fn add_asks(db: &mut PgConnection, code: &str, asks: &[String]) -> Result<
 
 /// A subject that nobody named before gets its shelf now.
 async fn known_subject(db: &mut PgConnection, who: &Asker, subject: &str) -> Result<String> {
+    let subject = cairn_core::v2::stack::one_name(subject);
+    // A package of this project isn't the public one of the same name.
+    let own = format!("{}{subject}", cairn_core::v2::stack::OWN);
+    let is_own: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM project_stack WHERE project_id = $1 AND subject = $2)",
+    )
+    .bind(&who.at.project)
+    .bind(&own)
+    .fetch_one(&mut *db)
+    .await?;
+    if is_own {
+        return Ok(own);
+    }
     let shelf = cairn_core::v2::shelf::of(subject, who.at.place.is_some());
     sqlx::query("INSERT INTO subjects (subject, shelf) VALUES ($1, $2) ON CONFLICT DO NOTHING")
         .bind(subject)

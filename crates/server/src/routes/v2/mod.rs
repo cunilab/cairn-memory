@@ -11,6 +11,7 @@ pub mod older;
 mod people;
 mod recall;
 mod server;
+mod stack;
 mod start;
 mod why;
 mod work;
@@ -41,6 +42,7 @@ pub fn router() -> Router<AppState> {
         .route("/why/{code}", get(why::why))
         .route("/checks", post(recall::checked))
         .route("/work", get(work::list).post(work::update))
+        .route("/projects/{id}/stack", post(stack::read))
         .route("/projects/{id}/remove", post(people::remove))
         .route("/projects/{id}/add-back", post(people::add_back))
         .route("/projects/{id}/removed", get(people::removed))

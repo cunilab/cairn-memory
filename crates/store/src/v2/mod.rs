@@ -18,6 +18,7 @@ mod older;
 mod ran;
 mod recall;
 mod search;
+mod stack;
 mod start;
 mod words;
 mod work;

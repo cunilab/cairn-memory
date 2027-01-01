@@ -20,9 +20,10 @@ pub fn output(program: &str, words: &[&str]) -> Option<String> {
 pub fn is_free(port: u16) -> bool {
     match TcpListener::bind(("127.0.0.1", port)) {
         Ok(_) => true,
-        // Linux lets only root listen on 80 and 443. Docker may, so what counts is whether somebody answers there.
+        // Linux lets only root listen on 80 and 443. Docker may, and takes them on every address of this computer.
         Err(error) if error.kind() == ErrorKind::PermissionDenied => {
             TcpStream::connect(("127.0.0.1", port)).is_err()
+                && output("ss", &["-Hltn", &format!("sport = :{port}")]).is_none()
         }
         Err(_) => false,
     }

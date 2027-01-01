@@ -23,6 +23,7 @@ pub mod rows;
 pub mod settle;
 pub mod shelf;
 pub mod speaker;
+pub mod stack;
 pub mod work;
 
 pub use at::{At, Audience, Origin, Place, PlaceKind};

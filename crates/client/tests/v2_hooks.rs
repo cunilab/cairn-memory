@@ -527,3 +527,54 @@ fn the_work_of_a_session_opens_the_next_one() {
 fn codex_work(mut agent: Claude, update: Value) -> (String, bool) {
     agent.tool("work_update", update)
 }
+
+#[test]
+fn a_session_tells_what_the_project_uses_when_a_lock_file_changed() {
+    let Some(server) = Server::start_v2() else {
+        return;
+    };
+    let desk = Desk::new(&server, "v2-stack");
+    let lock = |version: &str| {
+        format!(
+            "[[package]]\nname = \"sqlx\"\nversion = \"{version}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+        )
+    };
+    let known = || -> Option<String> {
+        let query = sqlx::query_scalar("SELECT version FROM project_stack WHERE subject = 'sqlx'");
+        server
+            .block_on(query.fetch_optional(server.store.pool()))
+            .unwrap()
+    };
+    let becomes = |version: &str| {
+        let started = std::time::Instant::now();
+        while known().as_deref() != Some(version) {
+            assert!(
+                started.elapsed().as_secs() < 20,
+                "still {:?}, not {version}",
+                known()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    desk.commit("Cargo.lock", &lock("0.8.6"));
+    desk.starts("claude", "s1", "startup");
+    becomes("0.8.6");
+    // The same file again: nothing is read and nothing is sent.
+    let folder = desk.config().parent().unwrap().join("stacks");
+    let file = std::fs::read_dir(folder).unwrap().next().unwrap();
+    let file = file.unwrap().path();
+    let started = std::time::Instant::now();
+    while !file.exists() && started.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+    desk.starts("claude", "s2", "startup");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert_eq!(
+        before,
+        std::fs::metadata(&file).unwrap().modified().unwrap()
+    );
+    desk.write("Cargo.lock", &lock("0.9.0-beta.1"));
+    desk.starts("claude", "s3", "startup");
+    becomes("0.9.0-beta.1");
+}

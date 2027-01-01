@@ -56,3 +56,28 @@ fn a_lesson_that_travels_names_nothing_of_the_project() {
         "search words travel too"
     );
 }
+
+#[test]
+fn a_private_package_is_known_by_its_name_and_its_owner() {
+    let private: Vec<String> = [
+        "own/@acme/pay",
+        "own/github.com/harbor/till",
+        "own/server",
+        "own/kelp",
+    ]
+    .map(Into::into)
+    .into();
+    let stays = |text: &str| private_word(text, &[], &private);
+    for text in [
+        "`@acme/pay` needs Node 22",
+        "Acme publishes with pnpm",
+        "harbor pins Go",
+        "Run kelp before sqlx",
+    ] {
+        assert!(stays(text).is_some(), "{text}");
+    }
+    assert_eq!(
+        stays("A server needs `listen_addresses` to take part"),
+        None
+    );
+}

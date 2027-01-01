@@ -223,7 +223,8 @@ CREATE FUNCTION private_names() RETURNS SETOF text LANGUAGE sql STABLE SECURITY 
   UNION SELECT t.name FROM teams t JOIN projects p USING (team_id) WHERE p.project_id IN (SELECT my_projects())
   UNION SELECT split_part(email, '@', 1) FROM accounts JOIN project_members m USING (person_id) WHERE m.project_id IN (SELECT my_projects())
   UNION SELECT subject FROM subjects WHERE shelf IN ('project','person','organisation','thing')
-     AND subject IN (SELECT about FROM items WHERE space_id IN (SELECT readable_spaces()));
+     AND (subject IN (SELECT about FROM items WHERE space_id IN (SELECT readable_spaces()))
+       OR subject IN (SELECT subject FROM project_stack WHERE project_id IN (SELECT my_projects())));
 END;
 
 -- 4. REASONS, EXCEPTIONS AND WARNINGS
@@ -278,6 +279,24 @@ CREATE FUNCTION lesson_rate(which text) RETURNS numeric LANGUAGE sql STABLE SECU
     FROM items i LEFT JOIN item_held h USING (code) WHERE i.code = which AND can_read(which) GROUP BY i.code);
 CREATE FUNCTION fails_elsewhere(which text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
   RETURN EXISTS (SELECT 1 FROM item_held WHERE code = which AND failed > 0) AND lesson_rate(which) < without_lesson() + 0.10;
+
+-- What a project uses now, as cairn read it from the lock files. A name that left them leaves the list. A subject that an
+-- agent named first is a practice until a lock file shows that it is a public package. `own/` marks one that isn't public
+CREATE FUNCTION now_uses(here text, names text[], versions text[], shelves text[]) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $$
+DECLARE n integer;
+BEGIN
+  PERFORM 1 FROM projects WHERE project_id = here AND project_id IN (SELECT my_projects()) FOR NO KEY UPDATE;
+  IF NOT FOUND OR ctx('origin') = 'automation' OR EXISTS (SELECT 1 FROM unnest(names, shelves) u (name, shelf)
+       WHERE starts_with(name, 'own/') <> (shelf = 'thing') OR shelf IN ('practice','project','person','organisation')) THEN RETURN NULL; END IF;
+  INSERT INTO subjects AS s (subject, shelf) SELECT name, shelf FROM unnest(names, shelves) u (name, shelf) ORDER BY name
+    ON CONFLICT (subject) DO UPDATE SET shelf = excluded.shelf WHERE s.shelf = 'practice';
+  DELETE FROM project_stack WHERE project_id = here AND subject <> ALL (names);
+  INSERT INTO project_stack (project_id, subject, version) SELECT here, name, version FROM unnest(names, versions) u (name, version)
+    ON CONFLICT (project_id, subject) DO UPDATE SET version = excluded.version, seen_at = now();
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END $$;
 
 -- What may come into this project from elsewhere: the library, and other projects of the same person. Runs with the
 -- reader's own rights, so every rule for reading still counts
@@ -387,7 +406,7 @@ DO $$ DECLARE f regprocedure; BEGIN
   FOR f IN SELECT p.oid FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.prorettype <> 'trigger'::regtype
             AND p.proname IN ('can_read','free_code','private_names','blank_words','may_blank','blank_secret','blank_learned','blank_error','can_open','add_file','file_wants','waits_on','file_arrived','blank_file',
               'newer_files','place_of','link_chat','move_check','still_right','shaken','is_quiet','fits','does_it_help','without_lesson','lesson_rate','fails_elsewhere',
-              'from_elsewhere','used','attach_source','seen_before','runs_here','at_work') LOOP
+              'now_uses','from_elsewhere','used','attach_source','seen_before','runs_here','at_work') LOOP
     EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I', f, CASE WHEN f::text ~ 'blank_(words|learned)' THEN 'cairn_jobs' ELSE 'cairn_app' END);
   END LOOP;

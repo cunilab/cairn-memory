@@ -165,7 +165,7 @@ cairn-at: {"session":"7f3a","project":"prj_shop","branch":"feat/cart","main":"ma
 | `POST /recall` | Device | Memories for one moment, with checks and a `receipt` |
 | `POST /recall/done` | Device | What was shown, held back or used, if the next try worked, how an error ended, commands that worked, results of checks |
 | `POST /checks` | Device | Results of checks outside a recall, [moved checks](checks.mdx#when-the-code-moved) with the old and the new file, merged branches |
-| `POST /projects/{id}/stack` | Device | Names and versions from the lock files |
+| `POST /projects/{id}/stack` | Device | [Names and versions](spaces.mdx#what-a-project-uses) from the lock files, at most 5,000 |
 | `GET /why/{code}` | Device, App | The last 7 days for this person |
 | `POST /work`, `GET /work` | Device, App | `work_update`, the list |
 | `POST /start` | The [start link](security.mdx#keys) | Make the first account, load a backup into an empty server, or set a new password |
